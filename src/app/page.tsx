@@ -30,6 +30,7 @@ type Employee = {
   skills?: Skills; // schopnosti z životopisu
   trainingQueue?: string[]; // školení, která má udělat jako první
   workDays?: number[]; // brigádník: dny v týdnu, kdy může chodit (0 = pondělí)
+  focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
 };
 
@@ -65,9 +66,17 @@ const daysText = (days: number[]) => days.map((d) => DAY_SHORT[d]).join(", ");
 const withContract = (e: { name: string; contract: Contract }) => `${e.name} (${e.contract})`;
 // „Vedení směny“ smí dělat jen kmenový zaměstnanec s rolí ve vedení (vedoucí, zástupce, manažer) – nikdy brigádník.
 const canLead = (e?: { contract: Contract; role?: string }) => !!e && !!e.role && !isBrigadnik(e);
-const positionsFor = (e?: { contract: Contract; role?: string }, current?: Position, shift?: { name: string }) =>
+// Zaměření (Training → Zaměření): pekárnu a čerstvost smí dělat jen lidé s tímto zaměřením, zbytek může každý.
+type Focus = "Čerstvost" | "Pekárna";
+const FOCUSES: { key: Focus; icon: string; text: string }[] = [
+  { key: "Čerstvost", icon: "❦", text: "Specialista čerstvosti – kontrola ovoce, zeleniny, MOPRA a masa, vyřazování" },
+  { key: "Pekárna", icon: "◐", text: "Pekař – pečení z polotovarů, regál pečiva" },
+];
+const hasFocus = (e: { focus?: Focus[] } | undefined, f: Focus) => !!e?.focus?.includes(f);
+const positionsFor = (e?: { contract: Contract; role?: string; focus?: Focus[] }, current?: Position, shift?: { name: string }) =>
   POSITIONS.filter((p) =>
     (p.name !== "Vedení směny" || canLead(e)) &&
+    (p.name !== "Pekař" || hasFocus(e, "Pekárna") || current === "Pekař") &&
     (p.name !== "Bez pozice" || current === "Bez pozice") &&
     (!shift || !isMidShift(shift) || !MID_EXCLUDED.includes(p.name) || current === p.name));
 // Opraví plán: kdo nesmí vést směnu, dostane místo „Vedení směny“ běžný úkol.
@@ -169,7 +178,7 @@ const coverageOf = (members: Member[], employees: Employee[], needs: Needs): Cov
     need: needOf(needs, name),
   }));
   const cash = present.filter((x) => x.position !== "Hlavní pokladní" && x.coversCash).length;
-  const fresh = present.filter((x) => x.fresh && x.position === "Vedení směny").length;
+  const fresh = present.filter((x) => x.fresh).length;
   const missing: Coverage["missing"] = rows
     .filter((r) => r.count < r.need)
     .map((r) => ({ label: r.name, position: r.name, count: r.need - r.count }));
@@ -231,7 +240,7 @@ const cleanPlan = (list: Shift[], validIds: Set<string>): Shift[] => {
         const mid = isMidShift(s);
         // Na mezisměně se pekárna, krabicování ani pokladny 2–4 neplánují.
         if (mid && MID_EXCLUDED.includes(pos)) pos = "Bez pozice";
-        const fresh = !!x.fresh && pos === "Vedení směny" && !mid;
+        const fresh = !!x.fresh && !mid;
         const cash = mid ? false : x.coversCash;
         return pos === x.position && fresh === !!x.fresh && cash === x.coversCash ? x : { ...x, position: pos, fresh: fresh || undefined, coversCash: cash };
       }),
@@ -500,7 +509,7 @@ function MoveRow({ shifts, employees, onMove }: {
       </select>
       <button
         className="start-button"
-        disabled={!current || current.x.position === to || (to === "Vedení směny" && !canLead(byId.get(current.x.employeeId)))}
+        disabled={!current || current.x.position === to || (to === "Vedení směny" && !canLead(byId.get(current.x.employeeId))) || (to === "Pekař" && !hasFocus(byId.get(current.x.employeeId), "Pekárna"))}
         onClick={() => current && onMove(current.shiftId, current.x.employeeId, to)}
       >
         ⇄ Přesunout
@@ -625,7 +634,7 @@ function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTra
                 )}
               </div>
               <div>
-                {x.position === "Vedení směny" && canLead(e) && !isMidShift(shift) && (
+                {hasFocus(e, "Čerstvost") && !isMidShift(shift) && (
                   <label className="check" style={{ display: "block", marginBottom: 4 }} title="Specialista čerstvosti – jeden z vedení">
                     <input type="checkbox" checked={!!x.fresh}
                       onChange={(ev) => onChange(shift.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? ev.target.checked || undefined : undefined })))} />
@@ -1282,7 +1291,8 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         .filter((e) => e.status === "Aktivní" && canLead(e) && !s.members.some((m) => m.employeeId === e.id))
         .sort((a, b) => (a.role ?? "").localeCompare(b.role ?? ""));
     }
-    const list = [...free];
+    // Na pekárnu jen lidé se zaměřením Pekárna (Training → Zaměření).
+    const list = pos === "Pekař" ? free.filter((e) => hasFocus(e, "Pekárna")) : [...free];
     if (pos === "Brigádník") list.sort((a, b) => Number(!isBrigadnik(a)) - Number(!isBrigadnik(b)));
     return list;
   };
@@ -1365,7 +1375,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       <div className="pln-slot">
         <i>+</i>
         <select value="" onChange={(ev) => ev.target.value && add(s, ev.target.value, pos)}>
-          <option value="">{ok.length ? label : lead ? "Žádný volný vedoucí ani zástupce" : "Nikdo volný"}</option>
+          <option value="">{ok.length ? label : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
           {lead ? (
             ok.length > 0 && <optgroup label="Vedoucí, zástupci, manažeři">{ok.map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>
           ) : (
@@ -1404,12 +1414,15 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             {!isPresent(e) && <span className="pln-tag bad">{e.status}</span>}
             {x.position === "Vedení směny" && !canLead(e) && <span className="pln-tag bad">nemůže vést</span>}
             {x.position === "Bez pozice" && <span className="pln-tag mid">přiděl pozici</span>}
+            {x.position === "Pekař" && !hasFocus(e, "Pekárna") && <span className="pln-tag bad">nemá zaměření pekárna</span>}
+            {x.fresh && !hasFocus(e, "Čerstvost") && <span className="pln-tag bad">nemá zaměření čerstvost</span>}
+            {(e.focus ?? []).map((f) => <span key={f} className="pln-tag ok">{f === "Pekárna" ? "◐ pekárna" : "❦ čerstvost"}</span>)}
           </div>
         </div>
         <button className="pln-x" title="Odebrat ze směny" onClick={() => remove(s, x.employeeId)}>×</button>
         <div className="acts">
-          {!mid && x.position === "Vedení směny" && canLead(e) && (
-            <button className={`pln-tgl ${x.fresh ? "on" : ""}`} title="Specialista čerstvosti (jeden z vedení)"
+          {!mid && hasFocus(e, "Čerstvost") && (
+            <button className={`pln-tgl ${x.fresh ? "on" : ""}`} title="Specialista čerstvosti (má zaměření Čerstvost)"
               onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>
               ❦ Čerstvost
             </button>
@@ -1421,7 +1434,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </button>
           )}
           <select value={x.position} title="Pozice na směně"
-            onChange={(ev) => update(s, x.employeeId, { position: ev.target.value as Position, fresh: ev.target.value === "Vedení směny" ? x.fresh : undefined })}>
+            onChange={(ev) => update(s, x.employeeId, { position: ev.target.value as Position })}>
             {positionsFor(e, x.position, s).map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
           </select>
         </div>
@@ -1475,7 +1488,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           const need = needTotal(cov);
           const filled = filledTotal(cov);
           const allowed = POSITIONS.filter((p) => !mid || !MID_EXCLUDED.includes(p.name));
-          const freshName = s.members.find((m) => m.fresh && m.position === "Vedení směny");
+          const freshName = s.members.find((m) => m.fresh);
           let idx = 0;
           return (
             <div key={s.id} className={`pln-shift t${shiftTone(s, si)} ${mid ? "is-mid" : ""}`}>
@@ -1536,7 +1549,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
                 <div className="pln-foot">
                   {!mid && (
-                    <span className={`pln-chip ${freshName ? "ok" : "warn"}`} title="Vyber u jednoho z vedení tlačítkem ❦ Čerstvost">
+                    <span className={`pln-chip ${freshName ? "ok" : "warn"}`} title="Vyber u člověka se zaměřením Čerstvost tlačítkem ❦ Čerstvost">
                       ❦ Čerstvost: {freshName ? byId.get(freshName.employeeId)?.name ?? "?" : "nevybráno"}
                     </span>
                   )}
@@ -3489,6 +3502,7 @@ type StockActions = {
   writeOff: (id: string) => void;
   order: (id: string) => void;
   placeOrder: (lines: { id: string; qty: number }[], express: boolean) => void;
+  writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
   restock: (id: string, workerId?: string) => void;
   discount: (id: string) => void;
   workersFor: (id: string) => WorkerOption[];
@@ -3509,6 +3523,7 @@ function StockButtons({ p, day, tasks, employees, actions }: {
   const canOrder = whCap(p) - p.warehouse - p.ordered > 0 && daysLeft(p, day) < 2;
   const [picking, setPicking] = useState(false);
   const [who, setWho] = useState("");
+  const [wo, setWo] = useState<{ qty: number; reason: WoReason; note: string } | null>(null);
   const options = picking ? actions.workersFor(p.id) : [];
   const usable = options.filter((o) => !o.disabled);
   const chosen = usable.find((o) => o.id === who) ?? usable[0];
@@ -3536,9 +3551,315 @@ function StockButtons({ p, day, tasks, employees, actions }: {
       {canOrder && (level !== "ok" || p.warehouse < p.min) && (
         <button className="skip-button" onClick={() => actions.order(p.id)} title="Objedná doporučené množství na nejbližší ranní závoz">Objednat</button>
       )}
+      {!wo && p.shelf + p.warehouse > 0 && (
+        <button className="skip-button" title="Odepsat poškozené, zkažené, vrácené… s důvodem" onClick={() => setWo({ qty: 1, reason: level === "expired" ? "Prošlé" : "Poškozené", note: "" })}>✕ Odpis</button>
+      )}
+      {wo && (
+        <div className="wo-form">
+          <input type="number" min={1} max={p.shelf + p.warehouse} value={wo.qty} onChange={(e) => setWo({ ...wo, qty: Number(e.target.value) || 0 })} title="Kusů" />
+          <select value={wo.reason} onChange={(e) => setWo({ ...wo, reason: e.target.value as WoReason })}>
+            {WO_REASONS.map((r) => <option key={r}>{r}</option>)}
+          </select>
+          <input placeholder="Poznámka (nepovinné)" value={wo.note} onChange={(e) => setWo({ ...wo, note: e.target.value })} style={{ width: 150 }} />
+          <button className="dismiss-button" disabled={wo.qty < 1} onClick={() => { actions.writeOffCustom(p.id, wo.qty, wo.reason, wo.note); setWo(null); }}>Odepsat</button>
+          <button className="skip-button" onClick={() => setWo(null)}>×</button>
+        </div>
+      )}
       {task && <RestockBar task={task} name={isBake(p) ? `Peče ${worker ?? ""} ◐` : `Doplňuje ${worker ?? ""}`} />}
       {p.ordered > 0 && <span className="muted-text">Na cestě {p.ordered} ks{inboundOf(p).some((x) => x.express) ? " ⚡" : ""}</span>}
     </div>
+  );
+}
+
+/* ---------- Odpisy zboží: evidence + tiskový protokol ---------- */
+const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"] as const;
+type WoReason = (typeof WO_REASONS)[number];
+const WO_TONE: Record<WoReason, string> = {
+  "Prošlé": "#b42318", "Poškozené": "#c4320a", "Zkažené / plíseň": "#7a5af8", "Vrácené zákazníkem": "#0e7090",
+  "Manko / krádež": "#344054", "Chyba dodávky": "#b54708", "Jiné": "#667085",
+};
+type WriteOffRec = {
+  id: string; day: number; time: string; productId: string; name: string; category: Category;
+  qty: number; unit: number; value: number; storeValue: number; reason: WoReason; by: string; note?: string;
+};
+const isWriteOffs = (x: unknown) => Array.isArray(x) && x.every((w) => w && typeof w.id === "string" && typeof w.qty === "number");
+// Záznam odpisu: hodnota v nákupních cenách (za kus) + přepočet na celou prodejnu (jako ve Financích).
+const woRecord = (p: Product, qty: number, reason: WoReason, by: string, day: number, time: string, note?: string): WriteOffRec => {
+  const unit = Math.round(p.price * PURCHASE_RATIO * 100) / 100;
+  return {
+    id: crypto.randomUUID(), day, time, productId: p.id, name: p.name, category: p.category, qty, unit,
+    value: Math.round(unit * qty * 100) / 100, storeValue: Math.round(qty * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR), reason, by, note,
+  };
+};
+const czk2 = (n: number) => new Intl.NumberFormat("cs-CZ", { style: "currency", currency: "CZK", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+
+const WO_CSS = `
+.wo { margin-top: 14px; display: grid; gap: 14px; }
+.wo-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.wo-kpi { background: #fff; border: 1px solid #e7ebf2; border-radius: 16px; padding: 14px 16px; }
+.wo-kpi span { font-size: 12px; color: #667085; font-weight: 600; }
+.wo-kpi strong { display: block; font-size: 21px; color: #101828; margin: 3px 0 2px; }
+.wo-kpi small { font-size: 12px; color: #667085; }
+.wo-card { background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; padding: 16px 18px; }
+.wo-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.wo-tools .grow { flex: 1; }
+.wo-seg { display: inline-flex; border: 1px solid #d0d5dd; border-radius: 10px; overflow: hidden; }
+.wo-seg button { border: 0; background: #fff; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 700; color: #475467; cursor: pointer; border-right: 1px solid #eaecf0; }
+.wo-seg button:last-child { border-right: 0; }
+.wo-seg button.on { background: #101828; color: #fff; }
+.wo-tools select { font: inherit; font-size: 13px; border: 1px solid #d0d5dd; border-radius: 10px; padding: 7px 10px; background: #fff; }
+.wo-btn { border: 1px solid #101828; background: #101828; color: #fff; border-radius: 10px; padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer; }
+.wo-bars { display: grid; gap: 6px; margin-bottom: 14px; }
+.wo-bar { display: grid; grid-template-columns: 150px 1fr 110px; gap: 10px; align-items: center; font-size: 12px; color: #344054; }
+.wo-bar .t { height: 8px; border-radius: 8px; background: #f2f4f7; overflow: hidden; }
+.wo-bar .t i { display: block; height: 100%; border-radius: 8px; }
+.wo-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.wo-table th { text-align: left; font-size: 11px; color: #667085; text-transform: uppercase; letter-spacing: .05em; padding: 6px 8px; border-bottom: 1px solid #e7ebf2; white-space: nowrap; }
+.wo-table td { padding: 8px; border-bottom: 1px solid #f2f4f7; vertical-align: top; }
+.wo-reason { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.wo-reason i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.wo-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; background: #fff8f6; border: 1px solid #fecdca; border-radius: 12px; padding: 8px; }
+.wo-form input, .wo-form select { font: inherit; font-size: 12px; border: 1px solid #d0d5dd; border-radius: 8px; padding: 5px 8px; background: #fff; }
+.wo-form input[type=number] { width: 70px; }
+
+.wop { position: fixed; inset: 0; z-index: 9999; background: #eef1f5; overflow: auto; font-family: "Segoe UI", Arial, sans-serif; color: #111827; }
+.wop-toolbar { position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 20px; background: #101828; color: #fff; }
+.wop-toolbar strong { font-size: 15px; margin-right: auto; }
+.wop-toolbar button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 9px; padding: 7px 14px; border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; cursor: pointer; }
+.wop-toolbar button.go { background: #2563eb; border-color: #2563eb; }
+.wop-sheet { width: 190mm; min-height: 270mm; margin: 18px auto; background: #fff; padding: 12mm 12mm 14mm; box-shadow: 0 6px 24px rgba(16,24,40,.12); box-sizing: border-box; font-size: 10px; }
+.wop-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10mm; }
+.wop-brand { display: flex; gap: 10px; align-items: center; }
+.wop-logo { width: 13mm; height: 13mm; border-radius: 3mm; background: #111827; color: #fff; display: grid; place-items: center; font-weight: 900; font-size: 15px; letter-spacing: -.02em; }
+.wop-brand b { display: block; font-size: 12px; }
+.wop-brand small { color: #4b5563; font-size: 9.5px; }
+.wop-doc { text-align: right; }
+.wop-doc h1 { margin: 0; font-size: 19px; letter-spacing: .01em; text-transform: uppercase; }
+.wop-doc div { color: #4b5563; margin-top: 2px; }
+.wop-doc b { color: #111827; }
+.wop-meta { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid #111827; margin-top: 6mm; }
+.wop-meta div { padding: 2.2mm 3mm; border-right: 1px solid #d1d5db; }
+.wop-meta div:last-child { border-right: 0; }
+.wop-meta span { display: block; font-size: 8px; text-transform: uppercase; letter-spacing: .08em; color: #6b7280; }
+.wop-meta b { font-size: 11px; }
+.wop h2 { font-size: 10.5px; text-transform: uppercase; letter-spacing: .1em; margin: 6mm 0 2mm; padding-bottom: 1.2mm; border-bottom: 1.5px solid #111827; }
+.wop table { width: 100%; border-collapse: collapse; }
+.wop th { background: #f3f4f6; text-align: left; font-size: 8.5px; text-transform: uppercase; letter-spacing: .05em; padding: 1.8mm 2mm; border-bottom: 1px solid #111827; }
+.wop td { padding: 1.6mm 2mm; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+.wop td.r, .wop th.r { text-align: right; white-space: nowrap; }
+.wop tr.sum td { border-top: 1.5px solid #111827; border-bottom: 0; font-weight: 800; background: #f9fafb; }
+.wop .rs { display: inline-block; padding: 0 1.6mm; border-radius: 1mm; font-weight: 700; font-size: 8.5px; border: 1px solid currentColor; white-space: nowrap; }
+.wop .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8mm; }
+.wop .note { margin-top: 4mm; font-size: 9px; color: #374151; line-height: 1.5; border-left: 2px solid #111827; padding-left: 3mm; }
+.wop .sign { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8mm; margin-top: 14mm; }
+.wop .sign div { border-top: 1px solid #111827; padding-top: 1.5mm; font-size: 9px; color: #374151; }
+.wop .sign b { display: block; color: #111827; font-size: 9.5px; }
+.wop .foot { margin-top: 8mm; display: flex; justify-content: space-between; font-size: 8px; color: #9ca3af; border-top: 1px solid #e5e7eb; padding-top: 2mm; }
+.wop .empty { text-align: center; color: #6b7280; padding: 10mm; border: 1px dashed #d1d5db; }
+@media print {
+  @page { size: A4 portrait; margin: 8mm; }
+  body > *:not(.wop) { display: none !important; }
+  html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  .wop { position: static; background: #fff; overflow: visible; }
+  .wop-toolbar { display: none !important; }
+  .wop-sheet { box-shadow: none; margin: 0; width: auto; min-height: 0; padding: 0; }
+  .wop th, .wop tr.sum td, .wop-logo, .wop .rs { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .wop tr { break-inside: avoid; }
+}
+`;
+
+type WoPeriod = "today" | "yesterday" | "week" | "month" | "all";
+const WO_PERIODS: { key: WoPeriod; label: string }[] = [
+  { key: "today", label: "Dnes" }, { key: "yesterday", label: "Včera" }, { key: "week", label: "7 dní" }, { key: "month", label: "30 dní" }, { key: "all", label: "Vše" },
+];
+const woRange = (k: WoPeriod, day: number): [number, number] =>
+  k === "today" ? [day, day] : k === "yesterday" ? [Math.max(1, day - 1), Math.max(1, day - 1)] : k === "week" ? [Math.max(1, day - 6), day] : k === "month" ? [Math.max(1, day - 29), day] : [1, day];
+
+function WriteOffPanel({ list, day, dateOf, clock }: { list: WriteOffRec[]; day: number; dateOf: (d: number) => string; clock: string }) {
+  const [period, setPeriod] = useState<WoPeriod>("week");
+  const [reason, setReason] = useState<WoReason | "Vše">("Vše");
+  const [cat, setCat] = useState<Category | "Vše">("Vše");
+  const [printing, setPrinting] = useState(false);
+  const [from, to] = woRange(period, day);
+  const rows = list
+    .filter((w) => w.day >= from && w.day <= to)
+    .filter((w) => reason === "Vše" || w.reason === reason)
+    .filter((w) => cat === "Vše" || w.category === cat)
+    .sort((a, b) => a.day - b.day || a.time.localeCompare(b.time));
+  const sum = (l: WriteOffRec[]) => l.reduce((n, w) => n + w.value, 0);
+  const byReason = WO_REASONS.map((r) => ({ r, l: rows.filter((w) => w.reason === r) })).filter((x) => x.l.length);
+  const maxR = Math.max(1, ...byReason.map((x) => sum(x.l)));
+  const top = [...byReason].sort((a, b) => sum(b.l) - sum(a.l))[0];
+  const items = new Set(rows.map((w) => w.productId)).size;
+
+  return (
+    <div className="wo">
+      <style>{WO_CSS}</style>
+      <div className="wo-kpis">
+        <div className="wo-kpi"><span>Odepsáno za období</span><strong>{czk2(sum(rows))}</strong><small>v nákupních cenách</small></div>
+        <div className="wo-kpi"><span>Záznamů / kusů</span><strong>{rows.length} / {rows.reduce((n, w) => n + w.qty, 0)} ks</strong><small>{items} různých položek</small></div>
+        <div className="wo-kpi"><span>Nejčastější důvod</span><strong style={{ color: top ? WO_TONE[top.r] : undefined }}>{top ? top.r : "–"}</strong><small>{top ? `${Math.round((sum(top.l) / Math.max(1, sum(rows))) * 100)} % hodnoty` : "žádné odpisy"}</small></div>
+        <div className="wo-kpi"><span>Dopad na hospodaření</span><strong>{money(rows.reduce((n, w) => n + w.storeValue, 0))}</strong><small>přepočet na celou prodejnu (jako ve Financích)</small></div>
+      </div>
+
+      <div className="wo-card">
+        <div className="wo-tools">
+          <span className="wo-seg">{WO_PERIODS.map((p) => <button key={p.key} className={period === p.key ? "on" : ""} onClick={() => setPeriod(p.key)}>{p.label}</button>)}</span>
+          <select value={reason} onChange={(e) => setReason(e.target.value as WoReason | "Vše")}>
+            <option value="Vše">Všechny důvody</option>
+            {WO_REASONS.map((r) => <option key={r}>{r}</option>)}
+          </select>
+          <select value={cat} onChange={(e) => setCat(e.target.value as Category | "Vše")}>
+            <option value="Vše">Všechny kategorie</option>
+            {CATEGORIES.map((c) => <option key={c.name}>{c.name}</option>)}
+          </select>
+          <span className="grow" />
+          <button className="wo-btn" onClick={() => setPrinting(true)}>🖨 Tisk protokolu</button>
+        </div>
+
+        {byReason.length > 0 && (
+          <div className="wo-bars">
+            {byReason.map(({ r, l }) => (
+              <div key={r} className="wo-bar">
+                <span className="wo-reason"><i style={{ background: WO_TONE[r] }} />{r}</span>
+                <span className="t"><i style={{ width: `${(sum(l) / maxR) * 100}%`, background: WO_TONE[r] }} /></span>
+                <span style={{ textAlign: "right", fontWeight: 700 }}>{czk2(sum(l))} · {l.length}×</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {rows.length === 0 ? (
+          <div className="empty-employees">Za vybrané období nejsou žádné odpisy.</div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="wo-table">
+              <thead><tr><th>Datum</th><th>Zboží</th><th>Množství</th><th>Hodnota</th><th>Důvod</th><th>Odepsal(a)</th><th>Poznámka</th></tr></thead>
+              <tbody>
+                {[...rows].reverse().map((w) => (
+                  <tr key={w.id}>
+                    <td style={{ whiteSpace: "nowrap" }}>{dateOf(w.day)} · {w.time}</td>
+                    <td><strong>{w.name}</strong><div style={{ fontSize: 11, color: "#98a2b3" }}>{w.category}</div></td>
+                    <td>{w.qty} ks</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{czk2(w.value)}</td>
+                    <td><span className="wo-reason" style={{ color: WO_TONE[w.reason] }}><i style={{ background: WO_TONE[w.reason] }} />{w.reason}</span></td>
+                    <td>{w.by}</td>
+                    <td style={{ color: "#667085" }}>{w.note ?? "–"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      {printing && <WriteOffPrint rows={rows} from={from} to={to} day={day} clock={clock} dateOf={dateOf}
+        filter={[reason !== "Vše" ? `důvod: ${reason}` : "", cat !== "Vše" ? `kategorie: ${cat}` : ""].filter(Boolean).join(" · ")}
+        onClose={() => setPrinting(false)} />}
+    </div>
+  );
+}
+
+function WriteOffPrint({ rows, from, to, day, clock, dateOf, filter, onClose }: {
+  rows: WriteOffRec[]; from: number; to: number; day: number; clock: string; dateOf: (d: number) => string; filter: string; onClose: () => void;
+}) {
+  if (typeof document === "undefined") return null;
+  const sum = (l: WriteOffRec[]) => l.reduce((n, w) => n + w.value, 0);
+  const qty = (l: WriteOffRec[]) => l.reduce((n, w) => n + w.qty, 0);
+  const docNo = `ODP/${String(to).padStart(4, "0")}/${String(rows.length).padStart(3, "0")}`;
+  const byReason = WO_REASONS.map((r) => ({ r, l: rows.filter((w) => w.reason === r) })).filter((x) => x.l.length);
+  const byCat = CATEGORIES.map((c) => ({ c: c.name, l: rows.filter((w) => w.category === c.name) })).filter((x) => x.l.length);
+  const period = from === to ? dateOf(from) : `${dateOf(from)} – ${dateOf(to)}`;
+  return createPortal(
+    <div className="wop">
+      <style>{WO_CSS}</style>
+      <div className="wop-toolbar">
+        <strong>🖨 Protokol o odpisu zboží · {period}</strong>
+        <button className="go" onClick={() => window.print()}>Tisknout</button>
+        <button onClick={onClose}>Zavřít</button>
+      </div>
+      <div className="wop-sheet">
+        <div className="wop-top">
+          <div className="wop-brand">
+            <div className="wop-logo">SM</div>
+            <div><b>Prodejna {MY_STORE}</b><small>České Budějovice · vedoucí prodejny Matyáš Tibitanzl</small></div>
+          </div>
+          <div className="wop-doc">
+            <h1>Protokol o odpisu zboží</h1>
+            <div>Číslo dokladu <b>{docNo}</b></div>
+            <div>Vystaveno {dateOf(day)} v {clock}</div>
+          </div>
+        </div>
+
+        <div className="wop-meta">
+          <div><span>Období</span><b>{period}</b></div>
+          <div><span>Počet záznamů</span><b>{rows.length}</b></div>
+          <div><span>Odepsáno kusů</span><b>{qty(rows)} ks</b></div>
+          <div><span>Celková hodnota</span><b>{czk2(sum(rows))}</b></div>
+        </div>
+        {filter && <div style={{ marginTop: "2mm", color: "#4b5563" }}>Výběr: {filter}</div>}
+
+        <h2>Soupis odepsaného zboží</h2>
+        {rows.length === 0 ? <div className="empty">V daném období nebylo odepsáno žádné zboží.</div> : (
+          <table>
+            <thead><tr><th style={{ width: "7mm" }}>Č.</th><th style={{ width: "20mm" }}>Datum</th><th>Zboží</th><th className="r">Množ.</th><th className="r">Nák. cena / ks</th><th className="r">Hodnota</th><th>Důvod</th><th>Odepsal(a)</th></tr></thead>
+            <tbody>
+              {rows.map((w, i) => (
+                <tr key={w.id}>
+                  <td>{i + 1}</td>
+                  <td>{dateOf(w.day)}<div style={{ color: "#6b7280" }}>{w.time}</div></td>
+                  <td><b>{w.name}</b><div style={{ color: "#6b7280" }}>{w.category}{w.note ? ` · ${w.note}` : ""}</div></td>
+                  <td className="r">{w.qty} ks</td>
+                  <td className="r">{czk2(w.unit)}</td>
+                  <td className="r"><b>{czk2(w.value)}</b></td>
+                  <td><span className="rs" style={{ color: WO_TONE[w.reason] }}>{w.reason}</span></td>
+                  <td>{w.by}</td>
+                </tr>
+              ))}
+              <tr className="sum"><td colSpan={3}>Celkem</td><td className="r">{qty(rows)} ks</td><td /><td className="r">{czk2(sum(rows))}</td><td colSpan={2} /></tr>
+            </tbody>
+          </table>
+        )}
+
+        {rows.length > 0 && (
+          <div className="two">
+            <div>
+              <h2>Souhrn podle důvodu</h2>
+              <table>
+                <thead><tr><th>Důvod</th><th className="r">Záznamů</th><th className="r">Kusů</th><th className="r">Hodnota</th><th className="r">Podíl</th></tr></thead>
+                <tbody>
+                  {byReason.map(({ r, l }) => (
+                    <tr key={r}><td><span className="rs" style={{ color: WO_TONE[r] }}>{r}</span></td><td className="r">{l.length}</td><td className="r">{qty(l)}</td><td className="r">{czk2(sum(l))}</td><td className="r">{Math.round((sum(l) / Math.max(0.01, sum(rows))) * 100)} %</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div>
+              <h2>Souhrn podle kategorie</h2>
+              <table>
+                <thead><tr><th>Kategorie</th><th className="r">Kusů</th><th className="r">Hodnota</th></tr></thead>
+                <tbody>
+                  {byCat.map(({ c, l }) => <tr key={c}><td>{c}</td><td className="r">{qty(l)}</td><td className="r">{czk2(sum(l))}</td></tr>)}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <div className="note">
+          Zboží uvedené v protokolu bylo vyřazeno z prodeje a fyzicky zlikvidováno, případně vráceno dodavateli dle platných postupů.
+          Hodnoty jsou uvedeny v nákupních cenách. V hospodaření prodejny (přepočet na celý sortiment) odpovídají částce {money(rows.reduce((n, w) => n + w.storeValue, 0))}.
+          {rows.some((w) => w.category === "MASO" || w.category === "MOPRO") ? " Potraviny živočišného původu byly předány k likvidaci jako vedlejší produkty živočišného původu." : ""}
+        </div>
+
+        <div className="sign">
+          <div><b>Vyhotovil(a)</b>jméno, podpis</div>
+          <div><b>Kontroloval(a) – vedoucí směny</b>jméno, podpis</div>
+          <div><b>Schválil – vedoucí prodejny</b>Matyáš Tibitanzl</div>
+        </div>
+        <div className="foot"><span>{docNo} · {MY_STORE}</span><span>Store Manager Simulator · interní doklad</span></div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -3752,7 +4073,10 @@ function OrderPanel({ products, day, absHour, cash, onSend }: {
   );
 }
 
-function StockPage({ products, day, tasks, employees, actions, writeOffs, absHour, cash }: {
+function StockPage({ products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock }: {
+  woList: WriteOffRec[];
+  dateOf: (d: number) => string;
+  clock: string;
   absHour: number;
   cash: number;
   products: Product[];
@@ -3765,7 +4089,7 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
   const [cat, setCat] = useState<Category | "Vše">("Vše");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"Vše" | "Problémy" | Level>("Vše");
-  const [view, setView] = useState<"stock" | "order">("stock");
+  const [view, setView] = useState<"stock" | "order" | "wo">("stock");
 
   const count = (l: Level) => products.filter((p) => levelOf(p, day) === l).length;
   const q = query.trim().toLowerCase();
@@ -3785,13 +4109,17 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
         <div className="stat-card"><div className="stat-top"><span>Hodnota zboží</span><span className="stat-icon green">Kč</span></div><div className="stat-value">{money(value)}</div><div className="stat-foot muted">Odpisy dnes: {money(writeOffs)}</div></div>
       </div>
 
+      <style>{WO_CSS}</style>
       <div className="time-controls" style={{ margin: "18px 0 0" }}>
         <button className={`speed-button ${view === "stock" ? "selected" : ""}`} onClick={() => setView("stock")}>▥ Zásoby</button>
         <button className={`speed-button ${view === "order" ? "selected" : ""}`} onClick={() => setView("order")}>
           ▤ Objednávka zboží{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
         </button>
+        <button className={`speed-button ${view === "wo" ? "selected" : ""}`} onClick={() => setView("wo")}>
+          ✕ Odpisy{woList.some((w) => w.day === day) ? ` · dnes ${woList.filter((w) => w.day === day).length}` : ""}
+        </button>
       </div>
-      {view === "order" ? <OrderPanel products={products} day={day} absHour={absHour} cash={cash} onSend={actions.placeOrder} /> : (
+      {view === "wo" ? <WriteOffPanel list={woList} day={day} dateOf={dateOf} clock={clock} /> : view === "order" ? <OrderPanel products={products} day={day} absHour={absHour} cash={cash} onSend={actions.placeOrder} /> : (
       <div className="panel subpage-panel">
         <div className="panel-heading">
           <div>
@@ -5324,7 +5652,8 @@ function SkillRadar({ progress, focus }: { progress: Record<keyof Skills, number
   );
 }
 
-function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns, onAssign, onDecide, onNominate, onRemoveTrainer, att }: {
+function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns, onAssign, onDecide, onNominate, onRemoveTrainer, att, onFocus }: {
+  onFocus: (employeeId: string, f: Focus, on: boolean) => void;
   staff: Employee[];
   day: number;
   dateOf: (d: number) => string;
@@ -5377,6 +5706,53 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
           <div className={`trn-kpi ${withoutTrainer ? "alert" : ""}`}><span>Bez trenéra</span><strong>{withoutTrainer}</strong><small>{lenkaAssigns ? "Lenka je přidělí sama" : "čekají na tebe"}</small></div>
           <div className="trn-kpi"><span>Trenéři</span><strong>{trainers.length}</strong><small>vedení + schválení</small></div>
           <div className="trn-kpi"><span>Bonusy tento měsíc</span><strong>{money(trainers.reduce((n, e) => n + bonusMonth(e), 0))}</strong><small>{finished.length} absolventů celkem</small></div>
+        </div>
+      </section>
+
+      {/* Zaměření: kdo smí na pekárnu a kdo dělá specialistu čerstvosti. */}
+      <section className="trn-section">
+        <div className="trn-head">
+          <div>
+            <h3>Zaměření</h3>
+            <p>Na pekárnu a jako specialista čerstvosti smí jen lidé s tímto zaměřením. Ostatní práci (pokladna, krabicování, attendant…) můžou dělat také.</p>
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 14 }}>
+          {FOCUSES.map((f) => {
+            const people = active.filter((e) => hasFocus(e, f.key));
+            const addable = active.filter((e) => !hasFocus(e, f.key) && !isManagement(e.id)).sort((a, b) => a.name.localeCompare(b.name, "cs"));
+            const tone = f.key === "Pekárna" ? { bg: "#fff7ed", bd: "#fed7aa", fg: "#c2410c" } : { bg: "#ecfdf3", bd: "#abefc6", fg: "#067647" };
+            return (
+              <div key={f.key} style={{ border: `1px solid ${tone.bd}`, background: tone.bg, borderRadius: 16, padding: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+                  <span style={{ width: 34, height: 34, borderRadius: 10, background: "#fff", color: tone.fg, display: "grid", placeItems: "center", fontWeight: 800, fontSize: 16, border: `1px solid ${tone.bd}` }}>{f.icon}</span>
+                  <div style={{ minWidth: 0 }}>
+                    <strong style={{ display: "block", color: "#101828", fontSize: 15 }}>{f.key}</strong>
+                    <small style={{ color: "#667085" }}>{f.text}</small>
+                  </div>
+                  <span style={{ marginLeft: "auto", fontWeight: 800, color: tone.fg, background: "#fff", borderRadius: 20, padding: "2px 10px", fontSize: 12, border: `1px solid ${tone.bd}` }}>{people.length}</span>
+                </div>
+                {people.length === 0 && <div style={{ fontSize: 13, color: "#b42318", fontWeight: 700, margin: "4px 0 8px" }}>Nikdo nemá tohle zaměření – {f.key === "Pekárna" ? "nikdo nemůže péct ani být na pekárně." : "na směnách nebude specialista čerstvosti."}</div>}
+                <div style={{ display: "grid", gap: 6 }}>
+                  {people.map((e) => (
+                    <div key={e.id} style={{ display: "flex", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #eaecf0", borderRadius: 12, padding: "7px 10px" }}>
+                      <Avatar e={e} />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <strong style={{ display: "block", fontSize: 13, color: "#101828" }}>{e.name}</strong>
+                        <small style={{ color: "#667085" }}>{e.role ?? e.contract}{e.position ? ` · ${e.position}` : ""}</small>
+                      </div>
+                      <button className="skip-button" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => onFocus(e.id, f.key, false)}>Odebrat</button>
+                    </div>
+                  ))}
+                </div>
+                <select value="" onChange={(ev) => ev.target.value && onFocus(ev.target.value, f.key, true)}
+                  style={{ marginTop: 10, width: "100%", border: `1.5px dashed ${tone.bd}`, borderRadius: 12, padding: "8px 10px", background: "#fff", font: "inherit", fontSize: 13, color: "#475467" }}>
+                  <option value="">+ Přidat člověka se zaměřením {f.key.toLowerCase()}…</option>
+                  {addable.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.role ?? e.contract}{e.position ? ` · ${e.position}` : ""}</option>)}
+                </select>
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -5719,6 +6095,8 @@ export default function Home() {
     }
   }, [productsReady, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
+  const [writeoffs, setWriteoffs] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
+  const logWriteOff = (rec: WriteOffRec) => setWriteoffs((list) => [rec, ...list].slice(0, 3000));
   const [leaves, setLeaves] = usePersisted<LeaveRequest[]>("sms-leaves-v1", initialLeaves, Array.isArray);
   const [tasksDone, setTasksDone] = usePersisted<Record<string, number>>("sms-tasks-done-v1", {}, isRecord);
   const [events, setEvents] = useState<GameEvent[]>(INITIAL_EVENTS);
@@ -5739,6 +6117,21 @@ export default function Home() {
     if (!planReady || !staffReady) return;
     setPlan((list) => cleanPlan(list, new Set(employees.map((e) => e.id))));
   }, [employees, planReady, staffReady]);
+
+  // Zaměření: kdo ho ještě nemá nastavené, dostane výchozí – vedoucí čerstvých resortů čerstvost, pekařka pekárnu,
+  // lidé s pozicí Pekař pekárnu. Pak už je to jen na tobě (Training → Zaměření).
+  useEffect(() => {
+    if (!staffReady) return;
+    if (!staff.some((e) => e.focus === undefined && e.terminatedDay == null)) return;
+    const FRESH_LEADS = ["lead-peslova", "dep-drevikovska", "dep-monicova"];
+    setStaff((list) => list.map((e) => {
+      if (e.focus !== undefined || e.terminatedDay != null) return e;
+      const f: Focus[] = [];
+      if (FRESH_LEADS.includes(e.id)) f.push("Čerstvost");
+      if (e.id === "lead-odvarova" || e.position === "Pekař") f.push("Pekárna");
+      return { ...e, focus: f };
+    }));
+  }, [staff, staffReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Nové pozice: staré „Skladník“, „Specialista čerstvosti“, „Dokumentace“ v profilech zaměstnanců převést.
   useEffect(() => {
@@ -6064,6 +6457,19 @@ export default function Home() {
     addEvent("◎", "green", `Trenér přidělen${by ? ` (${by})` : ""}`, `${trainer.name} zaučuje ${trainee.name} · +${money(TRAINER_BONUS)}`);
     if (!by) setNotice(`${trainer.name} bude zaučovat ${trainee.name}. Do výplaty dostane +${money(TRAINER_BONUS)}.`);
   };
+  // Zaměření (pekárna / čerstvost) – přidat nebo odebrat.
+  const setFocus = (employeeId: string, f: Focus, on: boolean) => {
+    const e = staff.find((x) => x.id === employeeId);
+    if (!e) return;
+    setStaff((list) => list.map((x) => {
+      if (x.id !== employeeId) return x;
+      const cur = x.focus ?? [];
+      return { ...x, focus: on ? [...cur.filter((y) => y !== f), f] : cur.filter((y) => y !== f) };
+    }));
+    logFor(employeeId, {}, on ? `Zaměření přidáno: ${f}` : `Zaměření odebráno: ${f}`);
+    addEvent(f === "Pekárna" ? "◐" : "❦", on ? "green" : "gold", on ? `Nové zaměření: ${f}` : `Zaměření odebráno: ${f}`, e.name);
+    setNotice(on ? `${e.name} má teď zaměření ${f}${f === "Pekárna" ? " – může na pekárnu a péct." : " – může dělat specialistu čerstvosti."}` : `${e.name} už nemá zaměření ${f}.`);
+  };
   const decideTrainerApp = (appId: string, approve: boolean) => {
     const a = trainerApps.find((x) => x.id === appId);
     if (!a) return;
@@ -6141,6 +6547,7 @@ export default function Home() {
     return activeShifts
       .flatMap((s) => s.members)
       .filter((x) => dutyIds.has(x.employeeId) && !busy.has(x.employeeId) && x.position !== "Hlavní pokladní")
+      .filter((x) => category !== "Pečivo" || hasFocus(employees.find((e) => e.id === x.employeeId), "Pekárna"))
       .sort((a, b) => rank(a) - rank(b))[0];
   };
   // Seznam pro ruční výběr: všichni na směně, seřazení podle rychlosti; pokladník a zaneprázdnění zamčení.
@@ -6154,7 +6561,8 @@ export default function Home() {
       .map(({ m }) => {
         const e = employees.find((x) => x.id === m.employeeId);
         const seconds = restockSeconds(e, stats[m.employeeId], day, bake);
-        const reason = m.position === "Hlavní pokladní" ? "je na hlavní pokladně"
+        const reason = bake && !hasFocus(e, "Pekárna") ? "nemá zaměření pekárna"
+          : m.position === "Hlavní pokladní" ? "je na hlavní pokladně"
           : restocking.has(m.employeeId) ? "už doplňuje" : training.has(m.employeeId) ? "je na školení" : undefined;
         return {
           id: m.employeeId,
@@ -6205,8 +6613,24 @@ export default function Home() {
       patchProduct(id, { shelf: 0, discount: false });
       // Zboží je zaplacené už při objednávce – odpis je ztráta v hospodaření, z účtu nic neodchází.
       setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss }));
+      logWriteOff(woRecord(p, p.shelf, "Prošlé", "Matyáš Tibitanzl", day, clock));
       addEvent("!", "red", `Odepsáno: ${p.name}`, `${p.shelf} ks prošlého zboží · ztráta ${money(loss)}`);
       setNotice(`${p.name}: prošlé zboží odepsáno. Teď ho nech doplnit ze skladu nebo objednej.`);
+    },
+    // Ruční odpis s důvodem (poškozené, zkažené…) – bere se z regálu, pak ze skladu.
+    writeOffCustom: (id, qty, reason, note) => {
+      const p = productOf(id);
+      if (!p) return;
+      const q = Math.max(0, Math.min(Math.round(qty), p.shelf + p.warehouse));
+      if (q === 0) return setNotice(`${p.name}: není co odepsat.`);
+      const fromShelf = Math.min(q, p.shelf);
+      const fromWh = q - fromShelf;
+      const loss = Math.round(q * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
+      patchProduct(id, { shelf: p.shelf - fromShelf, warehouse: p.warehouse - fromWh, discount: p.shelf - fromShelf === 0 ? false : p.discount });
+      setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss }));
+      logWriteOff(woRecord(p, q, reason, "Matyáš Tibitanzl", day, clock, note?.trim() || undefined));
+      addEvent("✕", "red", `Odpis: ${p.name}`, `${q} ks · ${reason}${note ? ` · ${note}` : ""}`);
+      setNotice(`Odepsáno ${q} ks ${p.name} (${reason}). Záznam je v Zásobách → Odpisy.`);
     },
     // Rychlá objednávka jedné položky podle doporučení (běžný závoz).
     order: (id) => {
@@ -6224,8 +6648,9 @@ export default function Home() {
       if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
       const chosen = workerId ? activeShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId) : undefined;
       if (chosen?.position === "Hlavní pokladní") return setNotice("Hlavního pokladníka od pokladny posílat nejde – vyber někoho jiného.");
+      if (chosen && isBake(p) && !hasFocus(employees.find((e) => e.id === chosen.employeeId), "Pekárna")) return setNotice("Péct smí jen lidé se zaměřením Pekárna (Training → Zaměření).");
       const worker = chosen ?? pickWorker(p.category);
-      if (!worker) return setNotice("Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
+      if (!worker) return setNotice(isBake(p) ? "Na směně není nikdo volný se zaměřením Pekárna, kdo by mohl péct." : "Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
       const bake = isBake(p);
       const secs = restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake);
       setStockTasks((list) => [...list, {
@@ -6328,6 +6753,7 @@ export default function Home() {
       cleanPlan(cur.dayPlans[String(dd)] ?? cur.plan, new Set(emps.filter((e) => e.terminatedDay == null).map((e) => e.id)));
     const k = S.intensity;
     const news: GameEvent[] = [];
+    const woNew: WriteOffRec[] = [];
     const ev = (icon: string, tone: GameEvent["tone"], title: string, text: string, t: number) =>
       news.unshift({ id: crypto.randomUUID(), icon, tone, title, text, time: `${pad(t % 24)}:00` });
     const tx = (d: number, kind: Tx["kind"], category: string, amount: number, note: string, time = "24:00") => {
@@ -6611,12 +7037,13 @@ export default function Home() {
           prods = prods.map((x) => (x.id === p.id ? { ...x, shelf: 0, discount: false } : x));
           // Zboží bylo zaplacené při objednávce – odpis je ztráta v hospodaření, z účtu už nic neodchází.
           acc = { ...acc, writeOffs: acc.writeOffs + loss };
+          woNew.push(woRecord(p, p.shelf, "Prošlé", l.name, dh, `${pad(h)}:00`, `kontrola resortu ${l.areas[0]}`));
           st = addStats(st, l.id, { tasks: 1 }, `${autoStamp} · Vyřadil(a) prošlé: ${p.name}`);
           ev("!", "red", "Vyřazeno prošlé zboží", l.fix(p), t);
           return;
         }
         const low = mine.find((x) => (levelOf(x, d) === "out" || levelOf(x, d) === "low") && x.warehouse > 0 && !tasks.some((k2) => k2.productId === x.id));
-        if (low && !tasks.some((k2) => k2.employeeId === l.id)) {
+        if (low && !tasks.some((k2) => k2.employeeId === l.id) && (!isBake(low) || hasFocus(byId.get(l.id), "Pekárna"))) {
           tasks = [...tasks, {
             id: crypto.randomUUID(), productId: low.id, employeeId: l.id, doneAt: t + 1,
             startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(l.id), st[l.id], d, isBake(low)) * 1000,
@@ -6637,6 +7064,29 @@ export default function Home() {
         return { ...m, overdue: true, history: [...m.history, `${autoStamp} · Termín propásnut${fine ? `, sankce ${money(fine)}` : ""}`] };
       });
 
+      // Během provozu se občas něco poškodí, zkazí nebo vrátí zákazník – zapíše se jako odpis s důvodem.
+      if (h >= 8 && h <= 21 && duty.length && chance(0.05 * k)) {
+        const pool = prods.filter((p) => p.shelf > 2 && p.expires >= d);
+        const p = pool.length ? pick(pool) : undefined;
+        if (p) {
+          const fresh = ["Ovoce a zelenina", "Pečivo", "MASO", "MOPRO"].includes(p.category);
+          const breakable = ["Nápoje", "Drogerie", "Trvanlivé a koření"].includes(p.category);
+          const reason: WoReason = fresh && chance(0.5) ? "Zkažené / plíseň" : breakable || chance(0.6) ? "Poškozené" : "Vrácené zákazníkem";
+          const notes: Record<string, string[]> = {
+            "Zkažené / plíseň": ["nahnilé kusy v bedně", "plíseň na obalu", "porušené chlazení u regálu", "přezrálé, neprodejné"],
+            "Poškozené": ["rozbité při vybalování", "spadlo z regálu", "protržený obal", "poškozeno vozíkem", "zmáčknuté balení"],
+            "Vrácené zákazníkem": ["reklamace – vadný kus", "zákazník vrátil otevřené", "chyba v datu na obalu"],
+          };
+          const qty = Math.min(p.shelf, 1 + Math.floor(Math.random() * 3));
+          const who = byId.get(pick(duty).x.employeeId)?.name ?? "Směna";
+          const loss = Math.round(qty * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
+          prods = prods.map((x) => (x.id === p.id ? { ...x, shelf: x.shelf - qty } : x));
+          acc = { ...acc, writeOffs: acc.writeOffs + loss };
+          woNew.push(woRecord(p, qty, reason, who, dh, `${pad(h)}:00`, pick(notes[reason])));
+          ev("✕", "red", `Odpis: ${p.name}`, `${qty} ks · ${reason.toLowerCase()} · zapsal(a) ${who}`, t);
+        }
+      }
+
       // Samostatné doplňování: lidé na doplňování a ve skladu sami řeší, co dochází nebo je prošlé.
       if (S.autoRestock && h >= 6 && h <= 21) {
         const busy = new Set(tasks.map((x) => x.employeeId));
@@ -6651,7 +7101,7 @@ export default function Home() {
           })
           .sort((a, b) => LEVELS[levelOf(b, d)].rank - LEVELS[levelOf(a, d)].rank);
         // Pečivo peče pekař (z polotovaru), ostatní zboží doplňují lidé na krabicování.
-        const bakers = duty.map(({ x }) => x).filter((x) => x.position === "Pekař" && !busy.has(x.employeeId));
+        const bakers = duty.map(({ x }) => x).filter((x) => hasFocus(byId.get(x.employeeId), "Pekárna") && !busy.has(x.employeeId) && x.position !== "Hlavní pokladní");
         const bakeTodo = todo.filter((p) => isBake(p) && levelOf(p, d) !== "expired").slice(0, bakers.length);
         bakeTodo.forEach((p, i) => {
           tasks = [...tasks, {
@@ -6659,7 +7109,8 @@ export default function Home() {
             startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(bakers[i].employeeId), st[bakers[i].employeeId], d, true) * 1000,
           }];
         });
-        const rest = todo.filter((p) => !bakeTodo.includes(p));
+        // Pečivo bez volného pekaře nikdo jiný nepeče.
+        const rest = todo.filter((p) => !bakeTodo.includes(p) && !(isBake(p) && levelOf(p, d) !== "expired"));
         rest.slice(0, Math.min(2, workers.length)).forEach((p, i) => {
           tasks = [...tasks, {
             id: crypto.randomUUID(), productId: p.id, employeeId: workers[i].employeeId, doneAt: t + 1,
@@ -6830,6 +7281,7 @@ export default function Home() {
     if (sessList !== cur.sessions) setSessions(sessList);
     if (replyList !== cur.pendingReplies) setPendingReplies(replyList);
     if (appList !== cur.trainerApps) setTrainerApps(appList);
+    if (woNew.length) setWriteoffs((list) => [...woNew.reverse(), ...list].slice(0, 3000));
     if (news.length) setEvents((list) => [...news.slice(0, 12), ...list].slice(0, 30));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady]);
@@ -6912,6 +7364,7 @@ export default function Home() {
       if (expired) {
         const loss = Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
         setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss }));
+        logWriteOff(woRecord(p, p.shelf, "Prošlé", name, day, clock, isBake(p) ? "staré pečivo při pečení" : "vyřazeno při doplňování"));
       }
       setProducts((list) => list.map((x) => {
         if (x.id !== p.id) return x;
@@ -7052,14 +7505,15 @@ export default function Home() {
       const surplus = people.find(({ m }) => {
         const r = shiftCov.rows.find((x) => x.name === m.position);
         return m.position !== pos && m.position !== "Vedení směny" && !!r && r.count > r.need &&
-          (pos !== "Vedení směny" || canLead(empById.get(m.employeeId)));
+          (pos !== "Vedení směny" || canLead(empById.get(m.employeeId))) &&
+          (pos !== "Pekař" || hasFocus(empById.get(m.employeeId), "Pekárna"));
       });
       if (surplus) {
         moveEmployee(surplus.s.id, surplus.m.employeeId, pos);
         return lenkaSay(`Poslala ${nameOf(surplus.m.employeeId)} na ${pos}`);
       }
       const taken = new Set(safePlan.flatMap((s) => s.members.map((m) => m.employeeId)));
-      const free = employees.find((e) => isPresent(e) && !taken.has(e.id) && !isManagement(e.id) && !e.guestOf && (pos !== "Vedení směny" || canLead(e)));
+      const free = employees.find((e) => isPresent(e) && !taken.has(e.id) && !isManagement(e.id) && !e.guestOf && (pos !== "Vedení směny" || canLead(e)) && (pos !== "Pekař" || hasFocus(e, "Pekárna")));
       const target = activeShifts.find((s) => needOf(needsOf(s), pos) > 0) ?? activeShifts[0];
       if (free && target) {
         setTodayPlan((list) => list.map((s) => (s.id === target.id ? { ...s, members: [...s.members, { employeeId: free.id, position: pos, coversCash: false }] } : s)));
@@ -7467,13 +7921,13 @@ export default function Home() {
               ) : activePage === "Mapa prodejny" ? (
                 <StoreMap plan={safePlan} employees={employees} activeShifts={activeShifts} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} />
+                <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock} />
               ) : activePage === "Nastavení" ? (
                 <SettingsPage settings={{ ...DEFAULT_AUTO, ...autoSettings }} setSettings={setAutoSettings} onReset={resetAll} />
               ) : activePage === "Training" ? (
                 <TrainingPage staff={staff} day={day} dateOf={dateOf} apps={trainerApps}
                   lenkaAssigns={autoSettings.lenkaTrainers ?? true} setLenkaAssigns={(v) => setAutoSettings((s) => ({ ...s, lenkaTrainers: v }))}
-                  onAssign={assignTrainer} onDecide={decideTrainerApp} onNominate={nominateTrainer} onRemoveTrainer={removeTrainer} att={att} />
+                  onAssign={assignTrainer} onDecide={decideTrainerApp} onNominate={nominateTrainer} onRemoveTrainer={removeTrainer} att={att} onFocus={setFocus} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
