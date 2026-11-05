@@ -2762,7 +2762,7 @@ function makeReply(store: string, toName: string, subject: string, text: string)
   // Jen poděkování (bez otázky) → odpoví „rádo se stalo“, ať v textu stojí cokoliv dalšího.
   const thanksOnly = has("děkuj", "díky", "dík") && !t.includes("?");
   if (store === "Centrála") {
-    const fromName = toName && toName !== "Centrála" ? toName : "Oblastní manažer";
+    const fromName = toName && toName !== "Centrála" ? toName : `Regionální manažer – ${BOSS_NAME}`;
     const body =
       thanksOnly ? "Není zač, kdyby cokoliv, ozvěte se."
       : has("lidi", "personál", "chybí", "výpomoc", "nemoc") ? any([
@@ -3448,6 +3448,8 @@ const devOffset = () => {
 // Jak dlouho mu doplnění trvá (v sekundách): vedení a zkušení skladníci rychleji, nováčci až 5 minut.
 // Pečení z polotovaru trvá déle než doplnění; pekař to zvládne nejrychleji.
 const BAKE_MIN_S = 150;
+// Do pekárny (pec + kynárna) se najednou vejdou 4 druhy pečiva – jeden pekař je může péct všechny naráz.
+const OVEN_SLOTS = 4;
 function restockSeconds(e: Employee | undefined, st: EmpStats | undefined, day: number, bake = false) {
   if (!e) return RESTOCK_MAX_S;
   if (bake) {
@@ -3503,6 +3505,7 @@ type StockActions = {
   order: (id: string) => void;
   placeOrder: (lines: { id: string; qty: number }[], express: boolean) => void;
   writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
+  bakeBatch: (ids: string[], workerId: string) => void;
   restock: (id: string, workerId?: string) => void;
   discount: (id: string) => void;
   workersFor: (id: string) => WorkerOption[];
@@ -3863,6 +3866,525 @@ function WriteOffPrint({ rows, from, to, day, clock, dateOf, filter, onClose }: 
   );
 }
 
+/* ---------- Reporty úseků: vedoucí posílají denně před zavíračkou + na vyžádání ---------- */
+const REPORT_HOUR = 20; // denní report chodí ve 20:00 (hodinu před zavíračkou)
+type ReportItem = { name: string; category: Category; level: Level; shelf: number; max: number; warehouse: number; left: number | null; action: string };
+type ReportRec = {
+  id: string; leaderId: string; author: string; role: string; onBehalf?: string; resort: string; categories: Category[];
+  day: number; time: string; abs: number; kind: "Denní" | "Na vyžádání"; note?: string;
+  total: number; ok: number; low: number; out: number; expired: number; soon: number;
+  score: number; rating: string; stockValue: number;
+  woToday: { count: number; qty: number; value: number }; woWeek: { count: number; qty: number; value: number; reasons: { r: string; v: number }[] };
+  items: ReportItem[]; good: string[]; bad: string[]; tasks: string[]; comment: string;
+  tech?: string[];
+};
+type ReportReq = { id: string; leaderIds: string[]; dueAbs: number; note: string; createdAbs: number; done: string[] };
+const isReports = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && typeof r.leaderId === "string");
+const isReportReqs = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && Array.isArray(r.leaderIds));
+const ratingOf = (s: number) => (s >= 90 ? "Výborná" : s >= 75 ? "Dobrá" : s >= 55 ? "Dostatečná" : "Nevyhovující");
+const ratingTone = (s: number) => (s >= 90 ? "#067647" : s >= 75 ? "#2e7d32" : s >= 55 ? "#b54708" : "#b42318");
+
+function makeReport(l: Leader, author: Employee | undefined, onBehalf: string | undefined, products: Product[], wos: WriteOffRec[],
+  day: number, abs: number, kind: ReportRec["kind"], note: string | undefined, extra: { techMails: string[]; coverage: string; tasksOpen: number }): ReportRec {
+  const time = `${pad(abs % 24)}:00`;
+  const mine = l.areas.length ? products.filter((p) => l.areas.includes(p.category)) : [];
+  const lv = (p: Product) => levelOf(p, day);
+  const cnt = (x: Level) => mine.filter((p) => lv(p) === x).length;
+  const total = mine.length;
+  const penalty = mine.reduce((n, p) => n + ({ expired: 14, out: 8, low: 4, soon: 2, ok: 0 } as Record<Level, number>)[lv(p)], 0);
+  const score = total ? Math.max(0, Math.min(100, Math.round(100 - (penalty / total) * 6))) : 100;
+  const myWo = wos.filter((w) => l.areas.includes(w.category));
+  const sum = (list: WriteOffRec[]) => ({ count: list.length, qty: list.reduce((n, w) => n + w.qty, 0), value: Math.round(list.reduce((n, w) => n + w.value, 0) * 100) / 100 });
+  const week = myWo.filter((w) => w.day > day - 7);
+  const reasons = WO_REASONS.map((r) => ({ r, v: Math.round(week.filter((w) => w.reason === r).reduce((n, w) => n + w.value, 0) * 100) / 100 })).filter((x) => x.v > 0);
+  const actionOf = (p: Product): string => {
+    const x = lv(p);
+    if (x === "expired") return "Ihned vyřadit a odepsat (Prošlé)";
+    if (x === "out") return p.warehouse > 0 ? (isBake(p) ? "Upéct z polotovaru" : "Doplnit ze skladu") : `Objednat ${recommendQty(p, abs, day) || packOf(p)} ks${p.ordered ? " (už je na cestě)" : ""}`;
+    if (x === "low") return p.warehouse > 0 ? (isBake(p) ? "Dopéct" : "Doplnit ze skladu") : "Objednat na ranní závoz";
+    if (x === "soon") return "Zlevnit −30 % / prodat přednostně";
+    return "";
+  };
+  const items: ReportItem[] = mine.filter((p) => lv(p) !== "ok")
+    .sort((a, b) => LEVELS[lv(b)].rank - LEVELS[lv(a)].rank)
+    .map((p) => ({ name: p.name, category: p.category, level: lv(p), shelf: p.shelf, max: p.max, warehouse: p.warehouse,
+      left: p.shelfLife > 60 || p.shelf === 0 ? null : p.expires - day, action: actionOf(p) }));
+  const s = (n: number) => seed(`${l.id}-${day}-${abs}`, n);
+  const pickS = (list: string[], n: number) => list[Math.floor(s(n) * list.length) % list.length];
+  const good: string[] = [];
+  const bad: string[] = [];
+  const tasks: string[] = [];
+  const ok = cnt("ok");
+  if (total) {
+    if (ok / total >= 0.85) good.push(`Většina sortimentu je v pořádku (${ok} z ${total} položek).`);
+    if (!cnt("expired")) good.push("V regálech není žádné zboží po datu spotřeby.");
+    if (!cnt("out")) good.push("Žádné prázdné místo v regálu.");
+    const full = mine.filter((p) => p.shelf >= p.max * 0.8).length;
+    if (full / total >= 0.6) good.push(`Regály jsou dobře doplněné (${full} položek nad 80 % kapacity).`);
+    if (sum(myWo.filter((w) => w.day === day)).value === 0) good.push("Dnes bez odpisů.");
+    if (cnt("expired")) bad.push(`${cnt("expired")}× zboží po datu spotřeby v regálu (${mine.filter((p) => lv(p) === "expired").slice(0, 3).map((p) => p.name).join(", ")}).`);
+    if (cnt("out")) bad.push(`${cnt("out")}× prázdné místo v regálu (${mine.filter((p) => lv(p) === "out").slice(0, 3).map((p) => p.name).join(", ")}).`);
+    if (cnt("low")) bad.push(`${cnt("low")}× zboží pod minimem.`);
+    if (cnt("soon")) bad.push(`${cnt("soon")}× zboží s končící trvanlivostí – nutné zlevnit nebo prodat přednostně.`);
+    const d = sum(myWo.filter((w) => w.day === day));
+    if (d.count) bad.push(`Dnes odepsáno ${d.qty} ks za ${czk2(d.value)} (${myWo.filter((w) => w.day === day).map((w) => w.reason).filter((v, i, a) => a.indexOf(v) === i).join(", ")}).`);
+    const noWh = mine.filter((p) => p.warehouse === 0 && !p.ordered).length;
+    if (noWh) bad.push(`${noWh}× zboží nemá zásobu ve skladu ani objednávku.`);
+    if (cnt("expired")) tasks.push("Ranní směna: kontrola data spotřeby celého úseku před otevřením.");
+    if (cnt("out") || cnt("low")) tasks.push("Doplnit chybějící zboží ze skladu, zbytek objednat do 22:00 na ranní závoz.");
+    if (cnt("soon")) tasks.push("Označit zlevněné zboží a umístit na viditelné místo.");
+    if (l.areas.includes("Ovoce a zelenina")) tasks.push("Ráno přebrat ovoce a zeleninu, nahnilé kusy odepsat s důvodem „Zkažené“.");
+    if (l.areas.includes("Pečivo")) tasks.push("Pekárna plná do 19:00 – péct menší dávky častěji (4 druhy najednou).");
+    if (l.areas.includes("MOPRO") || l.areas.includes("MASO")) tasks.push("Kontrola teplot chladicích boxů a záznam do deníku teplot.");
+  }
+  const tech = l.areas.length ? undefined : [
+    extra.coverage,
+    extra.techMails.length ? `Nahlášené závady: ${extra.techMails.join("; ")}.` : "Bez nahlášených technických závad.",
+    `Rozpracované doplňování / pečení: ${extra.tasksOpen}.`,
+  ];
+  if (!l.areas.length) {
+    if (!extra.techMails.length) good.push("Pokladny, chlazení i pece fungují bez závad.");
+    else { bad.push(`${extra.techMails.length}× nevyřešená technická závada.`); tasks.push("Urgovat servis a hlásit stav vedoucímu prodejny."); }
+    tasks.push("Večerní obchůzka: teploty, osvětlení, zabezpečení zadního vchodu.");
+  }
+  const mood = score >= 90 ? 0 : score >= 75 ? 1 : score >= 55 ? 2 : 3;
+  const comments: Record<string, string[][]> = {
+    "lead-peslova": [["Ovoce a zelenina dnes vypadá krásně, jsem spokojená.", "Dneska paráda, čerstvost drží."],
+      ["Celkem dobré, jen pár věcí je potřeba dorovnat.", "Až na drobnosti v pořádku."],
+      ["Tohle se mi nelíbí, čerstvost není taková, jakou chci.", "Musíme přidat, zákazník vidí ovoce jako první."],
+      ["Tak teď mě to fakt naštvalo. Takhle úsek vypadat nesmí!", "Nevyhovující stav, zítra to chci vidět jinak."]],
+    "lead-odvarova": [["Pekárna v pořádku, pečivo čerstvé.", "Regály plné, tak to má být."],
+      ["Drobné mezery, jinak v pořádku.", "Odpoledne bylo potřeba dopéct dřív."],
+      ["V pekárně to dnes nebylo podle mých představ.", "Málo pečeno, regály poloprázdné."],
+      ["Takhle moje pekárna vypadat nebude. Nepřijatelné.", "Staré pečivo v regálu – to se nesmí opakovat."]],
+    "dep-drevikovska": [["MOPRO je v klidu, vše doplněné.", "V pohodě, chlaďáky plné."],
+      ["Pár věcí dochází, ráno to doplníme.", "V klidu, jen drobnosti."],
+      ["Potřebovala bych víc lidí na doplnění chlaďáků.", "Dochází víc věcí, než bych chtěla."],
+      ["V MOPRu je to dnes špatné, potřebuju pomoc.", "Hodně prázdných míst, sama to nestíhám."]],
+    "dep-monicova": [["Maso v pořádku, hygiena dodržena.", "Úsek čistý a čerstvý."],
+      ["Celkově dobré, pár položek doplnit.", "Bez zásadních problémů."],
+      ["Upozorňuji na nedostatky – u masa nesmí být kompromis.", "Kontrola čerstvosti musí být důslednější."],
+      ["Nepřípustné. Riziko pro zákazníky – okamžitá náprava.", "Takhle to u masa nejde (salmonela!)."]],
+    "dep-rejvant": [["Ostatní sortiment v pořádku.", "Všechno doplněné, bez problémů."],
+      ["Pár mezer v regálech, doplníme.", "Drobnosti, jinak OK."],
+      ["Víc prázdných míst, chce to lepší objednávky.", "Doplňování nestíháme."],
+      ["Hodně chybí, je potřeba objednat a doplnit.", "Špatný stav, potřebuju posilu na doplňování."]],
+    "lead-pechanek": [["Technika v pořádku, provoz bez problémů.", "Klidný den, vše funguje."],
+      ["Drobné závady, řeším.", "Vše podstatné funguje."],
+      ["Je tu pár věcí, co potřebují servis.", "Technika potřebuje pozornost."],
+      ["Závady omezují provoz, potřebuju servis co nejdřív.", "Kritický stav techniky."]],
+  };
+  const comment = pickS((comments[l.id] ?? comments["dep-rejvant"])[l.areas.length ? mood : extra.techMails.length ? 2 : 0], 1);
+  return {
+    id: crypto.randomUUID(), leaderId: l.id, author: author?.name ?? l.name, role: l.role, onBehalf,
+    resort: l.areas.length ? (l.areas.length > 2 ? "Ostatní sortiment" : l.areas.join(", ")) : "Provoz a technika",
+    categories: l.areas, day, time, abs, kind, note,
+    total, ok, low: cnt("low"), out: cnt("out"), expired: cnt("expired"), soon: cnt("soon"),
+    score: l.areas.length ? score : extra.techMails.length ? Math.max(40, 100 - extra.techMails.length * 20) : 100,
+    rating: ratingOf(l.areas.length ? score : extra.techMails.length ? Math.max(40, 100 - extra.techMails.length * 20) : 100),
+    stockValue: Math.round(mine.reduce((n, p) => n + (p.shelf + p.warehouse) * p.price, 0)),
+    woToday: sum(myWo.filter((w) => w.day === day)), woWeek: { ...sum(week), reasons },
+    items, good: good.slice(0, 5), bad, tasks: tasks.slice(0, 5), comment, tech,
+  };
+}
+
+const REP_CSS = `
+.rep { margin-top: 22px; display: grid; gap: 16px; }
+.rep-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.rep-card { background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; padding: 18px 20px; }
+.rep-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.rep-lead { border: 1px solid #e7ebf2; border-radius: 16px; padding: 14px; background: #fcfcfd; display: grid; gap: 8px; }
+.rep-lead .top { display: flex; align-items: center; gap: 10px; }
+.rep-lead strong { color: #101828; font-size: 14px; display: block; }
+.rep-lead small { color: #667085; font-size: 12px; }
+.rep-score { margin-left: auto; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #fff; flex: 0 0 46px; }
+.rep-list { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rep-list th { text-align: left; font-size: 11px; color: #667085; text-transform: uppercase; letter-spacing: .05em; padding: 6px 8px; border-bottom: 1px solid #e7ebf2; }
+.rep-list td { padding: 9px 8px; border-bottom: 1px solid #f2f4f7; vertical-align: middle; }
+.rep-list tr:hover td { background: #f9fafb; cursor: pointer; }
+.rep-kind { font-size: 11px; font-weight: 800; border-radius: 6px; padding: 2px 7px; }
+.rep-kind.d { background: #eef4ff; color: #3538cd; } .rep-kind.v { background: #fdf2fa; color: #c11574; }
+.rep-form { display: grid; gap: 12px; }
+.rep-form label.l { font-size: 12px; font-weight: 700; color: #344054; display: block; margin-bottom: 4px; }
+.rep-form select, .rep-form textarea { font: inherit; font-size: 13px; border: 1px solid #d0d5dd; border-radius: 10px; padding: 8px 10px; background: #fff; }
+.rep-form textarea { width: 100%; min-height: 70px; resize: vertical; box-sizing: border-box; }
+.rep-pick { display: flex; gap: 8px; flex-wrap: wrap; }
+.rep-pick button { font: inherit; font-size: 13px; font-weight: 700; border: 1px solid #d0d5dd; background: #fff; border-radius: 12px; padding: 8px 12px; cursor: pointer; color: #344054; text-align: left; }
+.rep-pick button.on { background: #101828; color: #fff; border-color: #101828; }
+.rep-pick button small { display: block; font-weight: 500; font-size: 11px; opacity: .75; }
+.rep-btn { border: 1px solid #101828; background: #101828; color: #fff; border-radius: 10px; padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer; }
+.rep-btn.light { background: #fff; color: #344054; border-color: #d0d5dd; }
+.rep-btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* dokument reportu – stejný na obrazovce i v tisku */
+.rpd { background: #fff; color: #111827; font-family: "Segoe UI", Arial, sans-serif; font-size: 10.5px; }
+.rpd-top { display: flex; justify-content: space-between; gap: 10mm; align-items: flex-start; border-bottom: 2.5px solid #111827; padding-bottom: 3mm; }
+.rpd-brand { display: flex; gap: 10px; align-items: center; }
+.rpd-logo { width: 12mm; height: 12mm; border-radius: 3mm; background: #111827; color: #fff; display: grid; place-items: center; font-weight: 900; font-size: 14px; }
+.rpd-brand b { display: block; font-size: 12px; } .rpd-brand small { color: #4b5563; }
+.rpd-doc { text-align: right; } .rpd-doc h1 { margin: 0; font-size: 17px; text-transform: uppercase; letter-spacing: .02em; }
+.rpd-doc div { color: #4b5563; margin-top: 1px; } .rpd-doc b { color: #111827; }
+.rpd-meta { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid #111827; margin-top: 4mm; }
+.rpd-meta div { padding: 2mm 3mm; border-right: 1px solid #d1d5db; } .rpd-meta div:last-child { border-right: 0; }
+.rpd-meta span { display: block; font-size: 8px; text-transform: uppercase; letter-spacing: .08em; color: #6b7280; } .rpd-meta b { font-size: 11px; }
+.rpd-kpis { display: grid; grid-template-columns: 1.4fr repeat(5, 1fr); gap: 2mm; margin-top: 4mm; }
+.rpd-kpi { border: 1px solid #e5e7eb; border-radius: 2mm; padding: 2mm 3mm; } .rpd-kpi span { display: block; font-size: 8px; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; }
+.rpd-kpi b { font-size: 15px; } .rpd-kpi.score { color: #fff; border: 0; }
+.rpd-kpi.score span { color: rgba(255,255,255,.85); }
+.rpd h2 { font-size: 10px; text-transform: uppercase; letter-spacing: .1em; margin: 5mm 0 2mm; padding-bottom: 1mm; border-bottom: 1.5px solid #111827; }
+.rpd table { width: 100%; border-collapse: collapse; }
+.rpd th { background: #f3f4f6; text-align: left; font-size: 8.5px; text-transform: uppercase; letter-spacing: .05em; padding: 1.6mm 2mm; border-bottom: 1px solid #111827; }
+.rpd td { padding: 1.5mm 2mm; border-bottom: 1px solid #e5e7eb; vertical-align: top; } .rpd td.r, .rpd th.r { text-align: right; white-space: nowrap; }
+.rpd .st { display: inline-block; font-size: 8.5px; font-weight: 800; border: 1px solid currentColor; border-radius: 1mm; padding: 0 1.5mm; white-space: nowrap; }
+.rpd .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; }
+.rpd ul { margin: 0; padding-left: 4mm; } .rpd li { margin: 0 0 1.2mm; line-height: 1.45; }
+.rpd .quote { margin-top: 4mm; border-left: 2.5px solid #111827; padding: 1mm 0 1mm 3mm; font-style: italic; color: #1f2937; }
+.rpd .sign { display: grid; grid-template-columns: 1fr 1fr; gap: 14mm; margin-top: 10mm; }
+.rpd .sign div { border-top: 1px solid #111827; padding-top: 1.5mm; font-size: 9px; color: #374151; } .rpd .sign b { display: block; color: #111827; }
+.rpd .foot { margin-top: 6mm; display: flex; justify-content: space-between; font-size: 8px; color: #9ca3af; border-top: 1px solid #e5e7eb; padding-top: 2mm; }
+.rpd .muted { color: #6b7280; }
+.rep-paper { background: #fff; border: 1px solid #e7ebf2; border-radius: 6px; box-shadow: 0 8px 26px rgba(16,24,40,.08); padding: 28px 32px; max-width: 900px; margin: 0 auto; }
+
+.rpp { position: fixed; inset: 0; z-index: 9999; background: #eef1f5; overflow: auto; }
+.rpp-toolbar { position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; align-items: center; padding: 12px 20px; background: #101828; color: #fff; font-family: "Segoe UI", Arial, sans-serif; }
+.rpp-toolbar strong { margin-right: auto; font-size: 15px; }
+.rpp-toolbar button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 9px; padding: 7px 14px; border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; cursor: pointer; }
+.rpp-toolbar button.go { background: #2563eb; border-color: #2563eb; }
+.rpp-sheet { width: 190mm; min-height: 270mm; margin: 18px auto; background: #fff; padding: 12mm; box-shadow: 0 6px 24px rgba(16,24,40,.12); box-sizing: border-box; }
+.rpp-sheet + .rpp-sheet { break-before: page; page-break-before: always; }
+@media print {
+  @page { size: A4 portrait; margin: 9mm; }
+  body > *:not(.rpp) { display: none !important; }
+  html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  .rpp { position: static; background: #fff; overflow: visible; }
+  .rpp-toolbar { display: none !important; }
+  .rpp-sheet { box-shadow: none; margin: 0; width: auto; min-height: 0; padding: 0; }
+  .rpd th, .rpd-logo, .rpd .st, .rpd-kpi.score { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .rpd tr { break-inside: avoid; }
+}
+`;
+
+function ReportDoc({ r, dateOf }: { r: ReportRec; dateOf: (d: number) => string }) {
+  const no = `RPT/${String(r.day).padStart(4, "0")}/${r.leaderId.split("-")[1]?.slice(0, 4).toUpperCase() ?? "X"}-${r.time.slice(0, 2)}`;
+  return (
+    <div className="rpd">
+      <div className="rpd-top">
+        <div className="rpd-brand">
+          <div className="rpd-logo">SM</div>
+          <div><b>Prodejna {MY_STORE}</b><small>Report úseku · interní dokument</small></div>
+        </div>
+        <div className="rpd-doc">
+          <h1>Report úseku – {r.resort}</h1>
+          <div>Číslo <b>{no}</b> · {r.kind === "Denní" ? "Denní report před uzávěrkou" : "Report na vyžádání"}</div>
+          <div>Odesláno <b>{dateOf(r.day)} v {r.time}</b></div>
+        </div>
+      </div>
+      <div className="rpd-meta">
+        <div><span>Zpracoval(a)</span><b>{r.author}</b></div>
+        <div><span>Funkce</span><b>{r.onBehalf ? `Zástupce manažera (za ${r.onBehalf})` : r.role}</b></div>
+        <div><span>Úsek</span><b>{r.resort}</b></div>
+        <div><span>Pro</span><b>Matyáš Tibitanzl</b></div>
+      </div>
+      {r.note && <div style={{ marginTop: "2mm" }} className="muted">Zadání od vedoucího prodejny: „{r.note}“</div>}
+
+      <div className="rpd-kpis">
+        <div className="rpd-kpi score" style={{ background: ratingTone(r.score) }}><span>{r.categories.length ? "Hodnocení čerstvosti" : "Stav provozu"}</span><b>{r.score} % · {r.rating}</b></div>
+        {r.categories.length ? (
+          <>
+            <div className="rpd-kpi"><span>Položek</span><b>{r.total}</b></div>
+            <div className="rpd-kpi"><span>V pořádku</span><b style={{ color: "#067647" }}>{r.ok}</b></div>
+            <div className="rpd-kpi"><span>Dochází / došlo</span><b style={{ color: "#b54708" }}>{r.low} / {r.out}</b></div>
+            <div className="rpd-kpi"><span>Prošlé</span><b style={{ color: r.expired ? "#b42318" : undefined }}>{r.expired}</b></div>
+            <div className="rpd-kpi"><span>Odpisy dnes</span><b>{czk2(r.woToday.value)}</b></div>
+          </>
+        ) : (
+          <>
+            <div className="rpd-kpi" style={{ gridColumn: "span 5" }}><span>Shrnutí</span><b style={{ fontSize: 11 }}>{r.tech?.[0]}</b></div>
+          </>
+        )}
+      </div>
+
+      {r.categories.length > 0 && (
+        <>
+          <h2>Zboží vyžadující pozornost</h2>
+          {r.items.length === 0 ? <div className="muted">Všechny položky úseku jsou v pořádku.</div> : (
+            <table>
+              <thead><tr><th>Zboží</th><th>Stav</th><th className="r">Regál</th><th className="r">Sklad</th><th className="r">Trvanlivost</th><th>Opatření</th></tr></thead>
+              <tbody>
+                {r.items.map((it, i) => (
+                  <tr key={i}>
+                    <td><b>{it.name}</b>{r.categories.length > 1 && <div className="muted">{it.category}</div>}</td>
+                    <td><span className="st" style={{ color: LEVELS[it.level].fg }}>{LEVELS[it.level].label}</span></td>
+                    <td className="r">{it.shelf}/{it.max}</td>
+                    <td className="r">{it.warehouse}</td>
+                    <td className="r">{it.left === null ? "–" : it.left < 0 ? `prošlo (${-it.left} d)` : it.left === 0 ? "dnes" : `${it.left} d`}</td>
+                    <td>{it.action}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+
+      {r.tech && (
+        <>
+          <h2>Provoz a technika</h2>
+          <ul>{r.tech.map((x, i) => <li key={i}>{x}</li>)}</ul>
+        </>
+      )}
+
+      <div className="cols">
+        <div>
+          <h2>Co je dobře</h2>
+          {r.good.length ? <ul>{r.good.map((x, i) => <li key={i}>{x}</li>)}</ul> : <div className="muted">—</div>}
+        </div>
+        <div>
+          <h2>Co je špatně</h2>
+          {r.bad.length ? <ul>{r.bad.map((x, i) => <li key={i}>{x}</li>)}</ul> : <div className="muted">Bez nedostatků.</div>}
+        </div>
+      </div>
+
+      {r.categories.length > 0 && (
+        <>
+          <h2>Odpisy úseku – posledních 7 dní</h2>
+          {r.woWeek.count === 0 ? <div className="muted">Bez odpisů.</div> : (
+            <table>
+              <thead><tr><th>Důvod</th><th className="r">Hodnota</th></tr></thead>
+              <tbody>
+                {r.woWeek.reasons.map((x) => <tr key={x.r}><td>{x.r}</td><td className="r">{czk2(x.v)}</td></tr>)}
+                <tr><td><b>Celkem ({r.woWeek.count} záznamů, {r.woWeek.qty} ks)</b></td><td className="r"><b>{czk2(r.woWeek.value)}</b></td></tr>
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+
+      <h2>Úkoly a doporučení</h2>
+      {r.tasks.length ? <ol style={{ margin: 0, paddingLeft: "4.5mm" }}>{r.tasks.map((x, i) => <li key={i} style={{ marginBottom: "1.2mm" }}>{x}</li>)}</ol> : <div className="muted">—</div>}
+
+      <div className="quote">„{r.comment}“ — {r.author}</div>
+
+      <div className="sign">
+        <div><b>Zpracoval(a): {r.author}</b>{r.onBehalf ? `za úsek ${r.resort}` : r.role}</div>
+        <div><b>Převzal: Matyáš Tibitanzl</b>vedoucí prodejny · datum, podpis</div>
+      </div>
+      <div className="foot"><span>{no} · {MY_STORE}</span><span>Hodnota zásob úseku (prodejní ceny): {money(r.stockValue)}</span></div>
+    </div>
+  );
+}
+
+function ReportsPrint({ list, dateOf, onClose }: { list: ReportRec[]; dateOf: (d: number) => string; onClose: () => void }) {
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="rpp">
+      <style>{REP_CSS}</style>
+      <div className="rpp-toolbar">
+        <strong>🖨 {list.length === 1 ? `Report – ${list[0].resort}` : `${list.length} reportů`} · tisk nebo „Uložit jako PDF“</strong>
+        <button className="go" onClick={() => window.print()}>Tisknout / PDF</button>
+        <button onClick={onClose}>Zavřít</button>
+      </div>
+      {list.map((r) => <div key={r.id} className="rpp-sheet"><ReportDoc r={r} dateOf={dateOf} /></div>)}
+    </div>,
+    document.body,
+  );
+}
+
+function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, onCancelReq, onNow }: {
+  reports: ReportRec[];
+  reqs: ReportReq[];
+  staff: Employee[];
+  day: number;
+  absHour: number;
+  dateOf: (d: number) => string;
+  onRequest: (leaderIds: string[], dueAbs: number, note: string) => void;
+  onCancelReq: (id: string) => void;
+  onNow: (leaderIds: string[]) => void;
+}) {
+  const [tab, setTab] = useState<"in" | "new">("in");
+  const [open, setOpen] = useState<string | null>(null);
+  const [printList, setPrintList] = useState<ReportRec[] | null>(null);
+  const [who, setWho] = useState<string>("Vše");
+  const [dayF, setDayF] = useState<number | "all">("all");
+  const [pick, setPick] = useState<string[]>([]);
+  const [dueDay, setDueDay] = useState(day);
+  const [dueHour, setDueHour] = useState(Math.min(21, (absHour % 24) + 2));
+  const [note, setNote] = useState("");
+  const leaders = LEADERS.filter((l) => staff.some((e) => e.id === l.id && e.terminatedDay == null));
+  const list = reports.filter((r) => (who === "Vše" || r.leaderId === who) && (dayF === "all" || r.day === dayF)).sort((a, b) => b.abs - a.abs || a.resort.localeCompare(b.resort));
+  const sel = reports.find((r) => r.id === open);
+  const latest = (id: string) => reports.filter((r) => r.leaderId === id).sort((a, b) => b.abs - a.abs)[0];
+  const daysWith = [...new Set(reports.map((r) => r.day))].sort((a, b) => b - a);
+  const dueAbs = (dueDay - 1) * 24 + dueHour;
+  const statusOf = (e?: Employee) => (e && e.status !== "Aktivní" ? e.status.toLowerCase() : "");
+
+  return (
+    <div className="rep">
+      <style>{REP_CSS}</style>
+      <div className="rep-tabs">
+        <button className={`speed-button ${tab === "in" ? "selected" : ""}`} onClick={() => setTab("in")}>▤ Doručené reporty ({reports.length})</button>
+        <button className={`speed-button ${tab === "new" ? "selected" : ""}`} onClick={() => setTab("new")}>✎ Zadat report{reqs.some((q) => q.done.length < q.leaderIds.length) ? ` · čeká ${reqs.filter((q) => q.done.length < q.leaderIds.length).length}` : ""}</button>
+      </div>
+
+      {tab === "in" && !sel && (
+        <>
+          <div className="rep-card">
+            <div className="trn-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 18 }}>Úseky prodejny</h3>
+                <p style={{ margin: "4px 0 0", fontSize: 13, color: "#667085" }}>Vedoucí úseků posílají report každý den ve {REPORT_HOUR}:00, hodinu před zavíračkou. Když chybí, pošle ho za ně Lenka.</p>
+              </div>
+            </div>
+            <div className="rep-grid">
+              {leaders.map((l) => {
+                const r = latest(l.id);
+                const e = staff.find((x) => x.id === l.id);
+                return (
+                  <div key={l.id} className="rep-lead">
+                    <div className="top">
+                      {e && <Avatar e={e} />}
+                      <div style={{ minWidth: 0 }}>
+                        <strong>{l.name}</strong>
+                        <small>{l.role} · {l.areas.length ? (l.areas.length > 2 ? "Ostatní sortiment" : l.areas.join(", ")) : "Provoz a technika"}{statusOf(e) ? ` · ${statusOf(e)}` : ""}</small>
+                      </div>
+                      {r && <span className="rep-score" style={{ background: ratingTone(r.score) }}>{r.score}</span>}
+                    </div>
+                    <small>{r ? `Poslední report: ${dateOf(r.day)} ${r.time} · ${r.rating}${r.bad.length ? ` · ${r.bad.length} nedostatků` : ""}` : "Zatím žádný report."}</small>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {r && <button className="rep-btn light" onClick={() => setOpen(r.id)}>Otevřít</button>}
+                      <button className="rep-btn light" onClick={() => onNow([l.id])}>Vyžádat hned</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rep-card">
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+              <h3 style={{ margin: 0, fontSize: 18, marginRight: "auto" }}>Doručené reporty</h3>
+              <select value={who} onChange={(e) => setWho(e.target.value)} style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 10, padding: "7px 10px" }}>
+                <option value="Vše">Všichni vedoucí</option>
+                {leaders.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+              <select value={String(dayF)} onChange={(e) => setDayF(e.target.value === "all" ? "all" : Number(e.target.value))} style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 10, padding: "7px 10px" }}>
+                <option value="all">Všechny dny</option>
+                {daysWith.map((d) => <option key={d} value={d}>{dateOf(d)}{d === day ? " (dnes)" : ""}</option>)}
+              </select>
+              <button className="rep-btn" disabled={!list.length} onClick={() => setPrintList([...list].reverse())}>🖨 Tisk / PDF ({list.length})</button>
+            </div>
+            {list.length === 0 ? <div className="empty-employees">Zatím žádné reporty. První denní reporty přijdou dnes ve {REPORT_HOUR}:00 – nebo si je vyžádej.</div> : (
+              <table className="rep-list">
+                <thead><tr><th>Odesláno</th><th>Od</th><th>Úsek</th><th>Typ</th><th>Hodnocení</th><th>Nedostatky</th></tr></thead>
+                <tbody>
+                  {list.map((r) => (
+                    <tr key={r.id} onClick={() => setOpen(r.id)}>
+                      <td style={{ whiteSpace: "nowrap" }}>{dateOf(r.day)} · {r.time}</td>
+                      <td><strong>{r.author}</strong>{r.onBehalf && <div style={{ fontSize: 11, color: "#667085" }}>za {r.onBehalf}</div>}</td>
+                      <td>{r.resort}</td>
+                      <td><span className={`rep-kind ${r.kind === "Denní" ? "d" : "v"}`}>{r.kind}</span></td>
+                      <td><span style={{ fontWeight: 800, color: ratingTone(r.score) }}>{r.score} % · {r.rating}</span></td>
+                      <td>{r.bad.length ? `${r.bad.length}×` : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      )}
+
+      {tab === "in" && sel && (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="rep-btn light" onClick={() => setOpen(null)}>← Zpět na seznam</button>
+            <span style={{ marginRight: "auto" }} />
+            <button className="rep-btn" onClick={() => setPrintList([sel])}>🖨 Tisk / uložit PDF</button>
+          </div>
+          <div className="rep-paper"><ReportDoc r={sel} dateOf={dateOf} /></div>
+        </div>
+      )}
+
+      {tab === "new" && (
+        <>
+          <div className="rep-card rep-form">
+            <h3 style={{ margin: 0, fontSize: 18 }}>Zadat report</h3>
+            <div>
+              <label className="l">Od koho chceš report</label>
+              <div className="rep-pick">
+                {leaders.map((l) => {
+                  const on = pick.includes(l.id);
+                  return (
+                    <button key={l.id} className={on ? "on" : ""} onClick={() => setPick((p) => (on ? p.filter((x) => x !== l.id) : [...p, l.id]))}>
+                      {on ? "✓ " : ""}{l.name}<small>{l.areas.length ? (l.areas.length > 2 ? "Ostatní sortiment" : l.areas.join(", ")) : "Provoz a technika"}</small>
+                    </button>
+                  );
+                })}
+                <button onClick={() => setPick(pick.length === leaders.length ? [] : leaders.map((l) => l.id))}>{pick.length === leaders.length ? "Zrušit výběr" : "Vybrat všechny"}<small>všechny úseky</small></button>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <label className="l">Do kdy</label>
+                <select value={dueDay} onChange={(e) => setDueDay(Number(e.target.value))}>
+                  {Array.from({ length: 8 }, (_, i) => day + i).map((d) => <option key={d} value={d}>{d === day ? "dnes" : d === day + 1 ? "zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}</option>)}
+                </select>
+                <select value={dueHour} onChange={(e) => setDueHour(Number(e.target.value))} style={{ marginLeft: 6 }}>
+                  {Array.from({ length: 15 }, (_, i) => i + 7).map((h) => <option key={h} value={h}>{pad(h)}:00</option>)}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="l">Na co se mají zaměřit (nepovinné)</label>
+              <textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="např. čerstvost ovoce po ranní dodávce, stav pekárny odpoledne, prošlé zboží v chlaďácích…" />
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button className="rep-btn" disabled={!pick.length || dueAbs <= absHour} onClick={() => { onRequest(pick, dueAbs, note.trim()); setPick([]); setNote(""); }}>Odeslat zadání</button>
+              <button className="rep-btn light" disabled={!pick.length} onClick={() => { onNow(pick); setPick([]); setTab("in"); }}>Chci to hned</button>
+              {dueAbs <= absHour && <span style={{ color: "#b42318", fontSize: 13, fontWeight: 700, alignSelf: "center" }}>Termín musí být v budoucnu.</span>}
+            </div>
+          </div>
+          <div className="rep-card">
+            <h3 style={{ margin: "0 0 10px", fontSize: 18 }}>Zadané reporty</h3>
+            {reqs.length === 0 ? <div className="empty-employees">Zatím jsi nic nezadal(a).</div> : (
+              <table className="rep-list">
+                <thead><tr><th>Termín</th><th>Od koho</th><th>Zadání</th><th>Stav</th><th /></tr></thead>
+                <tbody>
+                  {[...reqs].sort((a, b) => b.createdAbs - a.createdAbs).map((q) => (
+                    <tr key={q.id} style={{ cursor: "default" }}>
+                      <td style={{ whiteSpace: "nowrap" }}>{dateOf(Math.floor(q.dueAbs / 24) + 1)} do {pad(q.dueAbs % 24)}:00</td>
+                      <td>{q.leaderIds.map((id) => LEADERS.find((l) => l.id === id)?.name ?? id).join(", ")}</td>
+                      <td style={{ color: "#667085" }}>{q.note || "—"}</td>
+                      <td><span style={{ fontWeight: 800, color: q.done.length >= q.leaderIds.length ? "#067647" : q.dueAbs < absHour ? "#b42318" : "#b54708" }}>
+                        {q.done.length >= q.leaderIds.length ? "✓ Doručeno" : `${q.done.length}/${q.leaderIds.length} doručeno`}</span></td>
+                      <td>{q.done.length < q.leaderIds.length && <button className="rep-btn light" onClick={() => onCancelReq(q.id)}>Zrušit</button>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      )}
+      {printList && <ReportsPrint list={printList} dateOf={dateOf} onClose={() => setPrintList(null)} />}
+    </div>
+  );
+}
+
+// Sestaví report pro vedoucího – když není v práci, pošle ho za něj Lenka.
+function buildReport(l: Leader, emps: Employee[], prods: Product[], wos: WriteOffRec[], mails: Mail[], shiftsNow: Shift[], tasksOpen: number,
+  day: number, abs: number, kind: ReportRec["kind"], note?: string): ReportRec {
+  const me = emps.find((e) => e.id === l.id);
+  const lenka = emps.find((e) => e.id === LENKA_ID && e.terminatedDay == null);
+  const away = !me || me.status !== "Aktivní";
+  const author = away && lenka ? lenka : me;
+  const cov = coverageOf(shiftsNow.flatMap((s) => s.members), emps, sumNeeds(shiftsNow));
+  const techMails = mails.filter((m) => !m.sent && m.status !== "Vyřešený" && !m.archived && /porucha|nefunkční|pec v pekárně|chlad/i.test(m.subject)).map((m) => m.subject);
+  const coverage = shiftsNow.length ? `Obsazení směny ${shiftsNow.map((s) => s.name).join(" + ")}: přítomno ${cov.present}${cov.missing.length ? `, chybí ${missingText(cov)}` : ", plně obsazeno"}.` : "Mimo provozní dobu.";
+  const r = makeReport(l, author, away && lenka ? l.name : undefined, prods, wos, day, abs, kind, note, { techMails, coverage, tasksOpen });
+  return away && lenka ? { ...r, role: "Zástupce manažera" } : r;
+}
+
 /* ---------- Objednávkový list ---------- */
 const ORD_CSS = `
 .ord { margin-top: 14px; display: grid; gap: 14px; }
@@ -4073,6 +4595,90 @@ function OrderPanel({ products, day, absHour, cash, onSend }: {
   );
 }
 
+/* ---------- Pekárna: pec na 4 druhy pečiva ---------- */
+function OvenPanel({ products, tasks, employees, day, actions }: {
+  products: Product[];
+  tasks: StockTask[];
+  employees: Employee[];
+  day: number;
+  actions: StockActions;
+}) {
+  const [sel, setSel] = useState<string[]>([]);
+  const [baker, setBaker] = useState("");
+  const bake = products.filter(isBake);
+  const inOven = tasks.filter((t) => bake.some((p) => p.id === t.productId));
+  const free = Math.max(0, OVEN_SLOTS - inOven.length);
+  const options = bake
+    .filter((p) => p.warehouse > 0 && !tasks.some((t) => t.productId === p.id))
+    .sort((a, b) => LEVELS[levelOf(b, day)].rank - LEVELS[levelOf(a, day)].rank || a.shelf / a.max - b.shelf / b.max);
+  const workers = bake.length ? actions.workersFor(bake[0].id) : [];
+  const usable = workers.filter((w) => !w.disabled);
+  const chosenBaker = usable.find((w) => w.id === baker) ?? usable[0];
+  const picked = sel.filter((id) => options.some((p) => p.id === id)).slice(0, free);
+  const toggle = (id: string) => setSel((l) => (l.includes(id) ? l.filter((x) => x !== id) : l.length >= free ? l : [...l, id]));
+  const suggest = () => setSel(options.filter((p) => levelOf(p, day) !== "ok" || p.shelf < p.max * 0.5).slice(0, free).map((p) => p.id));
+  const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? "";
+  return (
+    <div style={{ border: "1px solid #fed7aa", background: "linear-gradient(135deg, #fff7ed, #ffffff)", borderRadius: 18, padding: 16, margin: "0 0 14px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+        <span style={{ width: 36, height: 36, borderRadius: 10, background: "#c2410c", color: "#fff", display: "grid", placeItems: "center", fontWeight: 800 }}>◐</span>
+        <div style={{ flex: 1, minWidth: 200 }}>
+          <strong style={{ display: "block", fontSize: 16, color: "#101828" }}>Pekárna – pec</strong>
+          <small style={{ color: "#667085" }}>Najednou se vejdou {OVEN_SLOTS} druhy pečiva. Péct smí jen lidé se zaměřením Pekárna.</small>
+        </div>
+        <span style={{ fontWeight: 800, color: free ? "#067647" : "#b42318", background: "#fff", border: "1px solid #fed7aa", borderRadius: 20, padding: "3px 12px", fontSize: 13 }}>
+          V peci {inOven.length}/{OVEN_SLOTS}
+        </span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${OVEN_SLOTS}, minmax(0, 1fr))`, gap: 8, marginBottom: 12 }}>
+        {Array.from({ length: OVEN_SLOTS }, (_, i) => {
+          const t = inOven[i];
+          const p = t ? products.find((x) => x.id === t.productId) : undefined;
+          return (
+            <div key={i} style={{ border: t ? "1px solid #fdba74" : "1.5px dashed #fed7aa", background: t ? "#fff" : "rgba(255,255,255,.6)", borderRadius: 12, padding: 10, minHeight: 64 }}>
+              {t && p ? (
+                <>
+                  <strong style={{ display: "block", fontSize: 13, color: "#101828" }}>{p.name}</strong>
+                  <RestockBar task={t} name={nameOf(t.employeeId)} />
+                </>
+              ) : <span style={{ color: "#c2410c", fontSize: 12, fontWeight: 700 }}>Místo {i + 1} – volné</span>}
+            </div>
+          );
+        })}
+      </div>
+      {free > 0 && (
+        <>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+            {options.length === 0 && <span style={{ fontSize: 13, color: "#667085" }}>Není z čeho péct – objednej polotovary (Zásoby → Objednávka zboží).</span>}
+            {options.map((p) => {
+              const on = picked.includes(p.id);
+              const lvl = levelOf(p, day);
+              return (
+                <button key={p.id} onClick={() => toggle(p.id)} disabled={!on && picked.length >= free}
+                  style={{ font: "inherit", fontSize: 12, fontWeight: 700, borderRadius: 20, padding: "5px 11px", cursor: "pointer",
+                    border: `1px solid ${on ? "#c2410c" : "#e4e7ec"}`, background: on ? "#c2410c" : "#fff", color: on ? "#fff" : "#344054", opacity: !on && picked.length >= free ? 0.5 : 1 }}>
+                  {on ? "✓ " : ""}{p.name} · {p.shelf}/{p.max}{lvl === "out" ? " · došlo" : lvl === "low" ? " · dochází" : lvl === "expired" ? " · staré" : ""}
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <button className="skip-button" onClick={suggest} disabled={!options.length}>Vybrat, co dochází</button>
+            <select className="assign-select" value={chosenBaker?.id ?? ""} onChange={(e) => setBaker(e.target.value)} style={{ maxWidth: 360 }}>
+              {usable.length === 0 && <option value="">Na směně není volný pekař (zaměření Pekárna)</option>}
+              {workers.map((w) => <option key={w.id} value={w.id} disabled={w.disabled}>{w.label}{w.disabled ? ` – ${w.reason}` : ""}</option>)}
+            </select>
+            <button className="start-button" disabled={!picked.length || !chosenBaker}
+              onClick={() => { if (chosenBaker) { actions.bakeBatch(picked, chosenBaker.id); setSel([]); } }}>
+              ◐ Péct {picked.length ? `${picked.length}/${free}` : ""}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function StockPage({ products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock }: {
   woList: WriteOffRec[];
   dateOf: (d: number) => string;
@@ -4146,6 +4752,7 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
           })}
         </div>
 
+        {cat === "Pečivo" && <OvenPanel products={products} tasks={tasks} employees={employees} day={day} actions={actions} />}
         {cat === "Vše" && (
           <div className="coverage">
             {CATEGORIES.map((c) => {
@@ -5095,6 +5702,7 @@ type AutoContext = {
   factor: number;
   trainings: Training[];
   results: Results;
+  onlyHelp?: boolean; // vytvořit jen žádost o výpomoc z jiné prodejny
 };
 
 // Vytvoří e-mail podle toho, co se zrovna v prodejně děje.
@@ -5120,7 +5728,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     .reduce((n, tr) => n + ctx.employees.filter((e) => !ctx.results[e.id]?.[tr.id]?.done).length, 0);
 
   // Každá šablona má váhu – čím vyšší, tím častěji přijde. Některé chodí jen za určitých okolností.
-  const templates: { w: number; make: () => Mail }[] = [
+  const templates: { w: number; make: () => Mail; help?: boolean }[] = [
     {
       w: 3,
       make: () => {
@@ -5131,11 +5739,12 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     },
     {
       w: 2,
-      make: () => mail("Centrála", "Oblastní manažer", "Kontrola cenovek a akčního letáku", "Cenovky a akce", "Normální",
+      make: () => mail("Centrála", RM, "Kontrola cenovek a akčního letáku", "Cenovky a akce", "Normální",
         "Od zítřka platí nový akční leták. Zkontrolujte, že akční zboží je vystavené, cenovky odpovídají letáku a staré akční cedulky jsou pryč.", 10),
     },
     {
-      w: 2,
+      w: 0, // žádosti o výpomoc chodí samostatně (viz tick), ne v náhodném výběru mailů
+      help: true,
       make: () => {
         const store = pick(OTHER_STORES);
         const count = 1 + Math.floor(Math.random() * 3);
@@ -5171,7 +5780,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     },
     {
       w: 1,
-      make: () => mail("Centrála", "Oblastní manažer", "Inventura – příprava", "Provozní problém", "Normální",
+      make: () => mail("Centrála", RM, "Inventura – příprava", "Provozní problém", "Normální",
         "Příští týden proběhne inventura. Připravte sklad, zkontrolujte rozbité a neprodejné zboží a nahlaste počet lidí, které na inventuru vyčleníte.", 48),
     },
   ];
@@ -5198,7 +5807,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
   if (ctx.factor > 0 && ctx.factor < 0.9) {
     templates.push({
       w: 4,
-      make: () => mail("Centrála", "Oblastní manažer", "Dlouhé fronty a málo lidí na prodejně", "Personální požadavek", "Urgentní",
+      make: () => mail("Centrála", RM, "Dlouhé fronty a málo lidí na prodejně", "Personální požadavek", "Urgentní",
         "Z kamerového systému vidím dlouhé fronty a neobsazené úseky. Okamžitě doplňte lidi na směnu a otevřete druhou pokladnu. Pošlete mi, jak jste to vyřešil(a).", 2),
     });
   }
@@ -5218,6 +5827,79 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     });
   }
 
+  // ---------- Regionální manažer, zákazníci, technika, centrála (víc úkolů k řešení) ----------
+  const RM = `Regionální manažer – ${BOSS_NAME}`;
+  const staffNames = ctx.employees.filter((e) => !isManagement(e.id) && !e.guestOf).map((e) => e.name);
+  const anyone = () => (staffNames.length ? pick(staffNames) : "pokladní");
+  const freshLow = products.filter((p) => CATEGORIES.find((c) => c.name === p.category)?.fresh && (levelOf(p, d) === "low" || levelOf(p, d) === "out"));
+  const bakeLow = products.filter((p) => p.category === "Pečivo" && (levelOf(p, d) === "low" || levelOf(p, d) === "out"));
+  const score = 58 + Math.floor(Math.random() * 38);
+  templates.push(
+    { w: 3, make: () => mail("Centrála", RM, "Návštěva prodejny – zítra dopoledne", "Kontrola vedení", "Vysoká",
+      "Zítra kolem 10:00 se u vás zastavím. Chci vidět: čistý vstup a vozíky, plné ovoce a zeleninu bez nahnilých kusů, pekárnu plnou i odpoledne, správné cenovky u akcí a obsazené pokladny podle plánu. Dejte prosím vědět, že je vše připraveno.", 20) },
+    { w: 2, make: () => mail("Centrála", RM, "Týdenní reporting – tržby, odpisy, personál", "Zpráva", "Normální",
+      "Pošlete mi do pátku krátké shrnutí týdne: tržby proti plánu, odpisy (hlavně ovoce, zelenina, pečivo), absence a přesčasy. U odchylek prosím uveďte důvod a co s tím uděláte.", 36) },
+    { w: 2, make: () => mail("Centrála", RM, `Mystery shopping – výsledek ${score} %`, "Kontrola vedení", score < 75 ? "Vysoká" : "Normální",
+      `Proběhl u vás mystery shopping s výsledkem ${score} %. ${score < 75 ? "Výhrady: nikdo nepozdravil u vstupu, čekání u pokladny přes 5 minut, prázdná místa v regálu pečiva." : "Pochvala za ochotu personálu, drobné výhrady k pořádku u vratných lahví."} Proberte to prosím se směnami a pošlete mi opatření.`, 24) },
+    { w: 2, make: () => mail("Centrála", RM, "Plán směn na příští týden ke schválení", "Personální požadavek", "Normální",
+      "Pošlete mi prosím plán směn na příští týden. Hlídejte, ať jsou na každé směně 2 lidé z vedení, pekař a obsazená hlavní pokladna, a ať nikdo nemá méně než 11 h odpočinku mezi směnami.", 30) },
+    { w: 2, make: () => mail("Centrála", RM, "Víkendová akce – posílení pokladen", "Cenovky a akce", "Vysoká",
+      "O víkendu běží velká akce na maso a nápoje. Počítejte s vyšší návštěvností – posilte odpolední směny, nachystejte zboží do skladu a připravte druhou a třetí pokladnu. Kdo bude odbíhat na pokladny?", 24) },
+    { w: 1, make: () => mail("Centrála", RM, "Úkoly z porady vedoucích prodejen", "Zpráva", "Normální",
+      "Shrnutí z porady: 1) snížit odpisy čerstvého zboží o 10 %, 2) pekárna plná do 19:00, 3) každý nový HPP musí mít trenéra, 4) hlásit poruchy techniky do 24 h. Potvrďte prosím, že úkoly máte rozdělené.", 48) },
+    { w: 1, make: () => mail("Centrála", RM, "BOZP – kontrola únikových cest a hasicích přístrojů", "Kontrola kvality", "Vysoká",
+      "Při minulé kontrole byly ve skladu palety v únikové cestě. Do zítřka prosím zkontrolujte únikové cesty, hasicí přístroje (revizní štítky) a lékárničku. Pošlete fotku nebo potvrzení.", 18) },
+    { w: 1, make: () => mail("Centrála", RM, "Vozíky a okolí prodejny", "Provozní problém", "Nízká",
+      "Zákazníci si stěžují na rozházené vozíky na parkovišti a plné koše u vchodu. Zařaďte prosím do směny pravidelnou kontrolu okolí prodejny.", 12) },
+    // Zákazníci
+    { w: 3, make: () => mail("Zákazník", "Zákazník – stížnost", "Stížnost: dlouhá fronta, otevřená jen jedna pokladna", "Stížnost zákazníka", "Vysoká",
+      "Dobrý den, dnes odpoledne jsem čekal(a) ve frontě přes 10 minut, otevřená byla jen jedna pokladna, i když v prodejně bylo několik zaměstnanců. Tohle se opakuje. Prosím o nápravu.", 8) },
+    { w: 2, make: () => { const n = anyone(); return mail("Zákazník", "Zákazník – stížnost", `Stížnost na chování zaměstnance (${n})`, "Stížnost zákazníka", "Vysoká",
+      `Dobrý den, při dotazu na zboží mi zaměstnanec/zaměstnankyně ${n} odpověděl(a) velmi nepříjemně a odešel/odešla. Takové jednání nečekám. Prosím, řešte to.`, 12); } },
+    { w: 2, make: () => { const p = pick(products); return mail("Zákazník", "Zákazník – stížnost", `Jiná cena na pokladně – ${p.name}`, "Stížnost zákazníka", "Normální",
+      `U regálu byla u „${p.name}“ cena ${money(p.price * 0.85)}, na pokladně mi naúčtovali ${money(p.price)}. Chci vrátit rozdíl a opravte prosím cenovku.`, 10); } },
+    { w: 2, make: () => { const p = pick(fresh.length ? fresh : products); return mail("Zákazník", "Zákazník – reklamace", `Reklamace: zkažené zboží (${p.name})`, "Stížnost zákazníka", "Vysoká",
+      `Koupil(a) jsem u vás „${p.name}“ a doma bylo zkažené / s plísní, přestože datum bylo v pořádku. Posílám fotku. Žádám vrácení peněz a prosím zkontrolujte celou dodávku.`, 8); } },
+    { w: 1, make: () => { const n = anyone(); return mail("Zákazník", "Zákazník – pochvala", `Poděkování – ${n}`, "Zpráva", "Nízká",
+      `Chtěl(a) bych poděkovat zaměstnanci/zaměstnankyni ${n}, která mi ochotně pomohla najít zboží a dokonce donesla nové ze skladu. Takový přístup se cení!`, 48); } },
+    { w: 1, make: () => mail("Zákazník", "Zákazník – dotaz", "Ztracená peněženka u pokladny", "Provozní problém", "Normální",
+      "Dobrý den, včera večer jsem u vás zřejmě zapomněl(a) hnědou peněženku u pokladny č. 2. Nenašel ji někdo? Děkuji.", 12) },
+    // Technika a provoz (hlásí vedení / Martin Pechánek)
+    { w: 2, make: () => mail("Prodejna", "Martin Pechánek", "Porucha chladicího boxu MOPRO", "Provozní problém", "Urgentní",
+      "Chladicí box s MOPRem ukazuje 9 °C. Zboží jsem zatím přesunul do skladu do chladírny. Je potřeba okamžitě objednat servis a rozhodnout, co z vystaveného zboží odepíšeme.", 2) },
+    { w: 1, make: () => mail("Prodejna", "Martin Pechánek", "Nefunkční pokladna č. 3", "Provozní problém", "Vysoká",
+      "Pokladna č. 3 nečte karty a tiskárna účtenek se zasekává. Nahlásil jsem to na helpdesk, ale bez opravy budou o víkendu jen 2 pokladny. Prosím o urgenci.", 6) },
+    { w: 1, make: () => mail("Prodejna", "Martin Pechánek", "Pec v pekárně – chyba teploty", "Provozní problém", "Vysoká",
+      "Druhá pec v pekárně hlásí chybu teploty a vypíná se. Pečeme jen v jedné, takže odpoledne nemusíme stihnout doplnit pečivo. Objednáš servis?", 6) },
+    // Centrála
+    { w: 2, make: () => { const p = pick(products); return mail("Centrála", "Oddělení kvality", `STAŽENÍ Z PRODEJE – ${p.name}`, "Kontrola kvality", "Urgentní",
+      `Okamžitě stáhněte z prodeje zboží „${p.name}“ (vybrané šarže – možná přítomnost cizího tělesa). Zboží označte, uložte odděleně a potvrďte stažení. Zákazníkům vracejte peníze i bez účtenky.`, 2); } },
+    { w: 1, make: () => mail("Centrála", "HR oddělení", "Docházka – chybějící záznamy", "Personální požadavek", "Normální",
+      "V docházce za minulý týden chybí u několika lidí příchody/odchody. Doplňte je prosím do konce týdne, jinak nepůjde správně spočítat mzdy.", 30) },
+  );
+  if (freshLow.length >= 3) {
+    templates.push({ w: 3, make: () => mail("Centrála", RM, "Prázdné regály čerstvého zboží", "Kontrola vedení", "Urgentní",
+      `Na kamerách vidím prázdná místa v čerstvém zboží (např. ${freshLow.slice(0, 3).map((p) => p.name).join(", ")}). Tohle je to první, co zákazník vidí. Do hodiny prosím doplňte a napište mi, proč se to stalo.`, 2) });
+  }
+  if (bakeLow.length >= 2) {
+    templates.push({ w: 3, make: () => mail("Centrála", RM, "Pekárna není plná", "Kontrola vedení", "Vysoká",
+      `Pekárna je poloprázdná (${bakeLow.slice(0, 3).map((p) => p.name).join(", ")}). Pečivo musí být čerstvé a regál plný po celý den. Kdo dnes peče a má na to zaměření?`, 3) });
+  }
+  if (expired.length >= 3) {
+    templates.push({ w: 3, make: () => mail("Centrála", RM, `Prošlé zboží v regálech (${expired.length} položek)`, "Kontrola vedení", "Urgentní",
+      `Na prodejně je ${expired.length} položek po datu spotřeby. To je riziko pokuty od inspekce. Okamžitě vyřaďte a zařaďte do každé směny kontrolu čerstvosti.`, 2) });
+  }
+  if (ctx.yesterday && ctx.yesterday.revenue > 0 && ctx.yesterday.writeOffs / ctx.yesterday.revenue > 0.02) {
+    const r = ctx.yesterday;
+    templates.push({ w: 3, make: () => mail("Centrála", RM, `Vysoké odpisy za den ${r.day}`, "Zpráva", "Vysoká",
+      `Odpisy za den ${r.day} byly ${money(r.writeOffs)} (${((r.writeOffs / r.revenue) * 100).toFixed(1).replace(".", ",")} % tržeb). Cíl je pod 1,5 %. Pošlete mi rozpis důvodů (Zásoby → Odpisy → Tisk protokolu) a opatření.`, 12) });
+  }
+  if (ctx.yesterday && ctx.yesterday.staffFactor > 0 && ctx.yesterday.staffFactor < 0.85) {
+    const r = ctx.yesterday;
+    templates.push({ w: 3, make: () => mail("Centrála", RM, `Včera chyběli lidé na směnách`, "Personální požadavek", "Vysoká",
+      `Za den ${r.day} jste měli obsazení jen na ${Math.round(r.staffFactor * 100)} % a přišli jste o tržby. Jak to zajistíte do budoucna? Zvažte výpomoc z okolních prodejen nebo brigádníky.`, 12) });
+  }
+  if (ctx.onlyHelp) return templates.find((x) => x.help)?.make() ?? null;
   const total = templates.reduce((n, x) => n + x.w, 0);
   let r = Math.random() * total;
   for (const x of templates) {
@@ -5927,6 +6609,211 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
   );
 }
 
+/* ---------- Nadřízený: regionální manažer Tomáš Buřič (chat) ---------- */
+const BOSS_NAME = "Tomáš Buřič";
+const BOSS_ROLE = "Regionální manažer · region Jih";
+const BOSS_PHOTO = "data:image/jpeg;base64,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";
+type BossMsg = { id: string; from: "me" | "boss"; text: string; stamp: string; ms: number; topic?: string };
+type BossPending = { id: string; dueMs: number; text: string; topic?: string };
+const isBossMsgs = (x: unknown) => Array.isArray(x) && x.every((m) => m && typeof m.id === "string" && typeof m.text === "string");
+const BOSS_TOPICS: { key: string; icon: string; text: string }[] = [
+  { key: "Personál", icon: "♙", text: "Ahoj Tomáši, potřebuju pomoct s personálem – na směně mi chybí lidi, protože " },
+  { key: "Zboží", icon: "▣", text: "Ahoj, mám problém se zbožím / dodávkou: " },
+  { key: "Technika", icon: "⚙", text: "Ahoj, hlásím poruchu: " },
+  { key: "Zákazník", icon: "☺", text: "Ahoj, řešíme stížnost zákazníka: " },
+  { key: "Finance", icon: "Kč", text: "Ahoj, potřebuju probrat čísla prodejny: " },
+  { key: "Schválení", icon: "✓", text: "Ahoj, potřeboval bych od tebe schválit: " },
+  { key: "Info", icon: "i", text: "Ahoj, jen pro info: " },
+];
+type BossCtx = { cash: number; expired: number; outItems: number; staffCount: number; yesterdayResult: number | null; writeOffsYesterday: number; openHelp: number; hour: number };
+function bossReply(text: string, topic: string | undefined, c: BossCtx, history: { from: "me" | "boss"; text: string }[] = []): string {
+  const raw = text.trim();
+  const t = ` ${(topic ?? "")} ${raw} `.toLowerCase().replace(/\s+/g, " ");
+  const has = (...w: string[]) => w.some((x) => t.includes(x));
+  const any = (l: string[]) => l[Math.floor(Math.random() * l.length)];
+  const question = raw.includes("?") || /^(\s)*(můžu|mohu|můžeš|mohl|mohla|jak|co|kdy|kde|proč|kolik|kdo|je|jsou|bude|máš|myslíš|šlo by|dá se)\b/i.test(raw);
+  const lastBoss = [...history].reverse().find((m) => m.from === "boss")?.text.toLowerCase() ?? "";
+  const num = (raw.match(/\d+[\d\s]*/)?.[0] ?? "").replace(/\s/g, "");
+  const store = ["Vltav", "Srub", "Týn", "Trhov", "Vodňan", "Pís", "Vimperk"].find((x) => t.includes(x.toLowerCase()));
+  const pro = c.yesterdayResult !== null ? (c.yesterdayResult >= 0 ? `Včera jste byli v plusu ${money(c.yesterdayResult)}, ` : `Včera jste byli v mínusu ${money(-c.yesterdayResult)}, `) : "";
+
+  // Krátké reakce
+  if (/^(ahoj|čau|dobrý den|zdravím|nazdar)[\s!,.]*$/i.test(raw)) return any(["Ahoj Matyáši, co potřebuješ?", "Čau, povídej – co se děje?"]);
+  if (has("děkuj", "díky", "dík") && !question && raw.length < 80) return any(["Není zač 👍", "Rádo se stalo, kdyby něco, piš.", "V pohodě, držím palce!"]);
+  if (/^(ok|okay|jasně|dobře|rozumím|beru|super|platí)[\s!.,👍]*$/i.test(raw)) return any(["👍", "Super, dej vědět, jak to dopadlo.", "Díky, počkám na výsledek."]);
+  if (/^(ano|jo|jj)[\s!.]*$/i.test(raw)) return lastBoss.includes("?") ? "Dobře, tak to tak udělej a pak mi dej vědět." : "Ok 👍";
+  if (/^(ne|nee|nene)[\s!.]*$/i.test(raw)) return "Dobře, a jak to tedy chceš vyřešit? Napiš mi návrh.";
+
+  // Schvalování – konkrétní věci
+  if (has("přesčas")) return question || has("schvál", "můžu", "mohu", "povol")
+    ? `${c.staffCount < 8 ? "Ano, přesčasy ti na tenhle týden schvaluju – lidí máš málo. " : "Přesčasy schválím, ale jen na nejnutnější směny. "}Hlídej, ať nikdo nepřekročí 11 h odpočinku mezi směnami a ať je to vidět v docházce.`
+    : "Beru na vědomí. Přesčasy ať jsou výjimka – pokud se to opakuje, potřebuješ nabrat brigádníky.";
+  if (has("expres")) return `${c.cash > 50000 ? "Expres ti schvaluju" : "Na expres moc peněz nemáš, ale"} – jen na to, co opravdu chybí v regálu${c.outItems ? ` (teď je prázdných ${c.outItems} položek)` : ""}. Běžné věci objednávej do 22:00 na ranní závoz.`;
+  if (has("servis", "oprav", "technik", "porucha", "porouch", "nejde", "nefung", "nefunk", "rozbit", "chlad", "pec", "kasa")) return has("chlad", "mraz", "box")
+    ? "Servis ti schvaluju, objednej ho hned jako prioritu. Zboží zatím přesuň do chladírny a co nevydrží, odepiš s důvodem „Zkažené“. Pošli mi pak číslo servisního požadavku."
+    : has("pec")
+      ? "Objednej servis na pec. Mezitím pečte v jedné peci po menších dávkách a dejte přednost rohlíkům a chlebu – to jde nejvíc."
+      : "Nahlas to na helpdesk jako prioritu a pošli mi číslo požadavku. Servis schvaluju, kdyby do zítřka nikdo nepřijel, eskaluju to.";
+  if (has("dovolen", "volno")) return question ? "Dovolenou schvaluj ty podle plánu směn – jen ať v ten den máš 2 lidi z vedení a pekaře. Jestli jde o tebe, napiš mi termín a já to potvrdím." : "Dobře, hlavně ať je plán směn pokrytý.";
+  if (has("zvýš", "přidat na mzd", "přidat plat", "navýš", "zvýšení", "odměn", "bonus", "prémi")) return `${num ? `${Number(num).toLocaleString("cs-CZ")} Kč` : "Navýšení"} beru jako návrh. ${c.yesterdayResult !== null && c.yesterdayResult < 0 ? "Teď ale prodejna není v plusu, takže s tím počkáme, až se čísla zlepší." : "Pošli mi k tomu krátké zdůvodnění (výkon, spolehlivost) a do konce měsíce ti dám vědět."}`;
+  if (has("nábor", "nabrat", "přijmout", "inzer", "nový zaměstnan", "nové lidi")) return `Nábor schvaluju${c.staffCount < 10 ? ", lidí máš opravdu málo" : ""}. Ber hlavně brigádníky na odpoledne a víkendy a každého nového HPP dej hned k trenérovi. Inzerát spusť přes Zaměstnance → nábor.`;
+  if (has("propust", "výpověď", "ukončit", "vyhodit")) return "S tím opatrně. Nejdřív s ním/ní promluv a udělej zápis. Pokud se to opakuje, pošli mi podklady a probereme to s HR – sám nic neukončuj.";
+
+  // Problémy podle témat
+  if (has("lidi", "personál", "chybí", "nemoc", "nemocn", "směn", "výpomoc", "brigád", "nestíhá", "málo lidí")) {
+    return store
+      ? `Ok, zavolám vedoucímu ${({ Vltav: "na ČB Vltava", Srub: "ve Srubci", Týn: "v Týně", Trhov: "v Trhových Svinech", Vodňan: "ve Vodňanech", Pís: "v Písku", Vimperk: "ve Vimperku" } as Record<string, string>)[store]} a domluvím ti tam člověka. Mrkni pak do sekce Výpomoc, ať ho máš v plánu.`
+      : any([
+        `Rozumím. Nejrychlejší je půjčit si lidi z okolí – sekce Výpomoc, Srubec a ČB Vltava jsou nejblíž. Na pokladnu dej kmenové, na krabicování brigádníky.`,
+        `Jasně. Nejdřív ať Lenka přeskládá plán, aby byla obsazená hlavní pokladna, 2 lidi z vedení a pekař. Na zbytek si půjč brigádníky z okolních prodejen a přesčasy ti v nejhorším schválím.`,
+      ]);
+  }
+  if (has("prošl", "datum", "expir", "čerstv", "plísň", "zkažen", "nahnil")) return `${c.expired ? `V systému vidím ${c.expired} položek po datu – ať je někdo hned vyřadí a zapíše do odpisů s důvodem. ` : ""}Do každé směny chci kontrolu čerstvosti – ať to dělá člověk se zaměřením Čerstvost. Čerstvé objednávej menší a častěji.`;
+  if (has("odpis")) return `${c.writeOffsYesterday ? `Včera byly odpisy ${money(c.writeOffsYesterday)}. ` : ""}Cíl je pod 1,5 % tržeb. Pošli mi protokol (Zásoby → Odpisy → Tisk) a napiš, co s tím uděláš – nejčastěji pomůže menší objednávka čerstvého a dřív zlevnit.`;
+  if (has("zboží", "dodáv", "objedn", "sklad", "palet", "došl", "prázdn", "regál")) return `${c.outItems ? `Vidím, že ti teď chybí ${c.outItems} položek v regálu. ` : ""}Objednávej do 22:00 na ranní závoz podle doporučení v Objednávce zboží, a co hoří, dej expres. Když je zpoždění dodávky, napiš, co konkrétně chybí, a zkusím to sehnat z Vltavy.`;
+  if (has("pekár", "pečiv", "rohlík", "péct")) return "Pekárna musí být plná celý den, hlavně ráno a od 15:00. Ať peče jen člověk se zaměřením Pekárna, do pece dávej 4 druhy najednou a polotovary objednávej s rezervou.";
+  if (has("stížn", "zákazník", "reklamac", "fronta", "nepříjem")) return has("fronta", "pokladn")
+    ? "Fronty jsou pro mě priorita. Při víc než 3 lidech ve frontě musí někdo odběhnout na pokladnu 2–4 – nastav to u směny (₭ 2–4)."
+    : "Zákazníkovi se omluv, vrať peníze a nabídni malou kompenzaci. Se zaměstnancem si promluv ty nebo Lenka a pošli mi krátký zápis, ať to mám, kdyby to šlo výš.";
+  if (has("ztrát", "tržb", "čísl", "finan", "náklad", "mzd", "rozpočet", "výsled", "peníz", "účet")) return `${pro}na účtu máš ${money(c.cash)}. ${c.yesterdayResult !== null && c.yesterdayResult < 0 ? "Potřebuju, abys stáhl mzdy ve slabých hodinách a hlídal odpisy." : "Drž to tak – hlavně plné pokladny ve špičce a čerstvé zboží bez odpisů."}`;
+  if (has("lenk", "zástup")) return "Lence klidně deleguj víc – plán směn, zaučování nováčků a kontrolu zboží zvládne. Ty se drž čísel a lidí.";
+  if (has("návštěv", "přijed", "zastav", "kontrol")) return "Zastavím se během týdne dopoledne. Chci vidět čistý vstup, plné ovoce a pekárnu, správné cenovky a obsazené pokladny podle plánu.";
+  if (has("školen", "zaučen", "trenér", "nováč")) return "Každý nový HPP musí mít trenéra a s ním být na směně, ať je za týden samostatný. Povinná školení ať si lidi dodělají i doma ve volnu.";
+
+  // Obecně
+  if (question) return any([
+    "Dobrá otázka – napiš mi prosím víc detailů (o koho / o co jde a kdy), ať ti můžu dát konkrétní odpověď.",
+    "Záleží na situaci. Pošli mi, o co přesně jde, a hned ti řeknu, jak to udělat.",
+  ]);
+  return any([
+    "Díky za info. Co navrhuješ jako řešení?",
+    "Beru na vědomí. Dej vědět, jestli s tím potřebuješ pomoct, nebo to zvládneš sám.",
+    `Ok, díky. ${c.expired > 2 ? `Mimochodem – vidím ${c.expired} položek po datu, ať je někdo vyřadí.` : "Kdyby se to zhoršilo, ozvi se."}`,
+  ]);
+}
+
+const BOSS_CSS = `
+.boss { margin-top: 22px; display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 900px) { .boss { grid-template-columns: 1fr; } }
+.boss-card { background: #fff; border: 1px solid #e7ebf2; border-radius: 20px; overflow: hidden; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.boss-cover { height: 84px; background: linear-gradient(135deg, #0f172a, #1e3a8a 60%, #2563eb); }
+.boss-photo { width: 104px; height: 104px; border-radius: 50%; border: 4px solid #fff; margin: -56px auto 0; display: block; object-fit: cover; box-shadow: 0 6px 18px rgba(16,24,40,.18); }
+.boss-id { text-align: center; padding: 10px 18px 6px; }
+.boss-id h3 { margin: 0; font-size: 19px; color: #101828; }
+.boss-id span { font-size: 13px; color: #667085; }
+.boss-online { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #067647; background: #ecfdf3; border-radius: 20px; padding: 3px 10px; margin-top: 8px; }
+.boss-online i { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; }
+.boss-online.off { color: #667085; background: #f2f4f7; } .boss-online.off i { background: #98a2b3; }
+.boss-rows { padding: 12px 18px 18px; display: grid; gap: 8px; font-size: 13px; }
+.boss-rows div { display: flex; justify-content: space-between; gap: 10px; border-top: 1px solid #f2f4f7; padding-top: 8px; color: #475467; }
+.boss-rows b { color: #101828; text-align: right; }
+.boss-chat { display: flex; flex-direction: column; height: 640px; }
+.boss-chat-h { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #eef1f6; }
+.boss-chat-h img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; }
+.boss-chat-h strong { display: block; color: #101828; font-size: 14px; }
+.boss-chat-h small { color: #667085; font-size: 12px; }
+.boss-msgs { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #f8fafc; }
+.boss-row { display: flex; gap: 8px; align-items: flex-end; }
+.boss-row.me { justify-content: flex-end; }
+.boss-row img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex: 0 0 28px; }
+.boss-bubble { max-width: 72%; padding: 9px 12px; border-radius: 16px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+.boss-row.boss .boss-bubble { background: #fff; border: 1px solid #e7ebf2; color: #101828; border-bottom-left-radius: 4px; }
+.boss-row.me .boss-bubble { background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
+.boss-meta { font-size: 11px; color: #98a2b3; margin-top: 3px; }
+.boss-row.me .boss-meta { text-align: right; }
+.boss-tag { display: inline-block; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 1px 6px; margin-bottom: 4px; background: rgba(255,255,255,.2); }
+.boss-row.boss .boss-tag { background: #eef2ff; color: #3730a3; }
+.boss-typing { font-size: 12px; color: #667085; font-style: italic; padding: 0 16px 8px; background: #f8fafc; }
+.boss-topics { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 14px 0; border-top: 1px solid #eef1f6; }
+.boss-topics button { font: inherit; font-size: 12px; font-weight: 700; border: 1px solid #e4e7ec; background: #fff; border-radius: 20px; padding: 4px 10px; cursor: pointer; color: #344054; }
+.boss-topics button.on { background: #101828; color: #fff; border-color: #101828; }
+.boss-input { display: flex; gap: 8px; padding: 10px 14px 14px; align-items: flex-end; }
+.boss-input textarea { flex: 1; resize: none; min-height: 44px; max-height: 140px; font: inherit; font-size: 14px; border: 1px solid #d0d5dd; border-radius: 14px; padding: 10px 12px; }
+.boss-input button { border: 0; background: #2563eb; color: #fff; font: inherit; font-weight: 800; border-radius: 12px; padding: 11px 16px; cursor: pointer; }
+.boss-input button:disabled { opacity: .45; cursor: not-allowed; }
+.boss-empty { margin: auto; text-align: center; color: #667085; font-size: 14px; max-width: 360px; }
+.boss-empty img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; display: block; margin: 0 auto 10px; }
+`;
+
+function BossPage({ msgs, pending, onSend, hour, stamp, stats }: {
+  msgs: BossMsg[];
+  pending: BossPending[];
+  onSend: (text: string, topic?: string) => void;
+  hour: number;
+  stamp: string;
+  stats: { label: string; value: string }[];
+}) {
+  const [text, setText] = useState("");
+  const [topic, setTopic] = useState<string | undefined>(undefined);
+  const box = useRef<HTMLDivElement | null>(null);
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [msgs.length, pending.length]);
+  const online = true; // odpovídá vždy do minuty
+  void hour;
+  const send = () => {
+    const v = text.trim();
+    if (!v) return;
+    onSend(v, topic);
+    setText("");
+    setTopic(undefined);
+  };
+  return (
+    <div className="boss">
+      <style>{BOSS_CSS}</style>
+      <div className="boss-card">
+        <div className="boss-cover" />
+        <img className="boss-photo" src={BOSS_PHOTO} alt={BOSS_NAME} />
+        <div className="boss-id">
+          <h3>{BOSS_NAME}</h3>
+          <span>{BOSS_ROLE}</span>
+          <div><span className={`boss-online ${online ? "" : "off"}`}><i />{online ? "Online · odpovídá do minuty" : "Mimo pracovní dobu · odpoví později"}</span></div>
+        </div>
+        <div className="boss-rows">
+          <div><span>Nadřízený pro</span><b>Matyáš Tibitanzl, Lenka Petráňová</b></div>
+          <div><span>Prodejny v regionu</span><b>ČB Kohinoor, ČB Vltava, Srubec, Týn n. Vlt., Trhové Sviny, Vodňany, Písek, Vimperk</b></div>
+          {stats.map((s) => <div key={s.label}><span>{s.label}</span><b>{s.value}</b></div>)}
+        </div>
+      </div>
+
+      <div className="boss-card boss-chat">
+        <div className="boss-chat-h">
+          <img src={BOSS_PHOTO} alt="" />
+          <div><strong>{BOSS_NAME}</strong><small>{BOSS_ROLE}</small></div>
+        </div>
+        <div className="boss-msgs" ref={box}>
+          {msgs.length === 0 && (
+            <div className="boss-empty">
+              <img src={BOSS_PHOTO} alt="" />
+              <strong style={{ color: "#101828" }}>Napiš Tomášovi</strong>
+              <div>Hlas mu problémy na prodejně, žádej o schválení nebo pomoc s lidmi. Vyber téma dole, nebo rovnou piš.</div>
+            </div>
+          )}
+          {msgs.map((m) => (
+            <div key={m.id} className={`boss-row ${m.from}`}>
+              {m.from === "boss" && <img src={BOSS_PHOTO} alt="" />}
+              <div>
+                <div className="boss-bubble">{m.topic && <span className="boss-tag">{m.topic}</span>}{m.topic && <br />}{m.text}</div>
+                <div className="boss-meta">{m.stamp}{m.from === "me" ? " · odesláno" : ""}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+        {pending.length > 0 && <div className="boss-typing">{online ? `${BOSS_NAME} píše odpověď…` : `${BOSS_NAME} je mimo pracovní dobu, odpoví později…`}</div>}
+        <div className="boss-topics">
+          {BOSS_TOPICS.map((tp) => (
+            <button key={tp.key} className={topic === tp.key ? "on" : ""} onClick={() => { setTopic(tp.key); if (!text.trim()) setText(tp.text); }}>{tp.icon} {tp.key}</button>
+          ))}
+        </div>
+        <div className="boss-input">
+          <textarea value={text} placeholder="Napiš zprávu Tomášovi…" onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+          <button onClick={send} disabled={!text.trim()}>Odeslat</button>
+        </div>
+        <div style={{ fontSize: 11, color: "#98a2b3", padding: "0 14px 10px" }}>Enter = odeslat · Shift+Enter = nový řádek · {stamp}</div>
+      </div>
+    </div>
+  );
+}
+
 const navigation = [
   { icon: "▦", label: "Přehled" },
   { icon: "♙", label: "Zaměstnanci" },
@@ -5937,6 +6824,8 @@ const navigation = [
   { icon: "▣", label: "Zásoby a zboží" },
   { icon: "♧", label: "Finance" },
   { icon: "✉", label: "Komunikace" },
+  { icon: "☎", label: "Nadřízený" },
+  { icon: "▧", label: "Reporty" },
   { icon: "⚙", label: "Nastavení" },
 ];
 
@@ -6059,6 +6948,10 @@ export default function Home() {
   const [loans, setLoans] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
+  const [bossMsgs, setBossMsgs] = usePersisted<BossMsg[]>("sms-boss-chat-v1", [], isBossMsgs);
+  const [bossPending, setBossPending] = usePersisted<BossPending[]>("sms-boss-pending-v1", [], Array.isArray);
+  const bossInflight = useRef<Set<string>>(new Set());
+  const [bossSeen, setBossSeen] = usePersisted<number>("sms-boss-seen-v1", 0, (x) => typeof x === "number");
   const [sessions, setSessions] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
   const [lenkaQueue, setLenkaQueue] = usePersisted<string[]>("sms-lenka-queue-v1", [], Array.isArray);
   const [autoSettings, setAutoSettings] = usePersisted<AutoSettings>("sms-auto-v1", DEFAULT_AUTO, isRecord);
@@ -6096,6 +6989,8 @@ export default function Home() {
   }, [productsReady, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
   const [writeoffs, setWriteoffs] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
+  const [reports, setReports] = usePersisted<ReportRec[]>("sms-reports-v1", [], isReports);
+  const [reportReqs, setReportReqs] = usePersisted<ReportReq[]>("sms-report-reqs-v1", [], isReportReqs);
   const logWriteOff = (rec: WriteOffRec) => setWriteoffs((list) => [rec, ...list].slice(0, 3000));
   const [leaves, setLeaves] = usePersisted<LeaveRequest[]>("sms-leaves-v1", initialLeaves, Array.isArray);
   const [tasksDone, setTasksDone] = usePersisted<Record<string, number>>("sms-tasks-done-v1", {}, isRecord);
@@ -6153,6 +7048,7 @@ export default function Home() {
   );
   const workingCount = dutyIds.size;
   const unread = mails.filter((x) => !x.sent && !x.archived && !x.read && !x.help).length;
+  const bossUnread = bossMsgs.filter((m) => m.from === "boss" && m.ms > bossSeen).length;
   const openHelp = mails.filter((x) => x.help && !x.help.sent && x.status !== "Vyřešený").length;
   const trainingAlerts = staff.filter((e) => inOnboarding(e) && !e.onboarding?.trainerId).length + trainerApps.filter((a) => a.state === "Čeká").length;
   const stamp = `Den ${day} · ${clock}`;
@@ -6457,6 +7353,27 @@ export default function Home() {
     addEvent("◎", "green", `Trenér přidělen${by ? ` (${by})` : ""}`, `${trainer.name} zaučuje ${trainee.name} · +${money(TRAINER_BONUS)}`);
     if (!by) setNotice(`${trainer.name} bude zaučovat ${trainee.name}. Do výplaty dostane +${money(TRAINER_BONUS)}.`);
   };
+  // Chat s regionálním manažerem: odpověď přijde vždy do minuty.
+  const sendToBoss = (text: string, topic?: string) => {
+    const now = Date.now() + devOffset();
+    setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms: now, topic }].slice(-400));
+    // Odpovídá vždy do minuty (i večer a v noci).
+    const delay = (15 + Math.random() * 40) * 1000;
+    setBossPending((l) => [...l, { id: crypto.randomUUID(), dueMs: now + delay, text, topic }]);
+  };
+  // Reporty: zadání s termínem, nebo „hned“.
+  const requestReport = (leaderIds: string[], dueAbs: number, note: string) => {
+    setReportReqs((l) => [{ id: crypto.randomUUID(), leaderIds, dueAbs, note, createdAbs: absHour, done: [] }, ...l].slice(0, 200));
+    addEvent("✎", "gold", "Zadán report", `${leaderIds.map((id) => LEADERS.find((l) => l.id === id)?.name).join(", ")} · do ${dateOf(Math.floor(dueAbs / 24) + 1)} ${pad(dueAbs % 24)}:00`);
+    setNotice(`Zadání odesláno – reporty přijdou nejpozději ${dateOf(Math.floor(dueAbs / 24) + 1)} do ${pad(dueAbs % 24)}:00.`);
+  };
+  const reportNow = (leaderIds: string[]) => {
+    const list = leaderIds.map((id) => LEADERS.find((l) => l.id === id)).filter((l): l is Leader => !!l)
+      .map((l) => buildReport(l, staff.filter((e) => e.terminatedDay == null), products, writeoffs, mails, activeShifts, stockTasks.length, day, absHour, "Na vyžádání"));
+    setReports((r) => [...list, ...r].slice(0, 600));
+    addEvent("▧", "green", "Report doručen", list.map((r) => `${r.author} (${r.resort})`).join(", "));
+    setNotice(`Doručeno ${list.length} ${list.length === 1 ? "report" : "reporty"} – najdeš je v Doručených reportech.`);
+  };
   // Zaměření (pekárna / čerstvost) – přidat nebo odebrat.
   const setFocus = (employeeId: string, f: Focus, on: boolean) => {
     const e = staff.find((x) => x.id === employeeId);
@@ -6538,12 +7455,22 @@ export default function Home() {
   const FRESH = new Set(CATEGORIES.filter((c) => c.fresh).map((c) => c.name));
   // Automatický výběr (Lenka): nikdy hlavní pokladník, nikdo, kdo už doplňuje nebo je na školení.
   const pickWorker = (category: Category) => {
-    const busy = new Set([...stockTasks.map((t) => t.employeeId), ...sessions.map((x) => x.employeeId)]);
+    const isB = (t: StockTask) => isBake(productOf(t.productId) ?? { category: "MOPRO" });
+    // Pekař, který už peče, může přidat další druh, dokud je v peci místo.
+    const busy = new Set([
+      ...stockTasks.filter((t) => category !== "Pečivo" || !isB(t)).map((t) => t.employeeId),
+      ...sessions.map((x) => x.employeeId),
+    ]);
+    if (category === "Pečivo" && stockTasks.filter(isB).length >= OVEN_SLOTS) return undefined;
     const order: Position[] = FRESH.has(category)
       ? ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"]
       : ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"];
     // U čerstvého zboží má přednost specialista čerstvosti (ten z vedení, kdo je k tomu vybraný).
-    const rank = (x: Member) => (category === "Pečivo" && x.position === "Pekař" ? -2 : FRESH.has(category) && x.fresh ? -1 : order.indexOf(x.position));
+    // Pekaře (zaměření Pekárna) na jiné zboží posílej až úplně nakonec – ať je volný na pečení.
+    const isBaker = (x: Member) => hasFocus(employees.find((e) => e.id === x.employeeId), "Pekárna");
+    const rank = (x: Member) => (category === "Pečivo" && x.position === "Pekař" ? -2
+      : category !== "Pečivo" && isBaker(x) ? 100
+      : FRESH.has(category) && x.fresh ? -1 : order.indexOf(x.position));
     return activeShifts
       .flatMap((s) => s.members)
       .filter((x) => dutyIds.has(x.employeeId) && !busy.has(x.employeeId) && x.position !== "Hlavní pokladní")
@@ -6553,7 +7480,11 @@ export default function Home() {
   // Seznam pro ruční výběr: všichni na směně, seřazení podle rychlosti; pokladník a zaneprázdnění zamčení.
   const workersFor = (productId: string): WorkerOption[] => {
     const bake = isBake(productOf(productId) ?? { category: "MOPRO" });
-    const restocking = new Set(stockTasks.map((t) => t.employeeId));
+    const bakeTasks = stockTasks.filter((t) => isBake(productOf(t.productId) ?? { category: "MOPRO" }));
+    const ovenFull = bakeTasks.length >= OVEN_SLOTS;
+    // U pečení nevadí, že už peče (pec má 4 místa) – vadí jen jiná práce nebo plná pec.
+    const restocking = new Set(stockTasks.filter((t) => !bake || !bakeTasks.includes(t)).map((t) => t.employeeId));
+    const baking = (id: string) => bakeTasks.filter((t) => t.employeeId === id).length;
     const training = new Set(sessions.map((x) => x.employeeId));
     return activeShifts
       .flatMap((s) => s.members.map((m) => ({ m, s })))
@@ -6563,10 +7494,11 @@ export default function Home() {
         const seconds = restockSeconds(e, stats[m.employeeId], day, bake);
         const reason = bake && !hasFocus(e, "Pekárna") ? "nemá zaměření pekárna"
           : m.position === "Hlavní pokladní" ? "je na hlavní pokladně"
+          : bake && ovenFull ? `pec je plná (${OVEN_SLOTS}/${OVEN_SLOTS})`
           : restocking.has(m.employeeId) ? "už doplňuje" : training.has(m.employeeId) ? "je na školení" : undefined;
         return {
           id: m.employeeId,
-          label: `${e?.name ?? "?"} (${e?.contract ?? ""}) – ${m.position}${m.coversCash ? ", odbíhá na pokladnu" : ""}`,
+          label: `${e?.name ?? "?"} (${e?.contract ?? ""}) – ${m.position}${m.coversCash ? ", odbíhá na pokladnu" : ""}${bake && baking(m.employeeId) ? ` · už peče ${baking(m.employeeId)}` : ""}`,
           seconds, disabled: !!reason, reason,
         };
       })
@@ -6617,6 +7549,25 @@ export default function Home() {
       addEvent("!", "red", `Odepsáno: ${p.name}`, `${p.shelf} ks prošlého zboží · ztráta ${money(loss)}`);
       setNotice(`${p.name}: prošlé zboží odepsáno. Teď ho nech doplnit ze skladu nebo objednej.`);
     },
+    // Pečení dávky: jeden pekař dá do pece až 4 druhy najednou (kolik je v peci místa).
+    bakeBatch: (ids, workerId) => {
+      const isB = (t: StockTask) => isBake(productOf(t.productId) ?? { category: "MOPRO" });
+      const free = OVEN_SLOTS - stockTasks.filter(isB).length;
+      if (free <= 0) return setNotice(`Pec je plná (${OVEN_SLOTS}/${OVEN_SLOTS}). Počkej, až se dopeče.`);
+      const member = activeShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId);
+      const e = employees.find((x) => x.id === workerId);
+      if (!member || !e || !dutyIds.has(workerId)) return setNotice("Vybraný pekař teď není na směně.");
+      if (!hasFocus(e, "Pekárna")) return setNotice("Péct smí jen lidé se zaměřením Pekárna (Training → Zaměření).");
+      if (stockTasks.some((t) => t.employeeId === workerId && !isB(t))) return setNotice(`${e.name} teď doplňuje jiné zboží.`);
+      const list = ids.map((id) => productOf(id)).filter((p): p is Product => !!p && isBake(p) && p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id)).slice(0, free);
+      if (!list.length) return setNotice("Nic z vybraného nejde péct – chybí polotovar, nebo se to už peče.");
+      // Plná pec peče o něco déle než jeden plech.
+      const secs = Math.min(RESTOCK_MAX_S, Math.round(restockSeconds(e, stats[workerId], day, true) * (1 + 0.08 * (list.length - 1))));
+      const start = Date.now() + devOffset();
+      setStockTasks((tl) => [...tl, ...list.map((p) => ({ id: crypto.randomUUID(), productId: p.id, employeeId: workerId, doneAt: absHour + 1, startMs: start, durationMs: secs * 1000 }))]);
+      addEvent("◐", "gold", `Pečení: ${list.length} ${list.length === 1 ? "druh" : list.length < 5 ? "druhy" : "druhů"}`, `${e.name} · ${list.map((p) => p.name).join(", ")} · ${mmss(secs * 1000)}`);
+      setNotice(`${e.name} dal(a) do pece ${list.map((p) => p.name).join(", ")} – hotovo za ${mmss(secs * 1000)} min.${ids.length > list.length ? ` Víc se do pece nevešlo (${OVEN_SLOTS} místa).` : ""}`);
+    },
     // Ruční odpis s důvodem (poškozené, zkažené…) – bere se z regálu, pak ze skladu.
     writeOffCustom: (id, qty, reason, note) => {
       const p = productOf(id);
@@ -6646,6 +7597,9 @@ export default function Home() {
       const p = productOf(id);
       if (!p) return;
       if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
+      if (isBake(p) && stockTasks.filter((t) => isBake(productOf(t.productId) ?? { category: "MOPRO" })).length >= OVEN_SLOTS) {
+        return setNotice(`Pec je plná – najednou se peče max. ${OVEN_SLOTS} druhy. Počkej, až se něco dopeče.`);
+      }
       const chosen = workerId ? activeShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId) : undefined;
       if (chosen?.position === "Hlavní pokladní") return setNotice("Hlavního pokladníka od pokladny posílat nejde – vyber někoho jiného.");
       if (chosen && isBake(p) && !hasFocus(employees.find((e) => e.id === chosen.employeeId), "Pekárna")) return setNotice("Péct smí jen lidé se zaměřením Pekárna (Training → Zaměření).");
@@ -6707,8 +7661,8 @@ export default function Home() {
   }, [day]);
 
   /* --- Simulace po každé herní hodině --- */
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps };
+  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs });
+  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs };
   const lastTick = useRef<number | null>(null);
 
   useEffect(() => {
@@ -6754,6 +7708,8 @@ export default function Home() {
     const k = S.intensity;
     const news: GameEvent[] = [];
     const woNew: WriteOffRec[] = [];
+    const repNew: ReportRec[] = [];
+    let reqList = cur.reportReqs;
     const ev = (icon: string, tone: GameEvent["tone"], title: string, text: string, t: number) =>
       news.unshift({ id: crypto.randomUUID(), icon, tone, title, text, time: `${pad(t % 24)}:00` });
     const tx = (d: number, kind: Tx["kind"], category: string, amount: number, note: string, time = "24:00") => {
@@ -6948,9 +7904,9 @@ export default function Home() {
       }
 
       // Během dne chodí e-maily podle toho, co se na prodejně děje.
-      if (S.mails && h >= 7 && h <= 19 && chance([0, 0.05, 0.1, 0.18][k])) {
+      if (S.mails && h >= 7 && h <= 20 && chance([0, 0.1, 0.2, 0.32][k])) {
         const open = mailList.filter((m) => m.auto && !m.sent && m.status !== "Vyřešený" && !m.archived).length;
-        if (open < 12) {
+        if (open < 18) {
           const team = emps.filter((e) => e.terminatedDay == null);
           const m = makeAutoMail({
             t, d, h, products: prods, employees: team, plan: planFor(dh),
@@ -6960,6 +7916,23 @@ export default function Home() {
           if (m) {
             mailList = [m, ...mailList].slice(0, 300);
             ev(m.help ? "⇄" : "✉", m.priority === "Urgentní" ? "red" : "gold", m.help ? "Nová žádost o výpomoc" : `Nový e-mail: ${m.from}`, m.subject, t);
+          }
+        }
+      }
+
+      // Žádosti o výpomoc z okolních prodejen – chodí samostatně, nezávisle na ostatních mailech.
+      // Ráno (7:00) na dnešek a v poledne (12:00) na zítřek; najednou otevřené max. 2.
+      if (S.mails && (h === 7 || h === 12) && chance([0, 0.25, 0.45, 0.65][k])) {
+        const openHelp = mailList.filter((m) => m.help && !m.help.sent && m.status !== "Vyřešený" && !m.overdue).length;
+        if (openHelp < 2) {
+          const team = emps.filter((e) => e.terminatedDay == null);
+          const m = makeAutoMail({
+            t, d, h, products: prods, employees: team, plan: planFor(dh), factor: staffFactor(shiftsNow, team),
+            trainings: cur.trainings, results: res, onlyHelp: true,
+          });
+          if (m) {
+            mailList = [m, ...mailList].slice(0, 300);
+            ev("⇄", "gold", "Nová žádost o výpomoc", m.subject, t);
           }
         }
       }
@@ -7064,6 +8037,25 @@ export default function Home() {
         return { ...m, overdue: true, history: [...m.history, `${autoStamp} · Termín propásnut${fine ? `, sankce ${money(fine)}` : ""}`] };
       });
 
+      // Reporty úseků: denně ve 20:00 (hodinu před zavíračkou) + zadané reporty před termínem.
+      {
+        const wosNow = [...woNew, ...cur.writeoffs];
+        const leadersHere = LEADERS.filter((l) => emps.some((e) => e.id === l.id && e.terminatedDay == null));
+        const mk = (l: Leader, kind: ReportRec["kind"], note?: string) =>
+          buildReport(l, emps, prods, wosNow, mailList, shiftsNow, tasks.length, dh, t, kind, note);
+        if (h === REPORT_HOUR) {
+          leadersHere.forEach((l) => repNew.push(mk(l, "Denní")));
+          ev("▧", "gold", "Denní reporty úseků", `${leadersHere.length} reportů od vedoucích – sekce Reporty`, t);
+        }
+        reqList = reqList.map((q) => {
+          const missing = q.leaderIds.filter((id) => !q.done.includes(id));
+          if (!missing.length || t < Math.max(q.createdAbs + 1, q.dueAbs - 1)) return q;
+          missing.forEach((id) => { const l = LEADERS.find((x) => x.id === id); if (l) repNew.push(mk(l, "Na vyžádání", q.note || undefined)); });
+          ev("▧", "green", "Zadané reporty doručeny", `${missing.length}× report · sekce Reporty`, t);
+          return { ...q, done: [...q.done, ...missing] };
+        });
+      }
+
       // Během provozu se občas něco poškodí, zkazí nebo vrátí zákazník – zapíše se jako odpis s důvodem.
       if (h >= 8 && h <= 21 && duty.length && chance(0.05 * k)) {
         const pool = prods.filter((p) => p.shelf > 2 && p.expires >= d);
@@ -7101,14 +8093,21 @@ export default function Home() {
           })
           .sort((a, b) => LEVELS[levelOf(b, d)].rank - LEVELS[levelOf(a, d)].rank);
         // Pečivo peče pekař (z polotovaru), ostatní zboží doplňují lidé na krabicování.
-        const bakers = duty.map(({ x }) => x).filter((x) => hasFocus(byId.get(x.employeeId), "Pekárna") && !busy.has(x.employeeId) && x.position !== "Hlavní pokladní");
-        const bakeTodo = todo.filter((p) => isBake(p) && levelOf(p, d) !== "expired").slice(0, bakers.length);
-        bakeTodo.forEach((p, i) => {
-          tasks = [...tasks, {
-            id: crypto.randomUUID(), productId: p.id, employeeId: bakers[i].employeeId, doneAt: t + 1,
-            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(bakers[i].employeeId), st[bakers[i].employeeId], d, true) * 1000,
-          }];
-        });
+        // Pekař dá do pece až 4 druhy najednou (kolik je volných míst v peci).
+        const isBT = (k2: StockTask) => isBake(prods.find((x) => x.id === k2.productId) ?? { category: "MOPRO" });
+        const nonBakeBusy = new Set(tasks.filter((k2) => !isBT(k2)).map((k2) => k2.employeeId));
+        const bakers = duty.map(({ x }) => x).filter((x) => hasFocus(byId.get(x.employeeId), "Pekárna") && !nonBakeBusy.has(x.employeeId) && x.position !== "Hlavní pokladní");
+        const ovenFree = Math.max(0, OVEN_SLOTS - tasks.filter(isBT).length);
+        const bakeTodo = bakers.length ? todo.filter((p) => isBake(p) && levelOf(p, d) !== "expired" && p.warehouse > 0).slice(0, ovenFree) : [];
+        if (bakeTodo.length) {
+          const baker = bakers[0];
+          const secs = Math.min(RESTOCK_MAX_S, Math.round(restockSeconds(byId.get(baker.employeeId), st[baker.employeeId], d, true) * (1 + 0.08 * (bakeTodo.length - 1))));
+          const start = Date.now() + devOffset();
+          bakeTodo.forEach((p) => {
+            tasks = [...tasks, { id: crypto.randomUUID(), productId: p.id, employeeId: baker.employeeId, doneAt: t + 1, startMs: start, durationMs: secs * 1000 }];
+          });
+          ev("◐", "gold", `Pečení: ${bakeTodo.length} druhy`, `${byId.get(baker.employeeId)?.name ?? ""} · ${bakeTodo.map((p) => p.name).join(", ")}`, t);
+        }
         // Pečivo bez volného pekaře nikdo jiný nepeče.
         const rest = todo.filter((p) => !bakeTodo.includes(p) && !(isBake(p) && levelOf(p, d) !== "expired"));
         rest.slice(0, Math.min(2, workers.length)).forEach((p, i) => {
@@ -7282,6 +8281,11 @@ export default function Home() {
     if (replyList !== cur.pendingReplies) setPendingReplies(replyList);
     if (appList !== cur.trainerApps) setTrainerApps(appList);
     if (woNew.length) setWriteoffs((list) => [...woNew.reverse(), ...list].slice(0, 3000));
+    if (repNew.length) setReports((list) => [...repNew, ...list].slice(0, 600));
+    if (reqList !== cur.reportReqs) {
+      const upd = new Map(reqList.map((q) => [q.id, q]));
+      setReportReqs((list) => list.map((q) => upd.get(q.id) ?? q));
+    }
     if (news.length) setEvents((list) => [...news.slice(0, 12), ...list].slice(0, 30));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady]);
@@ -7386,6 +8390,58 @@ export default function Home() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMs, clockReady]);
+
+  // Odpovědi regionálního manažera (v reálném čase).
+  useEffect(() => {
+    if (!clockReady || nowMs === null || bossPending.length === 0) return;
+    const due = bossPending.filter((x) => x.dueMs <= nowMs && !bossInflight.current.has(x.id));
+    if (!due.length) return;
+    due.forEach((x) => bossInflight.current.add(x.id));
+    const yRec = days.find((r) => r.day === day - 1);
+    const ctx: BossCtx = {
+      cash, hour, staffCount: employees.length,
+      expired: products.filter((p) => levelOf(p, day) === "expired").length,
+      outItems: products.filter((p) => levelOf(p, day) === "out").length,
+      yesterdayResult: yRec ? resultOf(yRec) : null, writeOffsYesterday: yRec?.writeOffs ?? 0,
+      openHelp: mails.filter((m) => m.help && !m.help.sent).length,
+    };
+    // Kontext prodejny pro AI – jen skutečná data ze hry.
+    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+    const names = (l: Product[]) => l.slice(0, 8).map((p) => p.name).join(", ") || "nic";
+    const context = [
+      `Den ${day} (${WEEKDAYS[weekdayIndex(day)]}), ${clock}. Peníze na účtu: ${money(cash)}.`,
+      `Zaměstnanců: ${employees.length} (HPP ${employees.filter((e) => !isBrigadnik(e)).length}, brigádníků ${employees.filter(isBrigadnik).length}); nemocní: ${employees.filter((e) => e.status === "Nemoc").length}, na dovolené: ${employees.filter((e) => e.status === "Dovolená").length}.`,
+      activeShifts.length ? `Právě běží: ${activeShifts.map((sh) => sh.name).join(" + ")} – přítomno ${cov.present} lidí${cov.missing.length ? `, chybí ${missingText(cov)}` : ", plně obsazeno"}.` : "Teď neběží žádná směna (zavřeno).",
+      `Prošlé zboží v regálu: ${names(products.filter((p) => levelOf(p, day) === "expired"))}. Došlo: ${names(products.filter((p) => levelOf(p, day) === "out"))}. Dochází: ${names(products.filter((p) => levelOf(p, day) === "low"))}.`,
+      yRec ? `Včera (den ${yRec.day}): tržby ${money(yRec.revenue)}, mzdy ${money(yRec.wages)}, odpisy ${money(yRec.writeOffs)}, výsledek ${signed(resultOf(yRec))}, obsazení ${Math.round(yRec.staffFactor * 100)} %.` : "Včerejší výsledek zatím není.",
+      `Dnes zatím: tržby ${money(today.revenue)}, odpisy ${money(today.writeOffs)}.`,
+      `Nevyřízené maily: ${mails.filter((m) => !m.sent && !m.archived && m.status !== "Vyřešený" && !m.help).length}, žádosti o výpomoc od jiných prodejen: ${ctx.openHelp}.`,
+      `Nováčci v zaučení: ${employees.filter(inOnboarding).map((e) => e.name).join(", ") || "nikdo"}.`,
+    ].join("\n");
+    const history = [...bossMsgs.map((m) => ({ from: m.from, text: m.text }))].slice(-15);
+    const finish = (reply: string) => {
+      const ids = new Set(due.map((x) => x.id));
+      setBossPending((l) => l.filter((x) => !ids.has(x.id)));
+      due.forEach((x) => bossInflight.current.delete(x.id));
+      const at = Date.now() + devOffset();
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: reply, stamp, ms: at }].slice(-400));
+      addEvent("☎", "gold", "Odpověď od Tomáše Buřiče", reply.length > 90 ? `${reply.slice(0, 90)}…` : reply);
+    };
+    // Nejdřív zkusí AI (src/app/api/boss/route.ts + ANTHROPIC_API_KEY); když není, odpoví vestavěná logika.
+    const fallback = () => bossReply(due.map((x) => x.text).join(" "), due[due.length - 1].topic, ctx, history);
+    fetch("/api/boss", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages: history, context }) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { text?: string } | null) => finish(j?.text?.trim() || fallback()))
+      .catch(() => finish(fallback()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, clockReady, bossPending.length]);
+  // Otevřený chat = přečteno.
+  useEffect(() => {
+    if (activePage !== "Nadřízený" || !bossMsgs.length) return;
+    const lastMs = Math.max(...bossMsgs.map((m) => m.ms));
+    if (lastMs > bossSeen) setBossSeen(lastMs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePage, bossMsgs.length]);
 
 
   const yesterdayRec = days.find((r) => r.day === day - 1);
@@ -7611,6 +8667,7 @@ export default function Home() {
               <span className="nav-icon">{item.icon}</span>
               <span>{item.label}</span>
               {item.label === "Komunikace" && unread > 0 && <span className="nav-badge">{unread}</span>}
+              {item.label === "Nadřízený" && bossUnread > 0 && <span className="nav-badge">{bossUnread}</span>}
               {item.label === "Výpomoc" && openHelp > 0 && <span className="nav-badge">{openHelp}</span>}
               {item.label === "Training" && trainingAlerts > 0 && <span className="nav-badge">{trainingAlerts}</span>}
             </button>
@@ -7906,6 +8963,10 @@ export default function Home() {
                   ? "Žádosti o lidi od jiných prodejen a půjčování lidí na tvoje směny."
                   : activePage === "Komunikace"
                   ? "Zprávy z jiných prodejen a od centrály. Odpovídej, přiděluj úkoly a archivuj vyřešené."
+                  : activePage === "Reporty"
+                  ? `Reporty od vedoucích úseků – co je dobře, co je špatně, čerstvost, odpisy a úkoly. Chodí denně ve ${REPORT_HOUR}:00 a kdykoli si je můžeš zadat.`
+                  : activePage === "Nadřízený"
+                  ? `Chat s regionálním manažerem Tomášem Buřičem – tvým i Lenčiným nadřízeným. Hlas mu problémy a žádej o pomoc nebo schválení.`
                   : "Tato část se bude postupně měnit na plně funkční manažerský systém."}
               </p>
 
@@ -7928,6 +8989,15 @@ export default function Home() {
                 <TrainingPage staff={staff} day={day} dateOf={dateOf} apps={trainerApps}
                   lenkaAssigns={autoSettings.lenkaTrainers ?? true} setLenkaAssigns={(v) => setAutoSettings((s) => ({ ...s, lenkaTrainers: v }))}
                   onAssign={assignTrainer} onDecide={decideTrainerApp} onNominate={nominateTrainer} onRemoveTrainer={removeTrainer} att={att} onFocus={setFocus} />
+              ) : activePage === "Reporty" ? (
+                <ReportsPage reports={reports} reqs={reportReqs} staff={staff} day={day} absHour={absHour} dateOf={dateOf}
+                  onRequest={requestReport} onCancelReq={(id) => setReportReqs((l) => l.filter((q) => q.id !== id))} onNow={reportNow} />
+              ) : activePage === "Nadřízený" ? (
+                <BossPage msgs={bossMsgs} pending={bossPending} onSend={sendToBoss} hour={hour} stamp={stamp}
+                  stats={[
+                    { label: "Zpráv celkem", value: String(bossMsgs.length) },
+                    { label: "Včerejší výsledek", value: yesterdayRec ? signed(resultOf(yesterdayRec)) : "–" },
+                  ]} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
