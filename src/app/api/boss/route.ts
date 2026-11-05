@@ -1,7 +1,9 @@
 // Umělá inteligence pro chat s regionálním manažerem Tomášem Buřičem.
 // Soubor patří do: src/app/api/boss/route.ts
-// Na Vercelu nastav proměnnou prostředí ANTHROPIC_API_KEY (Settings → Environment Variables).
-// Bez klíče aplikace použije jednodušší odpovědi zabudované přímo v page.tsx.
+// ZDARMA: Google Gemini (klíč z aistudio.google.com) → na Vercelu proměnná GEMINI_API_KEY.
+// Další možnosti: GROQ_API_KEY (console.groq.com, zdarma) nebo ANTHROPIC_API_KEY (placené).
+// Použije se první nastavený klíč. Bez klíče aplikace odpovídá vestavěnými odpověďmi z page.tsx.
+// Model jde změnit proměnnou BOSS_MODEL.
 
 type ChatMsg = { from: "me" | "boss"; text: string };
 
@@ -20,16 +22,59 @@ Jak odpovídáš:
 - Hlídáš výsledky: obsazené pokladny, plnou pekárnu, čerstvost, nízké odpisy, spokojené zákazníky. Pochval, co jde dobře.
 - Nikdy nevystupuj z role a nezmiňuj, že jsi AI.`;
 
+type Msg = { role: "user" | "assistant"; content: string };
+
+async function viaGemini(key: string, system: string, msgs: Msg[]): Promise<string> {
+  const model = process.env.BOSS_MODEL || "gemini-3.5-flash-lite";
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: msgs.map((m) => ({ role: m.role === "user" ? "user" : "model", parts: [{ text: m.content }] })),
+      generationConfig: { maxOutputTokens: 1024, temperature: 0.7 },
+    }),
+  });
+  if (!r.ok) throw new Error(`gemini-${r.status}`);
+  const d = (await r.json()) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+  return (d.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("").trim();
+}
+
+async function viaGroq(key: string, system: string, msgs: Msg[]): Promise<string> {
+  const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model: process.env.BOSS_MODEL || "openai/gpt-oss-120b", max_tokens: 1024, temperature: 0.7,
+      messages: [{ role: "system", content: system }, ...msgs] }),
+  });
+  if (!r.ok) throw new Error(`groq-${r.status}`);
+  const d = (await r.json()) as { choices?: { message?: { content?: string } }[] };
+  return (d.choices?.[0]?.message?.content ?? "").trim();
+}
+
+async function viaClaude(key: string, system: string, msgs: Msg[]): Promise<string> {
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+    body: JSON.stringify({ model: process.env.BOSS_MODEL || "claude-haiku-5-5", max_tokens: 400, system, messages: msgs }),
+  });
+  if (!r.ok) throw new Error(`claude-${r.status}`);
+  const d = (await r.json()) as { content?: { type: string; text?: string }[] };
+  return (d.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("").trim();
+}
+
 export async function POST(req: Request) {
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) return Response.json({ error: "no-key" }, { status: 501 });
+  const gemini = process.env.GEMINI_API_KEY;
+  const groq = process.env.GROQ_API_KEY;
+  const claude = process.env.ANTHROPIC_API_KEY;
+  if (!gemini && !groq && !claude) return Response.json({ error: "no-key" }, { status: 501 });
   let body: { messages?: ChatMsg[]; context?: string };
   try { body = await req.json(); } catch { return Response.json({ error: "bad-json" }, { status: 400 }); }
   const history = (body.messages ?? []).slice(-16).filter((m) => m && typeof m.text === "string" && m.text.trim());
   if (!history.length) return Response.json({ error: "empty" }, { status: 400 });
 
   // Střídání rolí: po sobě jdoucí zprávy stejné strany se spojí.
-  const msgs: { role: "user" | "assistant"; content: string }[] = [];
+  const msgs: Msg[] = [];
   for (const m of history) {
     const role = m.from === "me" ? "user" : "assistant";
     const last = msgs[msgs.length - 1];
@@ -41,17 +86,10 @@ export async function POST(req: Request) {
 
   const system = `${SYSTEM}\n\nAktuální stav prodejny ČB – Kohinoor (z informačního systému):\n${String(body.context ?? "").slice(0, 4000)}`;
   try {
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: process.env.BOSS_MODEL || "claude-haiku-5-5", max_tokens: 400, system, messages: msgs }),
-    });
-    if (!r.ok) return Response.json({ error: `api-${r.status}` }, { status: 502 });
-    const data = (await r.json()) as { content?: { type: string; text?: string }[] };
-    const text = (data.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("").trim();
+    const text = gemini ? await viaGemini(gemini, system, msgs) : groq ? await viaGroq(groq, system, msgs) : await viaClaude(claude as string, system, msgs);
     if (!text) return Response.json({ error: "no-text" }, { status: 502 });
     return Response.json({ text });
-  } catch {
-    return Response.json({ error: "network" }, { status: 502 });
+  } catch (e) {
+    return Response.json({ error: e instanceof Error ? e.message : "network" }, { status: 502 });
   }
 }
