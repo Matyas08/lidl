@@ -3175,48 +3175,161 @@ const freshStart = (p: Product): Product => ({
   discount: false,
 });
 const initialProducts = (): Product[] => sampleProducts().map(freshStart);
+// Pečivo se na prodejně peče z mražených polotovarů – „sklad“ = polotovar v mrazáku.
+const isBake = (p: { category: Category }) => p.category === "Pečivo";
 const sampleProducts = (): Product[] => [
+  // ---------- MOPRO ----------
   P("mlk", "Mléko polotučné 1 l", "MOPRO", 24.9, 30, 12, 60, 80, 4, 10, 0),
+  P("mlp", "Mléko plnotučné 1 l", "MOPRO", 27.9, 20, 8, 40, 40, 2, 10, 0),
+  P("mlt", "Trvanlivé mléko 1,5 % 1 l", "MOPRO", 19.9, 30, 12, 60, 80, 3, 120, 90),
   P("jog", "Jogurt bílý 150 g", "MOPRO", 12.9, 14, 10, 40, 30, 2, 14, -1),
+  P("jgo", "Jogurt ovocný jahoda 150 g", "MOPRO", 14.9, 24, 10, 48, 40, 2.5, 21, 10),
+  P("jgr", "Řecký jogurt 400 g", "MOPRO", 39.9, 12, 5, 24, 20, 0.8, 21, 12),
+  P("kef", "Kefírové mléko 500 ml", "MOPRO", 24.9, 10, 5, 20, 15, 0.6, 14, 7),
+  P("pud", "Pudink čokoládový 4×125 g", "MOPRO", 34.9, 10, 4, 20, 15, 0.6, 28, 15),
   P("mas", "Máslo 250 g", "MOPRO", 54.9, 25, 8, 40, 30, 2, 30, 12),
+  P("ram", "Rostlinný tuk na pečení 250 g", "MOPRO", 29.9, 14, 5, 24, 20, 0.6, 60, 40),
   P("eid", "Eidam 30 % plátky", "MOPRO", 32.9, 6, 8, 30, 20, 1.5, 21, 9),
+  P("gou", "Gouda plátky 100 g", "MOPRO", 29.9, 18, 6, 30, 25, 1.2, 28, 15),
+  P("moz", "Mozzarella 125 g", "MOPRO", 22.9, 15, 6, 30, 20, 1, 21, 10),
+  P("hrm", "Hermelín 120 g", "MOPRO", 34.9, 10, 4, 20, 15, 0.6, 28, 14),
+  P("tav", "Tavený sýr trojúhelníčky", "MOPRO", 39.9, 12, 4, 20, 15, 0.5, 60, 40),
   P("tva", "Tvaroh měkký", "MOPRO", 19.9, 18, 6, 25, 15, 1, 14, 6),
   P("sme", "Smetana ke šlehání", "MOPRO", 29.9, 15, 6, 25, 20, 1, 21, 10),
+  P("zak", "Zakysaná smetana 200 g", "MOPRO", 19.9, 12, 5, 24, 15, 0.8, 21, 10),
+  P("vej", "Vejce M 10 ks", "MOPRO", 49.9, 30, 10, 50, 60, 2.5, 28, 18),
+  // ---------- TIKO (mražené) ----------
   P("piz", "Pizza Margherita mražená", "TIKO", 59.9, 12, 5, 20, 20, 0.6, 180, 120),
+  P("pzs", "Pizza šunková mražená", "TIKO", 69.9, 10, 4, 20, 20, 0.5, 180, 120),
   P("hra", "Hranolky 750 g", "TIKO", 39.9, 4, 5, 20, 0, 0.6, 365, 200),
   P("zmr", "Zmrzlina vanilková 1 l", "TIKO", 69.9, 10, 4, 16, 10, 0.4, 365, 150),
+  P("nan", "Nanuky smetanové 6 ks", "TIKO", 79.9, 8, 3, 14, 10, 0.3, 365, 200),
   P("zel", "Mražená zeleninová směs", "TIKO", 34.9, 14, 5, 20, 15, 0.5, 365, 200),
+  P("spe", "Mražený špenát 450 g", "TIKO", 29.9, 10, 4, 18, 12, 0.4, 365, 200),
   P("ryb", "Rybí prsty 15 ks", "TIKO", 64.9, 9, 4, 16, 10, 0.4, 365, 180),
+  P("knd", "Knedlíky mražené ovocné", "TIKO", 54.9, 8, 3, 14, 10, 0.3, 270, 150),
+  P("pel", "Pelmeně 500 g", "TIKO", 49.9, 8, 3, 14, 10, 0.3, 270, 150),
+  P("ker", "Krevety mražené 200 g", "TIKO", 99.9, 6, 2, 10, 8, 0.2, 365, 200),
+  // ---------- MASO a uzeniny ----------
   P("kur", "Kuřecí prsní řízky 500 g", "MASO", 99.9, 0, 6, 20, 15, 1.2, 6, 3),
+  P("kst", "Kuřecí stehna 1 kg", "MASO", 89.9, 10, 4, 18, 12, 0.8, 6, 3),
+  P("kcl", "Kuře celé chlazené", "MASO", 119.9, 6, 3, 12, 8, 0.5, 6, 3),
   P("mle", "Mleté maso vepřové 500 g", "MASO", 79.9, 10, 5, 18, 10, 1, 4, 0),
+  P("mlh", "Mleté maso hovězí 400 g", "MASO", 99.9, 8, 3, 14, 8, 0.5, 4, 1),
   P("krk", "Vepřová krkovice", "MASO", 139.9, 8, 4, 14, 8, 0.6, 6, 3),
+  P("pli", "Vepřová plec bez kosti", "MASO", 129.9, 6, 3, 12, 8, 0.5, 6, 3),
+  P("hov", "Hovězí zadní 500 g", "MASO", 189.9, 4, 2, 8, 6, 0.3, 7, 4),
+  P("kln", "Klobása grilovací", "MASO", 59.9, 10, 4, 20, 15, 0.8, 21, 10),
   P("sun", "Šunka nejvyšší jakosti", "MASO", 39.9, 12, 6, 24, 15, 1, 14, 5),
+  P("sal2", "Salám Vysočina 100 g", "MASO", 34.9, 14, 5, 24, 15, 0.8, 30, 15),
+  P("slm", "Uherský salám 100 g", "MASO", 44.9, 10, 4, 20, 12, 0.5, 45, 25),
   P("par", "Párky jemné", "MASO", 44.9, 16, 6, 24, 15, 1, 21, 8),
+  P("slp", "Slanina plátky 150 g", "MASO", 39.9, 10, 4, 20, 12, 0.6, 28, 14),
+  P("los", "Losos filet chlazený", "MASO", 159.9, 5, 2, 10, 6, 0.3, 5, 2),
+  // ---------- Ovoce a zelenina ----------
   P("ban", "Banány 1 kg", "Ovoce a zelenina", 29.9, 40, 15, 70, 60, 4, 6, 3),
   P("jab", "Jablka 1 kg", "Ovoce a zelenina", 34.9, 35, 12, 60, 50, 3, 20, 10),
+  P("hru", "Hrušky 1 kg", "Ovoce a zelenina", 44.9, 15, 6, 30, 20, 1, 10, 6),
+  P("pom", "Pomeranče 1,5 kg", "Ovoce a zelenina", 49.9, 20, 8, 35, 30, 1.5, 21, 12),
+  P("man", "Mandarinky 1 kg", "Ovoce a zelenina", 39.9, 20, 8, 35, 30, 1.5, 14, 8),
+  P("cit", "Citrony 500 g", "Ovoce a zelenina", 24.9, 15, 5, 25, 20, 0.6, 21, 12),
+  P("hro", "Hroznové víno bílé 500 g", "Ovoce a zelenina", 59.9, 10, 4, 20, 12, 0.7, 7, 4),
+  P("jah", "Jahody 500 g", "Ovoce a zelenina", 69.9, 8, 4, 18, 10, 0.8, 3, 1),
+  P("avo", "Avokádo", "Ovoce a zelenina", 24.9, 15, 5, 25, 20, 0.8, 7, 4),
   P("raj", "Rajčata keříková", "Ovoce a zelenina", 59.9, 8, 10, 35, 30, 2, 6, 2),
+  P("rch", "Cherry rajčata 250 g", "Ovoce a zelenina", 34.9, 12, 5, 24, 15, 1, 7, 4),
   P("oku", "Okurka salátová", "Ovoce a zelenina", 19.9, 20, 8, 35, 25, 2, 7, 4),
+  P("pap", "Paprika červená", "Ovoce a zelenina", 79.9, 12, 5, 24, 15, 1, 10, 6),
+  P("mrk", "Mrkev 1 kg", "Ovoce a zelenina", 19.9, 15, 6, 30, 25, 1, 21, 14),
+  P("cib", "Cibule 1 kg", "Ovoce a zelenina", 19.9, 20, 6, 30, 30, 1, 30, 20),
+  P("cesn", "Česnek 3 ks", "Ovoce a zelenina", 24.9, 15, 5, 25, 20, 0.6, 45, 30),
   P("bra", "Brambory 2 kg", "Ovoce a zelenina", 44.9, 18, 6, 30, 40, 1, 30, 20),
   P("sal", "Ledový salát", "Ovoce a zelenina", 29.9, 6, 4, 18, 10, 1, 4, -1),
+  P("zam", "Žampiony 250 g", "Ovoce a zelenina", 34.9, 10, 4, 20, 12, 0.8, 5, 2),
+  P("bro", "Brokolice", "Ovoce a zelenina", 39.9, 8, 3, 16, 10, 0.6, 6, 3),
+  // ---------- Pečivo – peče se na prodejně z mražených polotovarů ----------
   P("roh", "Rohlík", "Pečivo", 2.9, 25, 40, 200, 300, 25, 1, 0),
+  P("rcz", "Rohlík celozrnný", "Pečivo", 4.9, 30, 15, 80, 120, 6, 1, 0),
+  P("hou", "Houska", "Pečivo", 3.9, 30, 15, 80, 120, 6, 1, 0),
+  P("kai", "Kaiserka se sezamem", "Pečivo", 5.9, 20, 10, 60, 80, 4, 1, 0),
+  P("bag", "Bageta francouzská", "Pečivo", 19.9, 15, 6, 30, 40, 2, 1, 0),
+  P("bgc", "Bageta cereální", "Pečivo", 24.9, 10, 5, 25, 30, 1.2, 1, 0),
   P("chl", "Chléb kmínový", "Pečivo", 39.9, 12, 6, 25, 20, 1.5, 3, 1),
+  P("chv", "Chléb vícezrnný", "Pečivo", 44.9, 10, 4, 20, 20, 1, 3, 1),
   P("cro", "Croissant máslový", "Pečivo", 14.9, 18, 8, 40, 40, 2, 1, 0),
+  P("crc", "Croissant s čokoládou", "Pečivo", 16.9, 15, 6, 35, 40, 1.5, 1, 0),
+  P("kob", "Kobliha s marmeládou", "Pečivo", 12.9, 15, 6, 35, 40, 1.5, 1, 0),
+  P("don", "Donut s polevou", "Pečivo", 19.9, 10, 4, 25, 30, 1, 1, 0),
+  P("lou", "Loupák", "Pečivo", 6.9, 20, 8, 40, 60, 2, 1, 0),
+  P("pre", "Preclík", "Pečivo", 9.9, 15, 6, 30, 40, 1.2, 1, 0),
+  P("sat", "Šáteček tvarohový", "Pečivo", 14.9, 12, 5, 30, 30, 1, 1, 0),
+  P("pbg", "Pizza bageta šunková", "Pečivo", 29.9, 10, 4, 20, 30, 0.8, 1, 0),
+  P("muf", "Muffin borůvkový", "Pečivo", 19.9, 10, 4, 24, 30, 0.8, 2, 1),
+  // ---------- Trvanlivé a koření ----------
   P("tes", "Těstoviny vřetena 500 g", "Trvanlivé a koření", 24.9, 30, 10, 50, 60, 1, 540, 400),
+  P("spg", "Špagety 500 g", "Trvanlivé a koření", 24.9, 30, 10, 50, 60, 1.2, 540, 400),
   P("ryz", "Rýže dlouhozrnná 1 kg", "Trvanlivé a koření", 39.9, 25, 8, 40, 40, 0.8, 540, 400),
   P("mou", "Mouka hladká 1 kg", "Trvanlivé a koření", 19.9, 20, 8, 40, 50, 0.8, 365, 250),
+  P("cuk", "Cukr krystal 1 kg", "Trvanlivé a koření", 24.9, 25, 8, 40, 50, 0.8, 999, 900),
+  P("olj", "Olej slunečnicový 1 l", "Trvanlivé a koření", 44.9, 20, 6, 30, 40, 0.7, 365, 250),
+  P("olv", "Olivový olej extra panenský 0,5 l", "Trvanlivé a koření", 149.9, 8, 3, 14, 10, 0.2, 540, 400),
   P("sul", "Sůl jodidovaná", "Trvanlivé a koření", 9.9, 20, 6, 30, 30, 0.3, 999, 900),
   P("pep", "Pepř černý mletý", "Trvanlivé a koření", 24.9, 3, 5, 20, 20, 0.2, 720, 500),
+  P("pap2", "Paprika sladká mletá", "Trvanlivé a koření", 19.9, 12, 4, 20, 15, 0.2, 720, 500),
   P("kec", "Kečup jemný", "Trvanlivé a koření", 34.9, 15, 5, 25, 20, 0.5, 270, 200),
+  P("hor", "Hořčice plnotučná", "Trvanlivé a koření", 19.9, 15, 5, 25, 20, 0.4, 270, 200),
+  P("maj", "Majonéza 250 ml", "Trvanlivé a koření", 34.9, 12, 4, 20, 15, 0.4, 180, 120),
+  P("rajp", "Rajčatový protlak 200 g", "Trvanlivé a koření", 14.9, 20, 6, 30, 30, 0.5, 720, 500),
+  P("tun", "Tuňák ve vlastní šťávě", "Trvanlivé a koření", 39.9, 18, 6, 30, 30, 0.6, 999, 900),
+  P("faz", "Fazole v tomatě", "Trvanlivé a koření", 24.9, 15, 5, 25, 20, 0.4, 720, 500),
+  P("kuk", "Kukuřice sterilovaná", "Trvanlivé a koření", 22.9, 15, 5, 25, 20, 0.4, 720, 500),
+  P("ovl", "Ovesné vločky 500 g", "Trvanlivé a koření", 22.9, 15, 5, 25, 25, 0.5, 365, 250),
+  P("mus", "Müsli křupavé 500 g", "Trvanlivé a koření", 59.9, 10, 4, 20, 15, 0.4, 270, 180),
+  P("med", "Med květový 500 g", "Trvanlivé a koření", 99.9, 8, 3, 14, 10, 0.2, 720, 600),
+  P("dzm", "Džem jahodový", "Trvanlivé a koření", 39.9, 10, 4, 20, 15, 0.3, 365, 250),
+  P("kav", "Káva mletá 250 g", "Trvanlivé a koření", 89.9, 15, 5, 25, 25, 0.6, 365, 250),
+  P("kvz", "Káva zrnková 1 kg", "Trvanlivé a koření", 299.9, 6, 2, 10, 8, 0.2, 365, 250),
+  P("caj", "Čaj černý 20 sáčků", "Trvanlivé a koření", 34.9, 12, 4, 20, 15, 0.3, 720, 500),
+  // ---------- Sladké a slané ----------
   P("cok", "Čokoláda mléčná 100 g", "Sladké a slané", 29.9, 30, 10, 50, 40, 1.5, 270, 200),
+  P("cko", "Čokoláda hořká 70 % 100 g", "Sladké a slané", 34.9, 15, 5, 30, 20, 0.6, 365, 250),
+  P("tyc", "Čokoládová tyčinka", "Sladké a slané", 14.9, 30, 10, 50, 40, 1.5, 270, 200),
+  P("bon", "Bonboniéra", "Sladké a slané", 99.9, 8, 3, 14, 10, 0.2, 365, 250),
+  P("gum", "Gumoví medvídci 200 g", "Sladké a slané", 29.9, 15, 5, 25, 20, 0.6, 365, 250),
   P("sus", "Sušenky máslové", "Sladké a slané", 24.9, 22, 8, 40, 30, 1, 180, 150),
+  P("opl", "Oplatky lískooříškové", "Sladké a slané", 19.9, 20, 6, 30, 25, 0.8, 270, 200),
   P("chi", "Chipsy solené", "Sladké a slané", 34.9, 5, 8, 35, 0, 1.2, 120, 90),
+  P("chp", "Chipsy paprikové", "Sladké a slané", 34.9, 18, 6, 30, 25, 1, 120, 90),
+  P("tyl", "Slané tyčinky 200 g", "Sladké a slané", 24.9, 15, 5, 25, 20, 0.6, 180, 120),
+  P("ara", "Arašídy pražené solené", "Sladké a slané", 39.9, 12, 4, 20, 15, 0.4, 270, 200),
+  P("orm", "Oříšková směs 200 g", "Sladké a slané", 69.9, 8, 3, 14, 10, 0.2, 270, 200),
+  // ---------- Nápoje ----------
   P("min", "Minerální voda 1,5 l", "Nápoje", 12.9, 48, 20, 90, 120, 3, 365, 300),
+  P("vnp", "Voda neperlivá 1,5 l", "Nápoje", 9.9, 40, 15, 80, 100, 2.5, 365, 300),
   P("col", "Cola 1,5 l", "Nápoje", 39.9, 30, 12, 60, 60, 2, 180, 150),
+  P("lim", "Limonáda citron 1,5 l", "Nápoje", 24.9, 20, 8, 40, 40, 1, 180, 150),
+  P("ice", "Ledový čaj broskev 1,5 l", "Nápoje", 29.9, 15, 6, 30, 30, 0.8, 180, 150),
+  P("ene", "Energetický nápoj 250 ml", "Nápoje", 24.9, 24, 8, 48, 48, 1.5, 365, 250),
   P("piv", "Pivo světlé 0,5 l", "Nápoje", 19.9, 60, 24, 120, 150, 4, 180, 120),
+  P("pvn", "Pivo nealkoholické 0,5 l", "Nápoje", 17.9, 24, 8, 48, 48, 1, 180, 120),
+  P("vnc", "Víno červené suché 0,75 l", "Nápoje", 99.9, 12, 4, 24, 20, 0.6, 999, 900),
+  P("vnb", "Víno bílé polosuché 0,75 l", "Nápoje", 99.9, 12, 4, 24, 20, 0.6, 999, 900),
   P("dzu", "Pomerančový džus 1 l", "Nápoje", 39.9, 0, 6, 24, 0, 0.8, 120, 90),
+  P("dzj", "Jablečný džus 1 l", "Nápoje", 34.9, 15, 5, 24, 20, 0.6, 120, 90),
+  // ---------- Drogerie ----------
   P("toa", "Toaletní papír 8 rolí", "Drogerie", 89.9, 14, 6, 24, 30, 0.5, 999, 900),
+  P("kuc", "Kuchyňské utěrky 2 role", "Drogerie", 39.9, 12, 4, 20, 20, 0.4, 999, 900),
+  P("kap", "Papírové kapesníky 10 bal.", "Drogerie", 29.9, 15, 5, 25, 25, 0.5, 999, 900),
   P("pra", "Prací gel 1,5 l", "Drogerie", 149.9, 8, 4, 14, 10, 0.2, 720, 500),
+  P("avi", "Aviváž 1 l", "Drogerie", 79.9, 8, 3, 14, 10, 0.2, 720, 500),
+  P("nad", "Prostředek na nádobí 500 ml", "Drogerie", 34.9, 12, 4, 20, 15, 0.4, 720, 500),
+  P("tab", "Tablety do myčky 40 ks", "Drogerie", 159.9, 6, 2, 10, 8, 0.15, 720, 500),
   P("myd", "Tekuté mýdlo", "Drogerie", 39.9, 12, 4, 18, 15, 0.3, 720, 500),
+  P("sam", "Šampon 400 ml", "Drogerie", 69.9, 10, 3, 16, 12, 0.3, 720, 500),
+  P("spr", "Sprchový gel 250 ml", "Drogerie", 39.9, 12, 4, 20, 15, 0.4, 720, 500),
+  P("zub", "Zubní pasta", "Drogerie", 34.9, 12, 4, 20, 15, 0.4, 720, 500),
+  P("dez", "Deodorant sprej", "Drogerie", 59.9, 10, 3, 16, 12, 0.3, 720, 500),
+  P("plk", "Pleny vel. 4", "Drogerie", 279.9, 4, 2, 8, 6, 0.1, 999, 900),
 ];
 
 const isProduct = (x: unknown): x is Product => {
@@ -3246,7 +3359,7 @@ const withInbound = (p: Product, list: Inbound[]): Product => ({
   ...p, inbound: list, ordered: list.reduce((n, x) => n + x.qty, 0), orderAt: list.length ? Math.min(...list.map((x) => x.at)) : null,
 });
 // Kapacita skladu pro položku (čerstvé s krátkou trvanlivostí mají míň místa).
-const whCap = (p: Product) => (p.shelfLife <= 7 ? p.max * 2 : p.max * 3);
+const whCap = (p: Product) => (p.shelfLife <= 7 && !isBake(p) ? p.max * 2 : p.max * 3);
 // Objednává se po baleních / kartonech.
 const packOf = (p: Product) => (p.max >= 150 ? 50 : p.max >= 60 ? 12 : p.max >= 24 ? 6 : 4);
 const dailySales = (p: Product) => p.perHour * (OPEN_TO - OPEN_FROM + 1);
@@ -3268,7 +3381,7 @@ const recommendQty = (p: Product, abs: number, day: number) => {
   const hours = openHoursBetween(abs, T + 24);
   let demand = p.perHour * hours * 1.1 + p.min;
   // Čerstvé zboží nemá smysl objednávat na déle, než vydrží.
-  if (p.shelfLife <= 7) demand = Math.min(demand, p.perHour * openHoursBetween(abs, T + p.shelfLife * 24) + p.min);
+  if (p.shelfLife <= 7 && !isBake(p)) demand = Math.min(demand, p.perHour * openHoursBetween(abs, T + p.shelfLife * 24) + p.min);
   const have = usableStock(p, day) + p.ordered;
   const room = Math.max(0, whCap(p) - p.warehouse - p.ordered);
   const need = Math.max(0, Math.min(room, demand - have));
@@ -3320,8 +3433,17 @@ const devOffset = () => {
   try { return Number(localStorage.getItem("sms-dev-offset") || 0) || 0; } catch { return 0; }
 };
 // Jak dlouho mu doplnění trvá (v sekundách): vedení a zkušení skladníci rychleji, nováčci až 5 minut.
-function restockSeconds(e: Employee | undefined, st: EmpStats | undefined, day: number) {
+// Pečení z polotovaru trvá déle než doplnění; pekař to zvládne nejrychleji.
+const BAKE_MIN_S = 150;
+function restockSeconds(e: Employee | undefined, st: EmpStats | undefined, day: number, bake = false) {
   if (!e) return RESTOCK_MAX_S;
+  if (bake) {
+    let b = e.position === "Pekař" ? 0.55 : 1;
+    const pk = e.skills?.pekarna;
+    if (pk) b *= [1, 1, 0.95, 0.85, 0.75, 0.65][pk] ?? 1;
+    if (e.performance >= 90) b *= 0.9;
+    return Math.round(Math.max(BAKE_MIN_S, Math.min(RESTOCK_MAX_S, RESTOCK_MAX_S * b)));
+  }
   let f = 1;
   if (isManagement(e.id) || e.role) f *= 0.45; // vedoucí, zástupci, manažeři
   const sk = e.skills?.sklad;
@@ -3394,7 +3516,7 @@ function StockButtons({ p, day, tasks, employees, actions }: {
     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
       {level === "expired" && <button className="dismiss-button" onClick={() => actions.writeOff(p.id)}>Odepsat</button>}
       {(level === "out" || level === "low") && p.warehouse > 0 && !task && !picking && (
-        <button className="start-button" onClick={() => setPicking(true)}>Poslat doplnit</button>
+        <button className="start-button" onClick={() => setPicking(true)}>{isBake(p) ? "Poslat upéct" : "Poslat doplnit"}</button>
       )}
       {picking && !task && (
         <>
@@ -3414,7 +3536,7 @@ function StockButtons({ p, day, tasks, employees, actions }: {
       {canOrder && (level !== "ok" || p.warehouse < p.min) && (
         <button className="skip-button" onClick={() => actions.order(p.id)} title="Objedná doporučené množství na nejbližší ranní závoz">Objednat</button>
       )}
-      {task && <RestockBar task={task} name={`Doplňuje ${worker ?? ""}`} />}
+      {task && <RestockBar task={task} name={isBake(p) ? `Peče ${worker ?? ""} ◐` : `Doplňuje ${worker ?? ""}`} />}
       {p.ordered > 0 && <span className="muted-text">Na cestě {p.ordered} ks{inboundOf(p).some((x) => x.express) ? " ⚡" : ""}</span>}
     </div>
   );
@@ -3583,7 +3705,7 @@ function OrderPanel({ products, day, absHour, cash, onSend }: {
                     const expired = p.shelf > 0 && p.expires < day;
                     return (
                       <tr key={p.id} className={q > 0 ? "has" : ""}>
-                        <td className="ord-name"><strong>{p.name}</strong><small>{money(p.price)} · balení {pack} ks · trvanlivost {p.shelfLife > 60 ? "dlouhá" : `${p.shelfLife} d`}</small></td>
+                        <td className="ord-name"><strong>{p.name}{isBake(p) ? " – polotovar" : ""}</strong><small>{money(p.price)} · balení {pack} ks · {isBake(p) ? `mražený polotovar, po upečení vydrží ${p.shelfLife} d` : `trvanlivost ${p.shelfLife > 60 ? "dlouhá" : `${p.shelfLife} d`}`}</small></td>
                         <td>{p.shelf}/{p.max}{expired && <div style={{ color: "#b42318", fontSize: 11, fontWeight: 700 }}>prošlé</div>}</td>
                         <td>
                           {p.warehouse} / {cap}
@@ -3739,7 +3861,7 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
                   <div className="performance-track"><span style={{ width: `${Math.min(100, Math.round((p.shelf / p.max) * 100))}%` }} /></div>
                   <small>{p.shelf} / {p.max} ks</small>
                 </div>
-                <div className="employee-pay"><strong>{p.warehouse} ks</strong><span>{p.ordered ? `+ ${p.ordered} ks na cestě` : `min. na prodejně ${p.min}`}</span></div>
+                <div className="employee-pay"><strong>{p.warehouse} ks{isBake(p) ? " polotovaru" : ""}</strong><span>{p.ordered ? `+ ${p.ordered} ks na cestě` : isBake(p) ? "mražený, peče se na prodejně" : `min. na prodejně ${p.min}`}</span></div>
                 <div className="employee-role">
                   {p.shelf === 0 ? "—" : p.shelfLife > 60 ? "Trvanlivé" : left < 0 ? `Prošlo před ${-left} d` : left === 0 ? "Končí dnes" : `Ještě ${left} d`}
                 </div>
@@ -3776,8 +3898,8 @@ const OVERTIME_BONUS = 0.25; // příplatek za přesčas
 const SICK_RATE = 0.6; // náhrada mzdy při nemoci (zjednodušeně 60 %)
 const DEFAULT_RATE = 160; // výchozí hodinovka DPP / DPČ
 const PURCHASE_RATIO = 0.75; // nákupní cena zboží = 75 % prodejní (platí se centrále podle prodeje)
-// 41 položek v Zásobách je jen vzorek sortimentu – tržby celé prodejny jsou zhruba 35× vyšší.
-const SORTIMENT_FACTOR = 35;
+// Položky v Zásobách jsou vzorek sortimentu (143 položek) – tržby celé prodejny jsou zhruba 14× vyšší (stejně jako dřív 41 položek × 35).
+const SORTIMENT_FACTOR = 14;
 
 type AttStatus = "Práce" | "Dovolená" | "Nemoc" | "Mimo plán";
 type Att = { h: number; s: AttStatus; shift?: string };
@@ -5581,9 +5703,21 @@ export default function Home() {
   const [trainings, setTrainings] = usePersisted<Training[]>("sms-trainings-v1", initialTrainings, Array.isArray);
   const [results, setResults] = usePersisted<Results>("sms-training-results-v1", {}, isRecord);
   const [stats, setStats] = usePersisted<StatsMap>("sms-stats-v1", {}, isRecord);
-  const [products, setProducts] = usePersisted<Product[]>(
+  const [products, setProducts, productsReady] = usePersisted<Product[]>(
     "sms-stock-v1", initialProducts, (x) => Array.isArray(x) && x.length > 0 && x.every(isProduct)
   );
+  // Rozšířený sortiment: chybějící položky z katalogu se přidají (plné regály, zásoba ve skladu).
+  useEffect(() => {
+    if (!productsReady) return;
+    const have = new Set(products.map((p) => p.id));
+    const missing = sampleProducts().filter((p) => !have.has(p.id));
+    if (missing.length) {
+      setProducts((list) => {
+        const ids = new Set(list.map((p) => p.id));
+        return [...list, ...sampleProducts().filter((p) => !ids.has(p.id)).map(freshStart).map((p) => ({ ...p, expires: p.expires + day - 1 }))];
+      });
+    }
+  }, [productsReady, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
   const [leaves, setLeaves] = usePersisted<LeaveRequest[]>("sms-leaves-v1", initialLeaves, Array.isArray);
   const [tasksDone, setTasksDone] = usePersisted<Record<string, number>>("sms-tasks-done-v1", {}, isRecord);
@@ -6003,7 +6137,7 @@ export default function Home() {
       ? ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"]
       : ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"];
     // U čerstvého zboží má přednost specialista čerstvosti (ten z vedení, kdo je k tomu vybraný).
-    const rank = (x: Member) => (FRESH.has(category) && x.fresh ? -1 : order.indexOf(x.position));
+    const rank = (x: Member) => (category === "Pečivo" && x.position === "Pekař" ? -2 : FRESH.has(category) && x.fresh ? -1 : order.indexOf(x.position));
     return activeShifts
       .flatMap((s) => s.members)
       .filter((x) => dutyIds.has(x.employeeId) && !busy.has(x.employeeId) && x.position !== "Hlavní pokladní")
@@ -6011,7 +6145,7 @@ export default function Home() {
   };
   // Seznam pro ruční výběr: všichni na směně, seřazení podle rychlosti; pokladník a zaneprázdnění zamčení.
   const workersFor = (productId: string): WorkerOption[] => {
-    void productId;
+    const bake = isBake(productOf(productId) ?? { category: "MOPRO" });
     const restocking = new Set(stockTasks.map((t) => t.employeeId));
     const training = new Set(sessions.map((x) => x.employeeId));
     return activeShifts
@@ -6019,7 +6153,7 @@ export default function Home() {
       .filter(({ m }) => dutyIds.has(m.employeeId))
       .map(({ m }) => {
         const e = employees.find((x) => x.id === m.employeeId);
-        const seconds = restockSeconds(e, stats[m.employeeId], day);
+        const seconds = restockSeconds(e, stats[m.employeeId], day, bake);
         const reason = m.position === "Hlavní pokladní" ? "je na hlavní pokladně"
           : restocking.has(m.employeeId) ? "už doplňuje" : training.has(m.employeeId) ? "je na školení" : undefined;
         return {
@@ -6029,6 +6163,7 @@ export default function Home() {
         };
       })
       .sort((a, b) => Number(a.disabled) - Number(b.disabled) || a.seconds - b.seconds);
+    void bake;
   };
   // Odeslání objednávky: zaplatí se hned, běžná přijde v 6:00 (uzávěrka 22:00), expres do 2 h za příplatek.
   const placeOrder = (lines: { id: string; qty: number }[], express: boolean) => {
@@ -6086,18 +6221,24 @@ export default function Home() {
     restock: (id, workerId) => {
       const p = productOf(id);
       if (!p) return;
-      if (p.warehouse === 0) return setNotice(`${p.name}: ve skladu nic není – nejdřív objednej.`);
+      if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
       const chosen = workerId ? activeShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId) : undefined;
       if (chosen?.position === "Hlavní pokladní") return setNotice("Hlavního pokladníka od pokladny posílat nejde – vyber někoho jiného.");
       const worker = chosen ?? pickWorker(p.category);
       if (!worker) return setNotice("Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
-      const secs = restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day);
+      const bake = isBake(p);
+      const secs = restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake);
       setStockTasks((list) => [...list, {
         id: crypto.randomUUID(), productId: id, employeeId: worker.employeeId, doneAt: absHour + 1,
         startMs: Date.now() + devOffset(), durationMs: secs * 1000,
       }]);
-      addEvent("▣", "gold", `Doplňování: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) jde doplnit regál · ${mmss(secs * 1000)}`);
-      setNotice(`${nameOf(worker.employeeId)} jde doplnit ${p.name} – zabere to ${mmss(secs * 1000)} min.`);
+      if (bake) {
+        addEvent("◐", "gold", `Pečení: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) peče z polotovaru · ${mmss(secs * 1000)}`);
+        setNotice(`${nameOf(worker.employeeId)} jde péct ${p.name} z polotovaru – v troubě to bude ${mmss(secs * 1000)} min.`);
+      } else {
+        addEvent("▣", "gold", `Doplňování: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) jde doplnit regál · ${mmss(secs * 1000)}`);
+        setNotice(`${nameOf(worker.employeeId)} jde doplnit ${p.name} – zabere to ${mmss(secs * 1000)} min.`);
+      }
     },
     discount: (id) => {
       const p = productOf(id);
@@ -6478,7 +6619,7 @@ export default function Home() {
         if (low && !tasks.some((k2) => k2.employeeId === l.id)) {
           tasks = [...tasks, {
             id: crypto.randomUUID(), productId: low.id, employeeId: l.id, doneAt: t + 1,
-            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(l.id), st[l.id], d) * 1000,
+            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(l.id), st[l.id], d, isBake(low)) * 1000,
           }];
         }
       });
@@ -6509,10 +6650,20 @@ export default function Home() {
             return l === "expired" || ((l === "out" || l === "low") && p.warehouse > 0);
           })
           .sort((a, b) => LEVELS[levelOf(b, d)].rank - LEVELS[levelOf(a, d)].rank);
-        todo.slice(0, Math.min(2, workers.length)).forEach((p, i) => {
+        // Pečivo peče pekař (z polotovaru), ostatní zboží doplňují lidé na krabicování.
+        const bakers = duty.map(({ x }) => x).filter((x) => x.position === "Pekař" && !busy.has(x.employeeId));
+        const bakeTodo = todo.filter((p) => isBake(p) && levelOf(p, d) !== "expired").slice(0, bakers.length);
+        bakeTodo.forEach((p, i) => {
+          tasks = [...tasks, {
+            id: crypto.randomUUID(), productId: p.id, employeeId: bakers[i].employeeId, doneAt: t + 1,
+            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(bakers[i].employeeId), st[bakers[i].employeeId], d, true) * 1000,
+          }];
+        });
+        const rest = todo.filter((p) => !bakeTodo.includes(p));
+        rest.slice(0, Math.min(2, workers.length)).forEach((p, i) => {
           tasks = [...tasks, {
             id: crypto.randomUUID(), productId: p.id, employeeId: workers[i].employeeId, doneAt: t + 1,
-            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(workers[i].employeeId), st[workers[i].employeeId], d) * 1000,
+            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(workers[i].employeeId), st[workers[i].employeeId], d, isBake(p)) * 1000,
           }];
         });
       }
@@ -6772,8 +6923,13 @@ export default function Home() {
           expires: xBase === 0 ? day + x.shelfLife : x.expires, discount: xBase === 0 ? false : x.discount,
         };
       }));
-      addEvent("▣", "green", `Doplněno: ${p.name}`, `${name} doplnil(a) ${qty} ks${expired ? " a vyřadil(a) prošlé" : ""} · ${mmss(k.durationMs ?? 0)}`);
-      logFor(k.employeeId, { tasks: 1 }, `Doplnil(a) ${p.name} (${qty} ks) za ${mmss(k.durationMs ?? 0)}`);
+      if (isBake(p)) {
+        addEvent("◐", "green", `Upečeno: ${p.name}`, `${name} upekl(a) ${qty} ks z polotovaru${expired ? " a vyřadil(a) staré pečivo" : ""} · ${mmss(k.durationMs ?? 0)}`);
+        logFor(k.employeeId, { tasks: 1 }, `Upekl(a) ${p.name} (${qty} ks) za ${mmss(k.durationMs ?? 0)}`);
+      } else {
+        addEvent("▣", "green", `Doplněno: ${p.name}`, `${name} doplnil(a) ${qty} ks${expired ? " a vyřadil(a) prošlé" : ""} · ${mmss(k.durationMs ?? 0)}`);
+        logFor(k.employeeId, { tasks: 1 }, `Doplnil(a) ${p.name} (${qty} ks) za ${mmss(k.durationMs ?? 0)}`);
+      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMs, clockReady]);
