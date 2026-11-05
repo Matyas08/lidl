@@ -6402,7 +6402,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 14 }}>
           {FOCUSES.map((f) => {
             const people = active.filter((e) => hasFocus(e, f.key));
-            const addable = active.filter((e) => !hasFocus(e, f.key) && !isManagement(e.id)).sort((a, b) => a.name.localeCompare(b.name, "cs"));
+            const addable = active.filter((e) => !hasFocus(e, f.key)).sort((a, b) => a.name.localeCompare(b.name, "cs"));
             const tone = f.key === "Pekárna" ? { bg: "#fff7ed", bd: "#fed7aa", fg: "#c2410c" } : { bg: "#ecfdf3", bd: "#abefc6", fg: "#067647" };
             return (
               <div key={f.key} style={{ border: `1px solid ${tone.bd}`, background: tone.bg, borderRadius: 16, padding: 14 }}>
@@ -7027,6 +7027,16 @@ export default function Home() {
       return { ...e, focus: f };
     }));
   }, [staff, staffReady]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Manažer (Matyáš) má zaměření Čerstvost – nastaví se jednou, pak jde v Trainingu odebrat.
+  const [mgrFreshSet, setMgrFreshSet] = usePersisted<boolean>("sms-mgr-fresh-v1", false, (x) => typeof x === "boolean");
+  useEffect(() => {
+    if (!staffReady || mgrFreshSet) return;
+    const m = staff.find((e) => e.id === MANAGER_ID);
+    if (!m) return;
+    if (!hasFocus(m, "Čerstvost")) setStaff((list) => list.map((e) => (e.id === MANAGER_ID ? { ...e, focus: [...(e.focus ?? []), "Čerstvost"] } : e)));
+    setMgrFreshSet(true);
+  }, [staff, staffReady, mgrFreshSet]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Nové pozice: staré „Skladník“, „Specialista čerstvosti“, „Dokumentace“ v profilech zaměstnanců převést.
   useEffect(() => {
