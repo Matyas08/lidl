@@ -131,7 +131,8 @@ const normEmpPos = (p: string): Position => {
 };
 
 type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean };
-type Shift = { id: string; name: string; start: string; end: string; members: Member[] };
+// custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
+type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs };
 
 // Potřeba lidí se liší podle směny. Ranní a odpolední podle tabulky výše, mezisměna = 1 člověk.
 type Needs = { pos: Partial<Record<Position, number>>; cash: number; total: number; fresh: number };
@@ -142,8 +143,13 @@ const FULL_NEEDS: Needs = {
 const MID_NEEDS: Needs = { pos: {}, cash: 0, total: 1, fresh: 0 };
 // Na mezisměně se pekárna, krabicování ani odbíhání na pokladnu neplánuje.
 const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování"];
-const isMidShift = (s: { name: string }) => s.name.trim().toLowerCase().startsWith("mezi");
-const needsOf = (s: Shift): Needs => (isMidShift(s) ? MID_NEEDS : FULL_NEEDS);
+const isMidShift = (s: { name: string; needs?: Needs }) => !s.needs && s.name.trim().toLowerCase().startsWith("mezi");
+const needsOf = (s: Shift): Needs => s.needs ?? (isMidShift(s) ? MID_NEEDS : FULL_NEEDS);
+// „Volná“ směna: jen počet lidí, pozici každému vybereš (mezisměna nebo vlastní směna bez rozpisu pozic).
+const hasPosNeeds = (n: Needs) => Object.values(n.pos).some((x) => (x ?? 0) > 0);
+const isFlexShift = (s: Shift) => (s.needs ? !hasPosNeeds(s.needs) : isMidShift(s));
+// Směna přes půlnoc (např. noční 22:00–06:00).
+const isOvernight = (s: { start: string; end: string }) => toMin(s.end) <= toMin(s.start);
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
 const sumNeeds = (list: Shift[]): Needs => ({
@@ -183,7 +189,10 @@ const coverageOf = (members: Member[], employees: Employee[], needs: Needs): Cov
     .filter((r) => r.count < r.need)
     .map((r) => ({ label: r.name, position: r.name, count: r.need - r.count }));
   if (cash < needs.cash) missing.push({ label: "pokladny 2–4", count: needs.cash - cash });
-  if (present.length < needs.total) missing.push({ label: needs.total === 1 ? "člověk" : "lidé", count: needs.total - present.length });
+  // Celkový počet lidí: započítá se jen to, co už nechybí na konkrétních pozicích.
+  const posMissing = missing.reduce((n, x) => n + x.count, 0);
+  const restMissing = needs.total - present.length - posMissing;
+  if (restMissing > 0) missing.push({ label: restMissing === 1 ? "člověk" : "lidé", count: restMissing });
   return {
     rows, cash, cashNeed: needs.cash, fresh, freshNeed: needs.fresh,
     unassigned: present.filter((x) => x.position === "Bez pozice").length,
@@ -950,17 +959,18 @@ function PrintPlan({ days, startOptions, start, setStart, planOf, staffOf, allEm
           <tbody>
             {names.map((name) => {
               const sample = days.map((d) => planOf(d).find((x) => x.name === name)).find(Boolean) as Shift;
-              const mid = isMidShift(sample);
+              const mid = isFlexShift(sample);
+              const midLabel = isMidShift(sample) ? "Na mezisměně" : "Na směně";
               const posList = POSITIONS.filter((p) => days.some((d) => {
                 const sh = planOf(d).find((x) => x.name === name);
                 return sh && (needOf(needsOf(sh), p.name) > 0 || sh.members.some((m) => m.position === p.name));
               }));
               const rows = mid ? [null] : posList;
               return [
-                <tr key={`${name}-h`} className="shiftrow"><td colSpan={days.length + 1}>{name}<span>{shiftTime(name)}{mid ? " · 1 člověk" : ""}</span></td></tr>,
+                <tr key={`${name}-h`} className="shiftrow"><td colSpan={days.length + 1}>{name}<span>{shiftTime(name)}{mid ? ` · ${needsOf(sample).total} ${needsOf(sample).total === 1 ? "člověk" : "lidé"}` : ""}</span></td></tr>,
                 ...rows.map((p) => (
                   <tr key={`${name}-${p?.name ?? "mid"}`}>
-                    <td className="pos">{p ? p.name : "Na mezisměně"}{p && p.need > 0 && <small>potřeba {p.need}×</small>}</td>
+                    <td className="pos">{p ? p.name : midLabel}{p && needOf(needsOf(sample), p.name) > 0 && <small>potřeba {needOf(needsOf(sample), p.name)}×</small>}</td>
                     {days.map((d) => {
                       const sh = planOf(d).find((x) => x.name === name);
                       if (!sh) return <td key={d} />;
@@ -1097,6 +1107,70 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     });
   };
   const planOfDayLocal = (d: number) => cleanPlan(dayPlans[String(d)] ?? template, ids);
+
+  /* --- Vlastní směny (např. noční): název, od–do, počet lidí, případně rozpis pozic --- */
+  const CUSTOM_POS = POSITIONS.filter((p) => p.name !== "Bez pozice");
+  const emptyForm = { name: "", start: "22:00", end: "06:00", total: "3", fresh: false, scope: "all" as "all" | "day", pos: {} as Partial<Record<Position, string>> };
+  const [csOpen, setCsOpen] = useState(false);
+  const [csEdit, setCsEdit] = useState<string | null>(null);
+  const [cs, setCs] = useState(emptyForm);
+  const csPosSum = CUSTOM_POS.reduce((n, p) => n + Math.max(0, Math.round(Number(cs.pos[p.name] || 0))), 0);
+  const openCustom = (sh?: Shift) => {
+    if (sh) {
+      const n = needsOf(sh);
+      setCs({
+        name: sh.name, start: sh.start, end: sh.end, total: String(n.total), fresh: n.fresh > 0, scope: "all",
+        pos: Object.fromEntries(Object.entries(n.pos).filter(([, v]) => (v ?? 0) > 0).map(([k, v]) => [k, String(v)])) as Partial<Record<Position, string>>,
+      });
+      setCsEdit(sh.id);
+    } else {
+      setCs({ ...emptyForm, scope: selDay === null ? "all" : "day" });
+      setCsEdit(null);
+    }
+    setCsOpen(true);
+  };
+  const saveCustom = () => {
+    const name = cs.name.trim();
+    if (!name) return setNotice("Zadej název směny (např. Noční).");
+    if (!/^\d{2}:\d{2}$/.test(cs.start) || !/^\d{2}:\d{2}$/.test(cs.end) || cs.start === cs.end) return setNotice("Zadej platný začátek a konec směny (nesmí být stejné).");
+    const pos = Object.fromEntries(CUSTOM_POS
+      .map((p) => [p.name, Math.max(0, Math.round(Number(cs.pos[p.name] || 0)))] as const)
+      .filter(([, v]) => v > 0)) as Partial<Record<Position, number>>;
+    const total = Math.max(0, Math.round(Number(cs.total) || 0));
+    if (total === 0 && csPosSum === 0) return setNotice("Zadej, kolik lidí má na směně být.");
+    const needs: Needs = { pos, cash: 0, total: Math.max(total, csPosSum), fresh: cs.fresh ? 1 : 0 };
+    const sameName = (list: Shift[]) => list.some((x) => x.id !== csEdit && x.name.trim().toLowerCase() === name.toLowerCase());
+    if (sameName(template) || (selDay !== null && sameName(shown))) return setNotice(`Směna „${name}“ už existuje – zvol jiný název.`);
+    const hours = ((toMin(cs.end) - toMin(cs.start) + 1440) % 1440) / 60;
+    if (csEdit) {
+      const upd = (list: Shift[]) => list.map((x) => (x.id === csEdit ? { ...x, name, start: cs.start, end: cs.end, needs } : x));
+      setTemplate(upd);
+      setDayPlans((dp) => Object.fromEntries(Object.entries(dp).map(([k, v]) => [k, upd(v)])));
+      setNotice(`Směna ${name} upravena (${cs.start}–${cs.end}, ${needs.total} lidí).`);
+    } else {
+      const sh: Shift = { id: `c-${crypto.randomUUID()}`, name, start: cs.start, end: cs.end, members: [], custom: true, needs };
+      if (cs.scope === "all" || selDay === null) {
+        setTemplate((l) => [...l, sh]);
+        // Dny, které už mají vlastní plán, dostanou směnu taky (jinak by ji neměly).
+        setDayPlans((dp) => Object.fromEntries(Object.entries(dp).map(([k, v]) => [k, v.some((x) => x.id === sh.id) ? v : [...v, sh]])));
+        setNotice(`Přidána směna ${name} (${cs.start}–${cs.end}, ${needs.total} lidí) do šablony i do všech dnů.`);
+      } else {
+        setShown((l) => [...l, sh]);
+        setNotice(`Přidána směna ${name} (${cs.start}–${cs.end}, ${needs.total} lidí) jen pro ${dayLabel(selDay)}.`);
+      }
+    }
+    if (hours > SHIFT_NORM) setNotice(`Pozor: směna ${name} má ${hours} h – co je nad ${SHIFT_NORM} h, počítá se jako přesčas.`);
+    setCsOpen(false);
+    setCsEdit(null);
+  };
+  const deleteCustom = (sh: Shift) => {
+    if (!window.confirm(`Smazat směnu „${sh.name}“ ze šablony i ze všech dnů? Lidé na ní zařazení se uvolní.`)) return;
+    const drop = (list: Shift[]) => list.filter((x) => x.id !== sh.id);
+    setTemplate(drop);
+    setDayPlans((dp) => Object.fromEntries(Object.entries(dp).map(([k, v]) => [k, drop(v)])));
+    setNotice(`Směna ${sh.name} smazána.`);
+  };
+
   const dayLabel = (d: number) => `${d === day ? "Dnes" : d === day + 1 ? "Zítra" : dateOf(d)} · ${DAY_SHORT[weekdayIndex(d)]}`;
   const byId = new Map(employees.map((e) => [e.id, e]));
   const staffOf = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
@@ -1242,7 +1316,66 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         {selDay !== null && own && <button className="pln-btn" onClick={saveAsTemplate}>Použít jako šablonu</button>}
       </div>
 
-      <PlanEditor key={String(sel)} plan={shown} setPlan={setShown}
+      <div className="pln-card">
+        <div className="pln-head">
+          <div>
+            <h2>Vlastní směny</h2>
+            <p>Přidej si vlastní směnu – třeba noční na doplňování. Zadáš název, od kdy do kdy a kolik lidí na ní má být (případně i na jakých pozicích).
+              {template.some((x) => x.custom) ? ` Máš: ${template.filter((x) => x.custom).map((x) => `${x.name} ${x.start}–${x.end}`).join(", ")}.` : ""}</p>
+          </div>
+          {!csOpen && <button className="pln-btn primary" onClick={() => openCustom()}>+ Přidat vlastní směnu</button>}
+        </div>
+        {csOpen && (
+          <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Název směny
+                <input value={cs.name} placeholder="např. Noční" onChange={(e) => setCs({ ...cs, name: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", minWidth: 160 }} />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Od
+                <input type="time" value={cs.start} onChange={(e) => setCs({ ...cs, start: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }} />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Do
+                <input type="time" value={cs.end} onChange={(e) => setCs({ ...cs, end: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }} />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Počet lidí celkem
+                <input type="number" min={0} max={30} value={cs.total} onChange={(e) => setCs({ ...cs, total: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", width: 90 }} />
+              </label>
+              <span style={{ fontSize: 12, color: "#667085", paddingBottom: 8 }}>
+                {cs.start && cs.end && cs.start !== cs.end ? `${((toMin(cs.end) - toMin(cs.start) + 1440) % 1440) / 60} h${toMin(cs.end) <= toMin(cs.start) ? " · přes půlnoc" : ""}` : ""}
+              </span>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "#344054", marginBottom: 6 }}>Kolik lidí na jakou pozici <small style={{ fontWeight: 400, color: "#667085" }}>(nepovinné – když nevyplníš, pozici každému vybereš sama na směně)</small></div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+                {CUSTOM_POS.map((p) => (
+                  <label key={p.name} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "#344054", border: "1px solid #e4e7ec", borderRadius: 8, padding: "4px 8px" }}>
+                    {p.icon} {p.short}
+                    <input type="number" min={0} max={20} value={cs.pos[p.name] ?? ""} placeholder="0"
+                      onChange={(e) => setCs({ ...cs, pos: { ...cs.pos, [p.name]: e.target.value } })} style={{ width: 48, padding: "3px 6px", borderRadius: 6, border: "1px solid #d0d5dd" }} />
+                  </label>
+                ))}
+              </div>
+              {csPosSum > Math.round(Number(cs.total) || 0) && <small style={{ color: "#b54708" }}>Na pozicích je {csPosSum} lidí – celkový počet se podle toho zvedne na {csPosSum}.</small>}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", fontSize: 13, color: "#344054" }}>
+              <label style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" checked={cs.fresh} onChange={(e) => setCs({ ...cs, fresh: e.target.checked })} /> Potřebuje specialistu čerstvosti
+              </label>
+              {!csEdit && selDay !== null && (
+                <select value={cs.scope} onChange={(e) => setCs({ ...cs, scope: e.target.value as "all" | "day" })} style={{ padding: "5px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }}>
+                  <option value="all">Přidat do šablony a všech dnů</option>
+                  <option value="day">Jen pro {dayLabel(selDay)}</option>
+                </select>
+              )}
+              <span style={{ flex: 1 }} />
+              <button className="pln-btn" onClick={() => { setCsOpen(false); setCsEdit(null); }}>Zrušit</button>
+              <button className="pln-btn primary" onClick={saveCustom}>{csEdit ? "Uložit změny" : "✓ Přidat směnu"}</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <PlanEditor key={String(sel)} plan={shown} setPlan={setShown} onEditShift={(sh) => openCustom(sh)} onDeleteShift={deleteCustom}
         // Šablona platí pro všechny dny – dnešní nemoc či dovolená nikomu nebrání v zařazení do šablony.
         employees={selDay === null ? staff.filter((e) => !e.guestOf).map((e) => ({ ...e, status: "Aktivní" as Status })) : staff} setNotice={setNotice}
         allowGuests={selDay !== null}
@@ -1252,7 +1385,9 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   );
 }
 
-function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null }: {
+function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null, onEditShift, onDeleteShift }: {
+  onEditShift?: (s: Shift) => void; // úprava vlastní směny (název, čas, počty lidí)
+  onDeleteShift?: (s: Shift) => void; // smazání vlastní směny
   planDay?: number | null; // den, který se plánuje (null = šablona)
   allowGuests?: boolean; // půjčení lidé jdou plánovat jen na konkrétní dny (ne do šablony)
   restIssue?: (employeeId: string, s: Shift) => string | null;
@@ -1297,7 +1432,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     return list;
   };
   const defaultPosFor = (s: Shift, e: Employee): Position => {
-    if (!isMidShift(s)) return "Krabicování / doplňování";
+    if (!isFlexShift(s)) return "Krabicování / doplňování";
     if (isBrigadnik(e)) return "Brigádník";
     return e.position && positionsFor(e, undefined, s).some((p) => p.name === e.position) ? e.position : "Attendant";
   };
@@ -1461,7 +1596,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         <div className="pln-head">
           <div>
             <h2>Souhrn dne</h2>
-            <p>Každý člověk může být jen na jedné směně. Volných zaměstnanců: <strong>{free.length}</strong>. Ranní a odpolední: 2× vedení, 1× hlavní pokladní, 1× pekař, 2× krabicování, 1× attendant + brigádníci podle potřeby. Mezisměna: 1 člověk.</p>
+            <p>Každý člověk může být jen na jedné směně. Volných zaměstnanců: <strong>{free.length}</strong>. Ranní a odpolední: 2× vedení, 1× hlavní pokladní, 1× pekař, 2× krabicování, 1× attendant + brigádníci podle potřeby. Mezisměna: 1 člověk. Vlastní směny (např. noční) mají počty, které jsi jim nastavil(a).</p>
           </div>
           <button className="pln-btn primary" onClick={confirmPlan}>✓ Potvrdit plán</button>
         </div>
@@ -1485,6 +1620,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         {plan.map((s, si) => {
           const cov = covOf(s);
           const mid = isMidShift(s);
+          const flex = isFlexShift(s);
           const need = needTotal(cov);
           const filled = filledTotal(cov);
           const allowed = POSITIONS.filter((p) => !mid || !MID_EXCLUDED.includes(p.name));
@@ -1494,7 +1630,13 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             <div key={s.id} className={`pln-shift t${shiftTone(s, si)} ${mid ? "is-mid" : ""}`}>
               <div className="pln-shift-top">
                 <div className="row">
-                  <h3>{s.name}</h3>
+                  <h3>{s.name}{s.custom && <small style={{ marginLeft: 6, fontSize: 11, fontWeight: 600, color: "#667085" }}>vlastní</small>}</h3>
+                  {s.custom && (
+                    <span style={{ display: "inline-flex", gap: 4 }}>
+                      {onEditShift && <button className="pln-btn" style={{ padding: "2px 8px", fontSize: 12 }} title="Upravit směnu" onClick={() => onEditShift(s)}>✎</button>}
+                      {onDeleteShift && <button className="pln-btn" style={{ padding: "2px 8px", fontSize: 12 }} title="Smazat směnu" onClick={() => onDeleteShift(s)}>🗑</button>}
+                    </span>
+                  )}
                   <span className="time">
                     <input type="time" value={s.start} onChange={(e) => patch(s.id, { start: e.target.value })} />–
                     <input type="time" value={s.end} onChange={(e) => patch(s.id, { end: e.target.value })} />
@@ -1510,17 +1652,20 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
               </div>
 
               <div className="pln-shift-body">
-                {mid ? (
-                  // Mezisměna: stačí jeden člověk, pozici mu vybereš.
+                {flex ? (
+                  // Mezisměna (1 člověk) nebo vlastní směna jen s počtem lidí: pozici každému vybereš.
                   <div className={`pln-sec ${cov.present < cov.totalNeed ? "low" : ""}`}>
                     <div className="pln-sec-h">
-                      <span className="pln-ico">1</span>
-                      <b>Na mezisměně</b>
-                      <small>jeden člověk, pozici vybereš</small>
+                      <span className="pln-ico">{cov.totalNeed}</span>
+                      <b>{mid ? "Na mezisměně" : "Na směně"}</b>
+                      <small>{cov.totalNeed === 1 ? "jeden člověk" : `${cov.totalNeed} lidé`}, pozici vybereš</small>
                       <span className={`pln-cnt ${cov.present < cov.totalNeed ? "low" : cov.present > cov.totalNeed ? "over" : ""}`}>{cov.present}/{cov.totalNeed}{cov.present > cov.totalNeed ? ` · ${cov.present - cov.totalNeed} navíc` : ""}</span>
                     </div>
                     {[...s.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)).map((x) => <PersonRow key={x.employeeId} s={s} x={x} index={idx++} />)}
-                    {s.members.length < Math.max(1, cov.totalNeed) && <SlotPicker s={s} pos={null} label="+ Obsadit mezisměnu…" />}
+                    {Array.from({ length: Math.max(0, Math.max(mid ? 1 : 0, cov.totalNeed) - s.members.length) }, (_, i) => (
+                      <SlotPicker key={i} s={s} pos={null} label={mid ? "+ Obsadit mezisměnu…" : "+ Obsadit směnu…"} />
+                    ))}
+                    {!mid && s.members.length >= cov.totalNeed && <SlotPicker s={s} pos={null} label="+ Přidat dalšího člověka…" />}
                   </div>
                 ) : (
                   allowed.map((p) => {
@@ -1546,9 +1691,19 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                     );
                   })
                 )}
+                {!flex && s.custom && cov.present < cov.totalNeed && (
+                  <div className="pln-sec low">
+                    <div className="pln-sec-h">
+                      <span className="pln-ico">+</span>
+                      <b>Další lidé</b>
+                      <small>celkem má být na směně {cov.totalNeed} lidí</small>
+                    </div>
+                    <SlotPicker s={s} pos={null} label="+ Přidat člověka…" />
+                  </div>
+                )}
 
                 <div className="pln-foot">
-                  {!mid && (
+                  {!mid && (needsOf(s).fresh > 0 || freshName) && (
                     <span className={`pln-chip ${freshName ? "ok" : "warn"}`} title="Vyber u člověka se zaměřením Čerstvost tlačítkem ❦ Čerstvost">
                       ❦ Čerstvost: {freshName ? byId.get(freshName.employeeId)?.name ?? "?" : "nevybráno"}
                     </span>
@@ -3160,6 +3315,15 @@ type Product = {
   inbound?: Inbound[]; // jednotlivé objednávky na cestě
   discount: boolean;
 };
+// Doplnění, které lidé na směně udělali sami, když manažer nebyl přihlášen – čeká, až ho manažer odklikne.
+type AwayRestock = {
+  id: string; productId: string; name: string; category: Category; qty: number; by: string; byId?: string;
+  day: number; time: string; kind: "Doplněno" | "Upečeno" | "Chybí ve skladu"; removed?: number;
+};
+const isAwayRestocks = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && typeof r.productId === "string" && typeof r.kind === "string");
+// „Skoro chybí“ = zbývá nejvýš půldruhého minima. Lidé doplní dřív, než regál opravdu dojde.
+const nearLow = (p: { shelf: number; min: number }) => p.shelf <= Math.max(p.min, Math.ceil(p.min * 1.5));
+const AWAY_PER_WORKER = 3; // kolik druhů zboží stihne jeden člověk doplnit za hodinu, když nejsi přihlášený
 // Objednávka na cestě: běžná (závoz v 6:00) nebo expres (do 2 h).
 type Inbound = { qty: number; at: number; express?: boolean };
 
@@ -3507,6 +3671,7 @@ type StockActions = {
   writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
   bakeBatch: (ids: string[], workerId: string) => void;
   restock: (id: string, workerId?: string) => void;
+  restockLow: () => void;
   discount: (id: string) => void;
   workersFor: (id: string) => WorkerOption[];
 };
@@ -4679,7 +4844,60 @@ function OvenPanel({ products, tasks, employees, day, actions }: {
   );
 }
 
-function StockPage({ products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock }: {
+// Seznam toho, co lidé doplnili sami, když jsi nebyl(a) přihlášen(a) – odklikáš to.
+function AwayPanel({ list, dateOf, onConfirm, onOrder }: {
+  list: AwayRestock[];
+  dateOf: (d: number) => string;
+  onConfirm: (ids: string[]) => void;
+  onOrder: (productId: string) => void;
+}) {
+  const done = list.filter((r) => r.kind !== "Chybí ve skladu");
+  const miss = list.filter((r) => r.kind === "Chybí ve skladu");
+  const Row = ({ r }: { r: AwayRestock }) => (
+    <div className="add-row" style={{ alignItems: "center" }}>
+      <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
+        <strong>{r.kind === "Chybí ve skladu" ? "⚠" : r.kind === "Upečeno" ? "◐" : "▣"} {r.name}</strong>
+        <small style={{ color: "#667085", marginLeft: 6 }}>{r.category}</small><br />
+        <small style={{ color: "#667085" }}>
+          {r.kind === "Chybí ve skladu"
+            ? "skoro došlo, ale ve skladu nic není – je potřeba objednat"
+            : `${r.kind.toLowerCase()} ${r.qty} ks · ${r.by}${r.removed ? ` · vyřadil(a) ${r.removed} ks prošlého` : ""}`}
+          {` · ${dateOf(r.day)} ${r.time}`}
+        </small>
+      </span>
+      {r.kind === "Chybí ve skladu" && <button className="speed-button" onClick={() => onOrder(r.productId)}>Objednat</button>}
+      <button className="speed-button selected" onClick={() => onConfirm([r.id])}>✓ Potvrdit</button>
+    </div>
+  );
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Doplněno bez tebe</h2>
+          <p>Když nejsi přihlášený(á), lidé na směně sami doplní a upečou, co skoro dochází. Tady to zkontroluješ a odklikneš – potvrzený úkol se člověku započítá do statistik.</p>
+        </div>
+        {list.length > 0 && <button className="start-button" onClick={() => onConfirm(list.map((r) => r.id))}>✓ Potvrdit vše ({list.length})</button>}
+      </div>
+      {list.length === 0 && <p style={{ color: "#667085", fontSize: 13 }}>✓ Nic nečeká na potvrzení.</p>}
+      {miss.length > 0 && (
+        <>
+          <div className="panel-heading" style={{ marginTop: 6 }}><div><h2 style={{ fontSize: 15 }}>Chybí ve skladu ({miss.length})</h2><p>Tohle doplnit nešlo – objednej to v Objednávce zboží nebo tlačítkem Objednat.</p></div></div>
+          {miss.map((r) => <Row key={r.id} r={r} />)}
+        </>
+      )}
+      {done.length > 0 && (
+        <>
+          <div className="panel-heading" style={{ marginTop: 6 }}><div><h2 style={{ fontSize: 15 }}>Doplněno a upečeno ({done.length})</h2></div></div>
+          {done.map((r) => <Row key={r.id} r={r} />)}
+        </>
+      )}
+    </div>
+  );
+}
+
+function StockPage({ products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway }: {
+  away: AwayRestock[];
+  onConfirmAway: (ids: string[]) => void;
   woList: WriteOffRec[];
   dateOf: (d: number) => string;
   clock: string;
@@ -4695,7 +4913,8 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
   const [cat, setCat] = useState<Category | "Vše">("Vše");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"Vše" | "Problémy" | Level>("Vše");
-  const [view, setView] = useState<"stock" | "order" | "wo">("stock");
+  const [view, setView] = useState<"stock" | "order" | "wo" | "away">(away.length ? "away" : "stock");
+  const nearList = products.filter((p) => p.warehouse > 0 && !tasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p)));
 
   const count = (l: Level) => products.filter((p) => levelOf(p, day) === l).length;
   const q = query.trim().toLowerCase();
@@ -4724,8 +4943,22 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
         <button className={`speed-button ${view === "wo" ? "selected" : ""}`} onClick={() => setView("wo")}>
           ✕ Odpisy{woList.some((w) => w.day === day) ? ` · dnes ${woList.filter((w) => w.day === day).length}` : ""}
         </button>
+        <button className={`speed-button ${view === "away" ? "selected" : ""}`} onClick={() => setView("away")}>
+          ▣ Doplněno bez tebe{away.length ? ` · ${away.length}` : ""}
+        </button>
       </div>
-      {view === "wo" ? <WriteOffPanel list={woList} day={day} dateOf={dateOf} clock={clock} /> : view === "order" ? <OrderPanel products={products} day={day} absHour={absHour} cash={cash} onSend={actions.placeOrder} /> : (
+      {view === "stock" && (
+        <div className="add-row" style={{ marginTop: 12, alignItems: "center", background: nearList.length ? "#fffbeb" : "#f0fdf4", borderRadius: 12, padding: "10px 14px" }}>
+          <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
+            <strong>{nearList.length ? `Skoro dochází: ${nearList.length} položek` : "✓ Regály jsou dost plné"}</strong><br />
+            <small style={{ color: "#667085" }}>
+              {nearList.length ? nearList.slice(0, 6).map((p) => `${p.name} (${p.shelf}/${p.max})`).join(", ") + (nearList.length > 6 ? "…" : "") : "Nic není pod půldruhým minimem."}
+            </small>
+          </span>
+          {nearList.length > 0 && <button className="start-button" onClick={actions.restockLow}>▣ Poslat doplnit vše</button>}
+        </div>
+      )}
+      {view === "away" ? <AwayPanel list={away} dateOf={dateOf} onConfirm={onConfirmAway} onOrder={actions.order} /> : view === "wo" ? <WriteOffPanel list={woList} day={day} dateOf={dateOf} clock={clock} /> : view === "order" ? <OrderPanel products={products} day={day} absHour={absHour} cash={cash} onSend={actions.placeOrder} /> : (
       <div className="panel subpage-panel">
         <div className="panel-heading">
           <div>
@@ -4978,10 +5211,238 @@ const ATT_CHIP: Record<AttStatus, [string, string, string]> = {
   "Mimo plán": ["–", "#edf0f4", "#667085"],
 };
 
-const FIN_TABS = ["Přehled", "Tržby", "Náklady", "Mzdy", "Docházka", "Transakce"] as const;
+const FIN_TABS = ["Přehled", "Týdenní výpis", "Tržby", "Náklady", "Mzdy", "Docházka", "Transakce"] as const;
 type FinTab = (typeof FIN_TABS)[number];
 
-function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, staff, employees, att, activeShifts, plan, onAddTx, onUpdate }: {
+/* ---------- Týdenní výpis: jak si prodejna vedla za týden (Po–Ne) ---------- */
+
+const weekStartOf = (d: number) => d - weekdayIndex(d);
+
+type WeekSummary = {
+  from: number; to: number; list: DayRecord[]; rec: DayRecord; result: number; running: boolean;
+  fines: number; woCount: number; woByReason: { reason: string; value: number; qty: number }[]; woTop: { name: string; value: number; qty: number }[];
+};
+const weekSummary = (ws: number, allDays: DayRecord[], txs: Tx[], wos: WriteOffRec[], today: number): WeekSummary => {
+  const from = Math.max(1, ws);
+  const to = ws + 6;
+  const list = allDays.filter((r) => r.day >= from && r.day <= to).sort((a, b) => a.day - b.day);
+  const rec = sumRecords(list);
+  const inWeek = (d: number) => d >= from && d <= to;
+  const fines = txs.filter((t) => inWeek(t.day) && t.kind === "Výdaj" && (t.category === "Sankce od centrály" || t.category.startsWith("Pokuta"))).reduce((n, t) => n + t.amount, 0);
+  const w = wos.filter((x) => inWeek(x.day));
+  const group = <K extends string>(key: (x: WriteOffRec) => K) => {
+    const m = new Map<K, { value: number; qty: number }>();
+    w.forEach((x) => { const g = m.get(key(x)) ?? { value: 0, qty: 0 }; m.set(key(x), { value: g.value + x.storeValue, qty: g.qty + x.qty }); });
+    return [...m.entries()].map(([k, v]) => ({ k, ...v })).sort((a, b) => b.value - a.value);
+  };
+  return {
+    from, to, list, rec, result: resultOf(rec), running: today >= from && today <= to, fines, woCount: w.length,
+    woByReason: group((x) => x.reason).map(({ k, ...v }) => ({ reason: k, ...v })),
+    woTop: group((x) => x.name).slice(0, 5).map(({ k, ...v }) => ({ name: k, ...v })),
+  };
+};
+
+// Slovní hodnocení týdne – co šlo dobře a na co si dát pozor.
+const weekNotes = (w: WeekSummary, prev?: WeekSummary) => {
+  const r = w.rec;
+  const good: string[] = [];
+  const bad: string[] = [];
+  if (!w.list.length) return { good, bad };
+  const avgDay = (x: WeekSummary) => (x.list.length ? x.rec.revenue / x.list.length : 0);
+  if (prev && prev.list.length) {
+    const d = avgDay(prev) ? Math.round(((avgDay(w) - avgDay(prev)) / avgDay(prev)) * 100) : 0;
+    if (d >= 3) good.push(`Průměrná denní tržba je o ${d} % vyšší než minulý týden.`);
+    else if (d <= -3) bad.push(`Průměrná denní tržba je o ${-d} % nižší než minulý týden.`);
+    else good.push("Tržby jsou na stejné úrovni jako minulý týden.");
+  }
+  if (w.result >= 0) good.push(`Týden je v zisku ${signed(w.result)}.`);
+  else bad.push(`Týden je ve ztrátě ${signed(w.result)} – tržby nepokryly náklady a mzdy.`);
+  const wagePct = pct(r.wages, r.revenue);
+  if (r.revenue && wagePct > 20) bad.push(`Mzdy tvoří ${wagePct} % tržeb (zdravě do 15–20 %) – zvaž, jestli nejsou směny přeplněné.`);
+  else if (r.revenue) good.push(`Mzdy tvoří ${wagePct} % tržeb – v pořádku.`);
+  const woPct = r.revenue ? Math.round((r.writeOffs / r.revenue) * 1000) / 10 : 0;
+  if (woPct > 2) bad.push(`Odpisy jsou ${woPct} % tržeb${w.woByReason[0] ? `, nejvíc kvůli důvodu „${w.woByReason[0].reason}“` : ""}.`);
+  else if (r.writeOffs > 0) good.push(`Odpisy jsou nízké (${woPct} % tržeb).`);
+  if (r.staffFactor > 0 && r.staffFactor < 0.95) bad.push(`Kvůli chybějícím lidem na směnách se prodávalo jen na ${Math.round(r.staffFactor * 100)} % – část zákazníků odešla.`);
+  else if (r.staffFactor >= 0.95) good.push("Směny byly obsazené, zákazníci neodcházeli.");
+  if (w.fines > 0) bad.push(`Sankce a pokuty za týden: ${money(w.fines)}.`);
+  if (w.list.length > 1) {
+    const best = [...w.list].sort((a, b) => b.revenue - a.revenue)[0];
+    const worst = [...w.list].sort((a, b) => a.revenue - b.revenue)[0];
+    good.push(`Nejlepší den: ${weekdayOf(best.day)} (${money(best.revenue)}), nejslabší: ${weekdayOf(worst.day)} (${money(worst.revenue)}).`);
+  }
+  return { good, bad };
+};
+
+function WeekPrint({ w, prev, notes, dateOf, onClose }: {
+  w: WeekSummary; prev?: WeekSummary; notes: { good: string[]; bad: string[] }; dateOf: (d: number) => string; onClose: () => void;
+}) {
+  if (typeof document === "undefined") return null;
+  const r = w.rec;
+  const p = prev?.rec;
+  const line = (label: string, cur: number, old: number | undefined, fmt: (n: number) => string = money) => (
+    <tr key={label}><td className="pos">{label}</td><td>{fmt(cur)}</td><td>{old === undefined ? "—" : fmt(old)}</td><td>{diffText(cur, old)}</td></tr>
+  );
+  return createPortal(
+    <div className="plp">
+      <style>{PRINT_CSS}</style>
+      <div className="plp-toolbar">
+        <strong>🖨 Tisk týdenního výpisu</strong>
+        <button className="go" onClick={() => window.print()}>Tisknout</button>
+        <button onClick={onClose}>Zavřít</button>
+      </div>
+      <div className="plp-sheet">
+        <div className="plp-head">
+          <div>
+            <h1>Týdenní výpis prodejny</h1>
+            <div className="sub">Prodejna {MY_STORE} · {dateOf(w.from)} – {dateOf(w.to)}{w.running ? " · týden ještě běží" : ""}</div>
+          </div>
+          <div className="right"><b>{signed(w.result)}</b>výsledek týdne</div>
+        </div>
+        <table style={{ fontSize: 11 }}>
+          <thead><tr><th>Ukazatel</th><th>Tento týden</th><th>Minulý týden</th><th>Změna</th></tr></thead>
+          <tbody>
+            {line("Tržby", r.revenue, p?.revenue)}
+            {line("Zákazníci", r.customers, p?.customers, (n) => String(n))}
+            {line("Nákup prodaného zboží", r.purchases, p?.purchases)}
+            {line("Mzdy vč. odvodů", r.wages, p?.wages)}
+            {line("Provozní náklady", r.costs, p?.costs)}
+            {line("Odpisy", r.writeOffs, p?.writeOffs)}
+            {line("Ostatní výdaje a sankce", r.extra, p?.extra)}
+            {line("Výsledek", w.result, prev ? prev.result : undefined, signed)}
+            {line("Odpracované hodiny", r.hours, p?.hours, (n) => `${n} h`)}
+          </tbody>
+        </table>
+        <table style={{ fontSize: 11, marginTop: 10 }}>
+          <thead><tr><th>Den</th><th>Tržby</th><th>Zákazníci</th><th>Výdaje</th><th>Výsledek</th><th>Hodiny</th><th>Vliv personálu</th></tr></thead>
+          <tbody>
+            {w.list.map((d) => (
+              <tr key={d.day}><td className="pos">{weekdayOf(d.day)} {dateOf(d.day)}</td><td>{money(d.revenue)}</td><td>{d.customers}</td><td>{money(expensesOf(d))}</td><td>{signed(resultOf(d))}</td><td>{d.hours} h</td><td>{Math.round(d.staffFactor * 100)} %</td></tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginTop: 10, fontSize: 11 }}>
+          <div><b>Co šlo dobře</b><ul style={{ margin: "4px 0 0 16px", padding: 0 }}>{notes.good.map((t) => <li key={t}>{t}</li>)}</ul></div>
+          <div><b>Na co si dát pozor</b><ul style={{ margin: "4px 0 0 16px", padding: 0 }}>{notes.bad.length ? notes.bad.map((t) => <li key={t}>{t}</li>) : <li>Nic zásadního.</li>}</ul></div>
+        </div>
+        <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function WeeklyReport({ allDays, day, txs, writeoffs, dateOf }: {
+  allDays: DayRecord[]; day: number; txs: Tx[]; writeoffs: WriteOffRec[]; dateOf: (d: number) => string;
+}) {
+  const weeks = Array.from(new Set([weekStartOf(day), ...allDays.map((r) => weekStartOf(r.day))])).sort((a, b) => b - a);
+  const [sel, setSel] = useState<number>(weeks[0]);
+  const [printing, setPrinting] = useState(false);
+  const w = weekSummary(sel, allDays, txs, writeoffs, day);
+  const prevRaw = weekSummary(sel - 7, allDays, txs, writeoffs, day);
+  const prev = prevRaw.list.length ? prevRaw : undefined;
+  const r = w.rec;
+  const p = prev?.rec;
+  const notes = weekNotes(w, prev);
+  const maxRev = Math.max(1, ...w.list.map((x) => x.revenue));
+  const kpi = (label: string, value: string, sub: string, low = false) => (
+    <div className={`coverage-item ${low ? "low" : ""}`}><span>{label}</span><strong>{value}</strong><span>{sub}</span></div>
+  );
+  const vs = (cur: number, old?: number) => (old === undefined ? "minulý týden bez dat" : `${diffText(cur, old)} oproti minulému týdnu`);
+  const basket = r.customers ? r.revenue / r.customers : 0;
+  const pBasket = p && p.customers ? p.revenue / p.customers : undefined;
+
+  return (
+    <>
+      <div className="panel-heading">
+        <div>
+          <h2>Týdenní výpis · {dateOf(w.from)} – {dateOf(w.to)}</h2>
+          <p>Jak si prodejna vedla za týden (pondělí–neděle){w.running ? " · týden ještě běží, dnešek je průběžně" : ""} · {w.list.length} {w.list.length === 1 ? "den" : w.list.length < 5 ? "dny" : "dní"} s daty</p>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <select value={sel} onChange={(e) => setSel(Number(e.target.value))} style={{ padding: "7px 10px", borderRadius: 9, border: "1px solid #d0d5dd", fontSize: 13 }}>
+            {weeks.map((ws) => <option key={ws} value={ws}>{dateOf(Math.max(1, ws))} – {dateOf(ws + 6)}{ws === weekStartOf(day) ? " (tento týden)" : ""}</option>)}
+          </select>
+          <button className="speed-button" disabled={!w.list.length} onClick={() => setPrinting(true)}>🖨 Tisk</button>
+        </div>
+      </div>
+
+      {!w.list.length ? (
+        <p style={{ color: "#667085", fontSize: 13 }}>Za tento týden zatím nejsou žádná data. Výpis se plní s každým odehraným dnem.</p>
+      ) : (
+        <>
+          <div className="coverage">
+            {kpi("Tržby za týden", money(r.revenue), vs(r.revenue, p?.revenue), !!p && r.revenue < p.revenue)}
+            {kpi("Výsledek týdne", signed(w.result), prev ? `minulý týden ${signed(prev.result)}` : "příjmy − výdaje", w.result < 0)}
+            {kpi("Pokrytí nákladů", `${pct(r.revenue + r.income, expensesOf(r))} %`, "tržby / všechny výdaje", r.revenue + r.income < expensesOf(r))}
+            {kpi("Zákazníci", String(r.customers), vs(r.customers, p?.customers))}
+            {kpi("Průměrný nákup", basket ? money(basket) : "—", pBasket === undefined ? "na zákazníka" : vs(basket, pBasket))}
+            {kpi("Odpracované hodiny", `${r.hours} h`, r.hours ? `${money(r.revenue / r.hours)} tržby na hodinu` : "—")}
+            {kpi("Vliv personálu", `${Math.round(r.staffFactor * 100)} %`, r.staffFactor < 0.95 ? "chyběli lidé na směnách" : "směny obsazené", r.staffFactor > 0 && r.staffFactor < 0.95)}
+            {kpi("Podíl mezd na tržbách", r.revenue ? `${pct(r.wages, r.revenue)} %` : "—", "zdravě do 15–20 %", pct(r.wages, r.revenue) > 20)}
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 14, marginTop: 16 }}>
+            <div className="coverage-item" style={{ borderColor: "#bbf7d0" }}>
+              <span style={{ fontWeight: 700, color: "#067647" }}>✓ Co šlo dobře</span>
+              {notes.good.length ? notes.good.map((t) => <span key={t} style={{ display: "block", marginTop: 4 }}>{t}</span>) : <span>—</span>}
+            </div>
+            <div className="coverage-item" style={{ borderColor: notes.bad.length ? "#fecaca" : "#e7ebf2" }}>
+              <span style={{ fontWeight: 700, color: notes.bad.length ? "#b42318" : "#067647" }}>{notes.bad.length ? "! Na co si dát pozor" : "✓ Nic zásadního k řešení"}</span>
+              {notes.bad.map((t) => <span key={t} style={{ display: "block", marginTop: 4 }}>{t}</span>)}
+            </div>
+          </div>
+
+          <div className="panel-heading" style={{ marginTop: 18 }}><div><h2>Hospodaření za týden</h2><p>Souhrn všech dní v týdnu{prev ? " · v závorce minulý týden" : ""}</p></div></div>
+          <div className="finance-line"><span>Tržby</span><strong>{money(r.revenue)}{p ? <small style={{ color: "#667085", fontWeight: 500 }}> ({money(p.revenue)})</small> : null}</strong></div>
+          {r.income > 0 && <div className="finance-line"><span>Ostatní příjmy</span><strong>{money(r.income)}</strong></div>}
+          <div className="finance-line"><span>Nákup prodaného zboží</span><strong className="expense">− {money(r.purchases)}</strong></div>
+          <div className="finance-line"><span>Mzdy vč. odvodů</span><strong className="expense">− {money(r.wages)}{p ? <small style={{ color: "#667085", fontWeight: 500 }}> ({money(p.wages)})</small> : null}</strong></div>
+          <div className="finance-line"><span>Provozní náklady</span><strong className="expense">− {money(r.costs)}</strong></div>
+          {r.writeOffs > 0 && <div className="finance-line"><span>Odpisy zboží</span><strong className="expense">− {money(r.writeOffs)}{p ? <small style={{ color: "#667085", fontWeight: 500 }}> ({money(p.writeOffs)})</small> : null}</strong></div>}
+          {r.extra > 0 && <div className="finance-line"><span>Ostatní výdaje a sankce</span><strong className="expense">− {money(r.extra)}</strong></div>}
+          <div className="finance-line total"><span>Výsledek týdne</span><strong>{signed(w.result)}</strong></div>
+
+          <div className="panel-heading" style={{ marginTop: 18 }}><div><h2>Den po dni</h2><p>Tržby a výsledek každého dne v týdnu</p></div></div>
+          <div className="employee-table roster">
+            <div className="table-header"><span>DEN</span><span>TRŽBY</span><span>VÝDAJE</span><span>MZDY</span><span>VÝSLEDEK</span><span>TRŽBY</span></div>
+            {w.list.map((d) => (
+              <div className="employee-row" key={d.day}>
+                <div className="employee-name"><div><strong>{weekdayOf(d.day)}{d.day === day ? " (dnes)" : ""}</strong><span>{dateOf(d.day)} · {d.customers} zákazníků</span></div></div>
+                <div className="employee-pay"><strong>{money(d.revenue)}</strong><span>vliv personálu {Math.round(d.staffFactor * 100)} %</span></div>
+                <div className="employee-pay"><strong>{money(d.costs + d.purchases + d.extra + d.writeOffs)}</strong><span>{d.writeOffs ? `odpisy ${money(d.writeOffs)}` : "bez odpisů"}</span></div>
+                <div className="employee-pay"><strong>{money(d.wages)}</strong><span>{d.hours} h</span></div>
+                <div className="employee-pay"><strong style={{ color: resultOf(d) >= 0 ? "#16743a" : "#b42318" }}>{signed(resultOf(d))}</strong><span>{d.day === day ? "průběžně" : `pokrytí ${pct(d.revenue + d.income, expensesOf(d))} %`}</span></div>
+                <div className="employee-role">
+                  <div style={{ height: 8, borderRadius: 4, background: "#eef2f6", overflow: "hidden", minWidth: 80 }}>
+                    <i style={{ display: "block", height: "100%", width: `${Math.round((d.revenue / maxRev) * 100)}%`, background: resultOf(d) >= 0 ? "#16a34a" : "#f97316" }} />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {w.woCount > 0 && (
+            <>
+              <div className="panel-heading" style={{ marginTop: 18 }}><div><h2>Odpisy za týden</h2><p>{w.woCount} záznamů · {money(r.writeOffs)}</p></div></div>
+              <div className="coverage">
+                {w.woByReason.map((x) => kpi(x.reason, money(x.value), `${x.qty} ks`))}
+              </div>
+              <p style={{ fontSize: 13, color: "#475467", marginTop: 8 }}>
+                Nejvíc odepsáno: {w.woTop.map((x) => `${x.name} (${x.qty} ks, ${money(x.value)})`).join(", ")}
+              </p>
+            </>
+          )}
+        </>
+      )}
+      {printing && <WeekPrint w={w} prev={prev} notes={notes} dateOf={dateOf} onClose={() => setPrinting(false)} />}
+    </>
+  );
+}
+
+function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, staff, employees, att, activeShifts, plan, onAddTx, onUpdate, writeoffs, dateOf }: {
+  writeoffs: WriteOffRec[];
+  dateOf: (d: number) => string;
   day: number;
   cash: number;
   today: DayAcc;
@@ -5138,6 +5599,8 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
             </div>
           </>
         )}
+
+        {tab === "Týdenní výpis" && <WeeklyReport allDays={allDays} day={day} txs={txs} writeoffs={writeoffs} dateOf={dateOf} />}
 
         {tab === "Tržby" && (
           <>
@@ -5673,6 +6136,7 @@ type AutoSettings = {
   leaves: boolean; // zaměstnanci sami žádají o volno
   sickness: boolean; // zaměstnanci onemocní a pošlou omluvenku
   autoRestock: boolean; // lidé na směně sami doplňují regály
+  awayRestock?: boolean; // když nejsi přihlášený, lidé sami doplní, co skoro chybí (potvrdíš po přihlášení)
   autoOrder: boolean; // večer se samo objedná zboží, kterého je ve skladu málo
   candidates: boolean; // chodí nové životopisy
   selfTraining: boolean; // školení si dělají sami během směn (bez posílání)
@@ -5680,7 +6144,7 @@ type AutoSettings = {
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
   intensity: 1 | 2 | 3; // jak často se věci dějí
 };
-const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, autoOrder: false, candidates: true, selfTraining: false, homeTraining: true, intensity: 2 };
+const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, selfTraining: false, homeTraining: true, intensity: 2 };
 const INTENSITY_LABEL: Record<number, string> = { 1: "Klidný provoz", 2: "Běžný provoz", 3: "Hektický provoz" };
 
 const pick = <T,>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
@@ -5923,6 +6387,7 @@ function SettingsPage({ settings, setSettings, onReset }: {
     { key: "selfTraining", name: "Školení si dělají sami", text: "Vypnuto = školení dělají jen ti, které pošleš do zázemí z jejich profilu. Zapnuto = během směn si je postupně dělají i sami." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
+    { key: "awayRestock", name: "Doplňování, když nejsi přihlášený", text: "Zapnuto = když nejsi ve hře, lidé na směně (i na noční) sami doplní a upečou zboží, které skoro dochází, a vyřadí prošlé. Po přihlášení to najdeš v Zásobách → Doplněno bez tebe a jen to odklikneš. Když je prázdný i sklad, zapíšou, co je potřeba objednat." },
     { key: "autoOrder", name: "Automatické objednávky", text: "Každý večer ve 21:00 (před uzávěrkou) se objedná doporučené množství všeho, co dochází. Zaplatí se hned, dorazí ráno v 6:00. Vypnuto = objednáváš sama v Zásobách → Objednávka zboží." },
   ];
   return (
@@ -6988,6 +7453,7 @@ export default function Home() {
     }
   }, [productsReady, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
+  const [awayRestocks, setAwayRestocks] = usePersisted<AwayRestock[]>("sms-away-restock-v1", [], isAwayRestocks);
   const [writeoffs, setWriteoffs] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
   const [reports, setReports] = usePersisted<ReportRec[]>("sms-reports-v1", [], isReports);
   const [reportReqs, setReportReqs] = usePersisted<ReportReq[]>("sms-report-reqs-v1", [], isReportReqs);
@@ -7052,7 +7518,15 @@ export default function Home() {
   const clock = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 
   const nowMin = hour * 60 + minute;
-  const activeShifts = safePlan.filter((s) => shiftCovers(s, nowMin));
+  // Po půlnoci ještě běží noční (přespůlnoční) směna z předchozího dne.
+  const prevPlan = useMemo(
+    () => (day > 1 ? cleanPlan(dayPlans[String(day - 1)] ?? plan, new Set(employees.map((e) => e.id))) : []),
+    [plan, dayPlans, day, employees]
+  );
+  const activeShifts = [
+    ...safePlan.filter((s) => shiftCovers(s, nowMin) && !(isOvernight(s) && nowMin < toMin(s.end))),
+    ...prevPlan.filter((s) => isOvernight(s) && nowMin < toMin(s.end)),
+  ];
   const dutyIds = new Set(
     activeShifts.flatMap((s) => s.members.map((x) => x.employeeId)).filter((id) => isPresent(employees.find((e) => e.id === id)))
   );
@@ -7464,14 +7938,15 @@ export default function Home() {
     setProducts((list) => list.map((p) => (p.id === id ? { ...p, ...change } : p)));
   const FRESH = new Set(CATEGORIES.filter((c) => c.fresh).map((c) => c.name));
   // Automatický výběr (Lenka): nikdy hlavní pokladník, nikdo, kdo už doplňuje nebo je na školení.
-  const pickWorker = (category: Category) => {
+  const pickWorker = (category: Category, extraBusy: Set<string> = new Set(), ovenExtra = 0) => {
     const isB = (t: StockTask) => isBake(productOf(t.productId) ?? { category: "MOPRO" });
     // Pekař, který už peče, může přidat další druh, dokud je v peci místo.
     const busy = new Set([
       ...stockTasks.filter((t) => category !== "Pečivo" || !isB(t)).map((t) => t.employeeId),
       ...sessions.map((x) => x.employeeId),
+      ...extraBusy,
     ]);
-    if (category === "Pečivo" && stockTasks.filter(isB).length >= OVEN_SLOTS) return undefined;
+    if (category === "Pečivo" && stockTasks.filter(isB).length + ovenExtra >= OVEN_SLOTS) return undefined;
     const order: Position[] = FRESH.has(category)
       ? ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"]
       : ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"];
@@ -7546,6 +8021,15 @@ export default function Home() {
     setNotice(`Objednávka odeslána (${done.length} položek, ${money(goods + fee)}). Dorazí ${hourLabel(at, day)}.${cut.length ? ` Zkráceno kvůli místu ve skladu: ${cut.join(", ")}.` : ""}`);
   };
 
+  // Potvrzení toho, co lidé doplnili bez tebe: úkol se jim započítá, záznam zmizí ze seznamu.
+  const confirmAway = (ids: string[]) => {
+    const set = new Set(ids);
+    awayRestocks.filter((r) => set.has(r.id) && r.byId && r.kind !== "Chybí ve skladu").forEach((r) => {
+      logFor(r.byId as string, { tasks: 1 }, `${r.kind === "Upečeno" ? "Upekl(a)" : "Doplnil(a)"} ${r.name} (${r.qty} ks), když jsi nebyl(a) přihlášen(a) – potvrzeno`);
+    });
+    setAwayRestocks((list) => list.filter((r) => !set.has(r.id)));
+    if (ids.length > 1) setNotice(`Potvrzeno ${ids.length} záznamů.`);
+  };
   const stockActions: StockActions = {
     writeOff: (id) => {
       const p = productOf(id);
@@ -7629,6 +8113,31 @@ export default function Home() {
         setNotice(`${nameOf(worker.employeeId)} jde doplnit ${p.name} – zabere to ${mmss(secs * 1000)} min.`);
       }
     },
+    // Jedním kliknutím pošle doplnit všechno, co skoro dochází (každého člověka max. na jednu věc, pekař až 4 druhy).
+    restockLow: () => {
+      const list = products
+        .filter((p) => p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p)))
+        .sort((a, b) => LEVELS[levelOf(b, day)].rank - LEVELS[levelOf(a, day)].rank || a.shelf / Math.max(1, a.min) - b.shelf / Math.max(1, b.min));
+      if (!list.length) return setNotice("Nic neschází – všechny regály jsou dost plné.");
+      const taken = new Set<string>();
+      let oven = 0;
+      const start = Date.now() + devOffset();
+      const created: StockTask[] = [];
+      const left: string[] = [];
+      list.forEach((p) => {
+        const bake = isBake(p);
+        const w = pickWorker(p.category, taken, oven);
+        if (!w) { left.push(p.name); return; }
+        if (bake) oven++;
+        else taken.add(w.employeeId);
+        const secs = restockSeconds(employees.find((e) => e.id === w.employeeId), stats[w.employeeId], day, bake);
+        created.push({ id: crypto.randomUUID(), productId: p.id, employeeId: w.employeeId, doneAt: absHour + 1, startMs: start, durationMs: secs * 1000 });
+      });
+      if (!created.length) return setNotice("Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
+      setStockTasks((l) => [...l, ...created]);
+      addEvent("▣", "gold", `Doplňování: ${created.length} položek`, created.map((k) => productOf(k.productId)?.name).join(", "));
+      setNotice(`Posláno doplnit ${created.length} položek.${left.length ? ` Na ${left.length} už nezbyl volný člověk (${left.slice(0, 4).join(", ")}${left.length > 4 ? "…" : ""}).` : ""}`);
+    },
     discount: (id) => {
       const p = productOf(id);
       if (!p) return;
@@ -7671,8 +8180,8 @@ export default function Home() {
   }, [day]);
 
   /* --- Simulace po každé herní hodině --- */
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs };
+  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks });
+  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks };
   const lastTick = useRef<number | null>(null);
 
   useEffect(() => {
@@ -7690,6 +8199,9 @@ export default function Home() {
     const quietUntil = absHour - 24 * OFFLINE_SIM_DAYS;
     let quietHours = 0;
     let offlineHours = 0;
+    // Dohání se víc než 2 h = manažer nebyl přihlášený.
+    const away = absHour - from > 2;
+    const awayNew: AwayRestock[] = [];
     lastTick.current = absHour;
     setLastSim(absHour);
 
@@ -7757,7 +8269,11 @@ export default function Home() {
       const midMin = (((h - 1 + 24) % 24) * 60) + 30;
       const team = emps.filter((e) => e.terminatedDay == null);
       const byId = new Map(team.map((e) => [e.id, e]));
-      const shiftsNow = planFor(dh).filter((s) => shiftCovers(s, midMin));
+      // Směna přes půlnoc (např. noční 22–06): hodiny po půlnoci patří ke směně z předchozího dne.
+      const shiftsNow = [
+        ...planFor(dh).filter((s) => shiftCovers(s, midMin) && !(isOvernight(s) && midMin < toMin(s.end))),
+        ...(dh > 1 ? planFor(dh - 1).filter((s) => isOvernight(s) && midMin < toMin(s.end)) : []),
+      ];
       const duty = shiftsNow.flatMap((s) =>
         s.members.filter((x) => isPresent(byId.get(x.employeeId)) || byId.get(x.employeeId)?.status === "Školení").map((x) => ({ x, shift: s.name }))
       );
@@ -7827,6 +8343,60 @@ export default function Home() {
       }
 
       // Hotové doplnění regálů se řeší v reálném čase (viz efekt „Doplňování v reálném čase“).
+
+      // Když nejsi přihlášený: lidé na směně (i na noční) sami doplní, co skoro chybí – hned v té hodině,
+      // bez čekání v reálném čase. Po přihlášení to odklikneš v Zásobách → Doplněno bez tebe.
+      if (away && S.awayRestock !== false && duty.length) {
+        const busy = new Set(tasks.map((x) => x.employeeId));
+        const fillers = duty.map(({ x }) => x).filter((x) => !busy.has(x.employeeId) &&
+          (["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant"].includes(x.position) || x.fresh));
+        const bakers = duty.map(({ x }) => x).filter((x) => !busy.has(x.employeeId) && hasFocus(byId.get(x.employeeId), "Pekárna") && x.position !== "Hlavní pokladní");
+        const todoAway = prods
+          .filter((p) => !tasks.some((x) => x.productId === p.id))
+          .filter((p) => (p.shelf > 0 && p.expires < d) || nearLow(p))
+          .sort((a, b) => LEVELS[levelOf(b, d)].rank - LEVELS[levelOf(a, d)].rank || a.shelf / Math.max(1, a.min) - b.shelf / Math.max(1, b.min));
+        let usedFill = 0;
+        let usedBake = 0;
+        const hh = `${pad(h)}:00`;
+        todoAway.forEach((p) => {
+          const bake = isBake(p);
+          if (p.warehouse === 0) {
+            // Není z čeho doplnit – zapíšou to (jednou za den), ať víš, co objednat.
+            if (!awayNew.concat(cur.awayRestocks).some((r) => r.productId === p.id && r.day === dh && r.kind === "Chybí ve skladu")) {
+              awayNew.push({ id: crypto.randomUUID(), productId: p.id, name: p.name, category: p.category, qty: 0, by: "Směna", day: dh, time: hh, kind: "Chybí ve skladu" });
+            }
+            return;
+          }
+          let worker: Member | undefined;
+          if (bake) {
+            if (!bakers.length || usedBake >= OVEN_SLOTS) return;
+            worker = bakers[0];
+            usedBake++;
+          } else {
+            if (usedFill >= fillers.length * AWAY_PER_WORKER) return;
+            worker = fillers[Math.floor(usedFill / AWAY_PER_WORKER)];
+            usedFill++;
+          }
+          const expired = p.shelf > 0 && p.expires < d;
+          const base = expired ? 0 : p.shelf;
+          const qty = Math.min(p.warehouse, p.max - base);
+          if (qty <= 0 && !expired) return;
+          const who = byId.get(worker.employeeId)?.name ?? "Směna";
+          if (expired) {
+            const loss = Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
+            acc = { ...acc, writeOffs: acc.writeOffs + loss };
+            woNew.push(woRecord(p, p.shelf, "Prošlé", who, dh, hh, bake ? "staré pečivo při pečení" : "vyřazeno při doplňování"));
+          }
+          prods = prods.map((x) => (x.id === p.id ? {
+            ...x, shelf: base + qty, warehouse: x.warehouse - qty,
+            expires: base === 0 ? d + x.shelfLife : x.expires, discount: base === 0 ? false : x.discount,
+          } : x));
+          awayNew.push({
+            id: crypto.randomUUID(), productId: p.id, name: p.name, category: p.category, qty, by: who, byId: worker.employeeId,
+            day: dh, time: hh, kind: bake ? "Upečeno" : "Doplněno", removed: expired ? p.shelf : undefined,
+          });
+        });
+      }
 
       // Školení: jeden krok pro jednoho člověka (na směně nebo doma).
       const studyStep = (e: Employee, home: boolean) => {
@@ -8261,6 +8831,15 @@ export default function Home() {
       }
     }
 
+    if (awayNew.length) {
+      const done = awayNew.filter((r) => r.kind !== "Chybí ve skladu").length;
+      const miss = awayNew.length - done;
+      news.unshift({
+        id: crypto.randomUUID(), icon: "▣", tone: miss ? "gold" : "green", title: "Lidé doplňovali bez tebe",
+        text: `${done}× doplněno${miss ? ` · ${miss}× chybí ve skladu` : ""} – potvrď v Zásobách → Doplněno bez tebe`, time: `${pad(absHour % 24)}:00`,
+      });
+      setAwayRestocks((list) => [...awayNew.reverse(), ...list].slice(0, 500));
+    }
     if (offlineHours > 0) {
       news.unshift({
         id: crypto.randomUUID(), icon: "↻", tone: "gold", title: "Mezitím se na prodejně dělo",
@@ -8992,7 +9571,8 @@ export default function Home() {
               ) : activePage === "Mapa prodejny" ? (
                 <StoreMap plan={safePlan} employees={employees} activeShifts={activeShifts} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock} />
+                <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
+                  away={awayRestocks} onConfirmAway={confirmAway} />
               ) : activePage === "Nastavení" ? (
                 <SettingsPage settings={{ ...DEFAULT_AUTO, ...autoSettings }} setSettings={setAutoSettings} onReset={resetAll} />
               ) : activePage === "Training" ? (
@@ -9014,7 +9594,7 @@ export default function Home() {
               ) : activePage === "Finance" ? (
                 <FinancePage day={day} cash={cash} today={today} days={days} payrolls={payrolls} txs={txs} costs={costs} setCosts={setCosts}
                   staff={staff} employees={employees} att={att} activeShifts={activeShifts} plan={safePlan}
-                  onAddTx={addManualTx} onUpdate={updateEmployee} />
+                  onAddTx={addManualTx} onUpdate={updateEmployee} writeoffs={writeoffs} dateOf={dateOf} />
               ) : activePage === "Komunikace" ? (
                 <MailPage mails={mails} setMails={setMails} employees={employees} stamp={stamp} setNotice={setNotice}
                   helpEmployees={helpEmployees} planOf={planOfDay} onSendHelp={sendHelp} dateOf={dateOf} onSent={scheduleReply} />
