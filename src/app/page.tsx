@@ -150,6 +150,8 @@ const hasPosNeeds = (n: Needs) => Object.values(n.pos).some((x) => (x ?? 0) > 0)
 const isFlexShift = (s: Shift) => (s.needs ? !hasPosNeeds(s.needs) : isMidShift(s));
 // Směna přes půlnoc (např. noční 22:00–06:00).
 const isOvernight = (s: { start: string; end: string }) => toMin(s.end) <= toMin(s.start);
+// Přípona id u noční směny, která po půlnoci ještě běží ze včerejšího plánu.
+const PREV_SHIFT = "@prev";
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
 const sumNeeds = (list: Shift[]): Needs => ({
@@ -1045,7 +1047,7 @@ function PrintPlan({ days, startOptions, start, setStart, planOf, staffOf, allEm
                           hours += shiftHours(sh);
                           return (
                             <td key={d} className={d === day ? "today" : ""}>
-                              <span className={`code ${code(sh.name)}`}>{code(sh.name)}</span> {sh.start}–{sh.end}
+                              <span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span> {sh.start}–{sh.end}
                               <div style={{ fontSize: 8.5, color: "#4b5563" }}>{posMeta(m.position).short}{marks(e, m, d) ? ` · ${marks(e, m, d)}` : ""}</div>
                             </td>
                           );
@@ -1076,7 +1078,8 @@ function PrintPlan({ days, startOptions, start, setStart, planOf, staffOf, allEm
 }
 
 // Plán směn: šablona (platí pro každý den) + vlastní plány na konkrétní dny dopředu.
-function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees, leaves, setNotice, dateOf, loans }: {
+function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees, leaves, setNotice, dateOf, loans, att }: {
+  att: AttMap;
   dateOf: (d: number) => string;
   loans: Loan[];
   template: Shift[];
@@ -1107,6 +1110,20 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     });
   };
   const planOfDayLocal = (d: number) => cleanPlan(dayPlans[String(d)] ?? template, ids);
+
+  // Limity DPP / DPČ: kolik hodin má brigádník naplánováno v den d (mimo plánovaný den).
+  const brigCheck = (e: Employee, s: Shift): BrigCheck => {
+    const hoursOn = (d: number) => {
+      const own = dayPlans[String(d)];
+      const pl = d === selDay ? shown : planOfDayLocal(d);
+      const sh = pl.find((x) => x.members.some((m) => m.employeeId === e.id));
+      if (!sh) return 0;
+      // Ze šablony chodí brigádník jen ve své dny.
+      if (!own && d !== selDay && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(d))) return 0;
+      return shiftHours(sh);
+    };
+    return brigPlanCheck(e, shiftHours(s), att, day, selDay, hoursOn, day + 7);
+  };
 
   /* --- Vlastní směny (např. noční): název, od–do, počet lidí, případně rozpis pozic --- */
   const CUSTOM_POS = POSITIONS.filter((p) => p.name !== "Bez pozice");
@@ -1380,12 +1397,14 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         employees={selDay === null ? staff.filter((e) => !e.guestOf).map((e) => ({ ...e, status: "Aktivní" as Status })) : staff} setNotice={setNotice}
         allowGuests={selDay !== null}
         planDay={selDay}
+        brigCheck={brigCheck}
         restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd))} />
     </div>
   );
 }
 
-function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null, onEditShift, onDeleteShift }: {
+function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null, onEditShift, onDeleteShift, brigCheck }: {
+  brigCheck?: (e: Employee, s: Shift) => BrigCheck; // limity DPP / DPČ
   onEditShift?: (s: Shift) => void; // úprava vlastní směny (název, čas, počty lidí)
   onDeleteShift?: (s: Shift) => void; // smazání vlastní směny
   planDay?: number | null; // den, který se plánuje (null = šablona)
@@ -1417,7 +1436,21 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       return n + gross * (e.contract === "DPP" ? 1 : 1 + LEVY);
     }, 0);
   const shiftOfMember = (id: string) => plan.find((x) => x.members.some((m) => m.employeeId === id));
-  const blocked = (e: Employee, s: Shift) => restIssue?.(e.id, s) ?? null;
+  const blocked = (e: Employee, s: Shift) => restIssue?.(e.id, s) ?? brigCheck?.(e, s).issue ?? null;
+  // Brigádníci, kteří jsou v tomto plánu už teď přes limit (např. po zkopírování dne nebo změně času směny).
+  const overLimit = plan.flatMap((s) => s.members.map((m) => ({ s, e: byId.get(m.employeeId) })))
+    .filter((x): x is { s: Shift; e: Employee } => !!x.e && isBrigadnik(x.e))
+    .map(({ s, e }) => ({ s, e, issue: brigCheck?.(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }).issue ?? null }))
+    .filter((x) => x.issue);
+  // Změna času směny: neprojde, když by tím někdo z brigádníků přetáhl limit.
+  const setTime = (s: Shift, change: { start?: string; end?: string }) => {
+    const next = { ...s, ...change };
+    const bad = s.members.map((m) => byId.get(m.employeeId)).filter((e): e is Employee => !!e && isBrigadnik(e))
+      .map((e) => ({ e, issue: brigCheck?.(e, { ...next, members: next.members.filter((m) => m.employeeId !== e.id) }).issue }))
+      .find((x) => x.issue);
+    if (bad) return setNotice(`Čas směny nejde změnit: ${bad.e.name} by přetáhl(a) limit – ${bad.issue}.`);
+    patch(s.id, change);
+  };
 
   // Kdo připadá v úvahu na pozici: na vedení jen vedoucí/zástupci/manažeři (i z jiné směny – přesunou se).
   const candidatesFor = (s: Shift, pos: Position | null) => {
@@ -1504,7 +1537,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const lead = pos === "Vedení směny";
     const text = (e: Employee) => {
       const other = shiftOfMember(e.id);
-      return `${e.name} · ${lead && e.role ? e.role : e.contract}${e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
+      return `${e.name} · ${lead && e.role ? e.role : e.contract}${e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? ` · ${brigCheck(e, s).note}` : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
     };
     return (
       <div className="pln-slot">
@@ -1521,7 +1554,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </>
           )}
           {no.length > 0 && (
-            <optgroup label={`Nemůžou – povinný odpočinek ${MIN_REST_H} h`}>
+            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h nebo limit DPP / DPČ`}>
               {no.map((e) => <option key={e.id} value={e.id} disabled>{e.name} – {blocked(e, s)}</option>)}
             </optgroup>
           )}
@@ -1616,6 +1649,17 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         </div>
       </div>
 
+      {overLimit.length > 0 && (
+        <div className="pln-card" style={{ borderColor: "#fecaca", background: "#fef3f2" }}>
+          <div className="pln-head">
+            <div>
+              <h2 style={{ color: "#b42318" }}>⚠ Brigádníci přes limit DPP / DPČ</h2>
+              <p>{overLimit.map((x) => `${x.e.name} (${x.s.name}): ${x.issue}`).join(" · ")}. Odeber je z některé směny nebo jim směnu zkrať.</p>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="pln-board">
         {plan.map((s, si) => {
           const cov = covOf(s);
@@ -1638,8 +1682,8 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                     </span>
                   )}
                   <span className="time">
-                    <input type="time" value={s.start} onChange={(e) => patch(s.id, { start: e.target.value })} />–
-                    <input type="time" value={s.end} onChange={(e) => patch(s.id, { end: e.target.value })} />
+                    <input type="time" value={s.start} onChange={(e) => setTime(s, { start: e.target.value })} />–
+                    <input type="time" value={s.end} onChange={(e) => setTime(s, { end: e.target.value })} />
                   </span>
                 </div>
                 <div className="meta">
@@ -5156,6 +5200,60 @@ function brigLimit(e: Employee, att: AttMap, day: number) {
   return { kind: "DPČ" as const, used: avg, limit: DPC_WEEK_LIMIT, pct: Math.round((avg / DPC_WEEK_LIMIT) * 100), text: `⌀ ${avg} / ${DPC_WEEK_LIMIT} h týdně` };
 }
 
+// Hlídání limitů DPP / DPČ při plánování směn: odpracované hodiny (docházka) + naplánované směny + nová směna.
+// hoursOn(d) = kolik hodin má člověk naplánováno v den d (bez dne, na který ho právě dáváš).
+// Vrací důvod, proč ho na směnu dát nejde (null = jde), a krátkou poznámku, kolik mu zbývá.
+type BrigCheck = { issue: string | null; note: string };
+const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, targetDay: number | null,
+  hoursOn: (d: number) => number, horizon: number): BrigCheck => {
+  if (!isBrigadnik(e) || e.guestOf) return { issue: null, note: "" };
+  const worked = (d: number) => att[d]?.[e.id]?.h ?? 0;
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+  // Šablona: platí pro každý jeho pracovní den v týdnu.
+  if (targetDay === null) {
+    const perWeek = r1(addH * workDaysOf(e).length);
+    if (e.contract === "DPČ") {
+      return perWeek > DPC_WEEK_LIMIT
+        ? { issue: `DPČ – v šabloně by měl ${perWeek} h týdně (${workDaysOf(e).length} dny × ${r1(addH)} h), max. ${DPC_WEEK_LIMIT} h`, note: "" }
+        : { issue: null, note: `DPČ ${perWeek}/${DPC_WEEK_LIMIT} h týdně` };
+    }
+    const yearStart = Math.floor((today - 1) / GAME_YEAR) * GAME_YEAR + 1;
+    let used = 0;
+    for (let d = yearStart; d < today; d++) used += worked(d);
+    const left = r1(DPP_YEAR_LIMIT - used);
+    return addH > left
+      ? { issue: `DPP – zbývá mu jen ${left} h z ${DPP_YEAR_LIMIT} h za rok`, note: "" }
+      : { issue: null, note: `DPP zbývá ${left} h` };
+  }
+  // Konkrétní den: minulé dny podle docházky, dnešek a dál podle plánu.
+  const hoursAt = (d: number) => (d < today ? worked(d) : d === targetDay ? addH : hoursOn(d));
+  const end = Math.max(targetDay, horizon);
+  if (e.contract === "DPP") {
+    const yearStart = Math.floor((targetDay - 1) / GAME_YEAR) * GAME_YEAR + 1;
+    const yearEnd = yearStart + GAME_YEAR - 1;
+    let total = 0;
+    for (let d = yearStart; d <= Math.min(end, yearEnd); d++) total += hoursAt(d);
+    total = r1(total);
+    const before = r1(total - addH);
+    return total > DPP_YEAR_LIMIT
+      ? { issue: `DPP – měl by ${total} h za rok, max. ${DPP_YEAR_LIMIT} h (zbývá mu ${r1(Math.max(0, DPP_YEAR_LIMIT - before))} h, směna má ${r1(addH)} h)`, note: "" }
+      : { issue: null, note: `DPP zbývá ${r1(DPP_YEAR_LIMIT - total)} h` };
+  }
+  // DPČ: průměr za 4 týdny nesmí přesáhnout 20 h – kontroluje se každé 4týdenní okno, do kterého den spadá.
+  let worst = 0;
+  for (let w = targetDay; w <= Math.max(targetDay, horizon); w++) {
+    const from = Math.max(e.hiredDay ?? 1, w - 27);
+    let h = 0;
+    for (let d = from; d <= w; d++) h += hoursAt(d);
+    const avg = h / Math.max(1, (w - from + 1) / 7);
+    worst = Math.max(worst, avg);
+  }
+  worst = r1(worst);
+  return worst > DPC_WEEK_LIMIT
+    ? { issue: `DPČ – průměr by byl ${worst} h týdně, max. ${DPC_WEEK_LIMIT} h (za 4 týdny)`, note: "" }
+    : { issue: null, note: `DPČ ⌀ ${worst}/${DPC_WEEK_LIMIT} h týdně` };
+};
+
 const payrollOf = (staff: Employee[], month: number, att: AttMap, upToDay: number) =>
   staff
     .filter((e) => {
@@ -7525,7 +7623,8 @@ export default function Home() {
   );
   const activeShifts = [
     ...safePlan.filter((s) => shiftCovers(s, nowMin) && !(isOvernight(s) && nowMin < toMin(s.end))),
-    ...prevPlan.filter((s) => isOvernight(s) && nowMin < toMin(s.end)),
+    // Označí se „@prev“, aby úpravy (přesuny, náhrady) šly do plánu včerejška, kam směna patří.
+    ...prevPlan.filter((s) => isOvernight(s) && nowMin < toMin(s.end)).map((s) => ({ ...s, id: `${s.id}${PREV_SHIFT}` })),
   ];
   const dutyIds = new Set(
     activeShifts.flatMap((s) => s.members.map((x) => x.employeeId)).filter((id) => isPresent(employees.find((e) => e.id === id)))
@@ -7545,8 +7644,19 @@ export default function Home() {
     setStats((all) => addStats(all, id, change, entry ? `${stamp} · ${entry}` : undefined));
 
   // Každá změna úseku během směny se zapíše do událostí i do profilu zaměstnance.
+  // Směna, která teď běží (i včerejší noční po půlnoci), jinak dnešní podle plánu.
+  const findShift = (id: string) => activeShifts.find((s) => s.id === id) ?? safePlan.find((s) => s.id === id);
+  // Úprava jedné směny v plánu, kam patří: dnešní, nebo včerejší u noční směny po půlnoci.
+  const editShift = (id: string, fn: (s: Shift) => Shift) => {
+    if (id.endsWith(PREV_SHIFT)) {
+      const base = id.slice(0, -PREV_SHIFT.length);
+      const key = String(day - 1);
+      return setDayPlans((dp) => ({ ...dp, [key]: (dp[key] ?? plan).map((s) => (s.id === base ? fn(s) : s)) }));
+    }
+    setTodayPlan((list) => list.map((s) => (s.id === id ? fn(s) : s)));
+  };
   const setShiftMembers = (id: string, members: Member[]) => {
-    const old = safePlan.find((s) => s.id === id);
+    const old = findShift(id);
     old?.members.forEach((o) => {
       const n = members.find((x) => x.employeeId === o.employeeId);
       if (n && n.position !== o.position) {
@@ -7557,27 +7667,25 @@ export default function Home() {
         logFor(o.employeeId, {}, "Určen(a) na druhou pokladnu");
       }
     });
-    setTodayPlan((list) => list.map((s) => (s.id === id ? { ...s, members } : s)));
+    editShift(id, (s) => ({ ...s, members }));
   };
   const moveEmployee = (shiftId: string, employeeId: string, to: Position) => {
-    const s = safePlan.find((x) => x.id === shiftId);
+    const s = findShift(shiftId);
     if (!s) return;
     setShiftMembers(shiftId, s.members.map((x) => (x.employeeId === employeeId ? { ...x, position: to } : x)));
     setNotice(`${nameOf(employeeId)} jde na úsek ${to}.`);
   };
   const assignCash = (shiftId: string, employeeId: string) => {
-    const s = safePlan.find((x) => x.id === shiftId);
+    const s = findShift(shiftId);
     if (!s) return;
     setShiftMembers(shiftId, s.members.map((x) => (x.employeeId === employeeId ? { ...x, coversCash: true } : x)));
     addEvent("Kč", "gold", "Druhá pokladna posílena", `${nameOf(employeeId)} bude odbíhat na pokladnu.`);
   };
   const replaceAbsent = (shiftId: string, absentId: string, newId: string) => {
-    const s = safePlan.find((x) => x.id === shiftId);
+    const s = findShift(shiftId);
     const old = s?.members.find((x) => x.employeeId === absentId);
     if (!s || !old || !newId) return;
-    setTodayPlan((list) => list.map((x) => (x.id === shiftId
-      ? { ...x, members: [...x.members.filter((m) => m.employeeId !== absentId), { ...old, employeeId: newId }] }
-      : x)));
+    editShift(shiftId, (x) => ({ ...x, members: [...x.members.filter((m) => m.employeeId !== absentId), { ...old, employeeId: newId }] }));
     addEvent("♙", "green", "Náhrada povolána", `${nameOf(newId)} za ${nameOf(absentId)} (${old.position})`);
     logFor(newId, {}, `Povolán(a) jako náhrada na směnu ${s.name} (${old.position})`);
     setNotice(`${nameOf(newId)} nastupuje místo ${nameOf(absentId)}.`);
@@ -8660,7 +8768,8 @@ export default function Home() {
       }
 
       // Samostatné doplňování: lidé na doplňování a ve skladu sami řeší, co dochází nebo je prošlé.
-      if (S.autoRestock && h >= 6 && h <= 21) {
+      // Doplňuje se kdykoli, když je někdo na směně – i v noci na vlastní (noční) směně.
+      if (S.autoRestock && duty.length) {
         const busy = new Set(tasks.map((x) => x.employeeId));
         const workers = duty
           .map(({ x }) => x)
@@ -9161,7 +9270,7 @@ export default function Home() {
       const free = employees.find((e) => isPresent(e) && !taken.has(e.id) && !isManagement(e.id) && !e.guestOf && (pos !== "Vedení směny" || canLead(e)) && (pos !== "Pekař" || hasFocus(e, "Pekárna")));
       const target = activeShifts.find((s) => needOf(needsOf(s), pos) > 0) ?? activeShifts[0];
       if (free && target) {
-        setTodayPlan((list) => list.map((s) => (s.id === target.id ? { ...s, members: [...s.members, { employeeId: free.id, position: pos, coversCash: false }] } : s)));
+        editShift(target.id, (s) => ({ ...s, members: [...s.members, { employeeId: free.id, position: pos, coversCash: false }] }));
         return lenkaSay(`Povolala ${free.name} na ${pos} (${target.name} směna)`);
       }
       return lenkaSay(`Na úsek ${pos} nemá koho poslat – je potřeba přijmout lidi`);
@@ -9381,9 +9490,9 @@ export default function Home() {
                   )}
                   {activeShifts.map((s) => (
                     <div className="crew-block" key={s.id}>
-                      <h3>{s.name} směna{isMidShift(s) ? " (výpomoc)" : ""} · {s.start}–{s.end}</h3>
+                      <h3>{s.name} směna{isMidShift(s) ? " (výpomoc)" : s.custom ? " (vlastní)" : ""}{s.id.endsWith(PREV_SHIFT) ? " (od včera)" : ""} · {s.start}–{s.end}</h3>
                       <ShiftCrew shift={s} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
-                        restIssue={(id) => restIssueFor(id, day, s, planOfDay, dateOf)}
+                        restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf)}
                         pairInfo={(id) => {
                           const e = employees.find((x) => x.id === id);
                           return e ? pairingInfo(e, s, safePlan, new Map(employees.map((x) => [x.id, x])), day) : null;
@@ -9393,6 +9502,10 @@ export default function Home() {
                           const tr = employees.find((x) => x.id === trainerId);
                           if (!tr || !isPresent(tr)) return setNotice(`${tr?.name ?? "Trenér"} teď nemůže.`);
                           const pos = from?.members.find((m) => m.employeeId === trainerId)?.position ?? (canLead(tr) ? "Vedení směny" : "Krabicování / doplňování");
+                          if (s.id.endsWith(PREV_SHIFT)) {
+                            editShift(s.id, (x) => ({ ...x, members: [...x.members.filter((m) => m.employeeId !== trainerId), { employeeId: trainerId, position: pos, coversCash: false }] }));
+                            return setNotice(`${tr.name} je teď na směně ${s.name} se svým nováčkem.`);
+                          }
                           setTodayPlan((list) => list.map((x) => {
                             if (x.id === s.id) return { ...x, members: [...x.members.filter((m) => m.employeeId !== trainerId), { employeeId: trainerId, position: pos, coversCash: false }] };
                             if (x.id === from?.id) return { ...x, members: x.members.filter((m) => m.employeeId !== trainerId) };
@@ -9567,7 +9680,7 @@ export default function Home() {
                   onTerminate={terminateEmployee} onUpdate={updateEmployee} />
               ) : activePage === "Plán směn" ? (
                 <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
-                  employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} />
+                  employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
               ) : activePage === "Mapa prodejny" ? (
                 <StoreMap plan={safePlan} employees={employees} activeShifts={activeShifts} />
               ) : activePage === "Zásoby a zboží" ? (
