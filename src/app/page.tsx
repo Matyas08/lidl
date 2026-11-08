@@ -9317,7 +9317,70 @@ export default function Home() {
     const done: string[] = [];
     const notes: string[] = [];
     const list = (l: Product[]) => `${l.slice(0, 5).map((p) => p.name).join(", ")}${l.length > 5 ? ` a dalších ${l.length - 5}` : ""}`;
-    const wantsAction = it.restock || it.discount || it.writeoff || it.order || it.fix;
+    // Rozdělení práce na směně: kdo odbíhá na pokladnu, kdo dělá čerstvost, kdo jde na jakou pozici.
+    const tn = normCz(text);
+    const wantCash = /pokladn|kas[aeuy]\b|kasou|odbih/.test(tn) && !/hlavni pokladn/.test(tn) && !/nejde|nefung|porouch|rozbit/.test(tn);
+    const wantFresh = /cerstvost|specialist/.test(tn);
+    const undo = /nemus|zrus|uz ne\b|prestan|uz nebud|nebude|vrat|sundej|odeber/.test(tn);
+    const posWanted: Position | null = /hlavni pokladn/.test(tn) ? "Hlavní pokladní"
+      : /pekar|pekarn|pect|upec/.test(tn) && /(na|do) pekar|pekarem|pekarnu|bude pect|jde pect|at pece/.test(tn) ? "Pekař"
+      : /(na|do) krabic|(na|k) doplnov|krabicovat/.test(tn) ? "Krabicování / doplňování"
+      : /attendant/.test(tn) ? "Attendant"
+      : /(na|do) vedeni|vest smenu|vedouci smeny/.test(tn) ? "Vedení směny" : null;
+    const onShiftNow = activeShifts.flatMap((sh) => sh.members.map((m) => ({ sh, m, e: employees.find((x) => x.id === m.employeeId) })))
+      .filter((x): x is { sh: Shift; m: Member; e: Employee } => !!x.e);
+    // Koho se to týká: jména ve zprávě (i skloňovaná – Jakubovi, Petra…); když píšeš přímo zaměstnanci a nikoho nejmenuješ, týká se jeho.
+    const stem = (w: string) => w.slice(0, Math.max(4, w.length - 2));
+    let people = onShiftNow.filter(({ e }) => {
+      const [first, ...rest] = normCz(e.name).split(" ");
+      const last = rest.join(" ");
+      return (first.length >= 3 && new RegExp(`\\b${stem(first)}`).test(tn)) || (last.length >= 4 && new RegExp(`\\b${stem(last)}`).test(tn));
+    });
+    // Když stejné křestní jméno má víc lidí a ve zprávě je i příjmení, vezmi jen ty s příjmením.
+    if (people.length > 1) {
+      const withLast = people.filter(({ e }) => { const last = normCz(e.name).split(" ").slice(1).join(" "); return last.length >= 4 && tn.includes(stem(last)); });
+      if (withLast.length) people = withLast;
+    }
+    if (!people.length && contact?.kind === "emp" && (wantCash || wantFresh || posWanted)) people = onShiftNow.filter(({ e }) => e.id === cid);
+    // Otázka („Kdo má čerstvost?“, „Má Jakub pokladnu?“) nikdy nic nemění – jen se odpoví.
+    const isQuestion = /\?/.test(text) || /^(kdo|co|ma|je|jsou|kolik|kde|jak|dela|odbiha)\b/.test(tn);
+    // Stejné křestní jméno u víc lidí bez příjmení → zeptat se, koho myslí.
+    const firstOf = (e: Employee) => normCz(e.name).split(" ")[0];
+    const ambiguous = people.length > 1 && new Set(people.map(({ e }) => firstOf(e))).size < people.length;
+    const wantsAssign = !isQuestion && !ambiguous && people.length > 0 && (wantCash || wantFresh || !!posWanted);
+    const wantsAction = it.restock || it.discount || it.writeoff || it.order || it.fix || wantsAssign;
+    // Odpovědi na otázky „kdo…“ přímo z dat ze hry (AI je dostane jako fakt, bez AI je pošle vestavěná odpověď).
+    const facts: string[] = [];
+    if (isQuestion) {
+      const present = onShiftNow.filter(({ e }) => isPresent(e));
+      const by = (f: (x: { sh: Shift; m: Member; e: Employee }) => boolean) => {
+        const l = present.filter(f);
+        return l.length ? l.map(({ e, sh }) => `${e.name}${activeShifts.length > 1 ? ` (${sh.name.toLowerCase()})` : ""}`).join(", ") : "";
+      };
+      const plannedFresh = activeShifts.map((sh) => { const m = sh.members.find((y) => y.fresh); return m ? `${nameOf(m.employeeId)} (${sh.name.toLowerCase()})` : ""; }).filter(Boolean);
+      if (!activeShifts.length && /cerstvost|pokladn|kas|pekar|smen|praci|tady|vede|krabic|attendant/.test(tn)) facts.push("teď neběží žádná směna, nikdo není v práci");
+      else {
+        if (/cerstvost|specialist/.test(tn)) facts.push(`specialista čerstvosti: ${by(({ m }) => !!m.fresh) || (plannedFresh.length ? `${plannedFresh.join(", ")} – ale teď tu není` : "nikdo, na směně není určený")}`);
+        if (/pokladn|kas[aeuy]?\b|kasou|odbih/.test(tn)) facts.push(`hlavní pokladní: ${by(({ m }) => m.position === "Hlavní pokladní") || "nikdo"}; na pokladny 2–4 odbíhá: ${by(({ m }) => m.coversCash && m.position !== "Hlavní pokladní") || "nikdo"}`);
+        if (/pekar|pekarn|pece/.test(tn)) facts.push(`na pekárně: ${by(({ m }) => m.position === "Pekař") || "nikdo"}`);
+        if (/krabic|doplnuj/.test(tn)) facts.push(`na krabicování / doplňování: ${by(({ m }) => m.position === "Krabicování / doplňování") || "nikdo"}`);
+        if (/attendant/.test(tn)) facts.push(`attendant: ${by(({ m }) => m.position === "Attendant") || "nikdo"}`);
+        if (/vede|vedeni|vedouci/.test(tn)) facts.push(`vedení směny: ${by(({ m }) => m.position === "Vedení směny") || "nikdo"}`);
+        if (/na smene|je v praci|jsou v praci|kdo je tady|kdo tu je|kdo dela|kdo pracuje/.test(tn)) facts.push(`na směně je: ${activeShifts.map((sh) => `${sh.name} – ${sh.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).map((m) => `${nameOf(m.employeeId)} (${m.position})`).join(", ") || "nikdo"}`).join("; ")}`);
+        if (/chybi|nemoc|nemocn|dovolen|neni tu|nikdo neprisel|kdo neni/.test(tn) && !/zbozi|regal|sklad/.test(tn)) {
+          const away = employees.filter((e) => !e.guestOf && ["Nemoc", "Dovolená"].includes(e.status));
+          const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+          facts.push(`nepřítomní: ${away.map((e) => `${e.name} (${e.status.toLowerCase()})`).join(", ") || "nikdo"}${cov.missing.length ? `; na směně chybí ${missingText(cov)}` : "; směna je obsazená"}`);
+        }
+        // Otázka na konkrétního člověka: „Má Jakub čerstvost?“, „Kde je Eva?“
+        people.forEach(({ e, m, sh }) => facts.push(`${e.name}: ${sh.name.toLowerCase()} směna, pozice ${m.position}${m.fresh ? ", specialista čerstvosti" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? ", odbíhá na pokladny 2–4" : ""}${!isPresent(e) ? `, ale teď tu není (${e.status.toLowerCase()})` : ""}`));
+      }
+      if (facts.length) notes.push(...facts);
+    }
+    if (!onDuty && facts.length) {
+      // Není v práci, ale na otázku podle plánu odpoví (nic přitom nemění).
+      return { onDuty, done, notes, reply: `Teď nejsem v práci, ale podle systému: ${facts.join(". ")}.` };
+    }
     if (!onDuty) {
       return {
         onDuty, done, notes,
@@ -9325,6 +9388,48 @@ export default function Home() {
           ? `Teď nejsem v práci, takže to hned nezařídím. Napiš to prosím někomu, kdo je na směně${cid !== LENKA_ID ? ", nebo Lence" : ""}.`
           : "Teď nejsem v práci, ozvu se, až budu na směně 🙂",
       };
+    }
+    if (wantsAssign) {
+      people.forEach(({ sh, m, e }) => {
+        const first = e.name.split(" ")[0];
+        const mid = isMidShift(sh);
+        if (posWanted && posWanted !== m.position) {
+          if (!positionsFor(e, m.position, sh).some((p) => p.name === posWanted)) {
+            notes.push(posWanted === "Pekař" ? `${first} nemůže na pekárnu – nemá zaměření pekárna` : posWanted === "Vedení směny" ? `${first} nemůže vést směnu – nemá vedoucí roli` : `${first} nemůže být na pozici ${posWanted}`);
+          } else {
+            editShift(sh.id, (x) => ({ ...x, members: x.members.map((y) => (y.employeeId === e.id ? { ...y, position: posWanted, coversCash: posWanted === "Hlavní pokladní" ? false : y.coversCash } : y)) }));
+            logFor(e.id, { moves: 1 }, `Přesun přes WhatsApp: ${m.position} → ${posWanted}`);
+            done.push(`${first} jde na ${posWanted === "Krabicování / doplňování" ? "krabicování" : posWanted.toLowerCase()}`);
+          }
+        }
+        if (wantCash) {
+          const pos = posWanted ?? m.position;
+          if (mid) notes.push(`${first} je na mezisměně – tam se na pokladny 2–4 neodbíhá`);
+          else if (pos === "Hlavní pokladní") notes.push(`${first} je hlavní pokladní, sedí na pokladně č. 1`);
+          else if (undo ? !m.coversCash : m.coversCash) notes.push(undo ? `${first} na pokladnu neodbíhá` : `${first} už na pokladnu odbíhá`);
+          else {
+            editShift(sh.id, (x) => ({ ...x, members: x.members.map((y) => (y.employeeId === e.id ? { ...y, coversCash: !undo } : y)) }));
+            logFor(e.id, {}, undo ? "Už neodbíhá na pokladnu (WhatsApp)" : "Určen(a) na druhou pokladnu (WhatsApp)");
+            done.push(undo ? `${first} už na pokladnu neodbíhá` : `${first} bude odbíhat na pokladny 2–4`);
+          }
+        }
+        if (wantFresh) {
+          if (mid) notes.push(`${first} je na mezisměně – specialista čerstvosti je jen na ranní a odpolední`);
+          else if (!undo && !hasFocus(e, "Čerstvost")) notes.push(`${first} nemá zaměření čerstvost (Training → Zaměření), čerstvost dělat nemůže`);
+          else if (undo ? !m.fresh : m.fresh) notes.push(undo ? `${first} čerstvost nedělá` : `${first} už čerstvost dělá`);
+          else {
+            const before = sh.members.find((y) => y.fresh && y.employeeId !== e.id);
+            // Specialista čerstvosti je na směně jen jeden.
+            editShift(sh.id, (x) => ({ ...x, members: x.members.map((y) => ({ ...y, fresh: y.employeeId === e.id ? (!undo || undefined) : undo ? y.fresh : undefined })) }));
+            logFor(e.id, {}, undo ? "Už nedělá specialistu čerstvosti (WhatsApp)" : "Specialista čerstvosti (WhatsApp)");
+            done.push(undo ? `${first} už čerstvost nedělá` : `čerstvost teď dělá ${first}${before ? ` místo ${nameOf(before.employeeId).split(" ")[0]}` : ""}`);
+          }
+        }
+      });
+    } else if (!isQuestion && ambiguous && (wantCash || wantFresh || posWanted)) {
+      notes.push(`koho myslíš – ${people.map(({ e }) => e.name).join(", nebo ")}?`);
+    } else if ((wantCash || wantFresh || posWanted) && !people.length && !it.fix && !isQuestion) {
+      notes.push("nevím, koho myslíš – napiš jméno někoho, kdo je teď na směně");
     }
     const named = it.productIds.length > 0;
     const scope = named ? products.filter((p) => it.productIds.includes(p.id))
@@ -9396,7 +9501,7 @@ export default function Home() {
       });
     }
     let status = "";
-    if (it.status) {
+    if (it.status && !facts.length) {
       const out = scope.filter((p) => levelOf(p, day) === "out");
       const low = scope.filter((p) => levelOf(p, day) === "low");
       const exp = scope.filter((p) => levelOf(p, day) === "expired");
@@ -9417,7 +9522,9 @@ export default function Home() {
       : /dekuj|diky|dik\b/.test(tt) ? "Není zač 🙂"
       : /\?/.test(text) ? `Koukám na to – ${quick}.`
       : `Jasně, beru na vědomí. Jinak ${quick}.`;
-    const reply = done.length
+    const reply = facts.length && !done.length
+      ? `${cap(facts.join(". "))}.`
+      : done.length
       ? `Jasně, ${done.join(". ")}.${notes.length ? ` ${cap(notes.join(". "))}.` : ""}`
       : notes.length ? cap(notes.join(". ")).replace(/\?\.$/, "?").replace(/([^.?!👍])$/, "$1.") : small;
     return { onDuty, done, notes, reply };
@@ -9456,7 +9563,7 @@ export default function Home() {
         "Píšeš si na WhatsAppu se svým šéfem, manažerem prodejny Matyášem. Odpovídej česky, krátce (1–3 věty), přirozeně jako v chatu, tykáte si. Bez odrážek a podpisu. Na otázky odpovídej věcně podle stavu prodejny níže.",
         res.onDuty ? "Teď jsi v práci na směně." : "Teď NEJSI v práci – nic jsi udělat nemohl(a), řekni to.",
         res.done.length ? `Na základě jeho zprávy jsi právě udělal(a) tohle – zmiň to konkrétně a nic dalšího si nevymýšlej: ${res.done.join("; ")}.` : "V prodejně jsi teď nic neudělal(a); když chce akci, kterou nejde udělat, vysvětli proč podle poznámek.",
-        res.notes.length ? `Poznámky: ${res.notes.join("; ")}.` : "",
+        res.notes.length ? `Fakta a poznámky ze systému (odpověz přesně podle nich, jména a pozice neměň): ${res.notes.join("; ")}.` : "",
         `Aktuální stav prodejny z informačního systému (používej jen tato fakta – kdo je na směně, kdo odbíhá na pokladnu, kdo dělá čerstvost atd.; když se Matyáš ptá, odpověz podle nich):\n${storeContext()}`,
       ].filter(Boolean).join("\n");
       askAI(system, history).then((t) => finish(t || res.reply));
