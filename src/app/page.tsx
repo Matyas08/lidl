@@ -1025,7 +1025,12 @@ function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number
     if (loans.some((l) => l.employeeId === e.id && l.day === d)) return { ...e, status: "Výpomoc" as Status };
     if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return { ...e, status: "Dovolená" as Status };
     if (e.status === "Nemoc" && (e.sickUntil == null || e.sickUntil >= d)) return e;
-    if (e.status === "Dovolená") return e; // ručně nastavená dovolená bez konce
+    if (e.status === "Dovolená") {
+      // Dovolená ze schválené žádosti platí jen v jejích dnech – po jejím konci je člověk zase k dispozici.
+      // Bez konce zůstává jen dovolená nastavená ručně (bez žádosti).
+      const fromLeave = leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno");
+      if (!fromLeave) return e;
+    }
     if (e.guestOf) return { ...e, status: ((e.guestDays ?? []).includes(d) ? "Aktivní" : "Volno") as Status };
     return { ...e, status: "Aktivní" as Status };
   });
