@@ -1962,7 +1962,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const lead = pos === "Vedení směny";
     const text = (e: Employee) => {
       const other = shiftOfMember(e.id);
-      return `${e.name} · ${lead && e.role ? e.role : e.contract}${e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? ` · ${brigCheck(e, s).note}` : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
+      return `${e.name} · ${lead && e.role ? e.role : e.contract}${e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
     };
     return (
       <div className="pln-slot">
@@ -2019,8 +2019,8 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
               {e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")} · ${e.contract}` : e.contract}
               {e.role ? ` · ${e.role}` : ""}
               {(e.focus ?? []).map((fc) => (fc === "Pekárna" ? " · ◐ pekárna" : " · ❦ čerstvost")).join("")}
-              {isBrigadnik(e) && !e.guestOf && brigCheck ? ` · ${brigCheck(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }).note}` : ""}
             </small>
+            {isBrigadnik(e) && !e.guestOf && brigCheck && (() => { const c = brigCheck(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }); return c.pct != null ? <LimitBar pct={c.pct} text={c.note} /> : null; })()}
           </div>
           <button className="pe-act rm" title="Odebrat ze směny" onClick={() => remove(s, x.employeeId)}>×</button>
         </div>
@@ -2112,6 +2112,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           <span className="av">{initials(e.name)}</span>
           <span className="nm">{e.name}</span>
           {e.guestOf ? <em className="g">⇄</em> : isBrigadnik(e) ? <em className="br">{e.contract}</em> : null}
+          {isBrigadnik(e) && !e.guestOf && brigCheck && (() => { const c = brigCheck(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }); return c.pct != null && c.pct >= LIMIT_WARN ? <LimitBar pct={c.pct} text={c.note} compact /> : null; })()}
         </span>
         {canFresh && (
           <button className={`pe-act ${x.fresh ? "is-on" : ""}`} title={x.fresh ? "Zrušit specialistu čerstvosti" : "Určit jako specialistu čerstvosti"}
@@ -2707,7 +2708,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   }, [employees, query, statusFilter, typeTab]);
   const core = employees.filter((e) => !isBrigadnik(e));
   const brig = employees.filter(isBrigadnik);
-  const brigWarn = brig.filter((e) => brigLimit(e, att, day).pct >= 80).length;
+  const brigWarn = brig.filter((e) => !e.guestOf && brigLimit(e, att, day).pct >= LIMIT_WARN).length;
 
   const active = employees.filter((e) => e.status === "Aktivní").length;
   const payroll = employees.filter((e) => e.contract === "HPP").reduce((sum, e) => sum + e.salary, 0);
@@ -2771,7 +2772,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               {e.role ? `${e.role} · ` : ""}
               {inOnboarding(e) ? `V zaučení ${Math.min(ONBOARDING_DAYS, day - (e.onboarding?.startDay ?? day) + 1)}/${ONBOARDING_DAYS} · ` : ""}
               {!e.role && isTrainer(e) ? "Trenér · " : ""}
-              {isBrigadnik(e) ? `${brigLimit(e, att, day).text} · chodí ${daysText(workDaysOf(e))} · ` : ""}
+              {isBrigadnik(e) ? `chodí ${daysText(workDaysOf(e))} · ` : ""}
               {t.total ? `Školení ${t.done}/${t.total}${t.avg !== null ? ` · ⌀ ${t.avg} %` : ""}` : "Bez školení"}
               {` · ${(stats[e.id] ?? EMPTY_STATS).hours} h`}
             </span>
@@ -2781,6 +2782,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               </span>
             )}
             {idle && !tone2 && <span style={{ color: "#b42318", fontWeight: 700 }}>⚠ 0 h · nemá naplánovanou směnu</span>}
+            {isBrigadnik(e) && !e.guestOf && (() => { const l = brigLimit(e, att, day); return <span style={{ display: "block", marginTop: 2 }}><LimitBar pct={l.pct} text={`${l.kind}: ${l.text}`} /></span>; })()}
             {e.resign?.state === "Podaná" && (
               <span style={{ color: "#b42318", fontWeight: 700, fontSize: 12 }}>✉ Podal(a) výpověď – poslední den {dateOf(e.resign.lastDay)}</span>
             )}
@@ -2871,7 +2873,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
           <div className="stats-grid">
             <div className="stat-card"><div className="stat-top"><span>Celkem zaměstnanců</span><span className="stat-icon blue">♙</span></div><div className="stat-value">{employees.length}</div><div className="stat-foot muted">Cíl prodejny: 35–45 lidí</div></div>
             <div className="stat-card"><div className="stat-top"><span>Aktivní</span><span className="stat-icon green">✓</span></div><div className="stat-value">{active}</div><div className="stat-foot muted">Mohou chodit na směny</div></div>
-            <div className="stat-card"><div className="stat-top"><span>Dovolená / nemoc</span><span className="stat-icon orange">!</span></div><div className="stat-value">{onLeave}<small> / {sick}</small></div><div className="stat-foot muted">{brigWarn ? `${brigWarn} brigádníků u limitu hodin!` : "🟧 dovolená · 🟥 nemoc"}</div></div>
+            <div className="stat-card"><div className="stat-top"><span>Dovolená / nemoc</span><span className="stat-icon orange">!</span></div><div className="stat-value">{onLeave}<small> / {sick}</small></div><div className="stat-foot muted">{brigWarn ? `⚠ ${brigWarn} brigádníků se blíží limitu hodin` : "🟧 dovolená · 🟥 nemoc"}</div></div>
             <div className="stat-card"><div className="stat-top"><span>Fixní mzdy HPP</span><span className="stat-icon gold">Kč</span></div><div className="stat-value">{money(payroll)}</div><div className="stat-foot muted">+ {hourly} lidí na DPP/DPČ podle hodin</div></div>
           </div>
           <div className="toolbar" style={{ marginTop: 14 }}>
@@ -6025,7 +6027,23 @@ function brigLimit(e: Employee, att: AttMap, day: number) {
 // Hlídání limitů DPP / DPČ při plánování směn: odpracované hodiny (docházka) + naplánované směny + nová směna.
 // hoursOn(d) = kolik hodin má člověk naplánováno v den d (bez dne, na který ho právě dáváš).
 // Vrací důvod, proč ho na směnu dát nejde (null = jde), a krátkou poznámku, kolik mu zbývá.
-type BrigCheck = { issue: string | null; note: string };
+type BrigCheck = { issue: string | null; note: string; pct?: number }; // pct = jak blízko limitu (100 = limit)
+// Barva podle toho, jak blízko je brigádník limitu hodin.
+const LIMIT_WARN = 75;
+const LIMIT_DANGER = 90;
+const limitTone = (pct: number) => (pct >= LIMIT_DANGER ? { c: "#b42318", bg: "#fef3f2", label: "u limitu" } : pct >= LIMIT_WARN ? { c: "#b54708", bg: "#fffaeb", label: "blíží se limitu" } : { c: "#067647", bg: "#ecfdf3", label: "v pořádku" });
+// Malý ukazatel čerpání limitu (proužek + procenta).
+function LimitBar({ pct, text, compact = false }: { pct: number; text?: string; compact?: boolean }) {
+  const t = limitTone(pct);
+  return (
+    <span title={`${text ?? ""} · ${pct} % limitu – ${t.label}`} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: compact ? 10.5 : 12, color: t.c, fontWeight: 600, whiteSpace: "nowrap" }}>
+      <span style={{ width: compact ? 34 : 54, height: 5, borderRadius: 3, background: "#eaecf0", overflow: "hidden", display: "inline-block" }}>
+        <span style={{ display: "block", height: "100%", width: `${Math.min(100, pct)}%`, background: t.c }} />
+      </span>
+      {pct >= LIMIT_WARN ? "⚠ " : ""}{pct} %{compact ? "" : ` · ${text ?? ""}`}
+    </span>
+  );
+}
 const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, targetDay: number | null,
   hoursOn: (d: number) => number, horizon: number): BrigCheck => {
   if (!isBrigadnik(e) || e.guestOf) return { issue: null, note: "" };
@@ -6037,7 +6055,7 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
     if (e.contract === "DPČ") {
       return perWeek > DPC_WEEK_LIMIT
         ? { issue: `DPČ – v šabloně by měl ${perWeek} h týdně (${workDaysOf(e).length} dny × ${r1(addH)} h), max. ${DPC_WEEK_LIMIT} h`, note: "" }
-        : { issue: null, note: `DPČ ${perWeek}/${DPC_WEEK_LIMIT} h týdně` };
+        : { issue: null, note: `DPČ ${perWeek}/${DPC_WEEK_LIMIT} h týdně`, pct: Math.round((perWeek / DPC_WEEK_LIMIT) * 100) };
     }
     const yearStart = Math.floor((today - 1) / GAME_YEAR) * GAME_YEAR + 1;
     let used = 0;
@@ -6045,7 +6063,7 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
     const left = r1(DPP_YEAR_LIMIT - used);
     return addH > left
       ? { issue: `DPP – zbývá mu jen ${left} h z ${DPP_YEAR_LIMIT} h za rok`, note: "" }
-      : { issue: null, note: `DPP zbývá ${left} h` };
+      : { issue: null, note: `DPP zbývá ${left} h`, pct: Math.round(((DPP_YEAR_LIMIT - left) / DPP_YEAR_LIMIT) * 100) };
   }
   // Konkrétní den: minulé dny podle docházky, dnešek a dál podle plánu.
   const hoursAt = (d: number) => (d < today ? worked(d) : d === targetDay ? addH : hoursOn(d));
@@ -6059,7 +6077,7 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
     const before = r1(total - addH);
     return total > DPP_YEAR_LIMIT
       ? { issue: `DPP – měl by ${total} h za rok, max. ${DPP_YEAR_LIMIT} h (zbývá mu ${r1(Math.max(0, DPP_YEAR_LIMIT - before))} h, směna má ${r1(addH)} h)`, note: "" }
-      : { issue: null, note: `DPP zbývá ${r1(DPP_YEAR_LIMIT - total)} h` };
+      : { issue: null, note: `DPP zbývá ${r1(DPP_YEAR_LIMIT - total)} h`, pct: Math.round((total / DPP_YEAR_LIMIT) * 100) };
   }
   // DPČ: průměr za 4 týdny nesmí přesáhnout 20 h – kontroluje se každé 4týdenní okno, do kterého den spadá.
   let worst = 0;
@@ -6073,7 +6091,7 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
   worst = r1(worst);
   return worst > DPC_WEEK_LIMIT
     ? { issue: `DPČ – průměr by byl ${worst} h týdně, max. ${DPC_WEEK_LIMIT} h (za 4 týdny)`, note: "" }
-    : { issue: null, note: `DPČ ⌀ ${worst}/${DPC_WEEK_LIMIT} h týdně` };
+    : { issue: null, note: `DPČ ⌀ ${worst}/${DPC_WEEK_LIMIT} h týdně`, pct: Math.round((worst / DPC_WEEK_LIMIT) * 100) };
 };
 
 const payrollOf = (staff: Employee[], month: number, att: AttMap, upToDay: number) =>
@@ -11346,6 +11364,14 @@ export default function Home() {
       sub: `Personál · ${employees.filter((e) => e.resign?.state === "Podaná").map((e) => e.name).slice(0, 3).join(", ")} – zkus je přemluvit`,
       open: () => setActivePage("Zaměstnanci"), acts: [] as PrioAct[],
     },
+    (() => {
+      const near = employees.filter((e) => isBrigadnik(e) && !e.guestOf).map((e) => ({ e, l: brigLimit(e, att, day) })).filter((x) => x.l.pct >= LIMIT_WARN).sort((a, b) => b.l.pct - a.l.pct);
+      return {
+        key: "brig", count: near.length, dot: near.some((x) => x.l.pct >= LIMIT_DANGER) ? "urgent" : "warning", title: "Brigádníci u limitu hodin",
+        sub: `DPP / DPČ · ${near.slice(0, 3).map((x) => `${x.e.name.split(" ")[0]} ${x.l.pct} %`).join(", ")}${near.length > 3 ? "…" : ""} – plánuj je opatrně`,
+        open: () => setActivePage("Zaměstnanci"), acts: [{ label: "Plán směn", run: () => setActivePage("Plán směn") }] as PrioAct[],
+      };
+    })(),
     { key: "help", count: openHelpCount, dot: "warning", title: "Žádosti o výpomoc", sub: `Jiné prodejny · ${openHelpCount} čeká`, open: () => setActivePage("Výpomoc"), acts: [] as PrioAct[] },
     { key: "rep", count: redReports, dot: "urgent", title: "Reporty pod 85 %", sub: `Úseky · ${redReports} dnes v červených číslech`, open: () => setActivePage("Reporty"), acts: [] as PrioAct[] },
     { key: "mail", count: openMails, dot: "normal", title: "Nevyřízené e-maily", sub: `Komunikace · ${openMails} čeká`, open: () => setActivePage("Komunikace"), acts: [] as PrioAct[] },
