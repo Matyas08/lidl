@@ -428,7 +428,28 @@ const addStats = (all: StatsMap, id: string, change: Partial<Omit<EmpStats, "log
 };
 
 type Onboarding = { startDay: number; trainerId?: string; progress: Record<keyof Skills, number>; daysWorked: number; doneDay?: number };
-type Training = { id: string; name: string; description: string; mandatory: boolean; created: string; minutes?: number };
+// Školení může být zaměřené na sekci (naučí se ji lépe) a určené jen pro někoho.
+type TrainSection = "Obecné" | "Krabicování" | "Pokladna" | "Pekárna" | "Čerstvost" | "Vedení směny";
+type TrainAudience = "Všichni" | "Vedení směny" | "Kmenoví" | "Brigádníci" | "Vybraní";
+type Training = {
+  id: string; name: string; description: string; mandatory: boolean; created: string; minutes?: number;
+  section?: TrainSection; audience?: TrainAudience; assigned?: string[]; // assigned = pro „Vybraní“
+};
+const TRAIN_SECTIONS: { name: TrainSection; icon: string; effect: string }[] = [
+  { name: "Obecné", icon: "✎", effect: "BOZP, pravidla prodejny – bez vlivu na rychlost" },
+  { name: "Krabicování", icon: "▤", effect: "doplňuje regály až o 30 % rychleji" },
+  { name: "Pokladna", icon: "₭", effect: "na pokladně projde víc zákazníků – tržby až +12 %" },
+  { name: "Pekárna", icon: "◐", effect: "peče až o 30 % rychleji" },
+  { name: "Čerstvost", icon: "❦", effect: "jako specialista čerstvosti prodá víc čerstvého zboží (až +12 %)" },
+  { name: "Vedení směny", icon: "★", effect: "lépe organizuje směnu – tržby až +6 %" },
+];
+const TRAIN_AUDIENCES: { name: TrainAudience; text: string }[] = [
+  { name: "Všichni", text: "všichni zaměstnanci" },
+  { name: "Vedení směny", text: "jen vedoucí a zástupci" },
+  { name: "Kmenoví", text: "jen kmenoví (HPP)" },
+  { name: "Brigádníci", text: "jen brigádníci (DPP, DPČ)" },
+  { name: "Vybraní", text: "jen lidé, které vybereš" },
+];
 // Školení v zázemí: člověk odejde ze svého úseku na danou dobu (reálný čas).
 type TrainingSession = { employeeId: string; trainingId: string; startMs: number; durationMs: number };
 const isSessions = (x: unknown) => Array.isArray(x) && x.every((t) => t && typeof t.employeeId === "string" && typeof t.startMs === "number");
@@ -444,6 +465,33 @@ const initialTrainings = (): Training[] =>
         { id: "t2", name: "Obsluha pokladny", description: "Otevření a uzavření pokladny, storno, vratky, kontrola věku u alkoholu.", mandatory: false, created: "Den 1 · 06:00" },
       ]
     : [];
+
+// Pro koho školení je.
+const canTake = (e: { id: string; contract: Contract; role?: string }, t: Training) => {
+  const a = t.audience ?? "Všichni";
+  if (a === "Vedení směny") return !!e.role || e.id.startsWith("mgr-");
+  if (a === "Kmenoví") return !isBrigadnik(e);
+  if (a === "Brigádníci") return isBrigadnik(e);
+  if (a === "Vybraní") return (t.assigned ?? []).includes(e.id);
+  return true;
+};
+// Úroveň v sekci (0–3): součet úspěšně dokončených školení té sekce, vážený výsledkem.
+const trainLevel = (employeeId: string, section: TrainSection, trainings: Training[], results: Results) =>
+  Math.min(3, trainings.filter((t) => t.section === section).reduce((n, t) => {
+    const r = results[employeeId]?.[t.id];
+    return n + (r?.done ? (r.score ?? 60) / 100 : 0);
+  }, 0));
+// Aktuální školení a výsledky pro výpočty mimo komponenty (rychlost doplňování) – nastavuje se při každém vykreslení hry.
+const TRAIN_REG: { trainings: Training[]; results: Results } = { trainings: [], results: {} };
+const lvlOf = (employeeId: string, section: TrainSection) => trainLevel(employeeId, section, TRAIN_REG.trainings, TRAIN_REG.results);
+// Vliv proškolených lidí na směně na tržby: celkově (pokladna, vedení) a u čerstvého zboží.
+const trainSalesBoost = (members: Member[], trainings: Training[], results: Results) => {
+  const lv = (id: string, sec: TrainSection) => trainLevel(id, sec, trainings, results);
+  const cash = Math.min(0.12, members.filter((m) => m.position === "Hlavní pokladní" || m.coversCash).reduce((n, m) => n + lv(m.employeeId, "Pokladna") * 0.04, 0));
+  const lead = Math.min(0.06, members.filter((m) => m.position === "Vedení směny").reduce((n, m) => n + lv(m.employeeId, "Vedení směny") * 0.02, 0));
+  const fresh = Math.min(0.12, Math.max(0, ...members.filter((m) => m.fresh).map((m) => lv(m.employeeId, "Čerstvost") * 0.04)));
+  return { all: 1 + cash + lead, fresh: 1 + fresh };
+};
 
 const trainingSummary = (employeeId: string, trainings: Training[], results: Results) => {
   const mine = results[employeeId] ?? {};
@@ -1484,7 +1532,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                       <td key={d} className={`pln-cell ${selDay === d ? "sel" : ""}`} onClick={() => setSel(d)} title={tips}>
                         <div className="num">{filled}/{need}<span style={{ color }}>{cov.missing.length ? `−${missingCount(cov)}` : "✓"}</span></div>
                         <div className="bar"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%`, background: color }} /></div>
-                        {!faces && (cov.missing.length ? <div className="miss">Chybí {missingText(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
+                        {!faces && (cov.missing.length ? <div className="miss" title={`Chybí ${missingText(cov)}`}>chybí {missingCount(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
                         {!faces && (() => {
                           const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf)).length;
                           return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek)</div> : null;
@@ -1961,7 +2009,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                   <input type="time" value={s.start} onChange={(e) => setTime(s, { start: e.target.value })} />–
                   <input type="time" value={s.end} onChange={(e) => setTime(s, { end: e.target.value })} />
                 </span>
-                <span className={`pe-stat ${st}`}>{filled}/{need} {cov.missing.length ? `· chybí ${missingText(cov)}` : "obsazeno"}</span>
+                <span className={`pe-stat ${st}`} title={cov.missing.length ? `Chybí ${missingText(cov)}` : "Plně obsazeno"}>{filled}/{need} {cov.missing.length ? `· chybí ${missingCount(cov)}` : "obsazeno"}</span>
                 {issues > 0 && <span className="pe-stat warn">{issues} upozornění</span>}
                 <span className="pe-meta">
                   {s.members.length} lidí · ≈ {money(shiftCost(s))}
@@ -2403,6 +2451,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   const [statusFilter, setStatusFilter] = useState("Vše");
   const [typeTab, setTypeTab] = useState<"Vše" | "Kmenoví" | "Brigádníci">("Vše");
   const [showForm, setShowForm] = useState(false);
+  const [tab, setTab] = useState<"list" | "train" | "hr">("list");
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -2450,120 +2499,212 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
     );
   }
 
-  return (
-    <div style={{ marginTop: 22 }}>
-      <div className="stats-grid">
-        <div className="stat-card"><div className="stat-top"><span>Celkem zaměstnanců</span><span className="stat-icon blue">♙</span></div><div className="stat-value">{employees.length}</div><div className="stat-foot muted">Cíl prodejny: 35–45 lidí</div></div>
-        <div className="stat-card"><div className="stat-top"><span>Aktivní</span><span className="stat-icon green">✓</span></div><div className="stat-value">{active}</div><div className="stat-foot muted">Mohou chodit na směny</div></div>
-        <div className="stat-card"><div className="stat-top"><span>Kmenoví / brigádníci</span><span className="stat-icon orange">⇄</span></div><div className="stat-value">{core.length}<small> / {brig.length}</small></div><div className="stat-foot muted">{brigWarn ? `${brigWarn} brigádníků u limitu hodin!` : `Dnes nepřítomno: ${employees.length - active}`}</div></div>
-        <div className="stat-card"><div className="stat-top"><span>Fixní mzdy HPP</span><span className="stat-icon gold">Kč</span></div><div className="stat-value">{money(payroll)}</div><div className="stat-foot muted">+ {hourly} lidí na DPP/DPČ podle hodin</div></div>
-      </div>
+  const leadersG = visible.filter((e) => !!e.role || isManagement(e.id));
+  const hppG = visible.filter((e) => !isBrigadnik(e) && !e.role && !isManagement(e.id));
+  const brigG = visible.filter(isBrigadnik);
+  const onLeave = employees.filter((e) => e.status === "Dovolená").length;
+  const sick = employees.filter((e) => e.status === "Nemoc").length;
 
-      <div className="panel subpage-panel">
-        <div className="panel-heading">
-          <div><h2>Personální evidence</h2><p>Zobrazeno {visible.length} z {employees.length} zaměstnanců</p></div>
-          <button className="start-button" onClick={() => setShowForm(!showForm)}>{showForm ? "Zavřít uchazeče" : `+ Přijmout zaměstnance (${candidates.length})`}</button>
+  const row = (e: Employee, index: number) => {
+    const myTrainings = trainings.filter((tr) => canTake(e, tr));
+    const t = trainingSummary(e.id, myTrainings, results);
+    // 0 odpracovaných hodin a žádná naplánovaná směna (dnes ani v příštích 7 dnech).
+    const idle = (stats[e.id] ?? EMPTY_STATS).hours === 0 && !plannedIds.has(e.id) && !isManagement(e.id);
+    const tone2 = e.status === "Dovolená" ? { bg: "#fff4e5", bar: "#f79009", fg: "#b54708" } : e.status === "Nemoc" ? { bg: "#fef3f2", bar: "#f04438", fg: "#b42318" } : null;
+    const levels = TRAIN_SECTIONS.filter((x) => x.name !== "Obecné").map((x) => ({ x, l: trainLevel(e.id, x.name, trainings, results) })).filter((y) => y.l >= 0.6);
+    return (
+      <div className="employee-row" key={e.id}
+        style={tone2 ? { background: tone2.bg, boxShadow: `inset 4px 0 0 ${tone2.bar}` } : undefined}
+        title={e.status === "Dovolená" ? "Na dovolené" : e.status === "Nemoc" ? "Nemocný(á)" : idle ? "0 h a žádná naplánovaná směna – zařaď ho do plánu" : undefined}>
+        <div className="employee-name">
+          <div className={`employee-avatar avatar-${index % 5}`} style={tone2 ? { background: "#fff", color: tone2.fg } : undefined}>{initials(e.name)}</div>
+          <div>
+            <strong style={tone2 ? { color: tone2.fg } : undefined}>{e.name}{e.status === "Dovolená" ? " · dovolená" : e.status === "Nemoc" ? " · nemoc" : ""}</strong>
+            <span>
+              {e.role ? `${e.role} · ` : ""}
+              {inOnboarding(e) ? `V zaučení ${Math.min(ONBOARDING_DAYS, day - (e.onboarding?.startDay ?? day) + 1)}/${ONBOARDING_DAYS} · ` : ""}
+              {!e.role && isTrainer(e) ? "Trenér · " : ""}
+              {isBrigadnik(e) ? `${brigLimit(e, att, day).text} · chodí ${daysText(workDaysOf(e))} · ` : ""}
+              {t.total ? `Školení ${t.done}/${t.total}${t.avg !== null ? ` · ⌀ ${t.avg} %` : ""}` : "Bez školení"}
+              {` · ${(stats[e.id] ?? EMPTY_STATS).hours} h`}
+            </span>
+            {levels.length > 0 && (
+              <span style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 2 }}>
+                {levels.map(({ x, l }) => <em key={x.name} style={{ fontStyle: "normal", fontSize: 11, border: "1px solid #e4e7ec", borderRadius: 4, padding: "0 5px", color: "#475467", background: "#fff" }} title={x.effect}>{x.icon} {x.name} {"★".repeat(Math.max(1, Math.round(l)))}</em>)}
+              </span>
+            )}
+            {idle && !tone2 && <span style={{ color: "#b42318", fontWeight: 700 }}>⚠ 0 h · nemá naplánovanou směnu</span>}
+          </div>
         </div>
-
-        <div className="time-controls" style={{ marginBottom: 12 }}>
-          {([["Vše", employees.length], ["Kmenoví", core.length], ["Brigádníci", brig.length]] as const).map(([k, n]) => (
-            <button key={k} className={`speed-button ${typeTab === k ? "selected" : ""}`} onClick={() => setTypeTab(k)}>
-              {k === "Kmenoví" ? "Kmenoví – HPP" : k === "Brigádníci" ? "Brigádníci – DPP a DPČ" : "Všichni"} ({n})
-            </button>
-          ))}
+        <div className="employee-role">
+          {(() => {
+            if (idle) return "Bez směny";
+            const next = plannedIds.get(e.id);
+            if (next && next.d > day) return <span style={{ color: "#667085" }}>Další: {next.d === day + 1 ? "zítra" : DAY_SHORT[weekdayIndex(next.d)]} · {next.name}</span>;
+            return shiftOf(e.id);
+          })()}
         </div>
-
-        {showForm && (
-          <RecruitPanel candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} />
-        )}
-
-        <div className="toolbar">
-          <input placeholder="Hledat podle jména…" value={query} onChange={(e) => setQuery(e.target.value)} />
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option>Vše</option>
-            {STATUSES.map((s) => <option key={s}>{s}</option>)}
+        <div className="employee-pay"><strong>{e.contract}</strong><span>{wageLabel(e)}</span></div>
+        <div>
+          <select className={`status-select ${tone(e.status)}`} value={e.status} onChange={(ev) => setStatus(e.id, ev.target.value as Status)}>
+            {STATUSES.map((st) => <option key={st}>{st}</option>)}
           </select>
         </div>
-
-        <div className="employee-table roster">
-          <div className="table-header">
-            <span>ZAMĚSTNANEC</span><span>SMĚNA</span><span>SMLOUVA A MZDA</span><span>DOCHÁZKA</span><span>VÝKON</span><span>AKCE</span>
-          </div>
-          {visible.length === 0 && (
-            <div className="empty-employees">
-              {employees.length === 0 ? "Zatím nemáš žádné zaměstnance. Klikni na „Přijmout zaměstnance“ a sestav si tým." : "Žádný zaměstnanec neodpovídá filtru."}
-            </div>
-          )}
-          {visible.map((e, index) => {
-            const t = trainingSummary(e.id, trainings, results);
-            // Červeně: 0 odpracovaných hodin a žádná naplánovaná směna (dnes ani v příštích 7 dnech).
-            const idle = (stats[e.id] ?? EMPTY_STATS).hours === 0 && !plannedIds.has(e.id) && !isManagement(e.id);
-            return (
-            <div className="employee-row" key={e.id}
-              style={idle ? { background: "#fff1f0", boxShadow: "inset 4px 0 0 #d92d20" } : undefined}
-              title={idle ? "0 h a žádná naplánovaná směna – zařaď ho do plánu" : undefined}>
-              <div className="employee-name">
-                <div className={`employee-avatar avatar-${index % 5}`} style={idle ? { background: "#fee4e2", color: "#b42318" } : undefined}>{initials(e.name)}</div>
-                <div>
-                  <strong style={idle ? { color: "#b42318" } : undefined}>{e.name}</strong>
-                  <span>
-                    {e.role ? `${e.role} · ` : ""}
-                    {inOnboarding(e) ? `V zaučení ${Math.min(ONBOARDING_DAYS, day - (e.onboarding?.startDay ?? day) + 1)}/${ONBOARDING_DAYS} · ` : ""}
-                    {!e.role && isTrainer(e) ? "Trenér · " : ""}
-                    {isBrigadnik(e) ? `${brigLimit(e, att, day).text} · chodí ${daysText(workDaysOf(e))} · ` : ""}
-                    {t.total ? `Školení ${t.done}/${t.total}${t.avg !== null ? ` · ⌀ ${t.avg} %` : ""}` : "Bez školení"}
-                    {` · ${(stats[e.id] ?? EMPTY_STATS).hours} h`}
-                  </span>
-                  {idle && <span style={{ color: "#b42318", fontWeight: 800 }}>⚠ 0 h · nemá naplánovanou směnu</span>}
-                </div>
-              </div>
-              <div className="employee-role" style={idle ? { color: "#b42318", fontWeight: 700 } : undefined}>
-                {(() => {
-                  if (idle) return "Bez směny";
-                  const next = plannedIds.get(e.id);
-                  if (next && next.d > day) return <span style={{ color: "#667085" }}>Další: {next.d === day + 1 ? "zítra" : DAY_SHORT[weekdayIndex(next.d)]} · {next.name}</span>;
-                  return shiftOf(e.id);
-                })()}
-              </div>
-              <div className="employee-pay"><strong>{e.contract}</strong><span>{wageLabel(e)}</span></div>
-              <div>
-                <select className={`status-select ${tone(e.status)}`} value={e.status} onChange={(ev) => setStatus(e.id, ev.target.value as Status)}>
-                  {STATUSES.map((s) => <option key={s}>{s}</option>)}
-                </select>
-              </div>
-              <div className="performance">
-                <div className="performance-track"><span style={{ width: `${e.performance}%` }} /></div>
-                <small>{e.performance}%</small>
-              </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                <button className="skip-button" onClick={() => setProfileId(e.id)}>Profil</button>
-                <button className="dismiss-button" onClick={() => dismiss(e)}>Propustit</button>
-              </div>
-            </div>
-            );
-          })}
+        <div className="performance">
+          <div className="performance-track"><span style={{ width: `${e.performance}%` }} /></div>
+          <small>{e.performance}%</small>
+        </div>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button className="skip-button" onClick={() => setProfileId(e.id)}>Profil</button>
         </div>
       </div>
+    );
+  };
+  const group = (title: string, sub: string, list: Employee[]) => (
+    <div className="panel subpage-panel" key={title}>
+      <div className="panel-heading"><div><h2>{title} <span style={{ color: "#98a2b3", fontWeight: 500 }}>({list.length})</span></h2><p>{sub}</p></div></div>
+      <div className="employee-table roster">
+        <div className="table-header"><span>ZAMĚSTNANEC</span><span>SMĚNA</span><span>SMLOUVA A MZDA</span><span>DOCHÁZKA</span><span>VÝKON</span><span>AKCE</span></div>
+        {list.length === 0 && <div className="empty-employees">Nikdo.</div>}
+        {list.map((e, i) => row(e, i))}
+      </div>
+    </div>
+  );
 
-      {former.length > 0 && (
-        <div className="panel subpage-panel">
-          <div className="panel-heading"><div><h2>Ukončené pracovní poměry</h2><p>Zůstávají v historii mezd, docházky a financí</p></div></div>
-          <div className="employee-table crew">
-            <div className="table-header"><span>ZAMĚSTNANEC</span><span>SMLOUVA</span><span>NÁSTUP</span><span>UKONČENÍ</span><span>POSLEDNÍ MZDA</span></div>
-            {former.map((e) => (
-              <div className="employee-row" key={e.id}>
-                <div className="employee-name"><div><strong>{e.name}</strong><span>{e.position ?? ""}</span></div></div>
-                <div className="employee-role">{e.contract}</div>
-                <div className="employee-role">Den {e.hiredDay ?? 1}</div>
-                <div className="employee-role">Den {e.terminatedDay}</div>
-                <div className="employee-role">{wageLabel(e)}</div>
-              </div>
-            ))}
+  // Povýšení / degradace (Personální oddělení).
+  const ROLE_SALARY: Record<Role, number> = { "Manažer prodejny": 55000, "Zástupce manažera": 44000, "Vedoucí směny": 38000, "Zástupce vedoucího": 33000 };
+  const ROLE_ORDER: (Role | "")[] = ["", "Zástupce vedoucího", "Vedoucí směny", "Zástupce manažera"];
+  const setRole = (e: Employee, role: Role | "") => {
+    if (isBrigadnik(e)) return setNotice("Brigádník nemůže mít vedoucí roli – nejdřív mu změň smlouvu na HPP.");
+    if (isManagement(e.id)) return setNotice(`${e.name} patří do vedení prodejny – její roli tady měnit nejde.`);
+    const old = e.role ?? "";
+    if (old === role) return;
+    const up = ROLE_ORDER.indexOf(role) > ROLE_ORDER.indexOf(old);
+    if (!role) {
+      if (!window.confirm(`Degradovat ${e.name} z role „${old}“ na běžného zaměstnance? Přestane moct vést směnu.`)) return;
+      onUpdate(e.id, { role: undefined }, `Degradace: ${old} → zaměstnanec`);
+      return setNotice(`${e.name} už není ${old.toLowerCase()}. Mzdu případně uprav v profilu.`);
+    }
+    const newSalary = Math.max(e.salary, up ? ROLE_SALARY[role] : e.salary);
+    if (!window.confirm(`${up ? "Povýšit" : "Přeřadit"} ${e.name} na „${role}“?${up && newSalary > e.salary ? ` Mzda se zvedne na ${money(newSalary)}.` : ""}`)) return;
+    onUpdate(e.id, { role, salary: newSalary }, `${up ? "Povýšení" : "Změna role"}: ${old || "zaměstnanec"} → ${role}${newSalary !== e.salary ? ` · mzda ${money(newSalary)}` : ""}`);
+    setNotice(`${e.name} je teď ${role.toLowerCase()}.`);
+  };
+  const hppAll = employees.filter((e) => !isBrigadnik(e) && !e.guestOf).sort((a, b) => ROLE_ORDER.indexOf(b.role ?? "") - ROLE_ORDER.indexOf(a.role ?? "") || a.name.localeCompare(b.name, "cs"));
+
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, marginBottom: 16 }}>
+        {([
+          ["list", "♙ Zaměstnanci", `${employees.length} lidí · ${onLeave} na dovolené · ${sick} nemocných`],
+          ["train", "✎ Školení", `${trainings.length} školení`],
+          ["hr", "▤ Personální oddělení", `nábor (${candidates.length} uchazečů) · povýšení · ukončení`],
+        ] as const).map(([k, t, sub]) => (
+          <button key={k} onClick={() => setTab(k)} style={{
+            textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer", font: "inherit",
+            border: `1px solid ${tab === k ? "#1d4ed8" : "#e4e7ec"}`, background: tab === k ? "#f5f8ff" : "#fff",
+            boxShadow: tab === k ? "0 0 0 2px rgba(29,78,216,.12)" : "none",
+          }}>
+            <strong style={{ display: "block", fontSize: 14, color: "#101828" }}>{t}</strong>
+            <small style={{ color: "#667085", fontSize: 12 }}>{sub}</small>
+          </button>
+        ))}
+      </div>
+
+      {tab === "list" && (
+        <>
+          <div className="stats-grid">
+            <div className="stat-card"><div className="stat-top"><span>Celkem zaměstnanců</span><span className="stat-icon blue">♙</span></div><div className="stat-value">{employees.length}</div><div className="stat-foot muted">Cíl prodejny: 35–45 lidí</div></div>
+            <div className="stat-card"><div className="stat-top"><span>Aktivní</span><span className="stat-icon green">✓</span></div><div className="stat-value">{active}</div><div className="stat-foot muted">Mohou chodit na směny</div></div>
+            <div className="stat-card"><div className="stat-top"><span>Dovolená / nemoc</span><span className="stat-icon orange">!</span></div><div className="stat-value">{onLeave}<small> / {sick}</small></div><div className="stat-foot muted">{brigWarn ? `${brigWarn} brigádníků u limitu hodin!` : "🟧 dovolená · 🟥 nemoc"}</div></div>
+            <div className="stat-card"><div className="stat-top"><span>Fixní mzdy HPP</span><span className="stat-icon gold">Kč</span></div><div className="stat-value">{money(payroll)}</div><div className="stat-foot muted">+ {hourly} lidí na DPP/DPČ podle hodin</div></div>
           </div>
-        </div>
+          <div className="toolbar" style={{ marginTop: 14 }}>
+            <input placeholder="Hledat podle jména…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option>Vše</option>
+              {STATUSES.map((st) => <option key={st}>{st}</option>)}
+            </select>
+          </div>
+          {employees.length === 0 && <div className="empty-employees">Zatím nemáš žádné zaměstnance. Přijmi je v záložce Personální oddělení.</div>}
+          {group("Vedení směny", "Vedoucí, zástupci a vedení prodejny", leadersG)}
+          {group("Kmenoví zaměstnanci – HPP", "Hlavní pracovní poměr", hppG)}
+          {group("Brigádníci – DPP, DPČ", "Dohody – hlídej limity hodin", brigG)}
+        </>
       )}
 
-      <TrainingsPanel trainings={trainings} setTrainings={setTrainings} employees={employees} results={results} stamp={stamp} setNotice={setNotice} />
+      {tab === "train" && (
+        <TrainingsPanel trainings={trainings} setTrainings={setTrainings} employees={employees} results={results} stamp={stamp} setNotice={setNotice} />
+      )}
+
+      {tab === "hr" && (
+        <>
+          <div className="panel subpage-panel">
+            <div className="panel-heading">
+              <div><h2>Nábor</h2><p>Uchazeči a inzeráty</p></div>
+              <button className="start-button" onClick={() => setShowForm(!showForm)}>{showForm ? "Zavřít uchazeče" : `+ Přijmout zaměstnance (${candidates.length})`}</button>
+            </div>
+            {showForm && <RecruitPanel candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} />}
+          </div>
+
+          <div className="panel subpage-panel">
+            <div className="panel-heading"><div><h2>Role a povýšení</h2><p>Povyš kmenového zaměstnance na zástupce vedoucího, vedoucího směny nebo zástupce manažera – nebo ho degraduj. Jen lidé s rolí smí vést směnu.</p></div></div>
+            <div className="employee-table crew">
+              <div className="table-header"><span>ZAMĚSTNANEC</span><span>SOUČASNÁ ROLE</span><span>MZDA</span><span>VÝKON</span><span>ZMĚNIT ROLI</span></div>
+              {hppAll.map((e) => (
+                <div className="employee-row" key={e.id}>
+                  <div className="employee-name"><div><strong>{e.name}</strong><span>{e.contract}{e.area ? ` · ${e.area}` : ""}</span></div></div>
+                  <div className="employee-role">{e.role ?? "Zaměstnanec"}</div>
+                  <div className="employee-pay"><strong>{money(e.salary)}</strong><span>měsíčně</span></div>
+                  <div className="employee-role">{e.performance} %</div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {isManagement(e.id) ? <span style={{ fontSize: 12, color: "#667085" }}>vedení prodejny</span> : (
+                      <>
+                        {ROLE_ORDER.indexOf(e.role ?? "") < ROLE_ORDER.length - 1 && (
+                          <button className="start-button" onClick={() => setRole(e, ROLE_ORDER[ROLE_ORDER.indexOf(e.role ?? "") + 1] as Role)}>↑ Povýšit na {ROLE_ORDER[ROLE_ORDER.indexOf(e.role ?? "") + 1]}</button>
+                        )}
+                        {e.role && (
+                          <button className="skip-button" onClick={() => {
+                            const i = ROLE_ORDER.indexOf(e.role ?? "");
+                            setRole(e, i > 0 ? ROLE_ORDER[i - 1] : "");
+                          }}>↓ Degradovat</button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel subpage-panel">
+            <div className="panel-heading"><div><h2>Ukončit pracovní poměr</h2><p>Propuštění zaměstnance – zůstane v historii mezd a docházky</p></div></div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {employees.filter((e) => !isManagement(e.id) && !e.guestOf).sort((a, b) => a.name.localeCompare(b.name, "cs")).map((e) => (
+                <button key={e.id} className="dismiss-button" style={{ fontSize: 12 }} onClick={() => dismiss(e)}>{e.name} ✕</button>
+              ))}
+            </div>
+          </div>
+
+          {former.length > 0 && (
+            <div className="panel subpage-panel">
+              <div className="panel-heading"><div><h2>Ukončené pracovní poměry</h2><p>Zůstávají v historii mezd, docházky a financí</p></div></div>
+              <div className="employee-table crew">
+                <div className="table-header"><span>ZAMĚSTNANEC</span><span>SMLOUVA</span><span>NÁSTUP</span><span>UKONČENÍ</span><span>POSLEDNÍ MZDA</span></div>
+                {former.map((e) => (
+                  <div className="employee-row" key={e.id}>
+                    <div className="employee-name"><div><strong>{e.name}</strong><span>{e.position ?? ""}</span></div></div>
+                    <div className="employee-role">{e.contract}</div>
+                    <div className="employee-role">Den {e.hiredDay ?? 1}</div>
+                    <div className="employee-role">Den {e.terminatedDay}</div>
+                    <div className="employee-role">{wageLabel(e)}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -2583,41 +2724,82 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
   const [description, setDescription] = useState("");
   const [mandatory, setMandatory] = useState("Ano");
   const [minutes, setMinutes] = useState("10");
+  const [section, setSection] = useState<TrainSection>("Krabicování");
+  const [audience, setAudience] = useState<TrainAudience>("Všichni");
+  const [assigned, setAssigned] = useState<string[]>([]);
+  const [pickFor, setPickFor] = useState<string | null>(null); // u kterého školení se vybírají lidé
 
   const create = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!name.trim()) return setNotice("Vyplň název školení.");
+    if (audience === "Vybraní" && assigned.length === 0) return setNotice("Vyber aspoň jednoho člověka, pro kterého školení je.");
     setTrainings((list) => [
       ...list,
       { id: crypto.randomUUID(), name: name.trim(), description: description.trim(), mandatory: mandatory === "Ano", created: stamp,
-        minutes: Math.max(1, Math.min(120, Math.round(Number(minutes) || 10))) },
+        minutes: Math.max(1, Math.min(120, Math.round(Number(minutes) || 10))), section, audience, assigned: audience === "Vybraní" ? assigned : undefined },
     ]);
-    setNotice(`Školení „${name.trim()}“ bylo vytvořeno. Zaměstnanci si ho projdou sami během svých směn.`);
+    const who = audience === "Vybraní" ? `${assigned.length} vybraných lidí` : TRAIN_AUDIENCES.find((x) => x.name === audience)?.text;
+    setNotice(`Školení „${name.trim()}“ (${section}) vytvořeno pro: ${who}.`);
     setName("");
     setDescription("");
+    setAssigned([]);
     setShowForm(false);
   };
-
+  const patch = (id: string, change: Partial<Training>) => setTrainings((list) => list.map((x) => (x.id === id ? { ...x, ...change } : x)));
   const remove = (t: Training) => {
     if (!window.confirm(`Opravdu smazat školení „${t.name}“? Výsledky zaměstnanců se skryjí.`)) return;
     setTrainings((list) => list.filter((x) => x.id !== t.id));
   };
+  const team = employees.filter((e) => !e.guestOf).sort((a, b) => a.name.localeCompare(b.name, "cs"));
+  const picker = (sel: string[], onChange: (ids: string[]) => void) => (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 180, overflowY: "auto", border: "1px solid #e4e7ec", borderRadius: 8, padding: 8 }}>
+      {team.map((e) => (
+        <label key={e.id} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, border: "1px solid #e4e7ec", borderRadius: 6, padding: "2px 8px", background: sel.includes(e.id) ? "#eff4ff" : "#fff" }}>
+          <input type="checkbox" checked={sel.includes(e.id)} onChange={(ev) => onChange(ev.target.checked ? [...sel, e.id] : sel.filter((x) => x !== e.id))} />
+          {e.name} <small style={{ color: "#98a2b3" }}>{e.role ?? e.contract}</small>
+        </label>
+      ))}
+    </div>
+  );
+  const sel = (style?: Record<string, string | number>) => ({ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 8, padding: "5px 8px", background: "#fff", ...style });
 
   return (
     <div className="panel subpage-panel">
       <div className="panel-heading">
         <div>
           <h2>Školení</h2>
-          <p>Vytvoř školení a nastav jeho délku. Zaměstnance na něj pošleš z jejich profilu („Poslat do zázemí na školení“) – po dobu školení chybí na úseku. Výsledek uvidíš u jména a v profilu.</p>
+          <p>Školení se zaměřuje na sekci, kterou se lidé naučí (krabicování, pokladna, pekárna…), a je určené jen pro někoho. Kdo ho úspěšně dokončí, pracuje v té sekci rychleji a lépe – čím víc školení a lepší výsledek, tím větší efekt (až 3 úrovně).</p>
         </div>
         <button className="start-button" onClick={() => setShowForm(!showForm)}>{showForm ? "Zrušit" : "+ Nové školení"}</button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8, marginBottom: 14 }}>
+        {TRAIN_SECTIONS.filter((x) => x.name !== "Obecné").map((x) => {
+          const trained = team.filter((e) => trainLevel(e.id, x.name, trainings, results) >= 0.6).length;
+          return (
+            <div key={x.name} style={{ border: "1px solid #e4e7ec", borderRadius: 8, padding: "8px 10px", fontSize: 12, color: "#475467" }}>
+              <strong style={{ display: "block", fontSize: 13, color: "#101828" }}>{x.icon} {x.name} <span style={{ fontWeight: 500, color: "#667085" }}>· proškoleno {trained}</span></strong>
+              {x.effect}
+            </div>
+          );
+        })}
       </div>
 
       {showForm && (
         <form className="employee-form" onSubmit={create}>
           <h3>Nové školení</h3>
           <label>Název školení
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Např. Práce s čerstvým zbožím" maxLength={80} required />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Např. Rychlé doplňování MOPRA" maxLength={80} required />
+          </label>
+          <label>Sekce – co se naučí
+            <select value={section} onChange={(e) => setSection(e.target.value as TrainSection)}>
+              {TRAIN_SECTIONS.map((x) => <option key={x.name} value={x.name}>{x.icon} {x.name} – {x.effect}</option>)}
+            </select>
+          </label>
+          <label>Pro koho
+            <select value={audience} onChange={(e) => setAudience(e.target.value as TrainAudience)}>
+              {TRAIN_AUDIENCES.map((x) => <option key={x.name} value={x.name}>{x.name} – {x.text}</option>)}
+            </select>
           </label>
           <label>Povinné
             <select value={mandatory} onChange={(e) => setMandatory(e.target.value)}><option>Ano</option><option>Ne</option></select>
@@ -2625,6 +2807,12 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
           <label>Délka školení (minuty)
             <input type="number" min="1" max="120" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
           </label>
+          {audience === "Vybraní" && (
+            <div style={{ gridColumn: "1 / -1", display: "grid", gap: 4 }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#344054" }}>Vyber lidi ({assigned.length})</span>
+              {picker(assigned, setAssigned)}
+            </div>
+          )}
           <label style={{ gridColumn: "1 / -1" }}>Obsah školení
             <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3}
               placeholder="Co se v něm zaměstnanci naučí…"
@@ -2636,37 +2824,46 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
 
       <div className="employee-table roster">
         <div className="table-header">
-          <span>ŠKOLENÍ</span><span>TYP A DÉLKA</span><span>DOKONČILO</span><span>PRŮMĚR</span><span>PRŮBĚH</span><span>AKCE</span>
+          <span>ŠKOLENÍ</span><span>SEKCE A PRO KOHO</span><span>DOKONČILO</span><span>PRŮMĚR</span><span>PRŮBĚH</span><span>AKCE</span>
         </div>
         {trainings.length === 0 && <div className="empty-employees">Zatím nemáš žádné školení. Vytvoř první přes „Nové školení“.</div>}
         {trainings.map((t, index) => {
-          const done = employees.filter((e) => results[e.id]?.[t.id]?.done);
+          const eligible = employees.filter((e) => canTake(e, t));
+          const done = eligible.filter((e) => results[e.id]?.[t.id]?.done);
           const scores = done.map((e) => results[e.id]?.[t.id]?.score ?? 0);
-          const failed = employees.filter((e) => (results[e.id]?.[t.id]?.attempts ?? 0) > 0 && !results[e.id]?.[t.id]?.done).length;
-          const pct = employees.length ? Math.round((done.length / employees.length) * 100) : 0;
+          const failed = eligible.filter((e) => (results[e.id]?.[t.id]?.attempts ?? 0) > 0 && !results[e.id]?.[t.id]?.done).length;
+          const pct = eligible.length ? Math.round((done.length / eligible.length) * 100) : 0;
           return (
-            <div className="employee-row" key={t.id}>
-              <div className="employee-name">
-                <div className={`employee-avatar avatar-${index % 5}`}>✎</div>
-                <div><strong>{t.name}</strong><span>{t.description || "Bez popisu"}</span></div>
+            <div key={t.id}>
+              <div className="employee-row">
+                <div className="employee-name">
+                  <div className={`employee-avatar avatar-${index % 5}`}>{TRAIN_SECTIONS.find((x) => x.name === (t.section ?? "Obecné"))?.icon ?? "✎"}</div>
+                  <div><strong>{t.name}</strong><span>{t.description || "Bez popisu"} · {t.mandatory ? "povinné" : "dobrovolné"} ·{" "}
+                    <input type="number" min="1" max="120" value={trainingMinutes(t)} style={{ width: 52, font: "inherit", fontSize: 12, border: "1px solid #e4e7ec", borderRadius: 4 }}
+                      onChange={(e) => patch(t.id, { minutes: Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 1))) })} /> min</span></div>
+                </div>
+                <div style={{ display: "grid", gap: 4 }}>
+                  <select value={t.section ?? "Obecné"} onChange={(e) => patch(t.id, { section: e.target.value as TrainSection })} style={sel()}>
+                    {TRAIN_SECTIONS.map((x) => <option key={x.name} value={x.name}>{x.icon} {x.name}</option>)}
+                  </select>
+                  <select value={t.audience ?? "Všichni"} onChange={(e) => { patch(t.id, { audience: e.target.value as TrainAudience }); if (e.target.value === "Vybraní") setPickFor(t.id); }} style={sel()}>
+                    {TRAIN_AUDIENCES.map((x) => <option key={x.name} value={x.name}>{x.name}{x.name === "Vybraní" && t.audience === "Vybraní" ? ` (${(t.assigned ?? []).length})` : ""}</option>)}
+                  </select>
+                </div>
+                <div className="employee-pay"><strong>{done.length} / {eligible.length}</strong><span>{failed ? `${failed} neprošlo, zkouší znovu` : `vytvořeno ${t.created}`}</span></div>
+                <div className="employee-role">{scores.length ? `⌀ ${Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)} %` : "—"}</div>
+                <div className="performance">
+                  <div className="performance-track"><span style={{ width: `${pct}%` }} /></div>
+                  <small>{pct}%</small>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {t.audience === "Vybraní" && <button className="skip-button" onClick={() => setPickFor(pickFor === t.id ? null : t.id)}>Lidé</button>}
+                  <button className="dismiss-button" onClick={() => remove(t)}>Smazat</button>
+                </div>
               </div>
-              <div className="employee-pay">
-                <strong>{t.mandatory ? "Povinné" : "Dobrovolné"}</strong>
-                <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                  <input className="assign-select" type="number" min="1" max="120" value={trainingMinutes(t)} style={{ width: 70 }}
-                    onChange={(e) => {
-                      const v = Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 1)));
-                      setTrainings((list) => list.map((x) => (x.id === t.id ? { ...x, minutes: v } : x)));
-                    }} /> min
-                </span>
-              </div>
-              <div className="employee-pay"><strong>{done.length} / {employees.length}</strong><span>{failed ? `${failed} neprošlo, zkouší znovu` : `vytvořeno ${t.created}`}</span></div>
-              <div className="employee-role">{scores.length ? `⌀ ${Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)} %` : "—"}</div>
-              <div className="performance">
-                <div className="performance-track"><span style={{ width: `${pct}%` }} /></div>
-                <small>{pct}%</small>
-              </div>
-              <button className="dismiss-button" onClick={() => remove(t)}>Smazat</button>
+              {pickFor === t.id && t.audience === "Vybraní" && (
+                <div style={{ padding: "6px 12px 12px" }}>{picker(t.assigned ?? [], (ids) => patch(t.id, { assigned: ids }))}</div>
+              )}
             </div>
           );
         })}
@@ -2853,8 +3050,8 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
         <div className="panel-heading"><div><h2>Školení</h2><p>Jak si vede ve školeních, která jsi vytvořil(a)</p></div></div>
         <div className="employee-table crew">
           <div className="table-header"><span>ŠKOLENÍ</span><span>STAV</span><span>PRŮBĚH</span><span>VÝSLEDEK</span><span>POKUSY</span></div>
-          {trainings.length === 0 && <div className="empty-employees">Zatím neexistuje žádné školení.</div>}
-          {trainings.map((tr) => {
+          {trainings.filter((tr) => canTake(employee, tr)).length === 0 && <div className="empty-employees">Pro tohoto člověka zatím není žádné školení.</div>}
+          {trainings.filter((tr) => canTake(employee, tr)).map((tr) => {
             const r = mine[tr.id];
             const state = r?.done ? "Vyřešený" : r && r.attempts > 0 ? "Urgentní" : r && r.progress > 0 ? "V řešení" : "Nový";
             const text = r?.done ? "Dokončeno" : r && r.attempts > 0 ? "Neprošel(a), zkouší znovu" : r && r.progress > 0 ? "Probíhá" : "Nezahájeno";
@@ -2863,7 +3060,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
                 <div className="employee-name">
                   <div>
                     <strong>{tr.name}</strong>
-                    <span>{tr.mandatory ? "Povinné" : "Dobrovolné"} · délka {trainingMinutes(tr)} min</span>
+                    <span>{tr.section && tr.section !== "Obecné" ? `${tr.section} · ` : ""}{tr.mandatory ? "Povinné" : "Dobrovolné"} · délka {trainingMinutes(tr)} min</span>
                     {session?.trainingId === tr.id ? (
                       <TimeBar startMs={session.startMs} durationMs={session.durationMs} name="V zázemí" />
                     ) : !r?.done && (
@@ -2952,17 +3149,49 @@ const slotsOf = (r: Rect): [number, number][] =>
 
 const AVATAR_COLORS = ["#2463eb", "#16803d", "#b54708", "#7a3fc4", "#b42318"];
 
-function StoreMap({ plan, employees, activeShifts }: { plan: Shift[]; employees: Employee[]; activeShifts: Shift[] }) {
+// Kde v prodejně leží které zboží (kam člověk jde doplňovat) a kde stojí vybavení.
+const zoneOfCategory = (c: Category) => (c === "Pečivo" ? "pekarna" : c === "MOPRO" || c === "MASO" || c === "Ovoce a zelenina" ? "cerstve" : "regaly");
+const EQUIP_SPOT: Record<string, [number, number]> = {
+  kasa1: [1.5, 7.4], kasa2: [3.7, 7.4], kasa3: [5.7, 7.4], kasa4: [7.4, 7.4], pec: [6, 0.5],
+  "chl-mopro": [8.9, 3.5], "chl-maso": [10, 3.5], "chl-ovo": [11.1, 3.5], mraz: [6.8, 4.5], vaha: [11.3, 5.2], dvere: [10, 8.7], tisk: [9.1, 0.6],
+};
+const MAP_CSS = `
+.map-person { transition: transform 1.6s ease-in-out; cursor: default; }
+.map-cust { transition: transform 2.4s ease-in-out; }
+.map-feed { display: grid; gap: 6px; }
+.map-feed div { display: flex; gap: 10px; align-items: center; font-size: 13px; color: #344054; border-bottom: 1px solid #f2f4f7; padding: 6px 0; }
+.map-feed i { font-style: normal; width: 22px; height: 22px; border-radius: 6px; display: inline-grid; place-items: center; font-size: 12px; background: #f2f4f7; flex: 0 0 22px; }
+.map-feed i.r { background: #fef3f2; color: #b42318; } .map-feed i.g { background: #ecfdf3; color: #067647; } .map-feed i.b { background: #eff4ff; color: #1d4ed8; }
+`;
+
+function StoreMap({ plan, employees, activeShifts, products, tasks, equipment, day, hour }: {
+  plan: Shift[]; employees: Employee[]; activeShifts: Shift[];
+  products: Product[]; tasks: StockTask[]; equipment: Equip[]; day: number; hour: number;
+}) {
   const [view, setView] = useState("now");
+  // Živý pohyb: každé ~2,5 s se lidé i zákazníci kousek posunou.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), 2500);
+    return () => window.clearInterval(id);
+  }, []);
 
   const byId = new Map(employees.map((e) => [e.id, e]));
-  const shifts = view === "now" ? activeShifts : plan.filter((s) => s.id === view);
+  const live = view === "now";
+  const shifts = live ? activeShifts : plan.filter((s) => s.id === view);
   const all = shifts.flatMap((s) => s.members);
   const present = all.filter((x) => isPresent(byId.get(x.employeeId)));
   const absent = all.length - present.length;
   const cashBackup = present.filter((x) => x.position !== "Hlavní pokladní" && x.coversCash);
   const needs = sumNeeds(shifts);
   const cashNeed = needs.cash;
+  const taskOf = (id: string) => (live ? tasks.find((t) => t.employeeId === id) : undefined);
+  const productOf = (id: string) => products.find((p) => p.id === id);
+  const training = live ? all.filter((x) => byId.get(x.employeeId)?.status === "Školení") : [];
+
+  // Problémy v úsecích: prošlé a došlé zboží podle zóny.
+  const zoneProblems = (key: string) => products.filter((p) => zoneOfCategory(p.category) === key && (levelOf(p, day) === "expired" || levelOf(p, day) === "out"));
+  const broken = equipment.filter((e) => e.broken);
 
   const zoneInfo = (z: Zone) => {
     const members = z.key === "cerstve" ? present.filter((x) => x.fresh) : present.filter((x) => x.position === z.position);
@@ -2971,30 +3200,86 @@ function StoreMap({ plan, employees, activeShifts }: { plan: Shift[]; employees:
     return { members, need, low: !!z.position && (members.length < need || backupLow) };
   };
 
+  // Kde člověk právě je: u regálu, který doplňuje / v pekárně, když peče / v zázemí na školení / jinak na svém úseku.
+  const rnd = (seed: string, n: number) => {
+    let x = n * 7919;
+    for (const ch of seed) x = (x * 31 + ch.charCodeAt(0)) % 10007;
+    return (x % 1000) / 1000;
+  };
   let counter = 0;
-  const people = ZONES.flatMap((z) => {
-    const slots = slotsOf(z.walk);
-    return zoneInfo(z).members.map((x, i) => {
-      const slot = slots[i % slots.length];
-      const shift = Math.floor(i / slots.length) * 0.3;
-      return { x, tx: slot[0] + shift, ty: slot[1] + shift, color: AVATAR_COLORS[counter++ % 5] };
+  const placed: { x: Member; tx: number; ty: number; color: string; badge?: string; doing: string }[] = [];
+  const zoneByKey = (k: string) => ZONES.find((z) => z.key === k) as Zone;
+  present.forEach((x) => {
+    const e = byId.get(x.employeeId);
+    const task = taskOf(x.employeeId);
+    const p = task ? productOf(task.productId) : undefined;
+    let z: Zone | undefined;
+    let badge: string | undefined;
+    let doing: string = x.position;
+    if (e?.status === "Školení") { z = zoneByKey("kancelar"); badge = "✎"; doing = "školení v zázemí"; }
+    else if (p) { z = zoneByKey(zoneOfCategory(p.category)); badge = isBake(p) ? "◐" : "▣"; doing = `${isBake(p) ? "peče" : "doplňuje"} ${p.name}`; }
+    else if (x.fresh) z = zoneByKey("cerstve");
+    else z = ZONES.find((zz) => zz.position === x.position) ?? zoneByKey("regaly");
+    const w = z.walk;
+    // Uvnitř úseku se lidé pohybují (doplňující víc, pokladní zůstávají u kasy).
+    const still = x.position === "Hlavní pokladní" && !p;
+    const k = live && !still ? tick : 0;
+    const tx = w.x + 0.35 + rnd(x.employeeId, 1 + k) * Math.max(0.3, w.w - 0.7);
+    const ty = w.y + 0.35 + rnd(x.employeeId, 2 + k) * Math.max(0.3, w.h - 0.7);
+    placed.push({ x, tx, ty, color: AVATAR_COLORS[counter++ % 5], badge, doing });
+  });
+  placed.sort((a, b) => a.tx + a.ty - (b.tx + b.ty));
+
+  // Zákazníci: kolik jich je podle hodiny a obsazení; část stojí ve frontě u fungujících pokladen.
+  const open = live && hour >= 8 && hour <= 21 && present.length > 0;
+  const workingKasy = equipment.filter((e) => e.kind === "kasa" && !e.broken).length;
+  const cashiers = present.filter((x) => x.position === "Hlavní pokladní").length + cashBackup.length;
+  const crowd = open ? Math.round(6 + (hour >= 16 && hour <= 18 ? 6 : hour >= 11 && hour <= 13 ? 4 : 1) * (broken.some((e) => e.kind === "dveře") ? 0.5 : 1)) : 0;
+  const queueLen = open ? Math.min(8, Math.max(0, Math.round(crowd / 3 - Math.min(cashiers, workingKasy) + (broken.filter((e) => e.kind === "kasa").length)))) : 0;
+  const shoppers = Array.from({ length: Math.max(0, crowd - queueLen) }, (_, i) => {
+    const zk = ["regaly", "regaly", "cerstve", "vstup", "regaly", "cerstve"][i % 6];
+    const z = zoneByKey(zk);
+    return { id: `c${i}`, tx: z.rect.x + 0.3 + rnd(`c${i}`, tick + i) * (z.rect.w - 0.6), ty: z.rect.y + 0.3 + rnd(`d${i}`, tick + i) * (z.rect.h - 0.6) };
+  });
+  const queue = Array.from({ length: queueLen }, (_, i) => ({ id: `q${i}`, tx: 1.6 + (i % 4) * 1.9, ty: 8.3 + Math.floor(i / 4) * 0.35 }));
+
+  // Co se právě děje (feed pod mapou).
+  const feed: { icon: string; tone: string; text: string }[] = [];
+  if (live) {
+    broken.forEach((e) => feed.push({ icon: "⚠", tone: "r", text: `${e.name} nefunguje${e.fault ? ` – ${e.fault}` : ""}${e.fixAt != null ? ` · ${e.fixBy === "Servis" ? "servis jede" : `opravuje ${e.fixBy}`}` : ""}` }));
+    tasks.forEach((t) => {
+      const p = productOf(t.productId);
+      const e = byId.get(t.employeeId);
+      if (!p || !e) return;
+      const pct = t.startMs && t.durationMs ? Math.min(100, Math.round(((Date.now() - t.startMs) / t.durationMs) * 100)) : 0;
+      feed.push({ icon: isBake(p) ? "◐" : "▣", tone: "b", text: `${e.name} ${isBake(p) ? "peče" : "doplňuje"} ${p.name}${pct > 0 ? ` · ${pct} %` : ""}` });
     });
-  }).sort((a, b) => a.tx + a.ty - (b.tx + b.ty));
+    training.forEach((x) => feed.push({ icon: "✎", tone: "b", text: `${byId.get(x.employeeId)?.name} je na školení v zázemí` }));
+    ZONES.forEach((z) => {
+      const pr = zoneProblems(z.key);
+      if (pr.length) feed.push({ icon: "!", tone: "r", text: `${z.label}: ${pr.length}× problém (${pr.slice(0, 3).map((p) => `${p.name} – ${levelOf(p, day) === "expired" ? "prošlé" : "došlo"}`).join(", ")}${pr.length > 3 ? "…" : ""})` });
+    });
+    if (queueLen >= 4) feed.push({ icon: "₭", tone: "r", text: `U pokladen je fronta (${queueLen} lidí) – pošli někoho odbíhat na pokladnu` });
+    if (open && !feed.length) feed.push({ icon: "✓", tone: "g", text: "Všechno běží v klidu." });
+    if (!open) feed.push({ icon: "☾", tone: "", text: hour < 8 || hour > 21 ? "Prodejna je zavřená." : "Na směně teď nikdo není." });
+  }
 
   return (
     <div style={{ marginTop: 22 }}>
+      <style>{MAP_CSS}</style>
       <div className="panel">
         <div className="panel-heading">
           <div>
-            <h2>Půdorys prodejny</h2>
+            <h2>Půdorys prodejny {live && <span className="live-tag" style={{ marginLeft: 8 }}><i /> ŽIVĚ</span>}</h2>
             <p>
               {shifts.length ? shifts.map((s) => `${s.name} ${s.start}–${s.end}`).join(" · ") : "Teď neběží žádná směna"}
               {absent > 0 ? ` · nepřítomných: ${absent}` : ""}
+              {open ? ` · v prodejně cca ${crowd} zákazníků` : ""}
             </p>
           </div>
           <div className="toolbar" style={{ margin: 0 }}>
             <select value={view} onChange={(e) => setView(e.target.value)}>
-              <option value="now">Právě běžící směny</option>
+              <option value="now">Právě teď (živě)</option>
               {plan.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.start}–{s.end})</option>)}
             </select>
           </div>
@@ -3008,14 +3293,21 @@ function StoreMap({ plan, employees, activeShifts }: { plan: Shift[]; employees:
           {Array.from({ length: 10 }, (_, i) => (
             <line key={`h${i}`} x1={iso(0, i)[0]} y1={iso(0, i)[1]} x2={iso(12, i)[0]} y2={iso(12, i)[1]} stroke="rgba(0,0,0,0.05)" />
           ))}
-
           <polygon points={pts([iso(0, 0), iso(0, 9), iso(0, 9, 40), iso(0, 0, 40)])} fill="#d9dee8" />
           <polygon points={pts([iso(0, 0), iso(12, 0), iso(12, 0, 40), iso(0, 0, 40)])} fill="#c9d0dd" />
 
           {ZONES.map((z) => {
             const { low } = zoneInfo(z);
+            const pr = live ? zoneProblems(z.key).length : 0;
             return (
-              <polygon key={z.key} points={floorOf(z.rect)} fill={z.color} stroke={low ? "#b42318" : "#ffffff"} strokeWidth={low ? 3 : 2} />
+              <g key={z.key}>
+                <polygon points={floorOf(z.rect)} fill={z.color} stroke={low ? "#b42318" : "#ffffff"} strokeWidth={low ? 3 : 2} />
+                {pr > 0 && (
+                  <polygon points={floorOf(z.rect)} fill="#f04438" opacity="0.15">
+                    <animate attributeName="opacity" values="0.08;0.35;0.08" dur="1.8s" repeatCount="indefinite" />
+                  </polygon>
+                )}
+              </g>
             );
           })}
 
@@ -3027,37 +3319,67 @@ function StoreMap({ plan, employees, activeShifts }: { plan: Shift[]; employees:
             </g>
           ))}
 
-          {ZONES.map((z) => {
-            const { members, need, low } = zoneInfo(z);
-            let text = z.label;
-            if (z.position) text += `  ${members.length}/${need}`;
-            if (z.key === "pokladny") text += ` · druhé ${cashBackup.length}/${cashNeed}`;
-            const width = text.length * 6.4 + 18;
-            const [lx, ly] = iso(...z.anchor);
+          {/* Zákazníci a fronta */}
+          {[...shoppers, ...queue].map((c) => {
+            const [cx, cy] = iso(c.tx, c.ty);
             return (
-              <g key={`l${z.key}`} transform={`translate(${lx},${ly})`}>
-                <rect x={-width / 2} y={-11} width={width} height={22} rx={11} fill="#ffffff" stroke={low ? "#b42318" : "#d5dce5"} strokeWidth="1.5" />
-                <text x="0" y="4" textAnchor="middle" fontSize="11" fontWeight="700" fill={low ? "#b42318" : "#344054"}>{text}</text>
+              <g key={c.id} className="map-cust" style={{ transform: `translate(${cx}px, ${cy}px)` }}>
+                <ellipse cx="0" cy="1" rx="5" ry="2.3" fill="rgba(0,0,0,0.15)" />
+                <circle cx="0" cy="-7" r="5" fill="#98a2b3" stroke="#fff" strokeWidth="1" />
               </g>
             );
           })}
 
-          {people.map(({ x, tx, ty, color }) => {
+          {ZONES.map((z) => {
+            const { members, need, low } = zoneInfo(z);
+            const pr = live ? zoneProblems(z.key).length : 0;
+            let text = z.label;
+            if (z.position) text += `  ${members.length}/${need}`;
+            if (z.key === "pokladny") text += ` · druhé ${cashBackup.length}/${cashNeed}`;
+            if (pr) text += `  ⚠ ${pr}`;
+            const width = text.length * 6.4 + 18;
+            const [lx, ly] = iso(...z.anchor);
+            const red = low || pr > 0;
+            return (
+              <g key={`l${z.key}`} transform={`translate(${lx},${ly})`}>
+                <rect x={-width / 2} y={-11} width={width} height={22} rx={11} fill="#ffffff" stroke={red ? "#b42318" : "#d5dce5"} strokeWidth="1.5" />
+                <text x="0" y="4" textAnchor="middle" fontSize="11" fontWeight="700" fill={red ? "#b42318" : "#344054"}>{text}</text>
+              </g>
+            );
+          })}
+
+          {/* Porouchané vybavení */}
+          {live && broken.map((e) => {
+            const spot = EQUIP_SPOT[e.id];
+            if (!spot) return null;
+            const [ex, ey] = iso(spot[0], spot[1], 20);
+            return (
+              <g key={e.id} transform={`translate(${ex},${ey})`}>
+                <circle r="10" fill="#f04438" stroke="#fff" strokeWidth="2">
+                  <animate attributeName="r" values="9;12;9" dur="1.2s" repeatCount="indefinite" />
+                </circle>
+                <text y="4" textAnchor="middle" fontSize="11" fontWeight="800" fill="#fff">!</text>
+                <title>{`${e.name} nefunguje${e.fault ? ` – ${e.fault}` : ""}`}</title>
+              </g>
+            );
+          })}
+
+          {placed.map(({ x, tx, ty, color, badge, doing }) => {
             const e = byId.get(x.employeeId);
             if (!e) return null;
             const [px, py] = iso(tx, ty);
             return (
-              <g key={x.employeeId} transform={`translate(${px},${py})`}>
+              <g key={x.employeeId} className="map-person" style={{ transform: `translate(${px}px, ${py}px)` }}>
                 <ellipse cx="0" cy="2" rx="10" ry="4.5" fill="rgba(0,0,0,0.2)" />
                 <circle cx="0" cy="-12" r="12" fill={color} stroke="#ffffff" strokeWidth="2" />
                 <text x="0" y="-8.5" textAnchor="middle" fontSize="10" fontWeight="700" fill="#ffffff">{initials(e.name)}</text>
-                {x.coversCash && x.position !== "Hlavní pokladní" && (
+                {(badge || (x.coversCash && x.position !== "Hlavní pokladní")) && (
                   <g>
-                    <circle cx="11" cy="-23" r="7" fill="#d9a521" stroke="#ffffff" strokeWidth="1.5" />
-                    <text x="11" y="-20.5" textAnchor="middle" fontSize="7" fontWeight="700" fill="#ffffff">Kč</text>
+                    <circle cx="11" cy="-23" r="7" fill={badge ? "#1d4ed8" : "#d9a521"} stroke="#ffffff" strokeWidth="1.5" />
+                    <text x="11" y="-20.5" textAnchor="middle" fontSize="7" fontWeight="700" fill="#ffffff">{badge ?? "Kč"}</text>
                   </g>
                 )}
-                <title>{`${e.name} – ${x.position}${x.coversCash && x.position !== "Hlavní pokladní" ? " (odbíhá na pokladnu)" : ""}`}</title>
+                <title>{`${e.name} – ${doing}${x.coversCash && x.position !== "Hlavní pokladní" ? " (odbíhá na pokladnu)" : ""}`}</title>
               </g>
             );
           })}
@@ -3065,7 +3387,17 @@ function StoreMap({ plan, employees, activeShifts }: { plan: Shift[]; employees:
         {present.length === 0 && (
           <div className="empty-employees">Na vybrané směně zatím nikdo není. Přidej lidi v Plánu směn.</div>
         )}
+        <p style={{ fontSize: 12, color: "#667085", margin: "8px 0 0" }}>Modrý odznak = právě doplňuje (▣), peče (◐) nebo je na školení (✎) · zlaté Kč = odbíhá na pokladnu · šedé tečky = zákazníci · červeně blikající úsek = prošlé nebo došlé zboží · červený vykřičník = porucha. Najeď myší na člověka a uvidíš, co dělá.</p>
       </div>
+
+      {live && (
+        <div className="panel">
+          <div className="panel-heading"><div><h2>Co se právě děje</h2><p>Mění se živě s tím, co lidé v prodejně dělají</p></div></div>
+          <div className="map-feed">
+            {feed.map((f, i) => <div key={i}><i className={f.tone}>{f.icon}</i><span>{f.text}</span></div>)}
+          </div>
+        </div>
+      )}
 
       <div className="panel">
         <div className="panel-heading">
@@ -3616,6 +3948,45 @@ type Product = {
 // Sleva: efektivní procento a o kolik víc lidí zboží kupuje (čím větší sleva, tím víc, ale s klesajícím účinkem).
 const discPct = (p: { discount: boolean; discountPct?: number }) => (p.discount ? Math.max(0, Math.min(90, p.discountPct ?? 30)) : 0);
 const discBoost = (pct: number) => (pct <= 0 ? 1 : 1 + 2.4 * Math.pow(pct / 100, 0.8));
+/* ---------- Vybavení prodejny: co se může porouchat a co to způsobí ---------- */
+type EquipKind = "kasa" | "chlazení" | "mrazák" | "pec" | "váha" | "dveře" | "tiskárna";
+type Equip = {
+  id: string; name: string; kind: EquipKind; category?: Category; // u chlazení/váhy: kterého zboží se týká
+  broken: boolean; since?: number; // od kdy (herní hodina)
+  fixAt?: number; fixBy?: string; // kdy bude opraveno a kým (Martin / servis)
+  fault?: string; // co se stalo
+};
+const EQUIP_INFO: Record<EquipKind, { effect: string; martin: boolean; service: number; hours: number; faults: string[] }> = {
+  kasa: { effect: "méně zákazníků projde pokladnou – tržby dolů", martin: true, service: 1800, hours: 2, faults: ["nejde terminál na karty", "zasekla se tiskárna účtenek", "nereaguje skener", "spadl systém pokladny"] },
+  chlazení: { effect: "zboží v chlazení rychleji kazí a hůř se prodává", martin: false, service: 4500, hours: 3, faults: ["netáhne kompresor", "teplota vystoupala na 9 °C", "teče voda z výparníku"] },
+  mrazák: { effect: "mražené zboží se kazí, prodej mraženého dolů", martin: false, service: 4200, hours: 3, faults: ["námraza a vysoká teplota", "nejde ventilátor"] },
+  pec: { effect: "nejde péct pečivo – regály s pečivem se nedoplní", martin: false, service: 3800, hours: 3, faults: ["nehřeje", "chyba řídicí jednotky", "nejde páření"] },
+  váha: { effect: "ovoce a zelenina se hůř prodává (zákazníci nemají kde vážit)", martin: true, service: 1200, hours: 2, faults: ["neukazuje váhu", "netiskne štítky"] },
+  dveře: { effect: "zákazníci se hůř dostanou dovnitř – méně zákazníků", martin: true, service: 2500, hours: 2, faults: ["automatické dveře se neotevírají", "dveře se zasekávají"] },
+  tiskárna: { effect: "nejdou tisknout cenovky – drobně nižší prodej", martin: true, service: 900, hours: 2, faults: ["došel toner", "zasekl se papír"] },
+};
+const defaultEquip = (): Equip[] => [
+  { id: "kasa1", name: "Pokladna č. 1", kind: "kasa", broken: false },
+  { id: "kasa2", name: "Pokladna č. 2", kind: "kasa", broken: false },
+  { id: "kasa3", name: "Pokladna č. 3", kind: "kasa", broken: false },
+  { id: "kasa4", name: "Pokladna č. 4", kind: "kasa", broken: false },
+  { id: "chl-mopro", name: "Chladicí regál MOPRO", kind: "chlazení", category: "MOPRO", broken: false },
+  { id: "chl-maso", name: "Chladicí pult MASO", kind: "chlazení", category: "MASO", broken: false },
+  { id: "chl-ovo", name: "Chlazení ovoce a zeleniny", kind: "chlazení", category: "Ovoce a zelenina", broken: false },
+  { id: "mraz", name: "Mrazicí boxy (TIKO)", kind: "mrazák", category: "TIKO", broken: false },
+  { id: "pec", name: "Pec v pekárně", kind: "pec", category: "Pečivo", broken: false },
+  { id: "vaha", name: "Váha na ovoce", kind: "váha", category: "Ovoce a zelenina", broken: false },
+  { id: "dvere", name: "Vstupní dveře", kind: "dveře", broken: false },
+  { id: "tisk", name: "Tiskárna cenovek", kind: "tiskárna", broken: false },
+];
+const isEquipList = (x: unknown) => Array.isArray(x) && x.every((e) => e && typeof e.id === "string" && typeof e.broken === "boolean");
+// Kolik tržeb zůstane kvůli poruchám (celkově) a pro konkrétní kategorii zboží.
+const equipSalesFactor = (eq: Equip[]) => eq.filter((e) => e.broken).reduce((f, e) =>
+  f * (e.kind === "kasa" ? (e.id === "kasa1" ? 0.82 : 0.92) : e.kind === "dveře" ? 0.85 : e.kind === "tiskárna" ? 0.97 : 1), 1);
+const equipCatFactor = (eq: Equip[], cat: Category) => eq.filter((e) => e.broken && e.category === cat).reduce((f, e) =>
+  f * (e.kind === "chlazení" || e.kind === "mrazák" ? 0.6 : e.kind === "váha" ? 0.7 : 1), 1);
+const ovenBroken = (eq: Equip[]) => eq.some((e) => e.kind === "pec" && e.broken);
+
 // Doplnění, které lidé na směně udělali sami, když manažer nebyl přihlášen – čeká, až ho manažer odklikne.
 type AwayRestock = {
   id: string; productId: string; name: string; category: Category; qty: number; by: string; byId?: string;
@@ -3922,6 +4293,7 @@ function restockSeconds(e: Employee | undefined, st: EmpStats | undefined, day: 
     const pk = e.skills?.pekarna;
     if (pk) b *= [1, 1, 0.95, 0.85, 0.75, 0.65][pk] ?? 1;
     if (e.performance >= 90) b *= 0.9;
+    b *= 1 - 0.1 * lvlOf(e.id, "Pekárna"); // školení Pekárna
     return Math.round(Math.max(BAKE_MIN_S, Math.min(RESTOCK_MAX_S, RESTOCK_MAX_S * b)));
   }
   let f = 1;
@@ -3929,6 +4301,7 @@ function restockSeconds(e: Employee | undefined, st: EmpStats | undefined, day: 
   const sk = e.skills?.sklad;
   if (sk) f *= [1, 1, 0.95, 0.85, 0.7, 0.55][sk] ?? 1; // schopnost „Sklad a doplňování“ z životopisu
   if (e.position === "Krabicování / doplňování" || e.position === "Skladník") f *= 0.85; // je na to zaučený
+  f *= 1 - 0.1 * lvlOf(e.id, "Krabicování"); // školení Krabicování
   if (day - (e.hiredDay ?? 1) >= 30) f *= 0.9; // déle ve firmě
   if ((st?.tasks ?? 0) >= 20) f *= 0.9; // má už hodně za sebou
   if (e.performance >= 90) f *= 0.9;
@@ -4387,7 +4760,9 @@ type ReportReq = { id: string; leaderIds: string[]; dueAbs: number; note: string
 const isReports = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && typeof r.leaderId === "string");
 const isReportReqs = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && Array.isArray(r.leaderIds));
 const ratingOf = (s: number) => (s >= 90 ? "Výborná" : s >= 75 ? "Dobrá" : s >= 55 ? "Dostatečná" : "Nevyhovující");
-const ratingTone = (s: number) => (s >= 90 ? "#067647" : s >= 75 ? "#2e7d32" : s >= 55 ? "#b54708" : "#b42318");
+// Pod 85 % svítí report červeně.
+const REPORT_RED = 85;
+const ratingTone = (s: number) => (s < REPORT_RED ? "#b42318" : s >= 90 ? "#067647" : "#2e7d32");
 
 function makeReport(l: Leader, author: Employee | undefined, onBehalf: string | undefined, products: Product[], wos: WriteOffRec[],
   day: number, abs: number, kind: ReportRec["kind"], note: string | undefined, extra: { techMails: string[]; coverage: string; tasksOpen: number }): ReportRec {
@@ -4710,7 +5085,10 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
   const [open, setOpen] = useState<string | null>(null);
   const [printList, setPrintList] = useState<ReportRec[] | null>(null);
   const [who, setWho] = useState<string>("Vše");
-  const [dayF, setDayF] = useState<number | "all">("all");
+  // Výchozí: jen dnešní reporty – starší jsou schované (dají se najít ve filtru dne).
+  const [dayF, setDayF] = useState<number | "all">(day);
+  // Nový den = staré reporty zmizí, ukáže se aktuální den.
+  useEffect(() => setDayF((f) => (f === "all" ? f : day)), [day]);
   const [pick, setPick] = useState<string[]>([]);
   const [dueDay, setDueDay] = useState(day);
   const [dueHour, setDueHour] = useState(Math.min(21, (absHour % 24) + 2));
@@ -4718,7 +5096,7 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
   const leaders = LEADERS.filter((l) => staff.some((e) => e.id === l.id && e.terminatedDay == null));
   const list = reports.filter((r) => (who === "Vše" || r.leaderId === who) && (dayF === "all" || r.day === dayF)).sort((a, b) => b.abs - a.abs || a.resort.localeCompare(b.resort));
   const sel = reports.find((r) => r.id === open);
-  const latest = (id: string) => reports.filter((r) => r.leaderId === id).sort((a, b) => b.abs - a.abs)[0];
+  const latest = (id: string) => reports.filter((r) => r.leaderId === id && r.day === day).sort((a, b) => b.abs - a.abs)[0];
   const daysWith = [...new Set(reports.map((r) => r.day))].sort((a, b) => b - a);
   const dueAbs = (dueDay - 1) * 24 + dueHour;
   const statusOf = (e?: Employee) => (e && e.status !== "Aktivní" ? e.status.toLowerCase() : "");
@@ -4727,7 +5105,7 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
     <div className="rep">
       <style>{REP_CSS}</style>
       <div className="rep-tabs">
-        <button className={`speed-button ${tab === "in" ? "selected" : ""}`} onClick={() => setTab("in")}>▤ Doručené reporty ({reports.length})</button>
+        <button className={`speed-button ${tab === "in" ? "selected" : ""}`} onClick={() => setTab("in")}>▤ Dnešní reporty ({reports.filter((r) => r.day === day).length})</button>
         <button className={`speed-button ${tab === "new" ? "selected" : ""}`} onClick={() => setTab("new")}>✎ Zadat report{reqs.some((q) => q.done.length < q.leaderIds.length) ? ` · čeká ${reqs.filter((q) => q.done.length < q.leaderIds.length).length}` : ""}</button>
       </div>
 
@@ -4745,7 +5123,7 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
                 const r = latest(l.id);
                 const e = staff.find((x) => x.id === l.id);
                 return (
-                  <div key={l.id} className="rep-lead">
+                  <div key={l.id} className="rep-lead" style={r && r.score < REPORT_RED ? { borderColor: "#fda29b", background: "#fff6f5" } : undefined}>
                     <div className="top">
                       {e && <Avatar e={e} />}
                       <div style={{ minWidth: 0 }}>
@@ -4754,7 +5132,7 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
                       </div>
                       {r && <span className="rep-score" style={{ background: ratingTone(r.score) }}>{r.score}</span>}
                     </div>
-                    <small>{r ? `Poslední report: ${dateOf(r.day)} ${r.time} · ${r.rating}${r.bad.length ? ` · ${r.bad.length} nedostatků` : ""}` : "Zatím žádný report."}</small>
+                    <small style={r && r.score < REPORT_RED ? { color: "#b42318", fontWeight: 700 } : undefined}>{r ? `Dnešní report: ${r.time} · ${r.rating}${r.bad.length ? ` · ${r.bad.length} nedostatků` : ""}${r.score < REPORT_RED ? " · pod 85 %" : ""}` : `Dnešní report ještě nepřišel (chodí ve ${REPORT_HOUR}:00).`}</small>
                     <div style={{ display: "flex", gap: 6 }}>
                       {r && <button className="rep-btn light" onClick={() => setOpen(r.id)}>Otevřít</button>}
                       <button className="rep-btn light" onClick={() => onNow([l.id])}>Vyžádat hned</button>
@@ -4773,22 +5151,23 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
                 {leaders.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>
               <select value={String(dayF)} onChange={(e) => setDayF(e.target.value === "all" ? "all" : Number(e.target.value))} style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 10, padding: "7px 10px" }}>
-                <option value="all">Všechny dny</option>
-                {daysWith.map((d) => <option key={d} value={d}>{dateOf(d)}{d === day ? " (dnes)" : ""}</option>)}
+                {!daysWith.includes(day) && <option value={day}>{dateOf(day)} (dnes)</option>}
+                {daysWith.map((d) => <option key={d} value={d}>{dateOf(d)}{d === day ? " (dnes)" : " – starší"}</option>)}
+                <option value="all">Všechny dny (archiv)</option>
               </select>
               <button className="rep-btn" disabled={!list.length} onClick={() => setPrintList([...list].reverse())}>🖨 Tisk / PDF ({list.length})</button>
             </div>
-            {list.length === 0 ? <div className="empty-employees">Zatím žádné reporty. První denní reporty přijdou dnes ve {REPORT_HOUR}:00 – nebo si je vyžádej.</div> : (
+            {list.length === 0 ? <div className="empty-employees">{dayF === day ? `Dnešní reporty ještě nepřišly – chodí ve ${REPORT_HOUR}:00. Můžeš si je vyžádat hned. Starší najdeš ve výběru dne.` : "Pro tento výběr nejsou žádné reporty."}</div> : (
               <table className="rep-list">
                 <thead><tr><th>Odesláno</th><th>Od</th><th>Úsek</th><th>Typ</th><th>Hodnocení</th><th>Nedostatky</th></tr></thead>
                 <tbody>
                   {list.map((r) => (
-                    <tr key={r.id} onClick={() => setOpen(r.id)}>
+                    <tr key={r.id} onClick={() => setOpen(r.id)} style={r.score < REPORT_RED ? { background: "#fff6f5" } : undefined}>
                       <td style={{ whiteSpace: "nowrap" }}>{dateOf(r.day)} · {r.time}</td>
                       <td><strong>{r.author}</strong>{r.onBehalf && <div style={{ fontSize: 11, color: "#667085" }}>za {r.onBehalf}</div>}</td>
                       <td>{r.resort}</td>
                       <td><span className={`rep-kind ${r.kind === "Denní" ? "d" : "v"}`}>{r.kind}</span></td>
-                      <td><span style={{ fontWeight: 800, color: ratingTone(r.score) }}>{r.score} % · {r.rating}</span></td>
+                      <td><span style={{ fontWeight: 800, color: ratingTone(r.score) }}>{r.score < REPORT_RED ? "⚠ " : ""}{r.score} % · {r.rating}</span></td>
                       <td>{r.bad.length ? `${r.bad.length}×` : "—"}</td>
                     </tr>
                   ))}
@@ -6653,7 +7032,8 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
   const year = yearOfDay(day);
   const pending = leaves.filter((l) => l.state === "Čeká" && byId.has(l.employeeId)).sort((a, b) => a.from - b.from);
   const upcoming = leaves.filter((l) => l.state === "Schváleno" && l.to >= day && byId.has(l.employeeId)).sort((a, b) => a.from - b.from);
-  const history = leaves.filter((l) => (l.state !== "Čeká" && !(l.state === "Schváleno" && l.to >= day)) && byId.has(l.employeeId)).sort((a, b) => b.from - a.from).slice(0, 15);
+  const history = leaves.filter((l) => (l.state !== "Čeká" && !(l.state === "Schváleno" && l.to >= day)) && byId.has(l.employeeId)).sort((a, b) => b.from - a.from).slice(0, 100);
+  const [lvTab, setLvTab] = useState<"cal" | "req" | "rules" | "hist">("cal");
 
   // Zadání dovolené manažerem
   const [who, setWho] = useState(team[0]?.id ?? "");
@@ -6694,70 +7074,25 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
 
   return (
     <>
-      <section className="panel subpage-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Pravidla dovolených</h2>
-            <p>Nárok se počítá na herní rok (360 dní). Dovolená „stojí“ jen dny, kdy by člověk normálně chodil do práce. Kmenoví (HPP) mají v plánu směn každý den.</p>
-          </div>
-        </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "flex-end" }}>
-          <label style={LV_LABEL}>Nárok HPP (dní / rok)
-            <input type="number" min={0} max={60} value={rules.yearDays} onChange={(e) => setRules({ ...rules, yearDays: num(e.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 90 }} />
-          </label>
-          <label style={LV_LABEL}>Nárok brigádníka (dní / rok)
-            <input type="number" min={0} max={60} value={rules.brigDays} onChange={(e) => setRules({ ...rules, brigDays: num(e.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 90 }} />
-          </label>
-          <label style={LV_LABEL}>Max. lidí pryč najednou
-            <input type="number" min={1} max={20} value={rules.maxOff} onChange={(e) => setRules({ ...rules, maxOff: num(e.target.value, 1, 20) })} style={{ ...LV_INPUT, width: 90 }} />
-          </label>
-          <label style={LV_LABEL}>Max. ze stejné pozice
-            <input type="number" min={1} max={10} value={rules.maxPerPos} onChange={(e) => setRules({ ...rules, maxPerPos: num(e.target.value, 1, 10) })} style={{ ...LV_INPUT, width: 90 }} />
-          </label>
-          <label style={LV_LABEL}>Žádat aspoň (dní předem)
-            <input type="number" min={0} max={30} value={rules.minNotice} onChange={(e) => setRules({ ...rules, minNotice: num(e.target.value, 0, 30) })} style={{ ...LV_INPUT, width: 90 }} />
-          </label>
-          <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, color: "#344054", paddingBottom: 6 }}>
-            <input type="checkbox" checked={rules.auto} onChange={(e) => setRules({ ...rules, auto: e.target.checked })} />
-            <span><strong>Automatické schvalování</strong><br /><small style={{ color: "#667085" }}>žádosti bez jediného problému se schválí samy, ostatní nechá na tobě</small></span>
-          </label>
-        </div>
-        <p style={{ fontSize: 12, color: "#667085", margin: "10px 0 0" }}>Brigádník s nárokem 0 si bere neplacené volno – nárok se u něj nehlídá, jen obsazenost. Individuální nárok nastavíš v tabulce níže.</p>
-      </section>
-
-      <section className="panel subpage-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Čekající žádosti ({pending.length})</h2>
-            <p>Červeně = nejde schválit (není nárok nebo termín proběhl). Oranžově = jde, ale provoz to oslabí.</p>
-          </div>
-          {pending.some((l) => !check(l).issues.length) && (
-            <button className="start-button" onClick={() => pending.filter((l) => !check(l).issues.length).forEach((l) => onDecide(l.id, true))}>
-              ✓ Schválit všechny bez problému ({pending.filter((l) => !check(l).issues.length).length})
-            </button>
-          )}
-        </div>
-        {pending.length === 0 && <div className="empty-employees">Žádná žádost nečeká.</div>}
-        {pending.map((l) => {
-          const e = byId.get(l.employeeId) as Employee;
-          const c = check(l);
-          const b = leaveBalance(e, leaves, rules, yearOfDay(l.from), day, l.id);
-          return (
-            <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
-              <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
-                <strong>{e.name}</strong> <small style={{ color: "#667085" }}>{e.contract} · {posOf(e.id) ?? "bez pozice"}</small><br />
-                {dateOf(l.from)} – {dateOf(l.to)} · {dnyText(c.days)} · {l.reason}
-                {hasEntitlement(e, rules) && <small style={{ color: "#667085" }}> · nárok: zbývá {b.left} z {b.ent}</small>}
-                <LeaveIssues check={c} />
-              </span>
-              <button className="start-button" disabled={c.blocking} title={c.blocking ? "Nejde schválit" : ""}
-                onClick={() => { if (c.issues.length && !window.confirm(`${e.name}: ${c.issues.map((i) => i.text).join(" ")}\n\nPřesto schválit?`)) return; onDecide(l.id, true); }}>Schválit</button>
-              <button className="dismiss-button" onClick={() => onDecide(l.id, false)}>Zamítnout</button>
-            </div>
-          );
-        })}
-      </section>
-
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginTop: 22 }}>
+        {([
+          ["cal", "▦ Kalendář", `${upcoming.filter((l) => l.from <= day).length} právě čerpá`],
+          ["req", "✉ Žádosti", pending.length ? `${pending.length} čeká na schválení` : "nic nečeká"],
+          ["rules", "⚙ Pravidla a nárok", `HPP ${rules.yearDays} dní · max ${rules.maxOff} najednou`],
+          ["hist", "↺ Historie", `${history.length} záznamů`],
+        ] as const).map(([k, t, sub]) => (
+          <button key={k} onClick={() => setLvTab(k)} style={{
+            textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer", font: "inherit",
+            border: `1px solid ${lvTab === k ? "#1d4ed8" : "#e4e7ec"}`, background: lvTab === k ? "#f5f8ff" : "#fff",
+            boxShadow: lvTab === k ? "0 0 0 2px rgba(29,78,216,.12)" : "none",
+          }}>
+            <strong style={{ display: "block", fontSize: 14, color: "#101828" }}>{t}{k === "req" && pending.length > 0 && <span style={{ marginLeft: 6, background: "#f04438", color: "#fff", borderRadius: 999, padding: "0 7px", fontSize: 11 }}>{pending.length}</span>}</strong>
+            <small style={{ color: "#667085", fontSize: 12 }}>{sub}</small>
+          </button>
+        ))}
+      </div>
+      {lvTab === "cal" && (
+        <>
       <section className="panel subpage-panel">
         <div className="panel-heading">
           <div>
@@ -6812,6 +7147,29 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
       <section className="panel subpage-panel">
         <div className="panel-heading">
           <div>
+            <h2>Probíhající a naplánované dovolené ({upcoming.length})</h2>
+            <p>Schválené dovolené, které ještě neskončily. Zrušením se dny vrátí do nároku.</p>
+          </div>
+        </div>
+        {upcoming.length === 0 && <div className="empty-employees">Nikdo nemá naplánovanou dovolenou.</div>}
+        {upcoming.map((l) => {
+          const e = byId.get(l.employeeId) as Employee;
+          const running = l.from <= day;
+          return (
+            <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
+              <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
+                <strong>{e.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {dnyText(leaveDaysOf(e, l.from, l.to))} · {l.reason}
+                {running && <small style={{ marginLeft: 6, color: "#2456b8", fontWeight: 700 }}>právě čerpá</small>}
+              </span>
+              <button className="dismiss-button" onClick={() => cancel(l)}>{running ? "Ukončit dřív" : "Zrušit"}</button>
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
             <h2>Zapsat dovolenou (zadáváš ty)</h2>
             <p>Tohle není žádost – dovolenou tu zapisuješ ty jako manažer a uloží se rovnou jako schválená. Hra jen zkontroluje nárok a obsazenost. Žádosti od zaměstnanců najdeš výš v „Čekající žádosti“.</p>
           </div>
@@ -6853,27 +7211,76 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
         )}
       </section>
 
+        </>
+      )}
+      {lvTab === "req" && (
+        <>
       <section className="panel subpage-panel">
         <div className="panel-heading">
           <div>
-            <h2>Naplánované dovolené ({upcoming.length})</h2>
-            <p>Schválené dovolené, které ještě neskončily. Zrušením se dny vrátí do nároku.</p>
+            <h2>Čekající žádosti ({pending.length})</h2>
+            <p>Červeně = nejde schválit (není nárok nebo termín proběhl). Oranžově = jde, ale provoz to oslabí.</p>
           </div>
+          {pending.some((l) => !check(l).issues.length) && (
+            <button className="start-button" onClick={() => pending.filter((l) => !check(l).issues.length).forEach((l) => onDecide(l.id, true))}>
+              ✓ Schválit všechny bez problému ({pending.filter((l) => !check(l).issues.length).length})
+            </button>
+          )}
         </div>
-        {upcoming.length === 0 && <div className="empty-employees">Nikdo nemá naplánovanou dovolenou.</div>}
-        {upcoming.map((l) => {
+        {pending.length === 0 && <div className="empty-employees">Žádná žádost nečeká.</div>}
+        {pending.map((l) => {
           const e = byId.get(l.employeeId) as Employee;
-          const running = l.from <= day;
+          const c = check(l);
+          const b = leaveBalance(e, leaves, rules, yearOfDay(l.from), day, l.id);
           return (
             <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
               <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
-                <strong>{e.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {dnyText(leaveDaysOf(e, l.from, l.to))} · {l.reason}
-                {running && <small style={{ marginLeft: 6, color: "#2456b8", fontWeight: 700 }}>právě čerpá</small>}
+                <strong>{e.name}</strong> <small style={{ color: "#667085" }}>{e.contract} · {posOf(e.id) ?? "bez pozice"}</small><br />
+                {dateOf(l.from)} – {dateOf(l.to)} · {dnyText(c.days)} · {l.reason}
+                {hasEntitlement(e, rules) && <small style={{ color: "#667085" }}> · nárok: zbývá {b.left} z {b.ent}</small>}
+                <LeaveIssues check={c} />
               </span>
-              <button className="dismiss-button" onClick={() => cancel(l)}>{running ? "Ukončit dřív" : "Zrušit"}</button>
+              <button className="start-button" disabled={c.blocking} title={c.blocking ? "Nejde schválit" : ""}
+                onClick={() => { if (c.issues.length && !window.confirm(`${e.name}: ${c.issues.map((i) => i.text).join(" ")}\n\nPřesto schválit?`)) return; onDecide(l.id, true); }}>Schválit</button>
+              <button className="dismiss-button" onClick={() => onDecide(l.id, false)}>Zamítnout</button>
             </div>
           );
         })}
+      </section>
+
+        </>
+      )}
+      {lvTab === "rules" && (
+        <>
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Pravidla dovolených</h2>
+            <p>Nárok se počítá na herní rok (360 dní). Dovolená „stojí“ jen dny, kdy by člověk normálně chodil do práce. Kmenoví (HPP) mají v plánu směn každý den.</p>
+          </div>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "flex-end" }}>
+          <label style={LV_LABEL}>Nárok HPP (dní / rok)
+            <input type="number" min={0} max={60} value={rules.yearDays} onChange={(e) => setRules({ ...rules, yearDays: num(e.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Nárok brigádníka (dní / rok)
+            <input type="number" min={0} max={60} value={rules.brigDays} onChange={(e) => setRules({ ...rules, brigDays: num(e.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Max. lidí pryč najednou
+            <input type="number" min={1} max={20} value={rules.maxOff} onChange={(e) => setRules({ ...rules, maxOff: num(e.target.value, 1, 20) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Max. ze stejné pozice
+            <input type="number" min={1} max={10} value={rules.maxPerPos} onChange={(e) => setRules({ ...rules, maxPerPos: num(e.target.value, 1, 10) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Žádat aspoň (dní předem)
+            <input type="number" min={0} max={30} value={rules.minNotice} onChange={(e) => setRules({ ...rules, minNotice: num(e.target.value, 0, 30) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, color: "#344054", paddingBottom: 6 }}>
+            <input type="checkbox" checked={rules.auto} onChange={(e) => setRules({ ...rules, auto: e.target.checked })} />
+            <span><strong>Automatické schvalování</strong><br /><small style={{ color: "#667085" }}>žádosti bez jediného problému se schválí samy, ostatní nechá na tobě</small></span>
+          </label>
+        </div>
+        <p style={{ fontSize: 12, color: "#667085", margin: "10px 0 0" }}>Brigádník s nárokem 0 si bere neplacené volno – nárok se u něj nehlídá, jen obsazenost. Individuální nárok nastavíš v tabulce níže.</p>
       </section>
 
       <section className="panel subpage-panel">
@@ -6908,9 +7315,13 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
         </div>
       </section>
 
-      {history.length > 0 && (
+        </>
+      )}
+      {lvTab === "hist" && (
+        <>
+      {history.length === 0 ? <section className="panel subpage-panel"><div className="empty-employees">Zatím žádná historie.</div></section> : (
         <section className="panel subpage-panel">
-          <div className="panel-heading"><div><h2>Historie</h2><p>Posledních 15 vyřízených žádostí a proběhlých dovolených</p></div></div>
+          <div className="panel-heading"><div><h2>Historie</h2><p>Vyřízené žádosti a proběhlé dovolené</p></div></div>
           {history.map((l) => (
             <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
               <span style={{ flex: 1, fontSize: 13, color: "#344054" }}><strong>{byId.get(l.employeeId)?.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {l.reason}</span>
@@ -6918,7 +7329,9 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
             </div>
           ))}
         </section>
+      )}        </>
       )}
+
     </>
   );
 }
@@ -7015,6 +7428,8 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
         return {
           ...mail(store, `Vedoucí – ${store}`, `${store} – výpomoc: ${count} ${count === 1 ? "člověk" : "lidé"} (${when}, ${shift.toLowerCase()})`, "Personální požadavek", "Vysoká",
             `Máme lidi na nemocenské a nestíháme. Potřebovali bychom ${when} na ${shift.toLowerCase()} směnu ${people}. Pošlete, koho můžete – i méně nám pomůže.`, 4),
+          // Výpomoc nemá termín ani sankci – když nepomůžeš, prodejna si poradí jinak.
+          dueAt: undefined, deadline: "",
           help: { count, day: forDay, shift, store },
         };
       },
@@ -8075,6 +8490,243 @@ function BossPage({ msgs, pending, onSend, hour, stamp, stats }: {
   );
 }
 
+/* ---------- WhatsApp: chat s Tomášem, Lenkou a vedoucími (kteří podle zpráv opravdu jednají) ---------- */
+
+type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[] };
+type ChatPending = { id: string; contactId: string; text: string; dueMs: number };
+type ChatContact = { id: string; name: string; role: string; about: string; personality: string; areas: Category[] };
+const isPlainObject = (x: unknown) => !!x && typeof x === "object" && !Array.isArray(x);
+const BOSS_CHAT = "boss";
+const chatContacts = (staff: Employee[]): ChatContact[] => {
+  const out: ChatContact[] = [];
+  const lenka = staff.find((e) => e.id === LENKA_ID && e.terminatedDay == null);
+  if (lenka) out.push({ id: LENKA_ID, name: lenka.name, role: "Zástupce manažera", about: "Dohled nad chodem celé prodejny (7:00–19:00)", personality: lenka.personality ?? "Spolehlivá a věcná", areas: [] });
+  LEADERS.forEach((l) => {
+    if (staff.some((e) => e.id === l.id && e.terminatedDay == null)) out.push({ id: l.id, name: l.name, role: l.role, about: l.areaLabel, personality: l.personality, areas: l.areas });
+  });
+  return out;
+};
+const normCz = (t: string) => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+const CAT_WORDS: [Category, string[]][] = [
+  ["MASO", ["maso", "masa", "mase", "masem", "uzenin", "kure", "vepr", "hovez", "salam", "sunk", "parek", "parky", "mlete"]],
+  ["MOPRO", ["mopr", "mlecn", "mleko", "mleka", "jogurt", "syr", "maslo", "chlazen", "tvaroh", "smetan", "chladak"]],
+  ["Pečivo", ["pecivo", "peciva", "pecivem", "rohlik", "chleb", "bageta", "baget", "pekarn", "kobli", "pect", "upec", "napec"]],
+  ["Ovoce a zelenina", ["ovoce", "zelenin", "banan", "jablk", "rajc", "okurk", "brambor", "cibul", "papri"]],
+  ["Nápoje", ["napoj", "piti", "vody", "voda", "limo", "pivo", "piva", "dzus", "kola"]],
+  ["Drogerie", ["droger", "praci", "mydl", "sampon", "toalet"]],
+  ["Sladké a slané", ["sladk", "slan", "cokol", "susen", "chips", "bonbon"]],
+  ["Trvanlivé a koření", ["trvanliv", "koreni", "testovin", "ryze", "mouk", "konzerv"]],
+  ["TIKO", ["mrazen", "tiko", "zmrzl", "mrazak"]],
+];
+const PRODUCT_STOP = new Set(["platky", "baleni", "cerstvy", "cerstva", "cerstve", "domaci", "klasik", "klasicky", "velky", "velka", "maly", "mala"]);
+type ChatIntent = { restock: boolean; discount: boolean; writeoff: boolean; order: boolean; fix: boolean; status: boolean; pct: number | null; cats: Category[]; productIds: string[] };
+// Z textu zprávy pozná, co se má udělat a čeho se to týká (konkrétní zboží, kategorie).
+const parseChat = (text: string, products: Product[]): ChatIntent => {
+  const t = normCz(text);
+  const cats = CAT_WORDS.filter(([, ws]) => ws.some((w) => t.includes(w))).map(([c]) => c);
+  const productIds = products.filter((p) => normCz(p.name).split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 5 && !PRODUCT_STOP.has(w))
+    .some((w) => t.includes(w.slice(0, Math.max(5, w.length - 2))))).map((p) => p.id);
+  const m = t.match(/(\d{1,2})\s*(%|procent)/);
+  const discount = /zlevn|slev/.test(t);
+  // „Prošlé“ samo znamená vyhodit, jen když nejde o slevu („zlevni, je skoro prošlé“).
+  const writeoff = /odepi|odeps|vyhod|vyrad/.test(t) || (!discount && /prosl|zkazen|po datu/.test(t));
+  const order = /objedn/.test(t);
+  const fix = /oprav|nefung|porouch|rozbit|zasekl|nejde (kasa|pokladn|pec|chlaz|vah|dver|tisk)/.test(t);
+  const scoped = productIds.length > 0 || cats.length > 0;
+  const restock = /dopln|chybi|chybej|prazdn|doslo|dosl[aoy]|dojd|nasklad|vybal|nachystej|upec|upect|napec|vyloz|dodelej/.test(t)
+    || (!discount && !writeoff && !order && !fix && scoped && /koukn|podivej|vyres|zarid|postar|res to|mrkni/.test(t));
+  const status = !restock && !discount && !writeoff && !order && !fix && /jak to (vypada|jde|je)|stav|vypada|co chybi|co dochazi|vse ok|vsechno ok|je to ok/.test(t);
+  return { restock, discount, writeoff, order, fix, status, pct: m ? Number(m[1]) : null, cats, productIds };
+};
+
+const WA_CSS = `
+.wa { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 0; margin-top: 22px; border: 1px solid #e4e7ec; border-radius: 12px; overflow: hidden; background: #fff; min-height: 620px; }
+.wa-side { border-right: 1px solid #e4e7ec; display: flex; flex-direction: column; min-width: 0; background: #fff; }
+.wa-side-h { display: flex; align-items: center; gap: 8px; padding: 14px; border-bottom: 1px solid #f2f4f7; }
+.wa-side-h h3 { margin: 0; font-size: 17px; flex: 1; }
+.wa-new { border: 0; background: #16a34a; color: #fff; border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.wa-pick { border-bottom: 1px solid #f2f4f7; background: #f9fafb; padding: 8px; display: grid; gap: 4px; }
+.wa-pick button { text-align: left; border: 1px solid #e4e7ec; background: #fff; border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.wa-pick button:hover { background: #f0fdf4; border-color: #86efac; }
+.wa-list { overflow-y: auto; flex: 1; }
+.wa-item { position: relative; display: flex; gap: 10px; align-items: center; padding: 10px 14px; cursor: pointer; border-bottom: 1px solid #f9fafb; }
+.wa-item:hover { background: #f9fafb; }
+.wa-item.on { background: #f0f2f5; }
+.wa-av { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; flex: 0 0 42px; font-size: 14px; object-fit: cover; position: relative; }
+.wa-av i { position: absolute; right: 0; bottom: 0; width: 11px; height: 11px; border-radius: 50%; border: 2px solid #fff; background: #98a2b3; }
+.wa-av i.on { background: #22c55e; }
+.wa-meta { flex: 1; min-width: 0; }
+.wa-meta strong { display: flex; justify-content: space-between; gap: 6px; font-size: 14px; color: #101828; }
+.wa-meta strong small { font-weight: 400; color: #98a2b3; font-size: 11px; }
+.wa-meta span { display: block; font-size: 12px; color: #667085; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wa-badge { background: #22c55e; color: #fff; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 0 7px; }
+.wa-x { position: absolute; right: 8px; top: 8px; border: 0; background: #fff; color: #98a2b3; border-radius: 50%; width: 22px; height: 22px; cursor: pointer; display: none; font-size: 14px; }
+.wa-item:hover .wa-x { display: block; }
+.wa-x:hover { color: #b42318; background: #fef3f2; }
+.wa-chat { display: flex; flex-direction: column; min-width: 0; background: #efeae2; }
+.wa-chat-h { display: flex; gap: 10px; align-items: center; padding: 10px 16px; background: #f0f2f5; border-bottom: 1px solid #e4e7ec; }
+.wa-chat-h strong { display: block; font-size: 15px; color: #101828; }
+.wa-chat-h small { font-size: 12px; color: #667085; }
+.wa-msgs { flex: 1; overflow-y: auto; padding: 16px 6%; display: flex; flex-direction: column; gap: 6px; max-height: 520px; }
+.wa-b { max-width: 72%; padding: 6px 9px 4px; border-radius: 8px; font-size: 14px; line-height: 1.4; color: #111b21; white-space: pre-wrap; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
+.wa-b.me { align-self: flex-end; background: #d9fdd3; border-top-right-radius: 2px; }
+.wa-b.them { align-self: flex-start; background: #fff; border-top-left-radius: 2px; }
+.wa-b small { display: block; text-align: right; font-size: 10.5px; color: #667781; margin-top: 2px; }
+.wa-done { margin-top: 5px; padding-top: 5px; border-top: 1px dashed #d0d5dd; font-size: 12px; color: #067647; }
+.wa-typing { align-self: flex-start; background: #fff; border-radius: 8px; padding: 6px 10px; font-size: 13px; color: #667781; font-style: italic; }
+.wa-empty { margin: auto; text-align: center; color: #667781; font-size: 14px; max-width: 360px; background: rgba(255,255,255,.7); border-radius: 10px; padding: 16px; }
+.wa-in { display: flex; gap: 8px; padding: 10px 14px; background: #f0f2f5; align-items: flex-end; }
+.wa-in textarea { flex: 1; resize: none; border: 0; border-radius: 8px; padding: 9px 12px; font: inherit; font-size: 14px; min-height: 40px; max-height: 120px; }
+.wa-in button { border: 0; background: #16a34a; color: #fff; border-radius: 50%; width: 42px; height: 42px; font-size: 18px; cursor: pointer; }
+.wa-in button:disabled { background: #98a2b3; cursor: default; }
+.wa-topics { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 14px 0; background: #f0f2f5; }
+.wa-topics button { border: 1px solid #d0d5dd; background: #fff; border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.wa-topics button.on { background: #d9fdd3; border-color: #86efac; }
+.wa-hint { font-size: 12px; color: #667781; padding: 6px 16px 10px; background: #f0f2f5; }
+@media (max-width: 860px) { .wa { grid-template-columns: 1fr; } .wa-side { max-height: 260px; } }
+`;
+const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#1d4ed8", "#be123c", "#047857", "#4338ca"];
+
+function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp }: {
+  contacts: ChatContact[];
+  onDutyOf: (id: string) => boolean;
+  list: string[];
+  chats: Record<string, ChatMsg[]>;
+  pending: ChatPending[];
+  seen: Record<string, number>;
+  bossMsgs: BossMsg[];
+  bossPending: BossPending[];
+  bossUnread: number;
+  onSendBoss: (text: string, topic?: string) => void;
+  onSend: (contactId: string, text: string) => void;
+  onAdd: (contactId: string) => void;
+  onRemove: (contactId: string) => void;
+  onOpen: (contactId: string) => void;
+  stamp: string;
+}) {
+  const [open, setOpen] = useState<string>(BOSS_CHAT);
+  const [picking, setPicking] = useState(false);
+  const [text, setText] = useState("");
+  const [topic, setTopic] = useState<string | undefined>(undefined);
+  const box = useRef<HTMLDivElement | null>(null);
+  const byId = new Map(contacts.map((c) => [c.id, c]));
+  const shown = list.filter((id) => byId.has(id));
+  const msgsOf = (id: string) => chats[id] ?? [];
+  const last = (id: string) => { const m = msgsOf(id); return m[m.length - 1]; };
+  const unreadOf = (id: string) => msgsOf(id).filter((m) => m.from === "them" && m.ms > (seen[id] ?? 0)).length;
+  const isBoss = open === BOSS_CHAT;
+  const cur = byId.get(open);
+  const curMsgs = isBoss ? bossMsgs.map((m) => ({ id: m.id, from: m.from === "me" ? "me" as const : "them" as const, text: m.text, stamp: m.stamp, ms: m.ms, topic: m.topic, done: undefined as string[] | undefined })) : msgsOf(open).map((m) => ({ ...m, topic: undefined as string | undefined }));
+  const typing = isBoss ? bossPending.length > 0 : pending.some((p) => p.contactId === open);
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [open, curMsgs.length, typing]);
+  useEffect(() => { onOpen(open); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [open, curMsgs.length]);
+  const colorOf = (id: string) => WA_COLORS[Math.abs([...id].reduce((n, ch) => n + ch.charCodeAt(0), 0)) % WA_COLORS.length];
+  const send = () => {
+    const v = text.trim();
+    if (!v) return;
+    if (isBoss) onSendBoss(v, topic); else onSend(open, v);
+    setText("");
+    setTopic(undefined);
+  };
+  const avatar = (id: string) => id === BOSS_CHAT
+    ? <img className="wa-av" src={BOSS_PHOTO} alt="" />
+    : <div className="wa-av" style={{ background: colorOf(id) }}>{initials(byId.get(id)?.name ?? "?")}<i className={onDutyOf(id) ? "on" : ""} /></div>;
+  const timeOf = (ms?: number) => (ms ? new Date(ms).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" }) : "");
+  const lastBoss = bossMsgs[bossMsgs.length - 1];
+
+  return (
+    <div className="wa">
+      <style>{WA_CSS}</style>
+      <aside className="wa-side">
+        <div className="wa-side-h">
+          <h3>Chaty</h3>
+          <button className="wa-new" onClick={() => setPicking(!picking)}>{picking ? "Zavřít" : "+ Nová zpráva"}</button>
+        </div>
+        {picking && (
+          <div className="wa-pick">
+            <small style={{ color: "#667085", padding: "0 4px" }}>Komu chceš napsat?</small>
+            {contacts.map((c) => (
+              <button key={c.id} onClick={() => { onAdd(c.id); setOpen(c.id); setPicking(false); }}>
+                <strong>{c.name}</strong> <small style={{ color: "#667085" }}>· {c.role}{onDutyOf(c.id) ? " · na směně" : ""}</small>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="wa-list">
+          <div className={`wa-item ${isBoss ? "on" : ""}`} onClick={() => setOpen(BOSS_CHAT)}>
+            {avatar(BOSS_CHAT)}
+            <div className="wa-meta">
+              <strong>{BOSS_NAME} <small>{timeOf(lastBoss?.ms)}</small></strong>
+              <span>{lastBoss ? `${lastBoss.from === "me" ? "Ty: " : ""}${lastBoss.text}` : BOSS_ROLE}</span>
+            </div>
+            {bossUnread > 0 && <span className="wa-badge">{bossUnread}</span>}
+          </div>
+          {shown.map((id) => {
+            const c = byId.get(id) as ChatContact;
+            const l = last(id);
+            const u = unreadOf(id);
+            return (
+              <div key={id} className={`wa-item ${open === id ? "on" : ""}`} onClick={() => setOpen(id)}>
+                {avatar(id)}
+                <div className="wa-meta">
+                  <strong>{c.name} <small>{timeOf(l?.ms)}</small></strong>
+                  <span>{l ? `${l.from === "me" ? "Ty: " : ""}${l.text}` : c.role}</span>
+                </div>
+                {u > 0 && <span className="wa-badge">{u}</span>}
+                <button className="wa-x" title="Odebrat z rychlého výběru (zpráv se nic nestane)"
+                  onClick={(ev) => { ev.stopPropagation(); onRemove(id); if (open === id) setOpen(BOSS_CHAT); }}>×</button>
+              </div>
+            );
+          })}
+          {shown.length === 0 && <div style={{ padding: 14, fontSize: 13, color: "#667085" }}>Přes „+ Nová zpráva“ si přidej Lenku nebo kteréhokoli vedoucího.</div>}
+        </div>
+      </aside>
+
+      <section className="wa-chat">
+        <div className="wa-chat-h">
+          {avatar(open)}
+          <div>
+            <strong>{isBoss ? BOSS_NAME : cur?.name}</strong>
+            <small>{isBoss ? `${BOSS_ROLE} · odpovídá do minuty` : `${cur?.role} · ${onDutyOf(open) ? "🟢 na směně – hned to vyřeší" : "není v práci – odpoví později"}`}</small>
+          </div>
+        </div>
+        <div className="wa-msgs" ref={box}>
+          {curMsgs.length === 0 && (
+            <div className="wa-empty">
+              {isBoss
+                ? "Napiš Tomášovi – hlas problémy na prodejně, žádej o schválení nebo pomoc s lidmi."
+                : `Napiš ${cur?.name.split(" ")[0]} třeba „Koukám, že chybí zboží u masa“, „Zlevni jogurty o 40 %“, „Vyhoď prošlé pečivo“ nebo „Objednej mléko“. Když je na směně, sám to převezme a zařídí.`}
+            </div>
+          )}
+          {curMsgs.map((m) => (
+            <div key={m.id} className={`wa-b ${m.from}`}>
+              {m.topic && <b style={{ display: "block", fontSize: 11, color: "#16a34a" }}>{m.topic}</b>}
+              {m.text}
+              {m.done && m.done.length > 0 && <div className="wa-done">✓ {m.done.join(" · ")}</div>}
+              <small>{m.stamp ? m.stamp.split(" · ").pop() : timeOf(m.ms)}{m.from === "me" ? " ✓✓" : ""}</small>
+            </div>
+          ))}
+          {typing && <div className="wa-typing">{isBoss ? BOSS_NAME : cur?.name.split(" ")[0]} píše…</div>}
+        </div>
+        {isBoss && (
+          <div className="wa-topics">
+            {BOSS_TOPICS.map((tp) => (
+              <button key={tp.key} className={topic === tp.key ? "on" : ""} onClick={() => { setTopic(tp.key); if (!text.trim()) setText(tp.text); }}>{tp.icon} {tp.key}</button>
+            ))}
+          </div>
+        )}
+        <div className="wa-in">
+          <textarea value={text} rows={1} placeholder="Napiš zprávu" onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+          <button onClick={send} disabled={!text.trim()} title="Odeslat">➤</button>
+        </div>
+        <div className="wa-hint">Enter = odeslat · Shift+Enter = nový řádek · {stamp}</div>
+      </section>
+    </div>
+  );
+}
+
 const navigation = [
   { icon: "▦", label: "Přehled" },
   { icon: "♙", label: "Zaměstnanci" },
@@ -8084,13 +8736,20 @@ const navigation = [
   { icon: "◎", label: "Training" },
   { icon: "◫", label: "Mapa prodejny" },
   { icon: "▣", label: "Zásoby a zboží" },
-  { icon: "♧", label: "Finance" },
+  { icon: "♧", label: "Statistiky" },
   { icon: "✉", label: "Komunikace" },
-  { icon: "☎", label: "Nadřízený" },
+  { icon: "✆", label: "WhatsApp" },
   { icon: "▧", label: "Reporty" },
   { icon: "⚙", label: "Nastavení" },
 ];
 
+// Přehled: rychlé akce u priorit.
+const OVR_CSS = `
+.task-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 10px 36px; margin-top: -4px; }
+.task-acts button { border: 1px solid #d0d5dd; background: #fff; color: #344054; border-radius: 7px; padding: 3px 9px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.task-acts button:hover { background: #f9fafb; }
+.task-acts button:disabled { color: #98a2b3; cursor: default; background: #fff; }
+`;
 const START_NOTICE = "Prodejna byla převzata. Začni kontrolou směny a stavu zásob.";
 const PLAN_KEY = "sms-plan-v1";
 const MAIL_KEY = "sms-mail-v1";
@@ -8214,6 +8873,12 @@ export default function Home() {
   const [bossPending, setBossPending] = usePersisted<BossPending[]>("sms-boss-pending-v1", [], Array.isArray);
   const bossInflight = useRef<Set<string>>(new Set());
   const [bossSeen, setBossSeen] = usePersisted<number>("sms-boss-seen-v1", 0, (x) => typeof x === "number");
+  // WhatsApp s Lenkou a vedoucími.
+  const [chats, setChats] = usePersisted<Record<string, ChatMsg[]>>("sms-chats-v1", {}, isPlainObject);
+  const [chatPending, setChatPending] = usePersisted<ChatPending[]>("sms-chat-pending-v1", [], Array.isArray);
+  const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [LENKA_ID], Array.isArray);
+  const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
+  const chatInflight = useRef<Set<string>>(new Set());
   const [sessions, setSessions] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
   const [lenkaQueue, setLenkaQueue] = usePersisted<string[]>("sms-lenka-queue-v1", [], Array.isArray);
   const [autoSettings, setAutoSettings] = usePersisted<AutoSettings>("sms-auto-v1", DEFAULT_AUTO, isRecord);
@@ -8233,6 +8898,9 @@ export default function Home() {
   // Nové části: školení, statistiky lidí, zásoby, žádosti o volno, události.
   const [trainings, setTrainings] = usePersisted<Training[]>("sms-trainings-v1", initialTrainings, Array.isArray);
   const [results, setResults] = usePersisted<Results>("sms-training-results-v1", {}, isRecord);
+  // Školení ovlivňují rychlost doplňování a pečení (restockSeconds) – předá se jim aktuální stav.
+  TRAIN_REG.trainings = trainings;
+  TRAIN_REG.results = results;
   const [stats, setStats] = usePersisted<StatsMap>("sms-stats-v1", {}, isRecord);
   const [products, setProducts, productsReady] = usePersisted<Product[]>(
     "sms-stock-v1", initialProducts, (x) => Array.isArray(x) && x.length > 0 && x.every(isProduct)
@@ -8251,6 +8919,7 @@ export default function Home() {
   }, [productsReady, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
   const [awayRestocks, setAwayRestocks] = usePersisted<AwayRestock[]>("sms-away-restock-v1", [], isAwayRestocks);
+  const [equipment, setEquipment] = usePersisted<Equip[]>("sms-equipment-v1", defaultEquip, isEquipList);
   const [writeoffs, setWriteoffs] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
   const [reports, setReports] = usePersisted<ReportRec[]>("sms-reports-v1", [], isReports);
   const [reportReqs, setReportReqs] = usePersisted<ReportReq[]>("sms-report-reqs-v1", [], isReportReqs);
@@ -8333,6 +9002,7 @@ export default function Home() {
   const workingCount = dutyIds.size;
   const unread = mails.filter((x) => !x.sent && !x.archived && !x.read && !x.help).length;
   const bossUnread = bossMsgs.filter((m) => m.from === "boss" && m.ms > bossSeen).length;
+  const chatUnread = Object.entries(chats).reduce((n, [id, list]) => n + list.filter((m) => m.from === "them" && m.ms > (chatSeen[id] ?? 0)).length, 0);
   const openHelp = mails.filter((x) => x.help && !x.help.sent && x.status !== "Vyřešený").length;
   const trainingAlerts = staff.filter((e) => inOnboarding(e) && !e.onboarding?.trainerId).length + trainerApps.filter((a) => a.state === "Čeká").length;
   const stamp = `Den ${day} · ${clock}`;
@@ -8608,10 +9278,26 @@ export default function Home() {
   /* --- Odpovědi na odeslané e-maily (za 1–4 minuty reálného času) --- */
   const scheduleReply = (store: string, toName: string, subject: string, body: string) => {
     const r = makeReply(store, toName, subject, body);
+    const id = crypto.randomUUID();
+    const cleanSubject = subject.replace(/^(Re|Fwd): /, "");
     setPendingReplies((list) => [...list, {
-      id: crypto.randomUUID(), dueMs: Date.now() + devOffset() + (60 + Math.random() * 180) * 1000,
-      store, fromName: r.fromName, subject: `Re: ${subject.replace(/^(Re|Fwd): /, "")}`, body: r.body,
+      id, dueMs: Date.now() + devOffset() + (60 + Math.random() * 180) * 1000,
+      store, fromName: r.fromName, subject: `Re: ${cleanSubject}`, body: r.body,
     }]);
+    // Smysluplná odpověď od AI (stejně jako u Tomáše) – nahradí vestavěnou šablonu, pokud přijde včas.
+    const orig = mails.find((m) => m.subject.replace(/^(Re|Fwd): /, "") === cleanSubject && !m.sent)?.body;
+    const role = store === "Centrála" ? "pracuješ na centrále / v regionálním vedení řetězce"
+      : store === "Zákazník" ? "jsi zákazník prodejny"
+      : store === "Dodavatel" ? "jsi dodavatel zboží pro prodejnu"
+      : `jsi vedoucí jiné prodejny v regionu (${store})`;
+    const system = [
+      `Jsi ${r.fromName} a ${role}. Odpovídáš e-mailem manažerovi prodejny ${MY_STORE} (Matyáš Tibitanzl).`,
+      "Odpověz česky, smysluplně a konkrétně přímo na to, co píše nebo na co se ptá (2–5 vět). Když se ptá, odpověz na otázku; když něco žádá, řekni, jestli a jak to zařídíš. Formát e-mailu: oslovení, text, pozdrav a podpis jménem.",
+      "Nevymýšlej si přesná čísla ani termíny, které z kontextu neznáš – raději řekni, že to ověříš.",
+      store === "Centrála" ? `Stav jeho prodejny:\n${storeContext()}` : "",
+    ].filter(Boolean).join("\n");
+    askAI(system, [{ role: "user", content: `Předmět: ${cleanSubject}\n${orig ? `Původní e-mail:\n${orig}\n\n` : ""}Jeho zpráva:\n${body}` }])
+      .then((t) => { if (t) setPendingReplies((list) => list.map((x) => (x.id === id ? { ...x, body: t } : x))); });
   };
 
   /* --- Školení v zázemí --- */
@@ -8647,6 +9333,163 @@ export default function Home() {
     if (!by) setNotice(`${trainer.name} bude zaučovat ${trainee.name}. Do výplaty dostane +${money(TRAINER_BONUS)}.`);
   };
   // Chat s regionálním manažerem: odpověď přijde vždy do minuty.
+  /* --- AI a WhatsApp s vedoucími --- */
+  // Krátký popis stavu prodejny pro AI (jen skutečná data ze hry).
+  const storeContext = () => {
+    const names = (l: Product[]) => l.slice(0, 8).map((p) => p.name).join(", ") || "nic";
+    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+    return [
+      `Den ${day} (${weekdayOf(day)} ${dateOf(day)}), ${clock}. Prodejna ${MY_STORE}.`,
+      activeShifts.length ? `Právě běží: ${activeShifts.map((sh) => sh.name).join(" + ")} – přítomno ${cov.present} lidí${cov.missing.length ? `, chybí ${missingText(cov)}` : ", plně obsazeno"}.` : "Teď neběží žádná směna.",
+      `Prošlé v regálu: ${names(products.filter((p) => levelOf(p, day) === "expired"))}. Došlo: ${names(products.filter((p) => levelOf(p, day) === "out"))}. Dochází: ${names(products.filter((p) => levelOf(p, day) === "low"))}.`,
+      `Právě se doplňuje: ${stockTasks.map((t) => products.find((p) => p.id === t.productId)?.name).filter(Boolean).slice(0, 8).join(", ") || "nic"}.`,
+      `Porouchané vybavení: ${equipment.filter((e) => e.broken).map((e) => e.name).join(", ") || "nic"}.`,
+      `Dnes tržby ${money(today.revenue)}, odpisy ${money(today.writeOffs)}.`,
+    ].join("\n");
+  };
+  // Zeptá se AI (src/app/api/chat/route.ts). Když není dostupná, vrátí null a použije se vestavěná odpověď.
+  const askAI = async (system: string, messages: { role: "user" | "assistant"; content: string }[]): Promise<string | null> => {
+    try {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 12000);
+      const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ system, messages }), signal: ctrl.signal });
+      window.clearTimeout(timer);
+      if (!r.ok) return null;
+      const j = (await r.json()) as { text?: string };
+      return j.text?.trim() || null;
+    } catch {
+      return null;
+    }
+  };
+  const chatOnDuty = (id: string) => {
+    if (id === LENKA_ID) {
+      const l = employees.find((e) => e.id === LENKA_ID);
+      return !!l && isPresent(l) && hour >= 7 && hour <= 19;
+    }
+    return dutyIds.has(id);
+  };
+  const applyDiscount = (id: string, pct: number) => {
+    const p = productOf(id);
+    if (!p) return;
+    patchProduct(id, { discount: true, discountPct: pct });
+    addEvent("Kč", "gold", `Zlevněno: ${p.name} −${pct} %`, `${money2(p.price)} → ${money2(p.price * (1 - pct / 100))}`);
+  };
+  // Vedoucí si zprávu „převezme“: když je na směně, opravdu to v prodejně udělá.
+  const runChatOrder = (cid: string, text: string) => {
+    const contact = chatContacts(staff).find((c) => c.id === cid);
+    const onDuty = chatOnDuty(cid);
+    const it = parseChat(text, products);
+    const done: string[] = [];
+    const notes: string[] = [];
+    const list = (l: Product[]) => `${l.slice(0, 5).map((p) => p.name).join(", ")}${l.length > 5 ? ` a dalších ${l.length - 5}` : ""}`;
+    const wantsAction = it.restock || it.discount || it.writeoff || it.order || it.fix;
+    if (!onDuty) {
+      return {
+        onDuty, done, notes,
+        reply: wantsAction
+          ? `Teď nejsem v práci, takže to hned nezařídím. Napiš to prosím někomu, kdo je na směně${cid !== LENKA_ID ? ", nebo Lence" : ""}.`
+          : "Teď nejsem v práci, ozvu se, až budu na směně 🙂",
+      };
+    }
+    const named = it.productIds.length > 0;
+    const scope = named ? products.filter((p) => it.productIds.includes(p.id))
+      : it.cats.length ? products.filter((p) => it.cats.includes(p.category))
+      : contact?.areas.length ? products.filter((p) => contact.areas.includes(p.category)) : products;
+    if (it.writeoff) {
+      const exp = scope.filter((p) => p.shelf > 0 && p.expires < day);
+      exp.forEach((p) => stockActions.writeOff(p.id));
+      if (exp.length) done.push(`vyřazuju prošlé: ${list(exp)}`); else notes.push("prošlého tam nic není");
+    }
+    if (it.discount) {
+      const pct = Math.max(5, Math.min(90, it.pct ?? 30));
+      const l = named ? scope.filter((p) => p.shelf > 0) : scope.filter((p) => p.shelf > 0 && p.shelfLife <= 30 && p.expires >= day && p.expires - day <= 1);
+      l.forEach((p) => applyDiscount(p.id, pct));
+      if (l.length) done.push(`zlevňuju o ${pct} %: ${list(l)}`); else notes.push("nic, co by brzy končilo, tam teď není – nemám co zlevnit");
+    }
+    if (it.restock) {
+      const need = scope.filter((p) => !stockTasks.some((t) => t.productId === p.id) && (named ? p.shelf < p.max : p.shelf === 0 || nearLow(p) || (p.shelf > 0 && p.expires < day)));
+      const can = need.filter((p) => p.warehouse > 0);
+      const empty = need.filter((p) => p.warehouse === 0);
+      if (can.length) {
+        const { created, left } = restockBatch(can.slice(0, 12));
+        if (created.length) done.push(`posílám doplnit: ${created.map((k) => `${productOf(k.productId)?.name} (${nameOf(k.employeeId).split(" ")[0]})`).join(", ")}`);
+        if (left.length) notes.push(`na ${left.length} položek (${left.slice(0, 4).join(", ")}) teď nemám koho poslat${ovenBroken(equipment) && can.some(isBake) ? " – a pec nefunguje" : " – všichni jsou vytížení"}`);
+      }
+      if (empty.length) {
+        empty.forEach((p) => stockActions.order(p.id));
+        done.push(`ve skladu nic nebylo, objednávám na ranní závoz: ${list(empty)}`);
+      }
+      if (!need.length) notes.push("koukal jsem a regály jsou doplněné, nic nechybí");
+    }
+    if (it.order) {
+      const l = (named ? scope : scope.filter((p) => p.warehouse < p.min || levelOf(p, day) !== "ok")).filter((p) => whCap(p) - p.warehouse - p.ordered > 0).slice(0, 10);
+      l.forEach((p) => stockActions.order(p.id));
+      if (l.length) done.push(`objednávám: ${list(l)}`); else notes.push("není co objednat – sklad je plný nebo už je objednáno");
+    }
+    if (it.fix) {
+      const br = equipment.filter((e) => e.broken && e.fixAt == null);
+      if (!br.length) notes.push(equipment.some((e) => e.broken) ? "oprava už běží" : "všechno vybavení funguje");
+      br.forEach((e) => {
+        if (EQUIP_INFO[e.kind].martin && martinOnDuty) { sendMartin(e.id); done.push(`${cid === "lead-pechanek" ? "jdu opravit" : "posílám Martina opravit"} ${e.name}`); }
+        else { callService(e.id); done.push(`volám servis na ${e.name} (${money(EQUIP_INFO[e.kind].service)})`); }
+      });
+    }
+    let status = "";
+    if (it.status) {
+      const out = scope.filter((p) => levelOf(p, day) === "out");
+      const low = scope.filter((p) => levelOf(p, day) === "low");
+      const exp = scope.filter((p) => levelOf(p, day) === "expired");
+      status = out.length || low.length || exp.length
+        ? `${out.length ? `Došlo: ${list(out)}. ` : ""}${low.length ? `Dochází: ${list(low)}. ` : ""}${exp.length ? `Prošlé: ${list(exp)}. ` : ""}Mám to vyřešit?`
+        : "U mě je všechno v pořádku, regály jsou plné 👍";
+      notes.push(status);
+    }
+    const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+    const reply = done.length
+      ? `Jasně, ${done.join(". ")}.${notes.length ? ` ${cap(notes.join(". "))}.` : ""}`
+      : notes.length ? cap(notes.join(". ")).replace(/\?\.$/, "?").replace(/([^.?!👍])$/, "$1.") : "Ok, rozumím 👍";
+    return { onDuty, done, notes, reply };
+  };
+  const sendChat = (cid: string, text: string) => {
+    const ms = Date.now() + devOffset();
+    setChats((c) => ({ ...c, [cid]: [...(c[cid] ?? []), { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms }].slice(-300) }));
+    setChatList((l) => (l.includes(cid) ? l : [cid, ...l]));
+    const on = chatOnDuty(cid);
+    setChatPending((l) => [...l, { id: crypto.randomUUID(), contactId: cid, text, dueMs: ms + (on ? 10000 + Math.random() * 20000 : 60000 + Math.random() * 120000) }]);
+  };
+  // Doručení odpovědí z WhatsAppu: vedoucí nejdřív udělá, co má, pak odpoví (AI, jinak vestavěná odpověď).
+  useEffect(() => {
+    if (!clockReady || nowMs === null || !chatPending.length) return;
+    const due = chatPending.filter((x) => x.dueMs <= nowMs && !chatInflight.current.has(x.id));
+    if (!due.length) return;
+    const byC = new Map<string, ChatPending[]>();
+    due.forEach((x) => { chatInflight.current.add(x.id); byC.set(x.contactId, [...(byC.get(x.contactId) ?? []), x]); });
+    byC.forEach((items, cid) => {
+      const text = items.map((x) => x.text).join("\n");
+      const res = runChatOrder(cid, text);
+      const contact = chatContacts(staff).find((c) => c.id === cid);
+      const finish = (reply: string) => {
+        setChatPending((l) => l.filter((x) => !items.some((y) => y.id === x.id)));
+        items.forEach((x) => chatInflight.current.delete(x.id));
+        setChats((c) => ({ ...c, [cid]: [...(c[cid] ?? []), { id: crypto.randomUUID(), from: "them" as const, text: reply, stamp, ms: Date.now() + devOffset(), done: res.done.length ? res.done : undefined }].slice(-300) }));
+        addEvent("✆", "gold", `WhatsApp: ${contact?.name ?? ""}`, reply.length > 90 ? `${reply.slice(0, 90)}…` : reply);
+      };
+      if (!contact) return finish(res.reply);
+      const history = (chats[cid] ?? []).slice(-12).map((m) => ({ role: m.from === "me" ? "user" as const : "assistant" as const, content: m.text }));
+      if (!history.length || history[history.length - 1].role !== "user") history.push({ role: "user", content: text });
+      const system = [
+        `Jsi ${contact.name}, ${contact.role.toLowerCase()} v supermarketu (prodejna ${MY_STORE}). Na starost máš: ${contact.about}. Povaha: ${contact.personality}.`,
+        "Píšeš si na WhatsAppu se svým šéfem, manažerem prodejny Matyášem. Odpovídej česky, krátce (1–3 věty), přirozeně jako v chatu, tykáte si. Bez odrážek a podpisu. Na otázky odpovídej věcně podle stavu prodejny níže.",
+        res.onDuty ? "Teď jsi v práci na směně." : "Teď NEJSI v práci – nic jsi udělat nemohl(a), řekni to.",
+        res.done.length ? `Na základě jeho zprávy jsi právě udělal(a) tohle – zmiň to konkrétně a nic dalšího si nevymýšlej: ${res.done.join("; ")}.` : "V prodejně jsi teď nic neudělal(a); když chce akci, kterou nejde udělat, vysvětli proč podle poznámek.",
+        res.notes.length ? `Poznámky: ${res.notes.join("; ")}.` : "",
+        `Stav prodejny:\n${storeContext()}`,
+      ].filter(Boolean).join("\n");
+      askAI(system, history).then((t) => finish(t || res.reply));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, clockReady, chatPending.length]);
+
   const sendToBoss = (text: string, topic?: string) => {
     const now = Date.now() + devOffset();
     setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms: now, topic }].slice(-400));
@@ -8830,6 +9673,31 @@ export default function Home() {
     setNotice(`Objednávka odeslána (${done.length} položek, ${money(goods + fee)}). Dorazí ${hourLabel(at, day)}.${cut.length ? ` Zkráceno kvůli místu ve skladu: ${cut.join(", ")}.` : ""}`);
   };
 
+  /* --- Vybavení: oprava Martinem nebo servisem --- */
+  const martinOnDuty = dutyIds.has("lead-pechanek");
+  const callService = (id: string) => {
+    const e = equipment.find((x) => x.id === id);
+    if (!e || !e.broken) return;
+    if (e.fixBy === "Servis") return setNotice(`Servis k ${e.name} už jede.`);
+    const info = EQUIP_INFO[e.kind];
+    const cost = info.service;
+    setEquipment((list) => list.map((x) => (x.id === id ? { ...x, fixAt: absHour + info.hours, fixBy: "Servis" } : x)));
+    pushTx("Výdaj", "Servis a opravy", cost, `${e.name} – ${e.fault ?? "porucha"}`);
+    setCash((c) => c - cost);
+    setToday((a) => ({ ...a, extra: a.extra + cost }));
+    addEvent("⚙", "gold", `Objednán servis: ${e.name}`, `${money(cost)} · přijede a opraví do ${pad((absHour + info.hours) % 24)}:00`);
+    setNotice(`Servis na ${e.name} objednán (${money(cost)}). Hotovo kolem ${pad((absHour + info.hours) % 24)}:00.`);
+  };
+  const sendMartin = (id: string) => {
+    const e = equipment.find((x) => x.id === id);
+    if (!e || !e.broken) return;
+    if (!EQUIP_INFO[e.kind].martin) return setNotice(`${e.name}: tohle Martin neopraví – je potřeba zavolat servis.`);
+    if (!martinOnDuty) return setNotice("Martin Pechánek teď není na směně. Počkej na něj, nebo zavolej servis.");
+    setEquipment((list) => list.map((x) => (x.id === id ? { ...x, fixAt: absHour + 1, fixBy: "Martin Pechánek" } : x)));
+    addEvent("⚙", "gold", `Martin opravuje: ${e.name}`, e.fault ?? "");
+    setNotice(`Martin jde opravit ${e.name}. Hotovo kolem ${pad((absHour + 1) % 24)}:00.`);
+  };
+
   // Potvrzení toho, co lidé doplnili bez tebe: úkol se jim započítá, záznam zmizí ze seznamu.
   const confirmAway = (ids: string[]) => {
     const set = new Set(ids);
@@ -8838,6 +9706,29 @@ export default function Home() {
     });
     setAwayRestocks((list) => list.filter((r) => !set.has(r.id)));
     if (ids.length > 1) setNotice(`Potvrzeno ${ids.length} záznamů.`);
+  };
+  // Pošle doplnit/upéct víc položek najednou (každý volný člověk dostane jednu, pec max. OVEN_SLOTS druhů).
+  const restockBatch = (list: Product[]) => {
+    const taken = new Set<string>();
+    let oven = 0;
+    const start = Date.now() + devOffset();
+    const created: StockTask[] = [];
+    const left: string[] = [];
+    list.forEach((p) => {
+      const bake = isBake(p);
+      if (bake && ovenBroken(equipment)) { left.push(p.name); return; }
+      const w = pickWorker(p.category, taken, oven);
+      if (!w) { left.push(p.name); return; }
+      if (bake) oven++;
+      else taken.add(w.employeeId);
+      const secs = restockSeconds(employees.find((e) => e.id === w.employeeId), stats[w.employeeId], day, bake);
+      created.push({ id: crypto.randomUUID(), productId: p.id, employeeId: w.employeeId, doneAt: absHour + 1, startMs: start, durationMs: secs * 1000 });
+    });
+    if (created.length) {
+      setStockTasks((l) => [...l, ...created]);
+      addEvent("▣", "gold", `Doplňování: ${created.length} položek`, created.map((k) => productOf(k.productId)?.name).join(", "));
+    }
+    return { created, left };
   };
   const stockActions: StockActions = {
     writeOff: (id) => {
@@ -8900,6 +9791,7 @@ export default function Home() {
       const p = productOf(id);
       if (!p) return;
       if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
+      if (isBake(p) && ovenBroken(equipment)) return setNotice("Pec je porouchaná – péct nejde. Zavolej servis (Přehled → Vybavení prodejny).");
       if (isBake(p) && stockTasks.filter((t) => isBake(productOf(t.productId) ?? { category: "MOPRO" })).length >= OVEN_SLOTS) {
         return setNotice(`Pec je plná – najednou se peče max. ${OVEN_SLOTS} druhy. Počkej, až se něco dopeče.`);
       }
@@ -8926,25 +9818,11 @@ export default function Home() {
     restockLow: () => {
       const list = products
         .filter((p) => p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p)))
+        .filter((p) => !(isBake(p) && ovenBroken(equipment)))
         .sort((a, b) => LEVELS[levelOf(b, day)].rank - LEVELS[levelOf(a, day)].rank || a.shelf / Math.max(1, a.min) - b.shelf / Math.max(1, b.min));
       if (!list.length) return setNotice("Nic neschází – všechny regály jsou dost plné.");
-      const taken = new Set<string>();
-      let oven = 0;
-      const start = Date.now() + devOffset();
-      const created: StockTask[] = [];
-      const left: string[] = [];
-      list.forEach((p) => {
-        const bake = isBake(p);
-        const w = pickWorker(p.category, taken, oven);
-        if (!w) { left.push(p.name); return; }
-        if (bake) oven++;
-        else taken.add(w.employeeId);
-        const secs = restockSeconds(employees.find((e) => e.id === w.employeeId), stats[w.employeeId], day, bake);
-        created.push({ id: crypto.randomUUID(), productId: p.id, employeeId: w.employeeId, doneAt: absHour + 1, startMs: start, durationMs: secs * 1000 });
-      });
+      const { created, left } = restockBatch(list);
       if (!created.length) return setNotice("Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
-      setStockTasks((l) => [...l, ...created]);
-      addEvent("▣", "gold", `Doplňování: ${created.length} položek`, created.map((k) => productOf(k.productId)?.name).join(", "));
       setNotice(`Posláno doplnit ${created.length} položek.${left.length ? ` Na ${left.length} už nezbyl volný člověk (${left.slice(0, 4).join(", ")}${left.length > 4 ? "…" : ""}).` : ""}`);
     },
     discount: (id, pct = 30) => {
@@ -9026,8 +9904,8 @@ export default function Home() {
   }, [day]);
 
   /* --- Simulace po každé herní hodině --- */
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks };
+  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks, equipment });
+  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks, equipment };
   const lastTick = useRef<number | null>(null);
 
   useEffect(() => {
@@ -9069,6 +9947,7 @@ export default function Home() {
     let sessList = cur.sessions;
     let replyList = cur.pendingReplies;
     let appList = cur.trainerApps;
+    let eqList = cur.equipment;
     const S = { ...DEFAULT_AUTO, ...cur.autoSettings };
     // Plán směn pro konkrétní den (vlastní plán dne, jinak šablona).
     const planFor = (dd: number) =>
@@ -9134,8 +10013,37 @@ export default function Home() {
       }
 
       // Prodej zboží (otevřeno 7–21). Tržby závisí na tom, jestli jsou obsazené směny.
+      // Vybavení: dokončené opravy, nové poruchy, Martin sám opraví, co umí, a kažení zboží v nefunkčním chlazení.
+      eqList = eqList.map((e) => {
+        if (!e.broken || e.fixAt == null || e.fixAt > t) return e;
+        ev("✓", "green", `Opraveno: ${e.name}`, e.fixBy ? `Opravil(a) ${e.fixBy}` : "Funguje", t);
+        return { ...e, broken: false, since: undefined, fixAt: undefined, fixBy: undefined, fault: undefined };
+      });
+      if (h >= 7 && h <= 21) {
+        eqList = eqList.map((e) => {
+          if (e.broken || !chance([0, 0.0025, 0.0045, 0.007][k])) return e;
+          const info = EQUIP_INFO[e.kind];
+          const fault = pick(info.faults);
+          ev("⚠", "red", `Porucha: ${e.name}`, `${fault} – ${info.effect}`, t);
+          return { ...e, broken: true, since: t, fault };
+        });
+      }
+      const martinOn = duty.some(({ x }) => x.employeeId === "lead-pechanek");
+      if (martinOn) {
+        const fixMe = eqList.find((e) => e.broken && e.fixAt == null && EQUIP_INFO[e.kind].martin);
+        if (fixMe) {
+          eqList = eqList.map((e) => (e.id === fixMe.id ? { ...e, fixAt: t + 1 + Math.floor(Math.random() * 2), fixBy: "Martin Pechánek" } : e));
+          ev("⚙", "gold", `Martin opravuje: ${fixMe.name}`, fixMe.fault ?? "", t);
+        }
+      }
+      eqList.filter((e) => e.broken && (e.kind === "chlazení" || e.kind === "mrazák") && e.category && e.since != null && (t - e.since) % 4 === 3).forEach((e) => {
+        // Každé 4 hodiny bez chlazení se zboží v regálu zkrátí trvanlivost o den.
+        prods = prods.map((p) => (p.category === e.category && p.shelf > 0 && p.shelfLife <= 30 ? { ...p, expires: p.expires - 1 } : p));
+      });
+
       if (h >= 8 && h <= 21) {
-        const factor = staffFactor(shiftsNow, team);
+        const tb = trainSalesBoost(duty.map(({ x }) => x), cur.trainings, res);
+        const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqList) * tb.all;
         acc = { ...acc, factorSum: acc.factorSum + factor, factorHours: acc.factorHours + 1 };
         let sold = 0;
         let hourRevenue = 0;
@@ -9143,7 +10051,7 @@ export default function Home() {
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
-          const n = Math.min(p.shelf, Math.round(p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor));
+          const n = Math.min(p.shelf, Math.round(p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1)));
           if (n === 0) return p;
           sold += n;
           hourRevenue += n * p.price * (1 - pct / 100);
@@ -9218,7 +10126,7 @@ export default function Home() {
           }
           let worker: Member | undefined;
           if (bake) {
-            if (!bakers.length || usedBake >= OVEN_SLOTS) return;
+            if (!bakers.length || usedBake >= OVEN_SLOTS || ovenBroken(eqList)) return;
             worker = bakers[0];
             usedBake++;
           } else {
@@ -9252,7 +10160,7 @@ export default function Home() {
           const mine = { ...(res[e.id] ?? {}) };
           // Nejdřív školení, která mu nastavila vedoucí při nástupu, pak povinná, pak ostatní.
           const queue = e.trainingQueue ?? [];
-          const next = [...cur.trainings]
+          const next = cur.trainings.filter((tr) => canTake(e, tr))
             .sort((a, b) => Number(queue.includes(b.id)) - Number(queue.includes(a.id)) || Number(b.mandatory) - Number(a.mandatory))
             .find((tr) => !mine[tr.id]?.done);
           if (!next) return;
@@ -9350,10 +10258,15 @@ export default function Home() {
       }
 
       // Žádosti o výpomoc z okolních prodejen – chodí samostatně, nezávisle na ostatních mailech.
-      // Ráno (7:00) na dnešek a v poledne (12:00) na zítřek; najednou otevřené max. 2.
-      if (S.mails && (h === 7 || h === 12) && chance([0, 0.25, 0.45, 0.65][k])) {
+      // Během dne (7–17 h, každé dvě hodiny) s větší šancí; najednou otevřených max. 6. Nemají termín.
+      if (h === 0) {
+        // Žádosti na dny, které už proběhly, tiše zmizí (prodejna si poradila jinak).
+        mailList = mailList.map((m) => (m.help && !m.help.sent && m.status !== "Vyřešený" && m.help.day < d
+          ? { ...m, status: "Vyřešený" as MailStatus, archived: true, history: [...m.history, `${autoStamp} · Prodejna si poradila jinak`] } : m));
+      }
+      if (S.mails && h >= 7 && h <= 17 && h % 2 === 1 && chance([0, 0.35, 0.55, 0.75][k])) {
         const openHelp = mailList.filter((m) => m.help && !m.help.sent && m.status !== "Vyřešený" && !m.overdue).length;
-        if (openHelp < 2) {
+        if (openHelp < 6) {
           const team = emps.filter((e) => e.terminatedDay == null);
           const m = makeAutoMail({
             t, d, h, products: prods, employees: team, plan: planFor(dh), factor: staffFactor(shiftsNow, team),
@@ -9517,6 +10430,7 @@ export default function Home() {
           .filter((x) => !busy.has(x.employeeId) && (["Krabicování / doplňování", "Brigádník", "Bez pozice"].includes(x.position) || x.fresh));
         const todo = prods
           .filter((p) => !tasks.some((x) => x.productId === p.id))
+          .filter((p) => !(isBake(p) && ovenBroken(eqList)))
           .filter((p) => {
             const l = levelOf(p, d);
             return l === "expired" || ((l === "out" || l === "low") && p.warehouse > 0);
@@ -9703,6 +10617,7 @@ export default function Home() {
       });
     }
     setProducts(prods);
+    if (eqList !== cur.equipment) setEquipment(eqList);
     setResults(res);
     setStats(st);
     setStockTasks(tasks);
@@ -9876,7 +10791,7 @@ export default function Home() {
   }, [nowMs, clockReady, bossPending.length]);
   // Otevřený chat = přečteno.
   useEffect(() => {
-    if (activePage !== "Nadřízený" || !bossMsgs.length) return;
+    if (activePage !== "WhatsApp" || !bossMsgs.length) return;
     const lastMs = Math.max(...bossMsgs.map((m) => m.ms));
     if (lastMs > bossSeen) setBossSeen(lastMs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -9923,6 +10838,58 @@ export default function Home() {
     },
   ];
   const openPriorities = priorities.filter((p) => !isDone(p.key)).length;
+  // Rychlé akce u priorit – dají se udělat rovnou z Přehledu.
+  const brokenEq = equipment.filter((e) => e.broken);
+  const nearLowCount = products.filter((p) => p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p))).length;
+  const cleanLeaves = leaves.filter((l) => l.state === "Čeká" && employees.some((e) => e.id === l.employeeId) && checkLeave(l).issues.length === 0);
+  type PrioAct = { label: string; run: () => void; disabled?: boolean };
+  const priorityActions: Record<"shift" | "stock" | "leave", PrioAct[]> = {
+    shift: [
+      { label: "Plán směn", run: () => setActivePage("Plán směn") },
+      { label: "Mapa prodejny", run: () => setActivePage("Mapa prodejny") },
+    ],
+    stock: [
+      { label: `Poslat doplnit, co dochází (${nearLowCount})`, run: () => stockActions.restockLow(), disabled: nearLowCount === 0 },
+      { label: "Expiruje nejdřív", run: () => setActivePage("Zásoby a zboží") },
+    ],
+    leave: [
+      { label: `Schválit bez problémů (${cleanLeaves.length})`, run: () => cleanLeaves.forEach((l) => decideLeave(l.id, true)), disabled: cleanLeaves.length === 0 },
+      { label: "Dovolené", run: () => setActivePage("Dovolené") },
+    ],
+  };
+  const openHelpCount = mails.filter((m) => m.help && !m.help.sent && m.status !== "Vyřešený").length;
+  const redReports = reports.filter((r) => r.day === day && r.score < REPORT_RED).length;
+  const openMails = mails.filter((m) => !m.sent && !m.archived && m.status !== "Vyřešený" && !m.help).length;
+  const extraPriorities = [
+    {
+      key: "equip", count: brokenEq.length, dot: "urgent", title: "Porouchané vybavení",
+      sub: `Provoz · ${brokenEq.map((e) => e.name).slice(0, 3).join(", ")}${brokenEq.length > 3 ? "…" : ""}`,
+      open: () => document.getElementById("equip-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+      acts: [{ label: "Zavolat servis na vše", run: () => brokenEq.filter((e) => e.fixAt == null).forEach((e) => callService(e.id)), disabled: !brokenEq.some((e) => e.fixAt == null) }] as PrioAct[],
+    },
+    { key: "help", count: openHelpCount, dot: "warning", title: "Žádosti o výpomoc", sub: `Jiné prodejny · ${openHelpCount} čeká`, open: () => setActivePage("Výpomoc"), acts: [] as PrioAct[] },
+    { key: "rep", count: redReports, dot: "urgent", title: "Reporty pod 85 %", sub: `Úseky · ${redReports} dnes v červených číslech`, open: () => setActivePage("Reporty"), acts: [] as PrioAct[] },
+    { key: "mail", count: openMails, dot: "normal", title: "Nevyřízené e-maily", sub: `Komunikace · ${openMails} čeká`, open: () => setActivePage("Komunikace"), acts: [] as PrioAct[] },
+  ];
+  // Zítřek na první pohled: obsazení směn, kdo chybí, závoz, žádosti.
+  const tomorrow = (() => {
+    const t = day + 1;
+    const st = expectedForDay(employees, leaves, t, loans);
+    const pl = planOfDay(t);
+    const shifts = pl.map((sh) => {
+      const cov = coverageOf(sh.members, st, needsOf(sh));
+      return { id: sh.id, name: sh.name, time: `${sh.start}–${sh.end}`, filled: filledTotal(cov), need: needTotal(cov), missing: missingCount(cov), missingText: cov.missing.length ? `Chybí ${missingText(cov)}` : "Obsazeno" };
+    });
+    const away = st.filter((e) => !e.guestOf && (e.status === "Dovolená" || e.status === "Nemoc")).map((e) => `${e.name.split(" ")[0]} ${e.name.split(" ")[1]?.[0] ?? ""}. (${e.status === "Dovolená" ? "dovolená" : "nemoc"})`);
+    const until = day * 24 + 6;
+    const inc = products.map((p) => inboundOf(p).filter((x) => x.at > absHour && x.at <= until).reduce((n, x) => n + x.qty, 0)).filter((q) => q > 0);
+    return {
+      shifts, away,
+      deliveryItems: inc.length, deliveryQty: inc.reduce((a, b) => a + b, 0),
+      leaveReq: leaves.filter((l) => l.state === "Čeká" && l.from <= t && l.to >= t).length,
+      help: mails.filter((m) => m.help && !m.help.sent && m.status !== "Vyřešený" && m.help.day === t).length,
+    };
+  })();
 
   /* --- Lenka: seznam všeho, co je potřeba vyřídit, a její práce --- */
   const empById = new Map(employees.map((e) => [e.id, e]));
@@ -10107,7 +11074,7 @@ export default function Home() {
               <span className="nav-icon">{item.icon}</span>
               <span>{item.label}</span>
               {item.label === "Komunikace" && unread > 0 && <span className="nav-badge">{unread}</span>}
-              {item.label === "Nadřízený" && bossUnread > 0 && <span className="nav-badge">{bossUnread}</span>}
+              {item.label === "WhatsApp" && bossUnread + chatUnread > 0 && <span className="nav-badge">{bossUnread + chatUnread}</span>}
               {item.label === "Výpomoc" && openHelp > 0 && <span className="nav-badge">{openHelp}</span>}
               {item.label === "Training" && trainingAlerts > 0 && <span className="nav-badge">{trainingAlerts}</span>}
             </button>
@@ -10146,6 +11113,7 @@ export default function Home() {
         <div className="page-content">
           {activePage === "Přehled" ? (
             <>
+              <style>{OVR_CSS}</style>
               <div className="welcome-row">
                 <div>
                   <div className="eyebrow"><span className="eyebrow-line" /> TVOJE MANAŽERSKÁ KARIÉRA</div>
@@ -10281,32 +11249,38 @@ export default function Home() {
                   <div className="panel tasks-panel">
                     <div className="panel-heading">
                       <div><h2>Priority dne</h2><p>Co je potřeba vyřešit</p></div>
-                      <span className="task-count">{openPriorities}</span>
+                      <span className="task-count">{openPriorities + extraPriorities.filter((t) => t.count > 0).length}</span>
                     </div>
                     {priorities.map((t) => {
                       const done = isDone(t.key);
+                      const acts = priorityActions[t.key];
                       return (
-                        <button key={t.key} className="task-item" onClick={() => openTaskPanel(t.key)}
-                          style={openTask === t.key ? { background: "#f1f6ff" } : undefined}>
-                          <span className={`task-dot ${done ? "normal" : t.dot}`} />
-                          <span>
-                            <strong style={done ? { textDecoration: "line-through", color: "#667085" } : undefined}>{t.title}</strong>
-                            <small>{done ? "✓ Hotovo pro dnešek" : t.sub}</small>
-                          </span>
-                          <span className="task-arrow">{openTask === t.key ? "⌄" : "›"}</span>
-                        </button>
+                        <div key={t.key}>
+                          <button className="task-item" onClick={() => openTaskPanel(t.key)}
+                            style={openTask === t.key ? { background: "#f1f6ff" } : undefined}>
+                            <span className={`task-dot ${done ? "normal" : t.dot}`} />
+                            <span>
+                              <strong style={done ? { textDecoration: "line-through", color: "#667085" } : undefined}>{t.title}</strong>
+                              <small>{done ? "✓ Hotovo pro dnešek" : t.sub}</small>
+                            </span>
+                            <span className="task-arrow">{openTask === t.key ? "⌄" : "›"}</span>
+                          </button>
+                          {acts.length > 0 && (
+                            <div className="task-acts">{acts.map((a) => <button key={a.label} disabled={a.disabled} onClick={a.run}>{a.label}</button>)}</div>
+                          )}
+                        </div>
                       );
                     })}
-                  </div>
-
-                  <div className="panel message-panel">
-                    <div className="message-top">
-                      <div className="message-icon">✉</div>
-                      <div><span>ZPRÁVA Z CENTRÁLY</span><strong>Oblastní manažer</strong></div>
-                      <span className="message-time">07:05</span>
-                    </div>
-                    <p>Vítej na nové prodejně. Tento týden se zaměř na stabilizaci směn, dostupnost zboží a zákaznický servis.</p>
-                    <button onClick={() => setActivePage("Komunikace")}>Otevřít komunikaci <span>→</span></button>
+                    {extraPriorities.filter((t) => t.count > 0).map((t) => (
+                      <div key={t.key}>
+                        <button className="task-item" onClick={t.open}>
+                          <span className={`task-dot ${t.dot}`} />
+                          <span><strong>{t.title}</strong><small>{t.sub}</small></span>
+                          <span className="task-arrow">›</span>
+                        </button>
+                        {t.acts.length > 0 && <div className="task-acts">{t.acts.map((a) => <button key={a.label} disabled={a.disabled} onClick={a.run}>{a.label}</button>)}</div>}
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -10356,28 +11330,57 @@ export default function Home() {
               <div className="bottom-grid">
                 <div className="panel bottom-panel">
                   <div className="panel-heading">
-                    <div><h2>Poslední události</h2><p>Co se v prodejně právě děje</p></div>
-                    <span className="live-tag"><i /> ŽIVĚ</span>
+                    <div><h2>Zítra · {weekdayOf(day + 1)} {dateOf(day + 1)}</h2><p>Na co se připravit</p></div>
+                    <button className="text-button" onClick={() => setActivePage("Plán směn")}>Plán směn ↗</button>
                   </div>
-                  {events.slice(0, 6).map((ev) => (
-                    <div className="event-row" key={ev.id}>
-                      <span className={`event-icon event-${ev.tone}`}>{ev.icon}</span>
-                      <div><strong>{ev.title}</strong><small>{ev.text}</small></div>
-                      <time>{ev.time}</time>
+                  {tomorrow.shifts.length === 0 && <div className="empty-employees">Na zítřek není naplánovaná žádná směna.</div>}
+                  {tomorrow.shifts.map((x) => (
+                    <div className="finance-line" key={x.id}>
+                      <span>{x.name} <small style={{ color: "#98a2b3" }}>{x.time}</small></span>
+                      <strong style={{ color: x.missing ? "#b42318" : "#067647" }} title={x.missingText}>{x.filled}/{x.need}{x.missing ? ` · chybí ${x.missing}` : " ✓"}</strong>
                     </div>
                   ))}
+                  <div className="finance-line"><span>Nebude v práci</span><strong style={{ fontWeight: 500, fontSize: 13, textAlign: "right" }}>{tomorrow.away.length ? tomorrow.away.join(", ") : "všichni k dispozici"}</strong></div>
+                  <div className="finance-line"><span>Ranní závoz (6:00)</span><strong style={{ fontWeight: 500, fontSize: 13 }}>{tomorrow.deliveryItems ? `${tomorrow.deliveryItems} druhů · ${tomorrow.deliveryQty} ks` : "nic objednáno"}</strong></div>
+                  {tomorrow.leaveReq > 0 && <div className="finance-line"><span>Žádosti o volno na zítřek</span><strong style={{ color: "#b54708" }}>{tomorrow.leaveReq} čeká</strong></div>}
+                  {tomorrow.help > 0 && <div className="finance-line"><span>Výpomoc pro jiné prodejny</span><strong style={{ color: "#b54708" }}>{tomorrow.help} žádostí</strong></div>}
+                  <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                    <button className="finance-button" style={{ marginTop: 0 }} onClick={() => setActivePage("Plán směn")}>Naplánovat zítřek →</button>
+                    {tomorrow.leaveReq > 0 && <button className="finance-button" style={{ marginTop: 0 }} onClick={() => setActivePage("Dovolené")}>Žádosti o volno →</button>}
+                  </div>
                 </div>
 
-                <div className="panel bottom-panel financial-panel">
+                <div className="panel bottom-panel" id="equip-panel">
                   <div className="panel-heading">
-                    <div><h2>Finanční výsledek</h2><p>Dnešní den průběžně · zůstatek {money(cash)}</p></div>
-                    <span className="finance-symbol">Kč</span>
+                    <div><h2>Vybavení prodejny</h2><p>{brokenEq.length ? `${brokenEq.length} ${brokenEq.length === 1 ? "porucha" : brokenEq.length < 5 ? "poruchy" : "poruch"} · Martin Pechánek ${martinOnDuty ? "je na směně" : "teď není na směně"}` : "Všechno funguje"}</p></div>
+                    <span className="finance-symbol" style={brokenEq.length ? { background: "#fef3f2", color: "#b42318" } : undefined}>{brokenEq.length ? "⚠" : "✓"}</span>
                   </div>
-                  <div className="finance-line"><span>Tržby</span><strong>{money(revenue + today.income)}</strong></div>
-                  <div className="finance-line"><span>Provoz, zboží a ostatní</span><strong className="expense">− {money(dailyCosts(costs) + today.purchases + today.extra + today.writeOffs)}</strong></div>
-                  <div className="finance-line"><span>Mzdy vč. odvodů</span><strong className="expense">− {money(wagesToday)}</strong></div>
-                  <div className="finance-line total"><span>Výsledek dne</span><strong>{signed(revenue + today.income - dailyCosts(costs) - today.purchases - today.extra - today.writeOffs - wagesToday)}</strong></div>
-                  <button className="finance-button" onClick={() => setActivePage("Finance")}>Detail financí →</button>
+                  {brokenEq.map((e) => {
+                    const info = EQUIP_INFO[e.kind];
+                    return (
+                      <div key={e.id} className="event-row" style={{ alignItems: "flex-start" }}>
+                        <span className="event-icon event-red">⚠</span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <strong>{e.name} – nefunguje</strong>
+                          <small>{e.fault ? `${e.fault} · ` : ""}{info.effect}</small>
+                          {e.fixAt != null ? (
+                            <small style={{ color: "#067647", fontWeight: 600 }}>⚙ {e.fixBy === "Servis" ? "Servis jede" : `Opravuje ${e.fixBy}`} – hotovo kolem {pad(e.fixAt % 24)}:00</small>
+                          ) : (
+                            <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                              {info.martin && <button className="skip-button" disabled={!martinOnDuty} title={martinOnDuty ? "" : "Martin teď není na směně"} onClick={() => sendMartin(e.id)}>Poslat Martina (zdarma, ~1 h)</button>}
+                              <button className="start-button" onClick={() => callService(e.id)}>Zavolat servis ({money(info.service)}, ~{info.hours} h)</button>
+                            </div>
+                          )}
+                        </div>
+                        <time>{e.since != null ? `od ${pad(e.since % 24)}:00` : ""}</time>
+                      </div>
+                    );
+                  })}
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: brokenEq.length ? 10 : 0 }}>
+                    {equipment.filter((e) => !e.broken).map((e) => (
+                      <span key={e.id} style={{ fontSize: 12, color: "#475467", border: "1px solid #e4e7ec", borderRadius: 6, padding: "2px 8px" }}>✓ {e.name}</span>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -10396,13 +11399,13 @@ export default function Home() {
                   : activePage === "Dovolené"
                   ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
                   : activePage === "Mapa prodejny"
-                  ? "Podívej se, kdo kde v prodejně právě pracuje a kde chybí lidé."
+                  ? "Živý pohled do prodejny – kdo kde pracuje, co doplňuje, kde jsou zákazníci, fronty, problémy a poruchy."
                   : activePage === "Zásoby a zboží"
                   ? "Zboží podle kategorií – co dochází, co došlo a co je prošlé. Objednávej, odepisuj a posílej lidi doplňovat."
                   : activePage === "Nastavení"
                   ? "Nastav, co se má v prodejně dít samo – e-maily, žádosti o volno, nemoci, doplňování a objednávky."
-                  : activePage === "Finance"
-                  ? "Tržby, náklady, mzdy, docházka a zůstatek prodejny. Vše se počítá automaticky z provozu, směn a docházky."
+                  : activePage === "Statistiky"
+                  ? "Tržby, náklady, mzdy, docházka, týdenní výpis a zůstatek prodejny. Vše se počítá automaticky z provozu, směn a docházky."
                   : activePage === "Training"
                   ? "Zaučení nových kmenových zaměstnanců, trenéři a jejich bonusy. Šéfuje tomu Lenka Petráňová."
                   : activePage === "Výpomoc"
@@ -10411,8 +11414,8 @@ export default function Home() {
                   ? "Zprávy z jiných prodejen a od centrály. Odpovídej, přiděluj úkoly a archivuj vyřešené."
                   : activePage === "Reporty"
                   ? `Reporty od vedoucích úseků – co je dobře, co je špatně, čerstvost, odpisy a úkoly. Chodí denně ve ${REPORT_HOUR}:00 a kdykoli si je můžeš zadat.`
-                  : activePage === "Nadřízený"
-                  ? `Chat s regionálním manažerem Tomášem Buřičem – tvým i Lenčiným nadřízeným. Hlas mu problémy a žádej o pomoc nebo schválení.`
+                  : activePage === "WhatsApp"
+                  ? "Piš si s Tomášem Buřičem, Lenkou a vedoucími. Když je vedoucí na směně a napíšeš mu problém (chybí zboží, zlevnit, vyhodit prošlé, objednat, nefunguje kasa), sám to převezme a zařídí."
                   : "Tato část se bude postupně měnit na plně funkční manažerský systém."}
               </p>
 
@@ -10430,7 +11433,7 @@ export default function Home() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Mapa prodejny" ? (
-                <StoreMap plan={safePlan} employees={employees} activeShifts={activeShifts} />
+                <StoreMap plan={safePlan} employees={employees} activeShifts={activeShifts} products={products} tasks={stockTasks} equipment={equipment} day={day} hour={hour} />
               ) : activePage === "Zásoby a zboží" ? (
                 <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway} />
@@ -10443,16 +11446,21 @@ export default function Home() {
               ) : activePage === "Reporty" ? (
                 <ReportsPage reports={reports} reqs={reportReqs} staff={staff} day={day} absHour={absHour} dateOf={dateOf}
                   onRequest={requestReport} onCancelReq={(id) => setReportReqs((l) => l.filter((q) => q.id !== id))} onNow={reportNow} />
-              ) : activePage === "Nadřízený" ? (
-                <BossPage msgs={bossMsgs} pending={bossPending} onSend={sendToBoss} hour={hour} stamp={stamp}
-                  stats={[
-                    { label: "Zpráv celkem", value: String(bossMsgs.length) },
-                    { label: "Včerejší výsledek", value: yesterdayRec ? signed(resultOf(yesterdayRec)) : "–" },
-                  ]} />
+              ) : activePage === "WhatsApp" ? (
+                <WhatsAppPage contacts={chatContacts(staff)} onDutyOf={chatOnDuty} list={chatList} chats={chats} pending={chatPending} seen={chatSeen}
+                  bossMsgs={bossMsgs} bossPending={bossPending} bossUnread={bossUnread} onSendBoss={sendToBoss} onSend={sendChat}
+                  onAdd={(id) => setChatList((l) => (l.includes(id) ? l : [id, ...l]))}
+                  onRemove={(id) => setChatList((l) => l.filter((x) => x !== id))}
+                  onOpen={(id) => {
+                    const lastMs = Math.max(0, ...(id === BOSS_CHAT ? bossMsgs.map((m) => m.ms) : (chats[id] ?? []).map((m) => m.ms)));
+                    if (id === BOSS_CHAT) { if (lastMs > bossSeen) setBossSeen(lastMs); }
+                    else if (lastMs > (chatSeen[id] ?? 0)) setChatSeen((x) => ({ ...x, [id]: lastMs }));
+                  }}
+                  stamp={stamp} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
-              ) : activePage === "Finance" ? (
+              ) : activePage === "Statistiky" ? (
                 <FinancePage day={day} cash={cash} today={today} days={days} payrolls={payrolls} txs={txs} costs={costs} setCosts={setCosts}
                   staff={staff} employees={employees} att={att} activeShifts={activeShifts} plan={safePlan}
                   onAddTx={addManualTx} onUpdate={updateEmployee} writeoffs={writeoffs} dateOf={dateOf} />
