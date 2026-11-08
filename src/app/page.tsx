@@ -822,6 +822,16 @@ const PLN_CSS = `
 .pe-pill .nm { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pe-pill em { font-style: normal; font-size: 11px; font-weight: 500; color: #667085; }
 .pe-pill em.br, .pe-pill em.g { border: 1px solid #e4e7ec; border-radius: 4px; padding: 0 4px; }
+.pe-pill { padding-right: 3px; gap: 2px; cursor: grab; }
+.pe-pill:active { cursor: grabbing; }
+.pe-open { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; padding-right: 4px; min-width: 0; }
+.pe-act { border: 0; background: transparent; color: #98a2b3; font: inherit; font-size: 12px; line-height: 1; width: 20px; height: 20px; border-radius: 4px; cursor: pointer; display: none; }
+.pe-act.is-on { display: inline-block; color: #344054; background: #f2f4f7; }
+.pe-act.rm { display: inline-block; font-size: 15px; }
+.pe-pill:hover .pe-act { display: inline-block; }
+.pe-act:hover { background: #eaecf0; color: #101828; }
+.pe-act.rm:hover { background: #fef3f2; color: #b42318; }
+.pe-row.drop, .pe-sh.drop { background: #eff4ff; outline: 2px dashed #84adff; outline-offset: -2px; }
 .pe-pill .dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: #f79009; border: 2px solid #fff; }
 .pe-pill.bad .dot { background: #f04438; }
 .pe-people .pln-slot { margin: 0; padding: 0 0 0 6px; border: 1px dashed #d0d5dd; border-radius: 6px; background: #fff; height: 28px; min-height: 0; width: auto; display: inline-flex; align-items: center; gap: 2px; box-shadow: none; }
@@ -1683,23 +1693,63 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     return { bad, warn, ok };
   };
 
+  // Přesun přetažením: na jinou pozici ve stejné směně, nebo do jiné směny.
+  const [dragOver, setDragOver] = useState<string | null>(null);
+  const moveTo = (s: Shift, employeeId: string, pos: Position | null) => {
+    const e = byId.get(employeeId);
+    if (!e) return;
+    const cur = s.members.find((m) => m.employeeId === employeeId);
+    const target = pos ?? (cur ? cur.position : defaultPosFor(s, e));
+    if (!positionsFor(e, cur?.position, s).some((p) => p.name === target)) return setNotice(`${e.name} nemůže být na pozici ${target}.`);
+    if (cur) {
+      if (cur.position === target) return;
+      update(s, employeeId, { position: target, coversCash: target === "Hlavní pokladní" ? false : cur.coversCash });
+      return setNotice(`${e.name} → ${target}.`);
+    }
+    add(s, employeeId, target);
+  };
+  const dropProps = (key: string, s: Shift, pos: Position | null) => ({
+    onDragOver: (ev: React.DragEvent) => { ev.preventDefault(); if (dragOver !== key) setDragOver(key); },
+    onDragLeave: () => setDragOver((k) => (k === key ? null : k)),
+    onDrop: (ev: React.DragEvent) => {
+      ev.preventDefault();
+      setDragOver(null);
+      const eid = ev.dataTransfer.getData("text/plain");
+      if (eid) moveTo(s, eid, pos);
+    },
+  });
+
   const pill = (s: Shift, x: Member) => {
     const e = byId.get(x.employeeId);
     if (!e) return null;
     const f = flagsOf(s, x);
     const on = picked?.sid === s.id && picked.eid === x.employeeId;
-    const tip = [`${e.name} – ${x.position}`, e.guestOf ? `⇄ ${e.guestOf}` : e.contract, ...f.bad.map((t) => `⚠ ${t}`), ...f.warn.map((t) => `! ${t}`), ...f.ok].join("\n");
+    const mid = isMidShift(s);
+    const tip = [`${e.name} – ${x.position}`, e.guestOf ? `⇄ ${e.guestOf}` : e.contract, ...f.bad.map((t) => `⚠ ${t}`), ...f.warn.map((t) => `! ${t}`), ...f.ok,
+      "", "Klik = podrobnosti · táhni myší = přesun"].join("\n");
+    const canCash = !mid && x.position !== "Hlavní pokladní";
+    const canFresh = !mid && hasFocus(e, "Čerstvost");
     return (
-      <button key={x.employeeId} title={tip}
-        className={`pe-pill ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${on ? "on" : ""}`}
-        onClick={() => setPicked(on ? null : { sid: s.id, eid: x.employeeId })}>
-        <span className="av">{initials(e.name)}</span>
-        <span className="nm">{e.name}</span>
-        {e.guestOf ? <em className="g">⇄</em> : isBrigadnik(e) ? <em className="br">{e.contract}</em> : null}
-        {x.fresh && <em className="fr" title="Specialista čerstvosti">❦</em>}
-        {x.coversCash && x.position !== "Hlavní pokladní" && <em className="ca" title="Odbíhá na pokladny 2–4">₭</em>}
+      <div key={x.employeeId} title={tip} draggable
+        onDragStart={(ev) => { ev.dataTransfer.setData("text/plain", x.employeeId); ev.dataTransfer.effectAllowed = "move"; }}
+        onDragEnd={() => setDragOver(null)}
+        className={`pe-pill ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${on ? "on" : ""}`}>
+        <span className="pe-open" role="button" tabIndex={0} onClick={() => setPicked(on ? null : { sid: s.id, eid: x.employeeId })}>
+          <span className="av">{initials(e.name)}</span>
+          <span className="nm">{e.name}</span>
+          {e.guestOf ? <em className="g">⇄</em> : isBrigadnik(e) ? <em className="br">{e.contract}</em> : null}
+        </span>
+        {canFresh && (
+          <button className={`pe-act ${x.fresh ? "is-on" : ""}`} title={x.fresh ? "Zrušit specialistu čerstvosti" : "Určit jako specialistu čerstvosti"}
+            onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>❦</button>
+        )}
+        {canCash && (
+          <button className={`pe-act ${x.coversCash ? "is-on" : ""}`} title={x.coversCash ? "Neodbíhá na pokladny" : "Odbíhá na pokladny 2–4"}
+            onClick={() => update(s, x.employeeId, { coversCash: !x.coversCash })}>₭</button>
+        )}
+        <button className="pe-act rm" title="Odebrat ze směny" onClick={() => { remove(s, x.employeeId); if (on) setPicked(null); }}>×</button>
         {(f.bad.length > 0 || f.warn.length > 0) && <i className="dot" />}
-      </button>
+      </div>
     );
   };
 
@@ -1769,7 +1819,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
       <div className="pe-wrap">
         <div className="pe-toolbar">
-          <span>Volných lidí: <strong>{free.length}</strong> · každý může být jen na jedné směně · klikni na člověka pro úpravu</span>
+          <span>Volných lidí: <strong>{free.length}</strong> · <b>×</b> odebere · <b>₭</b>/<b>❦</b> přepne pokladnu/čerstvost · <b>přetažením</b> přesuneš na jinou pozici nebo směnu · klik na jméno = podrobnosti</span>
           <span style={{ flex: 1 }} />
           <button className="pln-btn" onClick={() => setClosed(Object.fromEntries(plan.map((s) => [s.id, true])))}>Sbalit vše</button>
           <button className="pln-btn" onClick={() => setClosed({})}>Rozbalit vše</button>
@@ -1788,8 +1838,8 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           const color = TONE[shiftTone(s, si) % TONE.length];
           const isClosed = !!closed[s.id];
           const issues = issuesCount(s);
-          const posRow = (key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode) => (
-            <div key={key} className={`pe-row ${low ? "low" : ""}`}>
+          const posRow = (key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode, dropPos: Position | null = null) => (
+            <div key={key} className={`pe-row ${low ? "low" : ""} ${dragOver === `${s.id}:${key}` ? "drop" : ""}`} {...dropProps(`${s.id}:${key}`, s, dropPos)}>
               <div className="pe-pos" title={hint}>
                 <span className="ic" data-c={iconColor}>{icon}</span>
                 <span className="lb">{label}</span>
@@ -1804,7 +1854,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           );
           return (
             <div key={s.id} className={`pe-shift ${st}`}>
-              <div className="pe-sh" onClick={() => setClosed((c) => ({ ...c, [s.id]: !c[s.id] }))}>
+              <div className={`pe-sh ${dragOver === `${s.id}:head` ? "drop" : ""}`} onClick={() => setClosed((c) => ({ ...c, [s.id]: !c[s.id] }))} {...dropProps(`${s.id}:head`, s, null)}>
                 <span className="pe-chev">{isClosed ? "▸" : "▾"}</span>
                 <h3>{s.name}</h3>
                 {s.custom && <span style={{ fontSize: 11, color: "#667085", border: "1px solid #e4e7ec", borderRadius: 4, padding: "0 5px" }}>vlastní</span>}
@@ -1854,7 +1904,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                           <>
                             {Array.from({ length: empty }, (_, i) => <SlotPicker key={i} s={s} pos={p.name} label={`Obsadit: ${p.short}…`} />)}
                             {n === 0 && p.name === "Brigádník" && <SlotPicker s={s} pos="Brigádník" label="Přidat brigádníka…" />}
-                          </>);
+                          </>, p.name);
                       })}
                   {!flex && s.custom && cov.present < cov.totalNeed &&
                     posRow("more", "+", color, "Další lidé", `celkem má být na směně ${cov.totalNeed} lidí`, `${cov.present}/${cov.totalNeed}`, true, [],
