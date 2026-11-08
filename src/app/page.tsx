@@ -5252,7 +5252,7 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
 }) {
   const [cat, setCat] = useState<Category | "Vše">("Vše");
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"Vše" | "Problémy" | Level>("Vše");
+  const [filter, setFilter] = useState<"Vše" | "Problémy" | "Expirace" | Level>("Vše");
   const [view, setView] = useState<"stock" | "order" | "wo" | "away">(away.length ? "away" : "stock");
   const nearList = products.filter((p) => p.warehouse > 0 && !tasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p)));
 
@@ -5261,8 +5261,11 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
   const visible = products
     .filter((p) => cat === "Vše" || p.category === cat)
     .filter((p) => !q || p.name.toLowerCase().includes(q))
-    .filter((p) => filter === "Vše" || (filter === "Problémy" ? levelOf(p, day) !== "ok" : levelOf(p, day) === filter))
-    .sort((a, b) => LEVELS[levelOf(b, day)].rank - LEVELS[levelOf(a, day)].rank);
+    .filter((p) => filter === "Vše" || filter === "Expirace" || (filter === "Problémy" ? levelOf(p, day) !== "ok" : levelOf(p, day) === filter))
+    .sort((a, b) => filter === "Expirace"
+      // Expiruje nejdřív: podle toho, kolik dní zbývá do konce spotřeby; prázdné regály (nic neexpiruje) na konec.
+      ? Number(a.shelf === 0) - Number(b.shelf === 0) || a.expires - b.expires || a.name.localeCompare(b.name, "cs")
+      : LEVELS[levelOf(b, day)].rank - LEVELS[levelOf(a, day)].rank);
   const value = products.reduce((sum, p) => sum + (p.shelf + p.warehouse) * p.price, 0);
 
   return (
@@ -5348,8 +5351,11 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
           <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)}>
             <option value="Vše">Vše</option>
             <option value="Problémy">Jen problémy</option>
+            <option value="Expirace">⏳ Expiruje nejdřív</option>
             {(["expired", "out", "low", "soon", "ok"] as Level[]).map((l) => <option key={l} value={l}>{LEVELS[l].label}</option>)}
           </select>
+          <button className={`speed-button ${filter === "Expirace" ? "selected" : ""}`} title="Všechno zboží seřazené podle toho, kdy mu končí spotřeba"
+            onClick={() => setFilter(filter === "Expirace" ? "Vše" : "Expirace")}>⏳ Expiruje nejdřív</button>
         </div>
 
         <div className="employee-table roster">
@@ -5357,6 +5363,11 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
             <span>ZBOŽÍ</span><span>NA PRODEJNĚ</span><span>SKLAD</span><span>TRVANLIVOST</span><span>STAV</span><span>AKCE</span>
           </div>
           {visible.length === 0 && <div className="empty-employees">Žádné zboží neodpovídá filtru.</div>}
+          {filter === "Expirace" && visible.length > 0 && (
+            <div className="empty-employees" style={{ textAlign: "left", padding: "8px 12px" }}>
+              Seřazeno od zboží, kterému končí spotřeba nejdřív. Prázdné regály (nic neexpiruje) jsou na konci. Rychle končící zboží můžeš rovnou zlevnit tlačítkem % Zlevnit.
+            </div>
+          )}
           {visible.map((p) => {
             const level = levelOf(p, day);
             const left = p.expires - day;
@@ -5371,7 +5382,13 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
                 </div>
                 <div className="employee-pay"><strong>{p.warehouse} ks{isBake(p) ? " polotovaru" : ""}</strong><span>{p.ordered ? `+ ${p.ordered} ks na cestě` : isBake(p) ? "mražený, peče se na prodejně" : `min. na prodejně ${p.min}`}</span></div>
                 <div className="employee-role">
-                  {p.shelf === 0 ? "—" : p.shelfLife > 60 ? "Trvanlivé" : left < 0 ? `Prošlo před ${-left} d` : left === 0 ? "Končí dnes" : `Ještě ${left} d`}
+                  {filter === "Expirace" && p.shelf > 0 ? (
+                    // V režimu „Expiruje nejdřív“ ukáže přesný počet dní a datum i u trvanlivého zboží.
+                    <span style={{ color: left <= 1 ? "#b42318" : left <= 3 ? "#b54708" : "#344054", fontWeight: left <= 3 ? 700 : 500 }}>
+                      {left < 0 ? `Prošlo před ${-left} d` : left === 0 ? "Končí dnes" : left === 1 ? "Končí zítra" : `Ještě ${left} d`}
+                      <small style={{ display: "block", color: "#667085", fontWeight: 400 }}>spotřebovat do {dateOf(p.expires)}</small>
+                    </span>
+                  ) : p.shelf === 0 ? "—" : p.shelfLife > 60 ? "Trvanlivé" : left < 0 ? `Prošlo před ${-left} d` : left === 0 ? "Končí dnes" : `Ještě ${left} d`}
                 </div>
                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                   <LevelBadge level={level} />
