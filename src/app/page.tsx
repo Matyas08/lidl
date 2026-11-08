@@ -962,6 +962,36 @@ const PLN_CSS = `
 .pln-cal-d .ln .sc { font-variant-numeric: tabular-nums; }
 .pln-cal-d .ln.bad { color: #b42318; font-weight: 600; }
 .pln-cal-d .off { font-size: 11px; color: #98a2b3; margin-top: auto; }
+
+/* --- Zobrazení Karty (jako dřív: pozice vedle sebe, u člověka hned výběr pozice) --- */
+.pe-body.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 10px; padding: 12px 14px 14px; align-items: start; }
+.pe-body.cards .pe-cols { display: none; }
+.pe-body.cards .pe-note { grid-column: 1 / -1; margin: 0; }
+.pe-sec { border: 1px solid #e4e7ec; border-radius: 10px; background: #fcfcfd; padding: 9px; display: grid; gap: 6px; min-width: 0; }
+.pe-sec.low { border-color: #fda29b; background: #fffbfa; }
+.pe-sec.drop { background: #eff4ff; outline: 2px dashed #84adff; outline-offset: -2px; }
+.pe-sec-h { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #101828; }
+.pe-sec-h .ic { width: 18px; text-align: center; color: #98a2b3; }
+.pe-sec-h b { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-sec-slots { display: grid; gap: 6px; }
+.pe-sec-slots .pln-slot { margin: 0; border: 1px dashed #d0d5dd; border-radius: 8px; background: #fff; padding: 0 0 0 8px; display: flex; align-items: center; gap: 4px; min-height: 32px; box-shadow: none; }
+.pe-sec-slots .pln-slot i { font-style: normal; color: #667085; background: none; width: auto; height: auto; }
+.pe-sec-slots .pln-slot select { flex: 1; min-width: 0; font-size: 12px; border: 0; background: transparent; color: #475467; padding: 4px; }
+.pe-card { position: relative; background: #fff; border: 1px solid #e4e7ec; border-radius: 8px; padding: 7px 8px; display: grid; gap: 6px; cursor: grab; }
+.pe-card:active { cursor: grabbing; }
+.pe-card.warn { border-color: #fec84b; }
+.pe-card.bad { border-color: #fda29b; }
+.pe-card.out { opacity: .6; }
+.pe-card-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pe-card-h .av { width: 26px; height: 26px; border-radius: 5px; background: #f2f4f7; color: #475467; font-size: 10px; font-weight: 600; display: grid; place-items: center; flex: 0 0 26px; }
+.pe-card-h .who { flex: 1; min-width: 0; }
+.pe-card-h strong { display: block; font-size: 13px; font-weight: 600; color: #101828; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-card-h small { display: block; font-size: 11px; color: #667085; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-card-h .pe-act.rm { display: inline-block; }
+.pe-card-a { display: flex; gap: 5px; align-items: center; }
+.pe-card-a select { flex: 1; min-width: 0; border: 1px solid #d0d5dd; border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 12px; background: #fff; }
+.pe-card-a .pln-tgl { border-radius: 6px; font-size: 12px; padding: 3px 7px; }
+.pe-card-n { font-size: 11.5px; line-height: 1.45; }
 `;
 
 const PLN_SWATCH: Record<string, string> = {
@@ -1861,6 +1891,62 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   // Kompaktní zobrazení: člověk = malý štítek, kliknutím se otevře úprava (pozice, čerstvost, pokladna, odebrat).
   const [picked, setPicked] = useState<{ sid: string; eid: string } | null>(null);
   const [closed, setClosed] = useState<Record<string, boolean>>({});
+  // Zobrazení: „karty“ (pozice vedle sebe, u člověka rovnou výběr pozice – jako dřív) nebo „tabulka“ (kompaktní řádky).
+  const [layout, setLayout] = useState<"cards" | "rows">(() => {
+    try { return localStorage.getItem("sms-plan-layout") === "rows" ? "rows" : "cards"; } catch { return "cards"; }
+  });
+  useEffect(() => { try { localStorage.setItem("sms-plan-layout", layout); } catch { /* nic */ } }, [layout]);
+
+  // Karta člověka (zobrazení Karty): jméno, pozice, ❦ / ₭, upozornění – vše hned vidět, bez rozklikávání.
+  const personCard = (s: Shift, x: Member) => {
+    const e = byId.get(x.employeeId);
+    if (!e) return null;
+    const f = flagsOf(s, x);
+    const mid = isMidShift(s);
+    const pi = pairingInfo(e, s, plan, byId, planDay);
+    const canCash = !mid && x.position !== "Hlavní pokladní";
+    const canFresh = !mid && hasFocus(e, "Čerstvost");
+    return (
+      <div key={x.employeeId} draggable title="Táhni myší = přesun na jinou pozici nebo směnu"
+        onDragStart={(ev) => { ev.dataTransfer.setData("text/plain", x.employeeId); ev.dataTransfer.effectAllowed = "move"; }}
+        onDragEnd={() => setDragOver(null)}
+        className={`pe-card ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"}`}>
+        <div className="pe-card-h">
+          <span className="av">{initials(e.name)}</span>
+          <div className="who">
+            <strong>{e.name}</strong>
+            <small>
+              {e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")} · ${e.contract}` : e.contract}
+              {e.role ? ` · ${e.role}` : ""}
+              {(e.focus ?? []).map((fc) => (fc === "Pekárna" ? " · ◐ pekárna" : " · ❦ čerstvost")).join("")}
+              {isBrigadnik(e) && !e.guestOf && brigCheck ? ` · ${brigCheck(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }).note}` : ""}
+            </small>
+          </div>
+          <button className="pe-act rm" title="Odebrat ze směny" onClick={() => remove(s, x.employeeId)}>×</button>
+        </div>
+        <div className="pe-card-a">
+          <select value={x.position} title="Pozice na směně" onChange={(ev) => update(s, x.employeeId, { position: ev.target.value as Position })}>
+            {positionsFor(e, x.position, s).map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+          </select>
+          {canFresh && (
+            <button className={`pln-tgl ${x.fresh ? "on" : ""}`} title="Specialista čerstvosti"
+              onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>❦</button>
+          )}
+          {canCash && (
+            <button className={`pln-tgl cash ${x.coversCash ? "on" : ""}`} title="Odbíhá na pokladnu č. 2, 3, 4" onClick={() => update(s, x.employeeId, { coversCash: !x.coversCash })}>₭ 2–4</button>
+          )}
+        </div>
+        {(f.bad.length > 0 || f.warn.length > 0 || f.ok.length > 0) && (
+          <div className="pe-card-n">
+            {f.bad.map((t) => <div key={t} style={{ color: "#b42318" }}>⚠ {t}</div>)}
+            {f.warn.map((t) => <div key={t} style={{ color: "#b54708" }}>! {t}</div>)}
+            {f.ok.map((t) => <div key={t} style={{ color: "#067647" }}>✓ {t}</div>)}
+            {pi?.bringId && <button className="pln-btn sm" style={{ marginTop: 4 }} onClick={() => bringTrainer(s, pi.bringId as string)}>Přidat trenéra sem</button>}
+          </div>
+        )}
+      </div>
+    );
+  };
   const TONE = ["#d97706", "#7c3aed", "#2563eb", "#0d9488"];
 
   const flagsOf = (s: Shift, x: Member) => {
@@ -2007,8 +2093,12 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
       <div className="pe-wrap">
         <div className="pe-toolbar">
-          <span>Volných lidí: <strong>{free.length}</strong> · <b>×</b> odebere · <b>₭</b>/<b>❦</b> přepne pokladnu/čerstvost · <b>přetažením</b> přesuneš na jinou pozici nebo směnu · klik na jméno = podrobnosti</span>
+          <span>Volných lidí: <strong>{free.length}</strong> · <b>×</b> odebere · <b>přetažením</b> přesuneš na jinou pozici nebo směnu{layout === "rows" ? " · klik na jméno = podrobnosti" : ""}</span>
           <span style={{ flex: 1 }} />
+          <div className="pln-seg">
+            <button className={layout === "cards" ? "on" : ""} onClick={() => setLayout("cards")}>▦ Karty</button>
+            <button className={layout === "rows" ? "on" : ""} onClick={() => setLayout("rows")}>☰ Tabulka</button>
+          </div>
           <button className="pln-btn" onClick={() => setClosed(Object.fromEntries(plan.map((s) => [s.id, true])))}>Sbalit vše</button>
           <button className="pln-btn" onClick={() => setClosed({})}>Rozbalit vše</button>
           <button className="pln-btn primary" onClick={confirmPlan}>✓ Potvrdit plán</button>
@@ -2026,7 +2116,17 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           const color = TONE[shiftTone(s, si) % TONE.length];
           const isClosed = !!closed[s.id];
           const issues = issuesCount(s);
-          const posRow = (key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode, dropPos: Position | null = null) => (
+          const posRow = (key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode, dropPos: Position | null = null) => layout === "cards" ? (
+            <div key={key} className={`pe-sec ${low ? "low" : ""} ${dragOver === `${s.id}:${key}` ? "drop" : ""}`} {...dropProps(`${s.id}:${key}`, s, dropPos)}>
+              <div className="pe-sec-h" title={hint}>
+                <span className="ic">{icon}</span>
+                <b>{label}</b>
+                <span className={`pe-ct ${low ? "low" : ""}`}>{count}</span>
+              </div>
+              {people.map((x) => personCard(s, x))}
+              <div className="pe-sec-slots">{slots}</div>
+            </div>
+          ) : (
             <div key={key} className={`pe-row ${low ? "low" : ""} ${dragOver === `${s.id}:${key}` ? "drop" : ""}`} {...dropProps(`${s.id}:${key}`, s, dropPos)}>
               <div className="pe-pos" title={hint}>
                 <span className="ic" data-c={iconColor}>{icon}</span>
@@ -2068,7 +2168,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
               <div className="pe-prog"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%` }} /></div>
 
               {!isClosed && (
-                <div className="pe-body">
+                <div className={`pe-body ${layout}`}>
                   <div className="pe-cols"><span>Pozice</span><span>Obsazeno</span><span>Zaměstnanci</span></div>
                   {flex
                     ? posRow("flex", String(cov.totalNeed), color, mid ? "Na mezisměně" : "Na směně", "pozici každému vybereš",
@@ -2097,7 +2197,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                   {!flex && s.custom && cov.present < cov.totalNeed &&
                     posRow("more", "+", color, "Další lidé", `celkem má být na směně ${cov.totalNeed} lidí`, `${cov.present}/${cov.totalNeed}`, true, [],
                       <SlotPicker s={s} pos={null} label="Přidat člověka…" />)}
-                  {cov.unassigned > 0 && <div className="pe-note warn">? Bez pozice: {cov.unassigned} – přiděl jim pozici (klikni na člověka)</div>}
+                  {cov.unassigned > 0 && <div className="pe-note warn">? Bez pozice: {cov.unassigned} – přiděl jim pozici {layout === "cards" ? "(výběr pozice na kartě)" : "(klikni na člověka)"}</div>}
                 </div>
               )}
             </div>
