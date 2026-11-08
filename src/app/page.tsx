@@ -396,10 +396,21 @@ function usePersisted<T>(key: string, initial: T | (() => T), valid: (x: unknown
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+  // Ukládání s krátkým zpožděním: při rychlém klikání se neukládá po každém kliku celý stav (plán směn je velký).
+  const latest = useRef(value);
+  latest.current = value;
   useEffect(() => {
     if (!ready) return;
-    storage.save(key, value).catch(() => { /* plné úložiště */ });
+    const t = window.setTimeout(() => { storage.save(key, value).catch(() => { /* plné úložiště */ }); }, 400);
+    return () => window.clearTimeout(t);
   }, [key, value, ready]);
+  // Při zavření stránky se rozpracovaná změna uloží hned.
+  useEffect(() => {
+    if (!ready) return;
+    const flush = () => { storage.save(key, latest.current).catch(() => { /* nic */ }); };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, [key, ready]);
   return [value, setValue, ready] as const;
 }
 const isEmployeeList = (x: unknown) =>
@@ -1291,21 +1302,45 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
       return { ...dp, [String(selDay)]: next };
     });
   };
-  const planOfDayLocal = (d: number) => cleanPlan(dayPlans[String(d)] ?? template, ids);
+  // Výkon: plán a lidi každého dne se během jednoho vykreslení spočítají jen jednou (dřív se to dělalo
+  // znovu pro každou buňku tabulky, každého kandidáta a každý den kontroly limitů DPP/DPČ).
+  const planCache = new Map<number, Shift[]>();
+  const planOfDayLocal = (d: number) => {
+    let pl = planCache.get(d);
+    if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? template, ids); planCache.set(d, pl); }
+    return pl;
+  };
   const [faces, setFaces] = useState(false); // v týdenní tabulce ukázat lidi (kolečka s iniciálami)
 
   // Limity DPP / DPČ: kolik hodin má brigádník naplánováno v den d (mimo plánovaný den).
+  // Naplánované hodiny: den → (člověk → hodiny), spočítá se jednou pro den.
+  const hoursCache = new Map<number, Map<string, number>>();
+  const hoursMapOf = (d: number) => {
+    let m = hoursCache.get(d);
+    if (m) return m;
+    m = new Map<string, number>();
+    const own = !!dayPlans[String(d)];
+    const pl = d === selDay ? shown : planOfDayLocal(d);
+    pl.forEach((sh) => {
+      const h = shiftHours(sh);
+      sh.members.forEach((x) => {
+        const e = byId.get(x.employeeId);
+        // Ze šablony chodí brigádník jen ve své dny.
+        if (!own && d !== selDay && e && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(d))) return;
+        if (!m!.has(x.employeeId)) m!.set(x.employeeId, h);
+      });
+    });
+    hoursCache.set(d, m);
+    return m;
+  };
+  const brigResults = new Map<string, BrigCheck>();
   const brigCheck = (e: Employee, s: Shift): BrigCheck => {
-    const hoursOn = (d: number) => {
-      const own = dayPlans[String(d)];
-      const pl = d === selDay ? shown : planOfDayLocal(d);
-      const sh = pl.find((x) => x.members.some((m) => m.employeeId === e.id));
-      if (!sh) return 0;
-      // Ze šablony chodí brigádník jen ve své dny.
-      if (!own && d !== selDay && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(d))) return 0;
-      return shiftHours(sh);
-    };
-    return brigPlanCheck(e, shiftHours(s), att, day, selDay, hoursOn, lastDay);
+    const key = `${e.id}|${s.id}|${s.start}|${s.end}`;
+    const hit = brigResults.get(key);
+    if (hit) return hit;
+    const r = brigPlanCheck(e, shiftHours(s), att, day, selDay, (d) => hoursMapOf(d).get(e.id) ?? 0, lastDay);
+    brigResults.set(key, r);
+    return r;
   };
 
   /* --- Vlastní směny (např. noční): název, od–do, počet lidí, případně rozpis pozic --- */
@@ -1373,7 +1408,13 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
 
   const dayLabel = (d: number) => `${d === day ? "Dnes" : d === day + 1 ? "Zítra" : dateOf(d)} · ${DAY_SHORT[weekdayIndex(d)]}`;
   const byId = new Map(employees.map((e) => [e.id, e]));
-  const staffOf = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
+  const staffCache = new Map<number, Employee[]>();
+  const staffOf = (d: number) => {
+    if (d === day) return employees;
+    let st = staffCache.get(d);
+    if (!st) { st = expectedForDay(employees, leaves, d, loans); staffCache.set(d, st); }
+    return st;
+  };
   const off = (d: number) => staffOf(d).filter((e) => e.status !== "Aktivní").length;
   const dayState = (d: number) => {
     const st = staffOf(d);
@@ -3095,335 +3136,6 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
   );
 }
 
-/* ---------- Mapa prodejny (izometrický pohled) ---------- */
-
-type Rect = { x: number; y: number; w: number; h: number };
-type Zone = {
-  key: string;
-  label: string;
-  position?: Position;
-  rect: Rect; // podlaha zóny (v dlaždicích)
-  walk: Rect; // kde stojí lidé
-  color: string;
-  anchor: [number, number, number]; // kde visí popisek
-};
-type Box = Rect & { z: number; color: string };
-
-const ZONES: Zone[] = [
-  { key: "sklad", label: "Sklad · brigádníci", position: "Brigádník", rect: { x: 0, y: 0, w: 4, h: 4 }, walk: { x: 1, y: 2, w: 3, h: 1 }, color: "#efe6d6", anchor: [2, 3.4, 0] },
-  { key: "pekarna", label: "Pekárna", position: "Pekař", rect: { x: 4, y: 0, w: 4, h: 3 }, walk: { x: 4, y: 1, w: 4, h: 1 }, color: "#f7e6c8", anchor: [6, 2.5, 0] },
-  { key: "kancelar", label: "Attendant", position: "Attendant", rect: { x: 8, y: 0, w: 4, h: 3 }, walk: { x: 8, y: 1, w: 4, h: 1 }, color: "#dfe7f6", anchor: [10, 2.75, 0] },
-  { key: "cerstve", label: "Čerstvé zboží", position: "Specialista čerstvosti", rect: { x: 8, y: 3, w: 4, h: 3 }, walk: { x: 8, y: 4, w: 4, h: 1 }, color: "#dcefe3", anchor: [10, 5.4, 0] },
-  { key: "regaly", label: "Regály", position: "Krabicování / doplňování", rect: { x: 0, y: 4, w: 8, h: 3 }, walk: { x: 0, y: 5, w: 8, h: 1 }, color: "#e6e9f0", anchor: [4, 6.4, 0] },
-  { key: "pokladny", label: "Pokladny", position: "Hlavní pokladní", rect: { x: 0, y: 7, w: 8, h: 2 }, walk: { x: 1, y: 8, w: 7, h: 1 }, color: "#e6e1f5", anchor: [4, 9.3, 0] },
-  { key: "vstup", label: "Vstup", rect: { x: 8, y: 6, w: 4, h: 3 }, walk: { x: 8, y: 6, w: 4, h: 3 }, color: "#f3f4f7", anchor: [10, 8, 0] },
-];
-
-// Vybavení prodejny: palety, pec, stoly, chladicí pulty, regály, pokladny.
-const BOXES: Box[] = [
-  { x: 0.4, y: 0.4, w: 3.2, h: 0.4, z: 16, color: "#b08a5a" },
-  { x: 0.4, y: 1.2, w: 3.2, h: 0.4, z: 16, color: "#b08a5a" },
-  { x: 4.4, y: 0.3, w: 3.2, h: 0.5, z: 14, color: "#c9733d" },
-  { x: 8.5, y: 0.4, w: 1.2, h: 0.5, z: 6, color: "#7d93c7" },
-  { x: 10.2, y: 0.4, w: 1.2, h: 0.5, z: 6, color: "#7d93c7" },
-  { x: 8.4, y: 3.3, w: 3.2, h: 0.4, z: 10, color: "#5fae86" },
-  { x: 0.4, y: 4.3, w: 7.2, h: 0.4, z: 12, color: "#8d96ab" },
-  { x: 0.4, y: 5.7, w: 7.2, h: 0.4, z: 12, color: "#8d96ab" },
-  { x: 0.8, y: 7.2, w: 1.4, h: 0.5, z: 8, color: "#6b5bd1" },
-  { x: 3, y: 7.2, w: 1.4, h: 0.5, z: 8, color: "#9a90e0" },
-  { x: 5, y: 7.2, w: 1.4, h: 0.5, z: 8, color: "#9a90e0" },
-  { x: 7, y: 7.2, w: 0.9, h: 0.5, z: 8, color: "#9a90e0" },
-];
-
-const iso = (x: number, y: number, z = 0): [number, number] => [(x - y) * 32, (x + y) * 16 - z];
-const pts = (list: [number, number][]) => list.map(([a, b]) => `${a},${b}`).join(" ");
-const floorOf = (r: Rect, z = 0) =>
-  pts([iso(r.x, r.y, z), iso(r.x + r.w, r.y, z), iso(r.x + r.w, r.y + r.h, z), iso(r.x, r.y + r.h, z)]);
-const shade = (hex: string, f: number) => {
-  const n = parseInt(hex.slice(1), 16);
-  const c = (v: number) => Math.round(v * f);
-  return `rgb(${c((n >> 16) & 255)},${c((n >> 8) & 255)},${c(n & 255)})`;
-};
-const slotsOf = (r: Rect): [number, number][] =>
-  Array.from({ length: r.w * r.h }, (_, i) => [r.x + (i % r.w) + 0.5, r.y + Math.floor(i / r.w) + 0.5]);
-
-const AVATAR_COLORS = ["#2463eb", "#16803d", "#b54708", "#7a3fc4", "#b42318"];
-
-// Kde v prodejně leží které zboží (kam člověk jde doplňovat) a kde stojí vybavení.
-const zoneOfCategory = (c: Category) => (c === "Pečivo" ? "pekarna" : c === "MOPRO" || c === "MASO" || c === "Ovoce a zelenina" ? "cerstve" : "regaly");
-const EQUIP_SPOT: Record<string, [number, number]> = {
-  kasa1: [1.5, 7.4], kasa2: [3.7, 7.4], kasa3: [5.7, 7.4], kasa4: [7.4, 7.4], pec: [6, 0.5],
-  "chl-mopro": [8.9, 3.5], "chl-maso": [10, 3.5], "chl-ovo": [11.1, 3.5], mraz: [6.8, 4.5], vaha: [11.3, 5.2], dvere: [10, 8.7], tisk: [9.1, 0.6],
-};
-const MAP_CSS = `
-.map-person { transition: transform 1.6s ease-in-out; cursor: default; }
-.map-cust { transition: transform 2.4s ease-in-out; }
-.map-feed { display: grid; gap: 6px; }
-.map-feed div { display: flex; gap: 10px; align-items: center; font-size: 13px; color: #344054; border-bottom: 1px solid #f2f4f7; padding: 6px 0; }
-.map-feed i { font-style: normal; width: 22px; height: 22px; border-radius: 6px; display: inline-grid; place-items: center; font-size: 12px; background: #f2f4f7; flex: 0 0 22px; }
-.map-feed i.r { background: #fef3f2; color: #b42318; } .map-feed i.g { background: #ecfdf3; color: #067647; } .map-feed i.b { background: #eff4ff; color: #1d4ed8; }
-`;
-
-function StoreMap({ plan, employees, activeShifts, products, tasks, equipment, day, hour }: {
-  plan: Shift[]; employees: Employee[]; activeShifts: Shift[];
-  products: Product[]; tasks: StockTask[]; equipment: Equip[]; day: number; hour: number;
-}) {
-  const [view, setView] = useState("now");
-  // Živý pohyb: každé ~2,5 s se lidé i zákazníci kousek posunou.
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(() => setTick((t) => t + 1), 2500);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const byId = new Map(employees.map((e) => [e.id, e]));
-  const live = view === "now";
-  const shifts = live ? activeShifts : plan.filter((s) => s.id === view);
-  const all = shifts.flatMap((s) => s.members);
-  const present = all.filter((x) => isPresent(byId.get(x.employeeId)));
-  const absent = all.length - present.length;
-  const cashBackup = present.filter((x) => x.position !== "Hlavní pokladní" && x.coversCash);
-  const needs = sumNeeds(shifts);
-  const cashNeed = needs.cash;
-  const taskOf = (id: string) => (live ? tasks.find((t) => t.employeeId === id) : undefined);
-  const productOf = (id: string) => products.find((p) => p.id === id);
-  const training = live ? all.filter((x) => byId.get(x.employeeId)?.status === "Školení") : [];
-
-  // Problémy v úsecích: prošlé a došlé zboží podle zóny.
-  const zoneProblems = (key: string) => products.filter((p) => zoneOfCategory(p.category) === key && (levelOf(p, day) === "expired" || levelOf(p, day) === "out"));
-  const broken = equipment.filter((e) => e.broken);
-
-  const zoneInfo = (z: Zone) => {
-    const members = z.key === "cerstve" ? present.filter((x) => x.fresh) : present.filter((x) => x.position === z.position);
-    const need = z.key === "cerstve" ? needs.fresh : z.position ? needOf(needs, z.position) : 0;
-    const backupLow = z.key === "pokladny" && cashBackup.length < cashNeed;
-    return { members, need, low: !!z.position && (members.length < need || backupLow) };
-  };
-
-  // Kde člověk právě je: u regálu, který doplňuje / v pekárně, když peče / v zázemí na školení / jinak na svém úseku.
-  const rnd = (seed: string, n: number) => {
-    let x = n * 7919;
-    for (const ch of seed) x = (x * 31 + ch.charCodeAt(0)) % 10007;
-    return (x % 1000) / 1000;
-  };
-  let counter = 0;
-  const placed: { x: Member; tx: number; ty: number; color: string; badge?: string; doing: string }[] = [];
-  const zoneByKey = (k: string) => ZONES.find((z) => z.key === k) as Zone;
-  present.forEach((x) => {
-    const e = byId.get(x.employeeId);
-    const task = taskOf(x.employeeId);
-    const p = task ? productOf(task.productId) : undefined;
-    let z: Zone | undefined;
-    let badge: string | undefined;
-    let doing: string = x.position;
-    if (e?.status === "Školení") { z = zoneByKey("kancelar"); badge = "✎"; doing = "školení v zázemí"; }
-    else if (p) { z = zoneByKey(zoneOfCategory(p.category)); badge = isBake(p) ? "◐" : "▣"; doing = `${isBake(p) ? "peče" : "doplňuje"} ${p.name}`; }
-    else if (x.fresh) z = zoneByKey("cerstve");
-    else z = ZONES.find((zz) => zz.position === x.position) ?? zoneByKey("regaly");
-    const w = z.walk;
-    // Uvnitř úseku se lidé pohybují (doplňující víc, pokladní zůstávají u kasy).
-    const still = x.position === "Hlavní pokladní" && !p;
-    const k = live && !still ? tick : 0;
-    const tx = w.x + 0.35 + rnd(x.employeeId, 1 + k) * Math.max(0.3, w.w - 0.7);
-    const ty = w.y + 0.35 + rnd(x.employeeId, 2 + k) * Math.max(0.3, w.h - 0.7);
-    placed.push({ x, tx, ty, color: AVATAR_COLORS[counter++ % 5], badge, doing });
-  });
-  placed.sort((a, b) => a.tx + a.ty - (b.tx + b.ty));
-
-  // Zákazníci: kolik jich je podle hodiny a obsazení; část stojí ve frontě u fungujících pokladen.
-  const open = live && hour >= 8 && hour <= 21 && present.length > 0;
-  const workingKasy = equipment.filter((e) => e.kind === "kasa" && !e.broken).length;
-  const cashiers = present.filter((x) => x.position === "Hlavní pokladní").length + cashBackup.length;
-  const crowd = open ? Math.round(6 + (hour >= 16 && hour <= 18 ? 6 : hour >= 11 && hour <= 13 ? 4 : 1) * (broken.some((e) => e.kind === "dveře") ? 0.5 : 1)) : 0;
-  const queueLen = open ? Math.min(8, Math.max(0, Math.round(crowd / 3 - Math.min(cashiers, workingKasy) + (broken.filter((e) => e.kind === "kasa").length)))) : 0;
-  const shoppers = Array.from({ length: Math.max(0, crowd - queueLen) }, (_, i) => {
-    const zk = ["regaly", "regaly", "cerstve", "vstup", "regaly", "cerstve"][i % 6];
-    const z = zoneByKey(zk);
-    return { id: `c${i}`, tx: z.rect.x + 0.3 + rnd(`c${i}`, tick + i) * (z.rect.w - 0.6), ty: z.rect.y + 0.3 + rnd(`d${i}`, tick + i) * (z.rect.h - 0.6) };
-  });
-  const queue = Array.from({ length: queueLen }, (_, i) => ({ id: `q${i}`, tx: 1.6 + (i % 4) * 1.9, ty: 8.3 + Math.floor(i / 4) * 0.35 }));
-
-  // Co se právě děje (feed pod mapou).
-  const feed: { icon: string; tone: string; text: string }[] = [];
-  if (live) {
-    broken.forEach((e) => feed.push({ icon: "⚠", tone: "r", text: `${e.name} nefunguje${e.fault ? ` – ${e.fault}` : ""}${e.fixAt != null ? ` · ${e.fixBy === "Servis" ? "servis jede" : `opravuje ${e.fixBy}`}` : ""}` }));
-    tasks.forEach((t) => {
-      const p = productOf(t.productId);
-      const e = byId.get(t.employeeId);
-      if (!p || !e) return;
-      const pct = t.startMs && t.durationMs ? Math.min(100, Math.round(((Date.now() - t.startMs) / t.durationMs) * 100)) : 0;
-      feed.push({ icon: isBake(p) ? "◐" : "▣", tone: "b", text: `${e.name} ${isBake(p) ? "peče" : "doplňuje"} ${p.name}${pct > 0 ? ` · ${pct} %` : ""}` });
-    });
-    training.forEach((x) => feed.push({ icon: "✎", tone: "b", text: `${byId.get(x.employeeId)?.name} je na školení v zázemí` }));
-    ZONES.forEach((z) => {
-      const pr = zoneProblems(z.key);
-      if (pr.length) feed.push({ icon: "!", tone: "r", text: `${z.label}: ${pr.length}× problém (${pr.slice(0, 3).map((p) => `${p.name} – ${levelOf(p, day) === "expired" ? "prošlé" : "došlo"}`).join(", ")}${pr.length > 3 ? "…" : ""})` });
-    });
-    if (queueLen >= 4) feed.push({ icon: "₭", tone: "r", text: `U pokladen je fronta (${queueLen} lidí) – pošli někoho odbíhat na pokladnu` });
-    if (open && !feed.length) feed.push({ icon: "✓", tone: "g", text: "Všechno běží v klidu." });
-    if (!open) feed.push({ icon: "☾", tone: "", text: hour < 8 || hour > 21 ? "Prodejna je zavřená." : "Na směně teď nikdo není." });
-  }
-
-  return (
-    <div style={{ marginTop: 22 }}>
-      <style>{MAP_CSS}</style>
-      <div className="panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Půdorys prodejny {live && <span className="live-tag" style={{ marginLeft: 8 }}><i /> ŽIVĚ</span>}</h2>
-            <p>
-              {shifts.length ? shifts.map((s) => `${s.name} ${s.start}–${s.end}`).join(" · ") : "Teď neběží žádná směna"}
-              {absent > 0 ? ` · nepřítomných: ${absent}` : ""}
-              {open ? ` · v prodejně cca ${crowd} zákazníků` : ""}
-            </p>
-          </div>
-          <div className="toolbar" style={{ margin: 0 }}>
-            <select value={view} onChange={(e) => setView(e.target.value)}>
-              <option value="now">Právě teď (živě)</option>
-              {plan.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.start}–{s.end})</option>)}
-            </select>
-          </div>
-        </div>
-
-        <svg viewBox="-300 -55 700 415" style={{ width: "100%", height: "auto", display: "block" }} role="img" aria-label="Izometrická mapa prodejny">
-          <polygon points={floorOf({ x: 0, y: 0, w: 12, h: 9 })} fill="#eef0f4" stroke="#cfd5de" strokeWidth="1.5" />
-          {Array.from({ length: 13 }, (_, i) => (
-            <line key={`v${i}`} x1={iso(i, 0)[0]} y1={iso(i, 0)[1]} x2={iso(i, 9)[0]} y2={iso(i, 9)[1]} stroke="rgba(0,0,0,0.05)" />
-          ))}
-          {Array.from({ length: 10 }, (_, i) => (
-            <line key={`h${i}`} x1={iso(0, i)[0]} y1={iso(0, i)[1]} x2={iso(12, i)[0]} y2={iso(12, i)[1]} stroke="rgba(0,0,0,0.05)" />
-          ))}
-          <polygon points={pts([iso(0, 0), iso(0, 9), iso(0, 9, 40), iso(0, 0, 40)])} fill="#d9dee8" />
-          <polygon points={pts([iso(0, 0), iso(12, 0), iso(12, 0, 40), iso(0, 0, 40)])} fill="#c9d0dd" />
-
-          {ZONES.map((z) => {
-            const { low } = zoneInfo(z);
-            const pr = live ? zoneProblems(z.key).length : 0;
-            return (
-              <g key={z.key}>
-                <polygon points={floorOf(z.rect)} fill={z.color} stroke={low ? "#b42318" : "#ffffff"} strokeWidth={low ? 3 : 2} />
-                {pr > 0 && (
-                  <polygon points={floorOf(z.rect)} fill="#f04438" opacity="0.15">
-                    <animate attributeName="opacity" values="0.08;0.35;0.08" dur="1.8s" repeatCount="indefinite" />
-                  </polygon>
-                )}
-              </g>
-            );
-          })}
-
-          {[...BOXES].sort((a, b) => a.x + a.w + a.y + a.h - (b.x + b.w + b.y + b.h)).map((b, i) => (
-            <g key={i}>
-              <polygon points={pts([iso(b.x, b.y + b.h), iso(b.x + b.w, b.y + b.h), iso(b.x + b.w, b.y + b.h, b.z), iso(b.x, b.y + b.h, b.z)])} fill={shade(b.color, 0.78)} />
-              <polygon points={pts([iso(b.x + b.w, b.y + b.h), iso(b.x + b.w, b.y), iso(b.x + b.w, b.y, b.z), iso(b.x + b.w, b.y + b.h, b.z)])} fill={shade(b.color, 0.6)} />
-              <polygon points={floorOf(b, b.z)} fill={b.color} />
-            </g>
-          ))}
-
-          {/* Zákazníci a fronta */}
-          {[...shoppers, ...queue].map((c) => {
-            const [cx, cy] = iso(c.tx, c.ty);
-            return (
-              <g key={c.id} className="map-cust" style={{ transform: `translate(${cx}px, ${cy}px)` }}>
-                <ellipse cx="0" cy="1" rx="5" ry="2.3" fill="rgba(0,0,0,0.15)" />
-                <circle cx="0" cy="-7" r="5" fill="#98a2b3" stroke="#fff" strokeWidth="1" />
-              </g>
-            );
-          })}
-
-          {ZONES.map((z) => {
-            const { members, need, low } = zoneInfo(z);
-            const pr = live ? zoneProblems(z.key).length : 0;
-            let text = z.label;
-            if (z.position) text += `  ${members.length}/${need}`;
-            if (z.key === "pokladny") text += ` · druhé ${cashBackup.length}/${cashNeed}`;
-            if (pr) text += `  ⚠ ${pr}`;
-            const width = text.length * 6.4 + 18;
-            const [lx, ly] = iso(...z.anchor);
-            const red = low || pr > 0;
-            return (
-              <g key={`l${z.key}`} transform={`translate(${lx},${ly})`}>
-                <rect x={-width / 2} y={-11} width={width} height={22} rx={11} fill="#ffffff" stroke={red ? "#b42318" : "#d5dce5"} strokeWidth="1.5" />
-                <text x="0" y="4" textAnchor="middle" fontSize="11" fontWeight="700" fill={red ? "#b42318" : "#344054"}>{text}</text>
-              </g>
-            );
-          })}
-
-          {/* Porouchané vybavení */}
-          {live && broken.map((e) => {
-            const spot = EQUIP_SPOT[e.id];
-            if (!spot) return null;
-            const [ex, ey] = iso(spot[0], spot[1], 20);
-            return (
-              <g key={e.id} transform={`translate(${ex},${ey})`}>
-                <circle r="10" fill="#f04438" stroke="#fff" strokeWidth="2">
-                  <animate attributeName="r" values="9;12;9" dur="1.2s" repeatCount="indefinite" />
-                </circle>
-                <text y="4" textAnchor="middle" fontSize="11" fontWeight="800" fill="#fff">!</text>
-                <title>{`${e.name} nefunguje${e.fault ? ` – ${e.fault}` : ""}`}</title>
-              </g>
-            );
-          })}
-
-          {placed.map(({ x, tx, ty, color, badge, doing }) => {
-            const e = byId.get(x.employeeId);
-            if (!e) return null;
-            const [px, py] = iso(tx, ty);
-            return (
-              <g key={x.employeeId} className="map-person" style={{ transform: `translate(${px}px, ${py}px)` }}>
-                <ellipse cx="0" cy="2" rx="10" ry="4.5" fill="rgba(0,0,0,0.2)" />
-                <circle cx="0" cy="-12" r="12" fill={color} stroke="#ffffff" strokeWidth="2" />
-                <text x="0" y="-8.5" textAnchor="middle" fontSize="10" fontWeight="700" fill="#ffffff">{initials(e.name)}</text>
-                {(badge || (x.coversCash && x.position !== "Hlavní pokladní")) && (
-                  <g>
-                    <circle cx="11" cy="-23" r="7" fill={badge ? "#1d4ed8" : "#d9a521"} stroke="#ffffff" strokeWidth="1.5" />
-                    <text x="11" y="-20.5" textAnchor="middle" fontSize="7" fontWeight="700" fill="#ffffff">{badge ?? "Kč"}</text>
-                  </g>
-                )}
-                <title>{`${e.name} – ${doing}${x.coversCash && x.position !== "Hlavní pokladní" ? " (odbíhá na pokladnu)" : ""}`}</title>
-              </g>
-            );
-          })}
-        </svg>
-        {present.length === 0 && (
-          <div className="empty-employees">Na vybrané směně zatím nikdo není. Přidej lidi v Plánu směn.</div>
-        )}
-        <p style={{ fontSize: 12, color: "#667085", margin: "8px 0 0" }}>Modrý odznak = právě doplňuje (▣), peče (◐) nebo je na školení (✎) · zlaté Kč = odbíhá na pokladnu · šedé tečky = zákazníci · červeně blikající úsek = prošlé nebo došlé zboží · červený vykřičník = porucha. Najeď myší na člověka a uvidíš, co dělá.</p>
-      </div>
-
-      {live && (
-        <div className="panel">
-          <div className="panel-heading"><div><h2>Co se právě děje</h2><p>Mění se živě s tím, co lidé v prodejně dělají</p></div></div>
-          <div className="map-feed">
-            {feed.map((f, i) => <div key={i}><i className={f.tone}>{f.icon}</i><span>{f.text}</span></div>)}
-          </div>
-        </div>
-      )}
-
-      <div className="panel">
-        <div className="panel-heading">
-          <div><h2>Kdo co dělá</h2><p>Červeně jsou zóny, kde chybí lidé. Zlaté „Kč“ znamená, že člověk odbíhá na pokladny 2–4.</p></div>
-        </div>
-        <div className="coverage">
-          {ZONES.filter((z) => z.position).map((z) => {
-            const { members, need, low } = zoneInfo(z);
-            return (
-              <div key={z.key} className={`coverage-item ${low ? "low" : ""}`}>
-                <span>{z.label}</span>
-                <strong>{members.length} / {need}</strong>
-                <span>{members.map((x) => byId.get(x.employeeId)?.name).join(", ") || "nikdo"}</span>
-              </div>
-            );
-          })}
-          <div className={`coverage-item ${cashBackup.length < cashNeed ? "low" : ""}`}>
-            <span>Druhé pokladny (odbíhají)</span>
-            <strong>{cashBackup.length} / {cashNeed}</strong>
-            <span>{cashBackup.map((x) => byId.get(x.employeeId)?.name).join(", ") || "nikdo"}</span>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 /* ---------- Komunikace (e-mailová schránka a požadavky) ---------- */
 
@@ -8777,7 +8489,6 @@ const navigation = [
   { icon: "☀", label: "Dovolené" },
   { icon: "⇄", label: "Výpomoc" },
   { icon: "◎", label: "Training" },
-  { icon: "◫", label: "Mapa prodejny" },
   { icon: "▣", label: "Zásoby a zboží" },
   { icon: "♧", label: "Statistiky" },
   { icon: "✉", label: "Komunikace" },
@@ -9280,7 +8991,14 @@ export default function Home() {
   };
 
   /* --- Výpomoc na jiné prodejně --- */
-  const planOfDay = (d: number) => cleanPlan(dayPlans[String(d)] ?? plan, new Set(employees.map((e) => e.id)));
+  // Plán dne se počítá jednou a pamatuje, dokud se nezmění plán nebo lidi.
+  const planDayCache = useMemo(() => new Map<number, Shift[]>(), [dayPlans, plan, employees]);
+  const validIds = useMemo(() => new Set(employees.map((e) => e.id)), [employees]);
+  const planOfDay = (d: number) => {
+    let pl = planDayCache.get(d);
+    if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? plan, validIds); planDayCache.set(d, pl); }
+    return pl;
+  };
   const helpEmployees = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
   const sendHelp = (mailId: string, ids: string[]) => {
     const m = mails.find((x) => x.id === mailId);
@@ -10938,7 +10656,6 @@ export default function Home() {
   const priorityActions: Record<"shift" | "stock" | "leave", PrioAct[]> = {
     shift: [
       { label: "Plán směn", run: () => setActivePage("Plán směn") },
-      { label: "Mapa prodejny", run: () => setActivePage("Mapa prodejny") },
     ],
     stock: [
       { label: `Poslat doplnit, co dochází (${nearLowCount})`, run: () => stockActions.restockLow(), disabled: nearLowCount === 0 },
@@ -10964,7 +10681,7 @@ export default function Home() {
     { key: "mail", count: openMails, dot: "normal", title: "Nevyřízené e-maily", sub: `Komunikace · ${openMails} čeká`, open: () => setActivePage("Komunikace"), acts: [] as PrioAct[] },
   ];
   // Zítřek na první pohled: obsazení směn, kdo chybí, závoz, žádosti.
-  const tomorrow = (() => {
+  const tomorrow = activePage !== "Přehled" ? { shifts: [] as { id: string; name: string; time: string; filled: number; need: number; missing: number; missingText: string }[], away: [] as string[], deliveryItems: 0, deliveryQty: 0, leaveReq: 0, help: 0 } : (() => {
     const t = day + 1;
     const st = expectedForDay(employees, leaves, t, loans);
     const pl = planOfDay(t);
@@ -11490,8 +11207,6 @@ export default function Home() {
                   ? "Naplánuj směny na dny dopředu. Šablona platí pro každý den, konkrétní den si můžeš upravit zvlášť."
                   : activePage === "Dovolené"
                   ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
-                  : activePage === "Mapa prodejny"
-                  ? "Živý pohled do prodejny – kdo kde pracuje, co doplňuje, kde jsou zákazníci, fronty, problémy a poruchy."
                   : activePage === "Zásoby a zboží"
                   ? "Zboží podle kategorií – co dochází, co došlo a co je prošlé. Objednávej, odepisuj a posílej lidi doplňovat."
                   : activePage === "Nastavení"
@@ -11524,8 +11239,6 @@ export default function Home() {
                 <LeavePage leaves={leaves} setLeaves={setLeaves} employees={employees} plan={safePlan} rules={leaveRules} setRules={setLeaveRules}
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
-              ) : activePage === "Mapa prodejny" ? (
-                <StoreMap plan={safePlan} employees={employees} activeShifts={activeShifts} products={products} tasks={stockTasks} equipment={equipment} day={day} hour={hour} />
               ) : activePage === "Zásoby a zboží" ? (
                 <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway} />
