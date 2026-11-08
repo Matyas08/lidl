@@ -279,6 +279,9 @@ const shiftCovers = (s: Shift, min: number) => {
   return from <= to ? min >= from && min < to : min >= from || min < to;
 };
 
+// Cena za kus na haléře (u slev na levné zboží, např. rohlíky).
+const money2 = (amount: number) =>
+  new Intl.NumberFormat("cs-CZ", { style: "currency", currency: "CZK", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
 const money = (amount: number) =>
   new Intl.NumberFormat("cs-CZ", { style: "currency", currency: "CZK", maximumFractionDigits: 0 }).format(amount);
 
@@ -3607,8 +3610,12 @@ type Product = {
   ordered: number; // celkem na cestě (součet inbound)
   orderAt: number | null; // nejbližší dodávka (herní hodina)
   inbound?: Inbound[]; // jednotlivé objednávky na cestě
-  discount: boolean;
+  discount: boolean; // je zlevněno
+  discountPct?: number; // o kolik % (když chybí, platí původních 30 %)
 };
+// Sleva: efektivní procento a o kolik víc lidí zboží kupuje (čím větší sleva, tím víc, ale s klesajícím účinkem).
+const discPct = (p: { discount: boolean; discountPct?: number }) => (p.discount ? Math.max(0, Math.min(90, p.discountPct ?? 30)) : 0);
+const discBoost = (pct: number) => (pct <= 0 ? 1 : 1 + 2.4 * Math.pow(pct / 100, 0.8));
 // Doplnění, které lidé na směně udělali sami, když manažer nebyl přihlášen – čeká, až ho manažer odklikne.
 type AwayRestock = {
   id: string; productId: string; name: string; category: Category; qty: number; by: string; byId?: string;
@@ -3966,7 +3973,7 @@ type StockActions = {
   bakeBatch: (ids: string[], workerId: string) => void;
   restock: (id: string, workerId?: string) => void;
   restockLow: () => void;
-  discount: (id: string) => void;
+  discount: (id: string, pct?: number) => void; // pct 0 = zrušit slevu
   workersFor: (id: string) => WorkerOption[];
 };
 // Kdo může jít doplňovat: lidé na směně; hlavní pokladník je zamčený (je na pokladně).
@@ -3985,6 +3992,7 @@ function StockButtons({ p, day, tasks, employees, actions }: {
   const canOrder = whCap(p) - p.warehouse - p.ordered > 0 && daysLeft(p, day) < 2;
   const [picking, setPicking] = useState(false);
   const [who, setWho] = useState("");
+  const [disc, setDisc] = useState<string | null>(null); // otevřené nastavení slevy – co manažer napsal do políčka (%)
   const [wo, setWo] = useState<{ qty: number; reason: WoReason; note: string } | null>(null);
   const options = picking ? actions.workersFor(p.id) : [];
   const usable = options.filter((o) => !o.disabled);
@@ -4009,7 +4017,45 @@ function StockButtons({ p, day, tasks, employees, actions }: {
           <button className="skip-button" onClick={() => setPicking(false)}>×</button>
         </>
       )}
-      {level === "soon" && <button className="skip-button" onClick={() => actions.discount(p.id)}>Zlevnit −30 %</button>}
+      {disc === null && p.shelf > 0 && level !== "expired" && (
+        <button className={p.discount ? "start-button" : "skip-button"} title="Nastavit slevu v %"
+          onClick={() => setDisc(p.discount ? String(discPct(p)) : "")}>
+          {p.discount ? `Sleva −${discPct(p)} % ✎` : level === "soon" ? "% Zlevnit (končí)" : "% Zlevnit"}
+        </button>
+      )}
+      {disc !== null && (() => {
+        const raw = disc.replace(",", ".").trim();
+        const num = Number(raw);
+        const valid = raw !== "" && Number.isFinite(num) && num >= 0 && num <= 90;
+        const v = valid ? Math.round(num) : 0;
+        const price = p.price * (1 - v / 100);
+        const margin = price - p.price * PURCHASE_RATIO;
+        const apply = () => { if (valid) { actions.discount(p.id, v); setDisc(null); } };
+        return (
+          <div className="wo-form" style={{ flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "#344054" }}>Sleva</span>
+            <input autoFocus inputMode="numeric" placeholder="např. 25" value={disc} style={{ width: 80 }} title="Napiš, o kolik % zlevnit (0–90)"
+              onChange={(e) => setDisc(e.target.value.replace(/[^\d.,]/g, ""))}
+              onKeyDown={(e) => { if (e.key === "Enter") apply(); if (e.key === "Escape") setDisc(null); }} />
+            <span style={{ fontSize: 12 }}>%</span>
+            <button className="start-button" disabled={!valid} onClick={apply}>{valid && v === 0 ? "Bez slevy" : valid ? `Zlevnit −${v} %` : "Zlevnit"}</button>
+            {p.discount && <button className="dismiss-button" onClick={() => { actions.discount(p.id, 0); setDisc(null); }}>Zrušit slevu</button>}
+            <button className="skip-button" onClick={() => setDisc(null)}>×</button>
+            <span style={{ fontSize: 12, color: "#475467", flexBasis: "100%" }}>
+              {raw === "" ? "Napiš, o kolik procent chceš zboží zlevnit (0–90 %), a potvrď Enterem."
+                : !valid ? <span style={{ color: "#b42318" }}>Zadej číslo od 0 do 90.</span>
+                : <>
+                    {money2(p.price)} → <strong>{money2(price)}</strong> · prodej cca <strong>{discBoost(v).toFixed(1)}×</strong> víc
+                    {" · "}
+                    <span style={{ color: margin < 0 ? "#b42318" : "#067647", fontWeight: 600 }}>
+                      {margin < 0 ? `prodáváš pod nákupní cenou (−${money2(-margin)} / ks)` : `zisk ${money2(margin)} / ks`}
+                    </span>
+                    {margin < 0 && level !== "soon" && " – vyplatí se hlavně u zboží, které by jinak prošlo"}
+                  </>}
+            </span>
+          </div>
+        );
+      })()}
       {canOrder && (level !== "ok" || p.warehouse < p.min) && (
         <button className="skip-button" onClick={() => actions.order(p.id)} title="Objedná doporučené množství na nejbližší ranní závoz">Objednat</button>
       )}
@@ -4361,7 +4407,7 @@ function makeReport(l: Leader, author: Employee | undefined, onBehalf: string | 
     if (x === "expired") return "Ihned vyřadit a odepsat (Prošlé)";
     if (x === "out") return p.warehouse > 0 ? (isBake(p) ? "Upéct z polotovaru" : "Doplnit ze skladu") : `Objednat ${recommendQty(p, abs, day) || packOf(p)} ks${p.ordered ? " (už je na cestě)" : ""}`;
     if (x === "low") return p.warehouse > 0 ? (isBake(p) ? "Dopéct" : "Doplnit ze skladu") : "Objednat na ranní závoz";
-    if (x === "soon") return "Zlevnit −30 % / prodat přednostně";
+    if (x === "soon") return "Zlevnit (třeba −30 %) / prodat přednostně";
     return "";
   };
   const items: ReportItem[] = mine.filter((p) => lv(p) !== "ok")
@@ -5329,7 +5375,7 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
                 </div>
                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                   <LevelBadge level={level} />
-                  {p.discount && <Chip label="Vysoká" text="−30 %" />}
+                  {p.discount && <Chip label="Vysoká" text={`−${discPct(p)} %`} />}
                 </div>
                 <StockButtons p={p} day={day} tasks={tasks} employees={employees} actions={actions} />
               </div>
@@ -8884,11 +8930,19 @@ export default function Home() {
       addEvent("▣", "gold", `Doplňování: ${created.length} položek`, created.map((k) => productOf(k.productId)?.name).join(", "));
       setNotice(`Posláno doplnit ${created.length} položek.${left.length ? ` Na ${left.length} už nezbyl volný člověk (${left.slice(0, 4).join(", ")}${left.length > 4 ? "…" : ""}).` : ""}`);
     },
-    discount: (id) => {
+    discount: (id, pct = 30) => {
       const p = productOf(id);
       if (!p) return;
-      patchProduct(id, { discount: true });
-      addEvent("Kč", "gold", `Zlevněno: ${p.name}`, "−30 % kvůli blížící se expiraci");
+      const v = Math.max(0, Math.min(90, Math.round(pct)));
+      if (v === 0) {
+        patchProduct(id, { discount: false, discountPct: undefined });
+        addEvent("Kč", "gold", `Sleva zrušena: ${p.name}`, `Zpět na ${money2(p.price)}`);
+        return setNotice(`${p.name}: sleva zrušena.`);
+      }
+      patchProduct(id, { discount: true, discountPct: v });
+      const newPrice = p.price * (1 - v / 100);
+      addEvent("Kč", "gold", `Zlevněno: ${p.name} −${v} %`, `${money2(p.price)} → ${money2(newPrice)} · prodej cca ${discBoost(v).toFixed(1)}×`);
+      setNotice(`${p.name}: sleva −${v} % (${money2(newPrice)}). Lidé ho budou brát zhruba ${discBoost(v).toFixed(1)}× víc.`);
     },
   };
 
@@ -9068,18 +9122,21 @@ export default function Home() {
         acc = { ...acc, factorSum: acc.factorSum + factor, factorHours: acc.factorHours + 1 };
         let sold = 0;
         let hourRevenue = 0;
+        let hourCost = 0;
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
-          const n = Math.min(p.shelf, Math.round(p.perHour * (0.2 + Math.random() * 0.8) * (p.discount ? 1.8 : 1) * factor));
+          const pct = discPct(p);
+          const n = Math.min(p.shelf, Math.round(p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor));
           if (n === 0) return p;
           sold += n;
-          hourRevenue += n * p.price * (p.discount ? 0.7 : 1);
+          hourRevenue += n * p.price * (1 - pct / 100);
+          hourCost += n * p.price * PURCHASE_RATIO; // nákupní cena se platí z plné ceny – velká sleva může jít pod náklady
           const left = p.shelf - n;
           if (left === 0) ev("!", "red", `Došlo: ${p.name}`, "Regál je prázdný", t);
           return { ...p, shelf: left, discount: left === 0 ? false : p.discount };
         });
         const storeRevenue = hourRevenue * SORTIMENT_FACTOR;
-        const cogs = storeRevenue * PURCHASE_RATIO;
+        const cogs = hourCost * SORTIMENT_FACTOR;
         acc = {
           ...acc,
           revenue: acc.revenue + storeRevenue,
