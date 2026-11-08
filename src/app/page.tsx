@@ -985,6 +985,17 @@ const PLN_CSS = `
 .pln-slot.mini i { width: auto; height: auto; flex: none; background: none; color: #667085; font-size: 15px; line-height: 1; font-weight: 700; }
 .pln-slot.mini select { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; opacity: 0; cursor: pointer; padding: 0; }
 .pe-card { position: relative; background: #fff; border: 1px solid #e4e7ec; border-radius: 8px; padding: 7px 8px; display: grid; gap: 6px; cursor: grab; }
+/* DPP / DPČ – barevný proužek vlevo, barevné iniciály a štítek. */
+.pe-pill.k-dpp, .pe-card.k-dpp { border-left: 4px solid #7a5af8; background: #faf8ff; }
+.pe-pill.k-dpc, .pe-card.k-dpc { border-left: 4px solid #0e9384; background: #f5fbfa; }
+.pe-pill.k-dpp .av, .pe-card.k-dpp .av { background: #ebe9fe; color: #5925dc; }
+.pe-pill.k-dpc .av, .pe-card.k-dpc .av { background: #ccfbef; color: #107569; }
+.pe-pill.k-dpp em.br, .pe-card.k-dpp em.ctag { background: #7a5af8; border-color: #7a5af8; color: #fff; font-weight: 700; }
+.pe-pill.k-dpc em.br, .pe-card.k-dpc em.ctag { background: #0e9384; border-color: #0e9384; color: #fff; font-weight: 700; }
+.pe-card em.ctag { font-style: normal; font-size: 10px; border-radius: 4px; padding: 0 5px; margin-right: 5px; border: 1px solid; }
+.pe-legend { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; font-size: 12px; color: #475467; }
+.pe-legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; margin-left: 4px; }
+.pe-legend i.k-dpp { background: #7a5af8; } .pe-legend i.k-dpc { background: #0e9384; }
 .pe-card:active { cursor: grabbing; }
 .pe-card.warn { border-color: #fec84b; }
 .pe-card.bad { border-color: #fda29b; }
@@ -1833,6 +1844,9 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   );
 }
 
+// Barevné odlišení DPP / DPČ v plánu směn.
+const contractCls = (e: Employee) => (e.contract === "DPP" ? "k-dpp" : e.contract === "DPČ" ? "k-dpc" : "");
+
 function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null, onEditShift, onDeleteShift, brigCheck }: {
   brigCheck?: (e: Employee, s: Shift) => BrigCheck; // limity DPP / DPČ
   onEditShift?: (s: Shift) => void; // úprava vlastní směny (název, čas, počty lidí)
@@ -2016,13 +2030,14 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       <div key={x.employeeId} draggable title="Táhni myší = přesun na jinou pozici nebo směnu"
         onDragStart={(ev) => { ev.dataTransfer.setData("text/plain", x.employeeId); ev.dataTransfer.effectAllowed = "move"; }}
         onDragEnd={() => setDragOver(null)}
-        className={`pe-card ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"}`}>
+        className={`pe-card ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${contractCls(e)}`}>
         <div className="pe-card-h">
           <span className="av">{initials(e.name)}</span>
           <div className="who">
             <strong>{e.name}</strong>
             <small>
-              {e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")} · ${e.contract}` : e.contract}
+              {isBrigadnik(e) && <em className="ctag">{e.contract}</em>}
+              {e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")}${isBrigadnik(e) ? "" : ` · ${e.contract}`}` : isBrigadnik(e) ? "" : e.contract}
               {e.role ? ` · ${e.role}` : ""}
               {(e.focus ?? []).map((fc) => (fc === "Pekárna" ? " · ◐ pekárna" : " · ❦ čerstvost")).join("")}
             </small>
@@ -2113,11 +2128,12 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       <div key={x.employeeId} title={tip} draggable
         onDragStart={(ev) => { ev.dataTransfer.setData("text/plain", x.employeeId); ev.dataTransfer.effectAllowed = "move"; }}
         onDragEnd={() => setDragOver(null)}
-        className={`pe-pill ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${on ? "on" : ""}`}>
+        className={`pe-pill ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${on ? "on" : ""} ${contractCls(e)}`}>
         <span className="pe-open" role="button" tabIndex={0} onClick={() => setPicked(on ? null : { sid: s.id, eid: x.employeeId })}>
           <span className="av">{initials(e.name)}</span>
           <span className="nm">{e.name}</span>
-          {e.guestOf ? <em className="g">⇄</em> : isBrigadnik(e) ? <em className="br">{e.contract}</em> : null}
+          {e.guestOf && <em className="g">⇄</em>}
+          {isBrigadnik(e) && <em className="br">{e.contract}</em>}
           {isBrigadnik(e) && !e.guestOf && brigCheck && (() => { const c = brigCheck(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }); return c.pct != null && c.pct >= LIMIT_WARN ? <LimitBar pct={c.pct} text={c.note} compact /> : null; })()}
         </span>
         {canFresh && (
@@ -2200,6 +2216,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
       <div className="pe-wrap">
         <div className="pe-toolbar">
+          <span className="pe-legend"><i className="k-dpp" />DPP <i className="k-dpc" />DPČ</span>
           <span>Volných lidí: <strong>{free.filter((e) => !isManagement(e.id)).length}</strong> · <b>×</b> odebere · <b>přetažením</b> přesuneš na jinou pozici nebo směnu{layout === "rows" ? " · klik na jméno = podrobnosti" : ""}</span>
           <span style={{ flex: 1 }} />
           <div className="pln-seg">
