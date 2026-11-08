@@ -8596,7 +8596,8 @@ const WA_CSS = `
 `;
 const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#1d4ed8", "#be123c", "#047857", "#4338ca"];
 
-function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp }: {
+function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus }: {
+  aiStatus: string | null;
   contacts: ChatContact[];
   onDutyOf: (id: string) => boolean;
   list: string[];
@@ -8726,6 +8727,11 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
             <small>{isBoss ? `${BOSS_ROLE} · odpovídá do minuty` : `${cur?.role} · ${onDutyOf(open) ? "🟢 na směně – hned to vyřeší" : "není v práci – odpoví později"}`}</small>
           </div>
         </div>
+        {!isBoss && aiStatus && (
+          <div style={{ background: "#fffaeb", borderBottom: "1px solid #fedf89", color: "#93370d", fontSize: 12, padding: "6px 16px" }}>
+            ⚠ AI teď neodpovídá: {aiStatus} Úkoly (doplnit, zlevnit, vyhodit, objednat) se i tak provedou.
+          </div>
+        )}
         <div className="wa-msgs" ref={box}>
           {curMsgs.length === 0 && (
             <div className="wa-empty">
@@ -8916,6 +8922,7 @@ export default function Home() {
   const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [], Array.isArray);
   const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
   const chatInflight = useRef<Set<string>>(new Set());
+  const [aiStatus, setAiStatus] = useState<string | null>(null); // proč AI neodpovídá (null = funguje)
   const [sessions, setSessions] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
   const [lenkaQueue, setLenkaQueue] = usePersisted<string[]>("sms-lenka-queue-v1", [], Array.isArray);
   const [autoSettings, setAutoSettings] = usePersisted<AutoSettings>("sms-auto-v1", DEFAULT_AUTO, isRecord);
@@ -9384,17 +9391,26 @@ export default function Home() {
       `Dnes tržby ${money(today.revenue)}, odpisy ${money(today.writeOffs)}.`,
     ].join("\n");
   };
-  // Zeptá se AI (src/app/api/chat/route.ts). Když není dostupná, vrátí null a použije se vestavěná odpověď.
+  // Zeptá se AI (src/app/api/boss/route.ts – stejný soubor jako Tomáš). Když není dostupná, vrátí null a použije se vestavěná odpověď.
   const askAI = async (system: string, messages: { role: "user" | "assistant"; content: string }[]): Promise<string | null> => {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 12000);
-      const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ system, messages }), signal: ctrl.signal });
+      const timer = window.setTimeout(() => ctrl.abort(), 15000);
+      const r = await fetch("/api/boss", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ system, messages }), signal: ctrl.signal });
       window.clearTimeout(timer);
-      if (!r.ok) return null;
-      const j = (await r.json()) as { text?: string };
-      return j.text?.trim() || null;
+      const j = (await r.json().catch(() => ({}))) as { text?: string; error?: string };
+      if (!r.ok || !j.text?.trim()) {
+        // Proč AI neodpověděla – ukáže se ve WhatsAppu, ať je jasné, co opravit.
+        setAiStatus(r.status === 404 ? "Soubor src/app/api/boss/route.ts na serveru chybí (404) – nahraj ho a znovu nasaď."
+          : r.status === 400 ? "Na serveru je ještě starý api/boss/route.ts – nahraď ho novým a znovu nasaď."
+          : r.status === 501 ? "Na serveru není nastavený klíč (GEMINI_API_KEY / GROQ_API_KEY / ANTHROPIC_API_KEY) – po přidání znovu nasaď."
+          : `AI vrátila chybu ${r.status}${j.error ? ` (${j.error})` : ""} – odpovídají vestavěné odpovědi.`);
+        return null;
+      }
+      setAiStatus(null);
+      return j.text.trim();
     } catch {
+      setAiStatus("AI se nepodařilo zavolat (síť / časový limit) – odpovídají vestavěné odpovědi.");
       return null;
     }
   };
@@ -9508,9 +9524,20 @@ export default function Home() {
       notes.push(status);
     }
     const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+    // Bez úkolu: pozdrav / dotaz / obecná zpráva – odpověď podle toho, co se v prodejně děje.
+    const tt = normCz(text);
+    const outN = scope.filter((p) => levelOf(p, day) === "out").length;
+    const expN = scope.filter((p) => levelOf(p, day) === "expired").length;
+    const quick = outN || expN
+      ? `${outN ? `došlo ${outN} druhů zboží` : ""}${outN && expN ? " a " : ""}${expN ? `${expN}× prošlé v regálu` : ""} – mám to vyřešit?`
+      : "regály jsou v pořádku";
+    const small = /^(ahoj|cau|cus|nazdar|dobry den|zdravim|hoj)\b/.test(tt) ? `Ahoj! Jsem na place, ${quick}.`
+      : /dekuj|diky|dik\b/.test(tt) ? "Není zač 🙂"
+      : /\?/.test(text) ? `Koukám na to – ${quick}.`
+      : `Jasně, beru na vědomí. Jinak ${quick}.`;
     const reply = done.length
       ? `Jasně, ${done.join(". ")}.${notes.length ? ` ${cap(notes.join(". "))}.` : ""}`
-      : notes.length ? cap(notes.join(". ")).replace(/\?\.$/, "?").replace(/([^.?!👍])$/, "$1.") : "Ok, rozumím 👍";
+      : notes.length ? cap(notes.join(". ")).replace(/\?\.$/, "?").replace(/([^.?!👍])$/, "$1.") : small;
     return { onDuty, done, notes, reply };
   };
   const sendChat = (cid: string, text: string) => {
@@ -11521,7 +11548,7 @@ export default function Home() {
                     if (id === BOSS_CHAT) { if (lastMs > bossSeen) setBossSeen(lastMs); }
                     else if (lastMs > (chatSeen[id] ?? 0)) setChatSeen((x) => ({ ...x, [id]: lastMs }));
                   }}
-                  stamp={stamp} />
+                  stamp={stamp} aiStatus={aiStatus} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
