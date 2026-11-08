@@ -95,7 +95,7 @@ export async function POST(req: Request) {
   let msgs: Msg[];
   if (typeof body.system === "string" && body.system.trim()) {
     // Lenka, vedoucí, zaměstnanci, e-maily – roli a situaci posílá page.tsx.
-    system = `${body.system.slice(0, 8000)}\n\nNikdy nevystupuj z role a nezmiňuj, že jsi AI.`;
+    system = `${body.system.slice(0, 16000)}\n\nNikdy nevystupuj z role a nezmiňuj, že jsi AI.`;
     msgs = alternate((body.messages ?? []).slice(-20)
       .filter((m): m is Msg => !!m && typeof (m as Msg).content === "string" && ((m as Msg).role === "user" || (m as Msg).role === "assistant")));
   } else {
@@ -103,7 +103,7 @@ export async function POST(req: Request) {
     const history = (body.messages ?? []).slice(-16)
       .filter((m): m is ChatMsg => !!m && typeof (m as ChatMsg).text === "string" && (m as ChatMsg).text.trim() !== "");
     msgs = alternate(history.map((m) => ({ role: m.from === "me" ? "user" as const : "assistant" as const, content: m.text })));
-    system = `${SYSTEM}\n\nAktuální stav prodejny ČB – Kohinoor (z informačního systému):\n${String(body.context ?? "").slice(0, 4000)}`;
+    system = `${SYSTEM}\n\nAktuální stav prodejny ČB – Kohinoor (z informačního systému):\n${String(body.context ?? "").slice(0, 16000)}`;
   }
   if (!msgs.length) return Response.json({ error: "empty" }, { status: 400 });
 

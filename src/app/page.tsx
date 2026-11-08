@@ -9234,14 +9234,43 @@ export default function Home() {
   // Krátký popis stavu prodejny pro AI (jen skutečná data ze hry).
   const storeContext = () => {
     const names = (l: Product[]) => l.slice(0, 8).map((p) => p.name).join(", ") || "nic";
+    const nm = (id: string) => employees.find((e) => e.id === id)?.name ?? "?";
     const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+    // Rozpis směny: kdo je na jaké pozici, kdo odbíhá na pokladnu, kdo dělá čerstvost, kdo chybí.
+    const crew = (sh: Shift, staffList: Employee[]) => {
+      const byIdL = new Map(staffList.map((e) => [e.id, e]));
+      const byPos = new Map<string, string[]>();
+      sh.members.forEach((m) => {
+        const e = byIdL.get(m.employeeId);
+        if (!e) return;
+        const tags = [isBrigadnik(e) ? e.contract : "", m.fresh ? "specialista čerstvosti" : "", m.coversCash && m.position !== "Hlavní pokladní" ? "odbíhá na pokladny 2–4" : "",
+          !isPresent(e) ? `NENÍ TU – ${e.status.toLowerCase()}` : "", stockTasks.some((t) => t.employeeId === e.id) ? `teď doplňuje ${products.find((p) => p.id === stockTasks.find((t) => t.employeeId === e.id)?.productId)?.name ?? ""}` : ""]
+          .filter(Boolean).join(", ");
+        byPos.set(m.position, [...(byPos.get(m.position) ?? []), `${e.name}${tags ? ` (${tags})` : ""}`]);
+      });
+      const c = coverageOf(sh.members, staffList, needsOf(sh));
+      return `${sh.name} ${sh.start}–${sh.end}: ${[...byPos.entries()].map(([pos, l]) => `${pos}: ${l.join(", ")}`).join("; ") || "nikdo"}${c.missing.length ? ` → CHYBÍ ${missingText(c)}` : " → obsazeno"}.`;
+    };
+    const tmr = day + 1;
+    const tmrStaff = expectedForDay(employees, leaves, tmr, loans);
+    const away = employees.filter((e) => !e.guestOf && ["Dovolená", "Nemoc", "Výpomoc", "Školení"].includes(e.status));
+    const lenkaE = employees.find((e) => e.id === LENKA_ID);
+    const leadersOn = [LENKA_ID, ...LEADERS.map((l) => l.id)].filter((id) => chatOnDuty(id)).map(nm);
     return [
       `Den ${day} (${weekdayOf(day)} ${dateOf(day)}), ${clock}. Prodejna ${MY_STORE}.`,
-      activeShifts.length ? `Právě běží: ${activeShifts.map((sh) => sh.name).join(" + ")} – přítomno ${cov.present} lidí${cov.missing.length ? `, chybí ${missingText(cov)}` : ", plně obsazeno"}.` : "Teď neběží žádná směna.",
-      `Prošlé v regálu: ${names(products.filter((p) => levelOf(p, day) === "expired"))}. Došlo: ${names(products.filter((p) => levelOf(p, day) === "out"))}. Dochází: ${names(products.filter((p) => levelOf(p, day) === "low"))}.`,
-      `Právě se doplňuje: ${stockTasks.map((t) => products.find((p) => p.id === t.productId)?.name).filter(Boolean).slice(0, 8).join(", ") || "nic"}.`,
-      `Porouchané vybavení: ${equipment.filter((e) => e.broken).map((e) => e.name).join(", ") || "nic"}.`,
-      `Dnes tržby ${money(today.revenue)}, odpisy ${money(today.writeOffs)}.`,
+      activeShifts.length
+        ? `PRÁVĚ NA SMĚNĚ (celkem přítomno ${cov.present}${cov.missing.length ? `, chybí ${missingText(cov)}` : ", plně obsazeno"}):\n${activeShifts.map((sh) => `- ${crew(sh, employees)}`).join("\n")}`
+        : "Teď neběží žádná směna (prodejna zavřená nebo nikdo není naplánovaný).",
+      `Dnešní plán celý:\n${safePlan.map((sh) => `- ${crew(sh, employees)}`).join("\n") || "- nic"}`,
+      `Zítřejší plán (${weekdayOf(tmr)} ${dateOf(tmr)}):\n${planOfDay(tmr).map((sh) => `- ${crew(sh, tmrStaff)}`).join("\n") || "- nic"}`,
+      `Z vedení teď v práci: ${leadersOn.join(", ") || "nikdo"}${lenkaE ? ` (Lenka chodí 7:00–19:00)` : ""}.`,
+      `Nepřítomní: ${away.map((e) => `${e.name} – ${e.status.toLowerCase()}${e.status === "Nemoc" && e.sickUntil ? ` do ${dateOf(e.sickUntil)}` : ""}`).join(", ") || "nikdo"}.`,
+      `Schválené dovolené v příštích 7 dnech: ${leaves.filter((l) => l.state === "Schváleno" && l.to >= day && l.from <= day + 7).map((l) => `${nm(l.employeeId)} ${dateOf(l.from)}–${dateOf(l.to)}`).join(", ") || "žádné"}. Čekající žádosti o volno: ${leaves.filter((l) => l.state === "Čeká").length}.`,
+      `Prošlé v regálu: ${names(products.filter((p) => levelOf(p, day) === "expired"))}. Došlo: ${names(products.filter((p) => levelOf(p, day) === "out"))}. Dochází: ${names(products.filter((p) => levelOf(p, day) === "low"))}. Končí dnes/zítra: ${names(products.filter((p) => levelOf(p, day) === "soon"))}.`,
+      `Zlevněné zboží: ${products.filter((p) => p.discount).map((p) => `${p.name} −${discPct(p)} %`).slice(0, 8).join(", ") || "nic"}.`,
+      `Na cestě (objednáno): ${products.filter((p) => p.ordered > 0).map((p) => `${p.name} ${p.ordered} ks`).slice(0, 8).join(", ") || "nic"}.`,
+      `Porouchané vybavení: ${equipment.filter((e) => e.broken).map((e) => `${e.name}${e.fixAt != null ? ` (opravuje ${e.fixBy})` : ""}`).join(", ") || "nic, vše funguje"}.`,
+      `Dnes zatím: tržby ${money(today.revenue)}, zákazníků ${today.customers}, odpisy ${money(today.writeOffs)}. Zůstatek na účtu ${money(cash)}.`,
     ].join("\n");
   };
   // Zeptá se AI (src/app/api/boss/route.ts – stejný soubor jako Tomáš). Když není dostupná, vrátí null a použije se vestavěná odpověď.
@@ -9428,7 +9457,7 @@ export default function Home() {
         res.onDuty ? "Teď jsi v práci na směně." : "Teď NEJSI v práci – nic jsi udělat nemohl(a), řekni to.",
         res.done.length ? `Na základě jeho zprávy jsi právě udělal(a) tohle – zmiň to konkrétně a nic dalšího si nevymýšlej: ${res.done.join("; ")}.` : "V prodejně jsi teď nic neudělal(a); když chce akci, kterou nejde udělat, vysvětli proč podle poznámek.",
         res.notes.length ? `Poznámky: ${res.notes.join("; ")}.` : "",
-        `Stav prodejny:\n${storeContext()}`,
+        `Aktuální stav prodejny z informačního systému (používej jen tato fakta – kdo je na směně, kdo odbíhá na pokladnu, kdo dělá čerstvost atd.; když se Matyáš ptá, odpověz podle nich):\n${storeContext()}`,
       ].filter(Boolean).join("\n");
       askAI(system, history).then((t) => finish(t || res.reply));
     });
@@ -10716,6 +10745,7 @@ export default function Home() {
       `Dnes zatím: tržby ${money(today.revenue)}, odpisy ${money(today.writeOffs)}.`,
       `Nevyřízené maily: ${mails.filter((m) => !m.sent && !m.archived && m.status !== "Vyřešený" && !m.help).length}, žádosti o výpomoc od jiných prodejen: ${ctx.openHelp}.`,
       `Nováčci v zaučení: ${employees.filter(inOnboarding).map((e) => e.name).join(", ") || "nikdo"}.`,
+      `\nPodrobně:\n${storeContext()}`,
     ].join("\n");
     const history = [...bossMsgs.map((m) => ({ from: m.from, text: m.text }))].slice(-15);
     const finish = (reply: string) => {
