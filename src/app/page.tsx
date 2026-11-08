@@ -5444,7 +5444,9 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
   const [cat, setCat] = useState<Category | "Vše">("Vše");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"Vše" | "Problémy" | "Expirace" | Level>("Vše");
-  const [view, setView] = useState<"stock" | "order" | "wo" | "away">(away.length ? "away" : "stock");
+  const [view, setView] = useState<"stock" | "order" | "wo" | "away" | "incoming">(away.length ? "away" : "stock");
+  // Všechny objednávky na cestě, seřazené podle toho, kdy dorazí.
+  const incoming = products.flatMap((p) => inboundOf(p).map((x, i) => ({ key: `${p.id}-${i}`, p, ...x }))).sort((a, b) => a.at - b.at || a.p.name.localeCompare(b.p.name, "cs"));
   const nearList = products.filter((p) => p.warehouse > 0 && !tasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p)));
 
   const count = (l: Level) => products.filter((p) => levelOf(p, day) === l).length;
@@ -5474,6 +5476,9 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
         <button className={`speed-button ${view === "order" ? "selected" : ""}`} onClick={() => setView("order")}>
           ▤ Objednávka zboží{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
         </button>
+        <button className={`speed-button ${view === "incoming" ? "selected" : ""}`} onClick={() => setView("incoming")}>
+          🚚 Objednáno · na cestě{incoming.length ? ` (${incoming.length})` : ""}
+        </button>
         <button className={`speed-button ${view === "wo" ? "selected" : ""}`} onClick={() => setView("wo")}>
           ✕ Odpisy{woList.some((w) => w.day === day) ? ` · dnes ${woList.filter((w) => w.day === day).length}` : ""}
         </button>
@@ -5492,7 +5497,37 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
           {nearList.length > 0 && <button className="start-button" onClick={actions.restockLow}>▣ Poslat doplnit vše</button>}
         </div>
       )}
-      {view === "away" ? <AwayPanel list={away} dateOf={dateOf} onConfirm={onConfirmAway} onOrder={actions.order} /> : view === "wo" ? <WriteOffPanel list={woList} day={day} dateOf={dateOf} clock={clock} /> : view === "order" ? <OrderPanel products={products} day={day} absHour={absHour} cash={cash} onSend={actions.placeOrder} /> : (
+      {view === "incoming" && (
+        <div className="panel subpage-panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Objednané zboží na cestě</h2>
+              <p>{incoming.length ? `${incoming.length} objednávek · ${incoming.reduce((n, x) => n + x.qty, 0)} ks · běžné dorazí ranním závozem v 6:00, expres do 2 hodin` : "Teď nic objednaného není."}</p>
+            </div>
+          </div>
+          {[...new Set(incoming.map((x) => x.at))].map((at) => {
+            const group = incoming.filter((x) => x.at === at);
+            return (
+              <div key={at} style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "#344054", padding: "6px 0", borderBottom: "1px solid #eaecf0" }}>
+                  🚚 Dorazí {hourLabel(at, day)}{group.some((x) => x.express) ? " · ⚡ expres" : " · ranní závoz"} <span style={{ color: "#667085", fontWeight: 500 }}>· {group.length} druhů, {group.reduce((n, x) => n + x.qty, 0)} ks</span>
+                </div>
+                {group.map((x) => (
+                  <div className="add-row" key={x.key} style={{ alignItems: "center" }}>
+                    <span style={{ flex: 1, minWidth: 200, fontSize: 13, color: "#344054" }}>
+                      <strong>{x.p.name}</strong> <small style={{ color: "#667085" }}>· {x.p.category}</small>
+                    </span>
+                    <span style={{ fontSize: 13, minWidth: 90 }}><strong>{x.qty} ks</strong>{x.express ? " ⚡" : ""}</span>
+                    <span style={{ fontSize: 12, color: "#667085", minWidth: 190 }}>teď: regál {x.p.shelf}/{x.p.max} · sklad {x.p.warehouse}</span>
+                    <span style={{ fontSize: 12, color: "#667085", minWidth: 110 }}>≈ {money(orderCost(x.p, x.qty))}</span>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {view === "incoming" ? null : view === "away" ? <AwayPanel list={away} dateOf={dateOf} onConfirm={onConfirmAway} onOrder={actions.order} /> : view === "wo" ? <WriteOffPanel list={woList} day={day} dateOf={dateOf} clock={clock} /> : view === "order" ? <OrderPanel products={products} day={day} absHour={absHour} cash={cash} onSend={actions.placeOrder} /> : (
       <div className="panel subpage-panel">
         <div className="panel-heading">
           <div>
