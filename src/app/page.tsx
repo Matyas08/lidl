@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
 
@@ -1076,6 +1076,13 @@ const PRINT_CSS = `
 .plp .ppl td.off { color: #6b7280; font-size: 8.5px; }
 .plp .ppl td.sum { font-weight: 800; }
 .plp .group td { background: #f3f4f6; font-weight: 800; text-align: left; font-size: 9.5px; }
+.plp .month { font-size: 8.5px; }
+.plp .month th { padding: 2px 0; font-size: 8.5px; }
+.plp .month td { padding: 2px 1px; height: 13px; }
+.plp .month td.who { padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plp .month td.who small { display: block; margin-left: 0; font-size: 7.5px; }
+.plp .month td.wkd { background: #f9fafb; }
+.plp .month .code { min-width: 0; padding: 0 2px; font-size: 8px; }
 @media print {
   @page { size: A4 landscape; margin: 7mm; }
   body > *:not(.plp) { display: none !important; }
@@ -1087,7 +1094,8 @@ const PRINT_CSS = `
 }
 `;
 
-function PrintPlan({ days, startOptions, start, setStart, planOf, staffOf, allEmployees, dateOf, day, onClose }: {
+function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staffOf, allEmployees, dateOf, day, onClose, lastDay }: {
+  lastDay: number; // poslední den, který jde plánovat (pro měsíční rozpis)
   days: number[];
   startOptions: number[];
   start: number;
@@ -1100,6 +1108,10 @@ function PrintPlan({ days, startOptions, start, setStart, planOf, staffOf, allEm
   onClose: () => void;
 }) {
   const [showPeople, setShowPeople] = useState(true);
+  // Týden = rozpis po směnách a pozicích; Měsíc = rozpis po lidech na celý měsíc (řádky lidé, sloupce dny).
+  const [mode, setMode] = useState<"week" | "month">("week");
+  const monthDays = Array.from({ length: Math.max(1, Math.min(31, lastDay - start + 1)) }, (_, i) => start + i);
+  const days = mode === "month" ? monthDays : weekDays;
   const byIdAll = new Map(allEmployees.map((e) => [e.id, e]));
   const names: string[] = [];
   days.forEach((d) => planOf(d).forEach((s) => { if (!names.includes(s.name)) names.push(s.name); }));
@@ -1159,11 +1171,90 @@ function PrintPlan({ days, startOptions, start, setStart, planOf, staffOf, allEm
             {startOptions.map((d) => <option key={d} value={d}>{DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{d === day ? " (dnes)" : ""}</option>)}
           </select>
         </label>
-        <label><input type="checkbox" checked={showPeople} onChange={(e) => setShowPeople(e.target.checked)} /> 2. strana: přehled po lidech</label>
+        <label>Rozsah
+          <select value={mode} onChange={(e) => setMode(e.target.value as "week" | "month")}>
+            <option value="week">Týden (7 dní)</option>
+            <option value="month">Měsíc ({monthDays.length} dní)</option>
+          </select>
+        </label>
+        {mode === "week" && <label><input type="checkbox" checked={showPeople} onChange={(e) => setShowPeople(e.target.checked)} /> 2. strana: přehled po lidech</label>}
         <button className="go" onClick={() => window.print()}>Tisknout</button>
         <button onClick={onClose}>Zavřít</button>
       </div>
 
+      {mode === "month" && (() => {
+        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, D = dovolená, N = nemoc, V = výpomoc, prázdné = volno).
+        const cell = (e: Employee, d: number) => {
+          const st = staffOf(d).find((x) => x.id === e.id) ?? e;
+          const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
+          const m = sh?.members.find((x) => x.employeeId === e.id);
+          if (st.status === "Dovolená") return { t: "D", cls: "off", h: 0 };
+          if (st.status === "Nemoc") return { t: "N", cls: "off", h: 0 };
+          if (st.status === "Výpomoc") return { t: "V", cls: "off", h: 0 };
+          if (!sh || !m) return { t: "", cls: "", h: 0 };
+          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
+          const c = code(sh.name);
+          return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: shiftHours(sh) };
+        };
+        const shiftNames: string[] = [];
+        monthDays.forEach((d) => planOf(d).forEach((s) => { if (!shiftNames.includes(s.name)) shiftNames.push(s.name); }));
+        return (
+          <div className="plp-sheet">
+            <Head title="Plán směn – měsíční rozpis" />
+            <table className="ppl month">
+              <thead>
+                <tr>
+                  <th style={{ width: "34mm" }}>Zaměstnanec</th>
+                  {monthDays.map((d) => <th key={d} className={isWeekend(d) ? "we" : ""}>{dateOf(d).split(".")[0]}<small>{DAY_SHORT[weekdayIndex(d)]}</small></th>)}
+                  <th style={{ width: "9mm" }}>Směn</th>
+                  <th style={{ width: "10mm" }}>Hodin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {groups.map((g) => (
+                  <Fragment key={g.label}>
+                    <tr className="group"><td colSpan={monthDays.length + 3}>{g.label}</td></tr>
+                    {g.list.map((e) => {
+                      const cells = monthDays.map((d) => cell(e, d));
+                      return (
+                        <tr key={e.id}>
+                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}</small></td>
+                          {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls}>{c.t}</span> : c.t}</td>)}
+                          <td className="sum">{cells.filter((c) => c.h > 0).length}</td>
+                          <td className="sum">{Math.round(cells.reduce((n, c) => n + c.h, 0))}</td>
+                        </tr>
+                      );
+                    })}
+                  </Fragment>
+                ))}
+                <tr className="group"><td colSpan={monthDays.length + 3}>Obsazení směn (přítomno / potřeba)</td></tr>
+                {shiftNames.map((name) => (
+                  <tr key={name}>
+                    <td className="who">{name}<small>{shiftTime(name)}</small></td>
+                    {monthDays.map((d) => {
+                      const sh = planOf(d).find((s) => s.name === name);
+                      if (!sh) return <td key={d} className="off">–</td>;
+                      const cov = coverageOf(sh.members, staffOf(d), needsOf(sh));
+                      const need = needTotal(cov);
+                      const ok = !cov.missing.length;
+                      return <td key={d} style={{ fontSize: 8, fontWeight: 700, color: ok ? "#374151" : "#b91c1c" }}>{filledTotal(cov)}/{need}</td>;
+                    })}
+                    <td colSpan={2} />
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="legend">
+              {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
+              <span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
+              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span>
+            </div>
+            <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
+          </div>
+        );
+      })()}
+      {mode === "week" && (
+        <>
       {/* Strana 1: rozpis po směnách a pozicích */}
       <div className="plp-sheet">
         <Head title="Plán směn – rozpis pozic" />
@@ -1287,6 +1378,8 @@ function PrintPlan({ days, startOptions, start, setStart, planOf, staffOf, allEm
           </div>
           <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
         </div>
+      )}
+        </>
       )}
     </div>,
     document.body,
@@ -1505,7 +1598,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
             days={Array.from({ length: 7 }, (_, i) => Math.max(day, printStart) + i)}
             startOptions={Array.from({ length: PLAN_HORIZON - 6 }, (_, i) => day + i)}
             start={Math.max(day, printStart)} setStart={setPrintStart}
-            planOf={planOfDayLocal} staffOf={staffOf} allEmployees={employees} dateOf={dateOf} day={day}
+            planOf={planOfDayLocal} staffOf={staffOf} allEmployees={employees} dateOf={dateOf} day={day} lastDay={lastDay}
             onClose={() => setPrintOpen(false)} />
         )}
         <div className="pln-days" style={{ alignItems: "center" }}>
