@@ -1848,7 +1848,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   const byId = new Map(employees.map((e) => [e.id, e]));
   const taken = new Set(plan.flatMap((s) => s.members.map((x) => x.employeeId)));
   const free = employees
-    .filter((e) => e.status === "Aktivní" && !taken.has(e.id) && !isManagement(e.id) && (!e.guestOf || allowGuests))
+    .filter((e) => e.status === "Aktivní" && !taken.has(e.id) && (!e.guestOf || allowGuests))
     .sort((a, b) => Number(!!a.guestOf) - Number(!!b.guestOf) || a.name.localeCompare(b.name));
   const patch = (id: string, change: Partial<Shift>) =>
     setPlan((list) => list.map((s) => (s.id === id ? { ...s, ...change } : s)));
@@ -1978,9 +1978,10 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             ok.length > 0 && <optgroup label="Vedoucí, zástupci, manažeři">{ok.map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>
           ) : (
             <>
-              {ok.some((e) => !e.guestOf && !isBrigadnik(e)) && <optgroup label="Kmenoví (HPP)">{ok.filter((e) => !e.guestOf && !isBrigadnik(e)).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
+              {ok.some((e) => !e.guestOf && !isBrigadnik(e) && !isManagement(e.id)) && <optgroup label="Kmenoví (HPP)">{ok.filter((e) => !e.guestOf && !isBrigadnik(e) && !isManagement(e.id)).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
               {ok.some((e) => !e.guestOf && isBrigadnik(e)) && <optgroup label="Brigádníci (DPP / DPČ)">{ok.filter((e) => !e.guestOf && isBrigadnik(e)).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
               {ok.some((e) => e.guestOf) && <optgroup label="Půjčení z jiných prodejen">{ok.filter((e) => e.guestOf).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
+              {ok.some((e) => isManagement(e.id)) && <optgroup label="Vedení prodejny">{ok.filter((e) => isManagement(e.id)).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
             </>
           )}
           {no.length > 0 && (
@@ -2199,7 +2200,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
       <div className="pe-wrap">
         <div className="pe-toolbar">
-          <span>Volných lidí: <strong>{free.length}</strong> · <b>×</b> odebere · <b>přetažením</b> přesuneš na jinou pozici nebo směnu{layout === "rows" ? " · klik na jméno = podrobnosti" : ""}</span>
+          <span>Volných lidí: <strong>{free.filter((e) => !isManagement(e.id)).length}</strong> · <b>×</b> odebere · <b>přetažením</b> přesuneš na jinou pozici nebo směnu{layout === "rows" ? " · klik na jméno = podrobnosti" : ""}</span>
           <span style={{ flex: 1 }} />
           <div className="pln-seg">
             <button className={layout === "cards" ? "on" : ""} onClick={() => setLayout("cards")}>▦ Karty</button>
