@@ -779,6 +779,70 @@ const PLN_CSS = `
 .pln-chip.ok { background: #dcfae6; color: #067647; } .pln-chip.warn { background: #fef0c7; color: #93370d; } .pln-chip.bad { background: #fee4e2; color: #b42318; }
 .pln-chip.cash { background: #f4f3ff; color: #5925dc; }
 .pln-empty { text-align: center; color: #98a2b3; font-size: 13px; padding: 26px; border: 1.5px dashed #e4e7ec; border-radius: 14px; }
+
+/* --- Kompaktní editor dne (pe-*) --- */
+.pe-alert { background: #fef3f2; border: 1px solid #fecaca; color: #7a271a; border-radius: 14px; padding: 10px 14px; font-size: 13px; line-height: 1.45; }
+.pe-wrap { background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; padding: 14px; display: grid; gap: 10px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.pe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #475467; padding: 2px 4px 4px; }
+.pln-btn.sm { padding: 2px 8px; font-size: 12px; border-radius: 8px; }
+.pe-shift { border: 1px solid #e7ebf2; border-left: 4px solid var(--c); border-radius: 14px; background: #fff; overflow: hidden; }
+.pe-shift.bad { border-color: #fecaca; border-left-color: var(--c); }
+.pe-sh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 14px; cursor: pointer; user-select: none; }
+.pe-sh:hover { background: #fafbfc; }
+.pe-sh h3 { margin: 0; font-size: 15px; font-weight: 800; color: #101828; }
+.pe-chev { color: #98a2b3; font-size: 12px; width: 10px; }
+.pe-time { display: inline-flex; align-items: center; gap: 2px; background: #f2f4f7; border-radius: 8px; padding: 1px 4px; font-size: 13px; color: #475467; cursor: default; }
+.pe-time input { border: 0; background: transparent; font: inherit; font-weight: 700; color: #344054; width: 70px; }
+.pe-stat { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 9px; background: #ecfdf3; color: #067647; }
+.pe-stat.warn { background: #fffaeb; color: #b54708; }
+.pe-stat.bad { background: #fef3f2; color: #b42318; }
+.pe-stat.none { background: #f2f4f7; color: #667085; }
+.pe-meta { font-size: 12px; color: #667085; margin-left: auto; }
+.pe-prog { height: 3px; background: #f2f4f7; }
+.pe-prog i { display: block; height: 100%; background: var(--c); }
+.pe-body { padding: 4px 14px 10px; }
+.pe-row { display: grid; grid-template-columns: 236px minmax(0, 1fr); align-items: center; gap: 4px 12px; padding: 6px 0; border-top: 1px dashed #eef1f6; }
+.pe-row:first-child { border-top: 0; }
+.pe-row.low .pe-pos .lb { color: #b42318; }
+.pe-pos { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pe-pos .ic { width: 24px; height: 24px; border-radius: 7px; display: inline-grid; place-items: center; font-size: 12px; font-weight: 800; flex: 0 0 24px; }
+.pe-pos .lb { font-size: 13px; font-weight: 700; color: #344054; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-pos .ct { margin-left: auto; font-size: 11px; font-weight: 800; color: #067647; background: #ecfdf3; border-radius: 999px; padding: 1px 7px; }
+.pe-pos .ct.low { color: #b42318; background: #fef3f2; }
+.pe-people { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.pe-pill { position: relative; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #e4e7ec; background: #fff; border-radius: 999px; padding: 2px 10px 2px 2px; font: inherit; font-size: 13px; color: #101828; cursor: pointer; max-width: 100%; }
+.pe-pill:hover { border-color: #b8c4da; }
+.pe-pill.on { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.14); }
+.pe-pill.warn { border-color: #fcd34d; background: #fffcf0; }
+.pe-pill.bad { border-color: #fca5a5; background: #fff6f6; }
+.pe-pill.out { opacity: .55; text-decoration: line-through; }
+.pe-pill .av { width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 800; display: inline-grid; place-items: center; flex: 0 0 24px; }
+.pe-pill .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-pill em { font-style: normal; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 0 5px; }
+.pe-pill em.br { background: #fff4e5; color: #b54708; }
+.pe-pill em.g { background: #e0f2fe; color: #0369a1; }
+.pe-pill em.fr { background: #ecfdf3; color: #067647; }
+.pe-pill em.ca { background: #f4f3ff; color: #5b21b6; }
+.pe-pill .dot { position: absolute; top: -2px; right: -2px; width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; border: 2px solid #fff; }
+.pe-pill.bad .dot { background: #dc2626; }
+.pe-people .pln-slot { margin: 0; padding: 0 0 0 8px; border-radius: 999px; min-height: 30px; width: auto; display: inline-flex; align-items: center; gap: 4px; }
+.pe-people .pln-slot i { font-style: normal; }
+.pe-people .pln-slot select { width: auto; max-width: 220px; font-size: 12px; padding: 4px 6px; }
+.pe-edit { grid-column: 1 / -1; background: #f8fafc; border: 1px solid #dbe4f3; border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; }
+.pe-edit-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; color: #101828; }
+.pe-edit-a { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pe-edit-a label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #475467; }
+.pe-edit-a select { border: 1px solid #d0d5dd; border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 13px; background: #fff; }
+.pe-edit-n { font-size: 12px; font-weight: 600; line-height: 1.5; }
+.pe-note { font-size: 12px; font-weight: 600; margin-top: 6px; }
+.pe-note.warn { color: #b54708; }
+.pln-cell .miss { font-size: 11px; font-weight: 600; color: #b42318; line-height: 1.3; margin-top: 2px; }
+.pln-cell .ok { font-size: 11px; color: #98a2b3; }
+.pln-dayh { cursor: pointer; border-radius: 10px; padding: 4px 6px !important; }
+.pln-dayh:hover { background: #f2f4f7; }
+.pln-dayh.sel { background: #eff4ff; color: #1d4ed8 !important; }
+.pln-dayh em { display: block; font-style: normal; font-weight: 500; text-transform: none; letter-spacing: 0; font-size: 11px; color: #98a2b3; }
+@media (max-width: 720px) { .pe-row { grid-template-columns: 1fr; } .pe-meta { margin-left: 0; } }
 `;
 
 const PLN_SWATCH: Record<string, string> = {
@@ -1111,6 +1175,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     });
   };
   const planOfDayLocal = (d: number) => cleanPlan(dayPlans[String(d)] ?? template, ids);
+  const [faces, setFaces] = useState(false); // v týdenní tabulce ukázat lidi (kolečka s iniciálami)
 
   // Limity DPP / DPČ: kolik hodin má brigádník naplánováno v den d (mimo plánovaný den).
   const brigCheck = (e: Employee, s: Shift): BrigCheck => {
@@ -1243,17 +1308,14 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
             planOf={planOfDayLocal} staffOf={staffOf} allEmployees={employees} dateOf={dateOf} day={day}
             onClose={() => setPrintOpen(false)} />
         )}
-        <div className="pln-days">
+        <div className="pln-days" style={{ alignItems: "center" }}>
           <button className={`pln-day ${sel === "template" ? "sel" : ""}`} onClick={() => setSel("template")}>
             <small>Vzor</small><strong>Šablona</strong><em>pro všechny dny</em>
           </button>
-          {days.map((d) => (
-            <button key={d} className={`pln-day ${selDay === d ? "sel" : ""}`} onClick={() => setSel(d)}>
-              <small>{d === day ? "Dnes" : d === day + 1 ? "Zítra" : DAY_SHORT[weekdayIndex(d)]}</small>
-              <strong><span className={`pln-dot ${dayState(d)}`} />{dateOf(d)}{dayPlans[String(d)] ? " ✎" : ""}</strong>
-              <em>{off(d) ? `${off(d)} nepřítomno` : "všichni k dispozici"}</em>
-            </button>
-          ))}
+          <span style={{ fontSize: 12, color: "#667085", flex: 1, minWidth: 200 }}>Den vybereš kliknutím na jeho sloupec v tabulce.</span>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, color: "#344054", cursor: "pointer" }}>
+            <input type="checkbox" checked={faces} onChange={(e) => setFaces(e.target.checked)} /> Zobrazit lidi v tabulce
+          </label>
         </div>
 
         {/* Týdenní přehled: řádky = směny, sloupce = dny. */}
@@ -1262,7 +1324,13 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
             <thead>
               <tr>
                 <th className="rowh">Směna</th>
-                {days.map((d) => <th key={d}>{DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}</th>)}
+                {days.map((d) => (
+                  <th key={d} className={`pln-dayh ${selDay === d ? "sel" : ""}`} onClick={() => setSel(d)} title="Upravit tento den">
+                    <span className={`pln-dot ${dayState(d)}`} style={{ marginRight: 5 }} />
+                    {d === day ? "Dnes" : d === day + 1 ? "Zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{dayPlans[String(d)] ? " ✎" : ""}
+                    <em>{off(d) ? `${off(d)} nepřítomno` : "všichni k dispozici"}</em>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -1285,7 +1353,12 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                       <td key={d} className={`pln-cell ${selDay === d ? "sel" : ""}`} onClick={() => setSel(d)} title={tips}>
                         <div className="num">{filled}/{need}<span style={{ color }}>{cov.missing.length ? `−${missingCount(cov)}` : "✓"}</span></div>
                         <div className="bar"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%`, background: color }} /></div>
-                        <div className="pln-faces">
+                        {!faces && (cov.missing.length ? <div className="miss">Chybí {missingText(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
+                        {!faces && (() => {
+                          const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf)).length;
+                          return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek)</div> : null;
+                        })()}
+                        {faces && <div className="pln-faces">
                           {[...sh.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)).map((m) => {
                             const e = dayById.get(m.employeeId) ?? byId.get(m.employeeId);
                             if (!e) return null;
@@ -1302,7 +1375,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                               </span>
                             );
                           })}
-                        </div>
+                        </div>}
                       </td>
                     );
                   })}
@@ -1311,14 +1384,14 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
             </tbody>
           </table>
         </div>
-        <div className="pln-legend">
+        {faces && <div className="pln-legend">
           {POSITIONS.filter((p) => p.name !== "Bez pozice").map((p) => (
             <span key={p.name}><i className="pln-face" style={{ width: 12, height: 12, background: PLN_SWATCH[p.name] }} />{p.short}</span>
           ))}
           <span><span className="pln-dot bad" /> nesmí (11 h odpočinek)</span>
           <span><span className="pln-dot ok" /> nováček + trenér spolu</span>
           <span><span className="pln-dot warn" /> nováček bez trenéra</span>
-        </div>
+        </div>}
       </div>
 
       <div className="pln-bar">
@@ -1334,15 +1407,15 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         {selDay !== null && own && <button className="pln-btn" onClick={saveAsTemplate}>Použít jako šablonu</button>}
       </div>
 
-      <div className="pln-card">
-        <div className="pln-head">
-          <div>
-            <h2>Vlastní směny</h2>
-            <p>Přidej si vlastní směnu – třeba noční na doplňování. Zadáš název, od kdy do kdy a kolik lidí na ní má být (případně i na jakých pozicích).
-              {template.some((x) => x.custom) ? ` Máš: ${template.filter((x) => x.custom).map((x) => `${x.name} ${x.start}–${x.end}`).join(", ")}.` : ""}</p>
-          </div>
-          {!csOpen && <button className="pln-btn primary" onClick={() => openCustom()}>+ Přidat vlastní směnu</button>}
-        </div>
+      <div className={csOpen ? "pln-card" : "pln-bar"}>
+        {csOpen ? (
+          <div className="pln-head"><div><h2>{csEdit ? "Upravit vlastní směnu" : "Nová vlastní směna"}</h2><p>Zadej název, od kdy do kdy a kolik lidí na ní má být (případně i na jakých pozicích).</p></div></div>
+        ) : (
+          <>
+            <span className="grow"><strong>Vlastní směny:</strong> {template.some((x) => x.custom) ? template.filter((x) => x.custom).map((x) => `${x.name} ${x.start}–${x.end}`).join(", ") : "zatím žádné – přidej třeba noční směnu na doplňování"}</span>
+            <button className="pln-btn primary" onClick={() => openCustom()}>+ Přidat vlastní směnu</button>
+          </>
+        )}
         {csOpen && (
           <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
@@ -1564,201 +1637,207 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     );
   };
 
-  const PersonRow = ({ s, x, index }: { s: Shift; x: Member; index: number }) => {
+  // Kompaktní zobrazení: člověk = malý štítek, kliknutím se otevře úprava (pozice, čerstvost, pokladna, odebrat).
+  const [picked, setPicked] = useState<{ sid: string; eid: string } | null>(null);
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
+  const TONE = ["#d97706", "#7c3aed", "#2563eb", "#0d9488"];
+
+  const flagsOf = (s: Shift, x: Member) => {
+    const e = byId.get(x.employeeId);
+    if (!e) return { bad: [] as string[], warn: [] as string[], ok: [] as string[] };
+    const bad: string[] = [];
+    const warn: string[] = [];
+    const ok: string[] = [];
+    const rest = restIssue?.(x.employeeId, s) ?? null;
+    if (rest) bad.push(`Nesmí: ${rest}`);
+    if (!isPresent(e)) bad.push(e.status);
+    if (x.position === "Vedení směny" && !canLead(e)) bad.push(`nemůže vést směnu`);
+    if (x.position === "Pekař" && !hasFocus(e, "Pekárna")) bad.push("nemá zaměření pekárna");
+    if (x.fresh && !hasFocus(e, "Čerstvost")) bad.push("nemá zaměření čerstvost");
+    if (x.position === "Bez pozice") warn.push("přiděl pozici");
+    const pi = pairingInfo(e, s, plan, byId, planDay);
+    if (pi) (pi.ok ? ok : warn).push(pi.text.replace(/^[^\wÁ-ž]+/, ""));
+    return { bad, warn, ok };
+  };
+
+  const pill = (s: Shift, x: Member) => {
     const e = byId.get(x.employeeId);
     if (!e) return null;
-    const rest = restIssue?.(x.employeeId, s) ?? null;
-    const pi = pairingInfo(e, s, plan, byId, planDay);
-    const mid = isMidShift(s);
+    const f = flagsOf(s, x);
+    const on = picked?.sid === s.id && picked.eid === x.employeeId;
+    const tip = [`${e.name} – ${x.position}`, e.guestOf ? `⇄ ${e.guestOf}` : e.contract, ...f.bad.map((t) => `⚠ ${t}`), ...f.warn.map((t) => `! ${t}`), ...f.ok].join("\n");
     return (
-      <div className={`pln-person ${isPresent(e) ? "" : "out"}`}>
-        <div className="av" style={{ background: AVATAR_COLORS[index % AVATAR_COLORS.length] }}>{initials(e.name)}</div>
-        <div className="who">
-          <strong title={e.name}>{e.name}</strong>
-          <div className="pln-tags">
-            {e.guestOf
-              ? <span className="pln-tag guest">⇄ {e.guestOf.replace("Prodejna ", "")} · {e.contract}</span>
-              : <span className={`pln-tag ${isBrigadnik(e) ? "br" : "hpp"}`}>{e.contract}</span>}
-            {e.role && <span className="pln-tag">{e.role}</span>}
-            {!isPresent(e) && <span className="pln-tag bad">{e.status}</span>}
-            {x.position === "Vedení směny" && !canLead(e) && <span className="pln-tag bad">nemůže vést</span>}
-            {x.position === "Bez pozice" && <span className="pln-tag mid">přiděl pozici</span>}
-            {x.position === "Pekař" && !hasFocus(e, "Pekárna") && <span className="pln-tag bad">nemá zaměření pekárna</span>}
-            {x.fresh && !hasFocus(e, "Čerstvost") && <span className="pln-tag bad">nemá zaměření čerstvost</span>}
-            {(e.focus ?? []).map((f) => <span key={f} className="pln-tag ok">{f === "Pekárna" ? "◐ pekárna" : "❦ čerstvost"}</span>)}
-          </div>
+      <button key={x.employeeId} title={tip}
+        className={`pe-pill ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${on ? "on" : ""}`}
+        onClick={() => setPicked(on ? null : { sid: s.id, eid: x.employeeId })}>
+        <span className="av" style={{ background: PLN_SWATCH[x.position] ?? "#98a2b3" }}>{initials(e.name)}</span>
+        <span className="nm">{e.name}</span>
+        {e.guestOf ? <em className="g">⇄</em> : isBrigadnik(e) ? <em className="br">{e.contract}</em> : null}
+        {x.fresh && <em className="fr" title="Specialista čerstvosti">❦</em>}
+        {x.coversCash && x.position !== "Hlavní pokladní" && <em className="ca" title="Odbíhá na pokladny 2–4">₭</em>}
+        {(f.bad.length > 0 || f.warn.length > 0) && <i className="dot" />}
+      </button>
+    );
+  };
+
+  // Panel úprav pro vybraného člověka (zobrazí se pod řádkem s jeho pozicí).
+  const editor = (s: Shift) => {
+    if (!picked || picked.sid !== s.id) return null;
+    const x = s.members.find((m) => m.employeeId === picked.eid);
+    const e = x && byId.get(x.employeeId);
+    if (!x || !e) return null;
+    const mid = isMidShift(s);
+    const f = flagsOf(s, x);
+    const pi = pairingInfo(e, s, plan, byId, planDay);
+    return (
+      <div className="pe-edit">
+        <div className="pe-edit-h">
+          <strong>{e.name}</strong>
+          <span className={`pln-tag ${e.guestOf ? "guest" : isBrigadnik(e) ? "br" : "hpp"}`}>{e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")} · ${e.contract}` : e.contract}</span>
+          {e.role && <span className="pln-tag">{e.role}</span>}
+          {(e.focus ?? []).map((fc) => <span key={fc} className="pln-tag ok">{fc === "Pekárna" ? "◐ pekárna" : "❦ čerstvost"}</span>)}
+          {isBrigadnik(e) && !e.guestOf && brigCheck && <span className="pln-tag">{brigCheck(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }).note}</span>}
+          <span style={{ flex: 1 }} />
+          <button className="pln-x" title="Zavřít" onClick={() => setPicked(null)}>×</button>
         </div>
-        <button className="pln-x" title="Odebrat ze směny" onClick={() => remove(s, x.employeeId)}>×</button>
-        <div className="acts">
+        <div className="pe-edit-a">
+          <label>Pozice
+            <select value={x.position} onChange={(ev) => update(s, x.employeeId, { position: ev.target.value as Position })}>
+              {positionsFor(e, x.position, s).map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+            </select>
+          </label>
           {!mid && hasFocus(e, "Čerstvost") && (
-            <button className={`pln-tgl ${x.fresh ? "on" : ""}`} title="Specialista čerstvosti (má zaměření Čerstvost)"
+            <button className={`pln-tgl ${x.fresh ? "on" : ""}`} title="Specialista čerstvosti"
               onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>
               ❦ Čerstvost
             </button>
           )}
           {!mid && x.position !== "Hlavní pokladní" && (
-            <button className={`pln-tgl cash ${x.coversCash ? "on" : ""}`} title="Odbíhá na pokladnu č. 2, 3, 4"
-              onClick={() => update(s, x.employeeId, { coversCash: !x.coversCash })}>
-              ₭ 2–4
+            <button className={`pln-tgl cash ${x.coversCash ? "on" : ""}`} title="Odbíhá na pokladnu č. 2, 3, 4" onClick={() => update(s, x.employeeId, { coversCash: !x.coversCash })}>
+              ₭ Pokladny 2–4
             </button>
           )}
-          <select value={x.position} title="Pozice na směně"
-            onChange={(ev) => update(s, x.employeeId, { position: ev.target.value as Position })}>
-            {positionsFor(e, x.position, s).map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-          </select>
+          <span style={{ flex: 1 }} />
+          <button className="pln-btn" style={{ color: "#b42318" }} onClick={() => { remove(s, x.employeeId); setPicked(null); }}>Odebrat ze směny</button>
         </div>
-        {(rest || pi) && (
-          <div className="pln-note">
-            {rest && <div style={{ color: "#b42318" }}>⚠ Nesmí: {rest}</div>}
-            {pi && (
-              <div style={{ color: pi.ok ? "#067647" : "#b54708" }}>
-                {pi.text}
-                {pi.bringId && <button onClick={() => bringTrainer(s, pi.bringId as string)}>Přidat trenéra sem</button>}
-              </div>
-            )}
+        {(f.bad.length > 0 || f.warn.length > 0 || f.ok.length > 0) && (
+          <div className="pe-edit-n">
+            {f.bad.map((t) => <div key={t} style={{ color: "#b42318" }}>⚠ {t}</div>)}
+            {f.warn.map((t) => <div key={t} style={{ color: "#b54708" }}>! {t}</div>)}
+            {f.ok.map((t) => <div key={t} style={{ color: "#067647" }}>✓ {t}</div>)}
+            {pi?.bringId && <button className="pln-btn" style={{ marginTop: 4 }} onClick={() => bringTrainer(s, pi.bringId as string)}>Přidat trenéra sem</button>}
           </div>
         )}
       </div>
     );
   };
 
+  const issuesCount = (s: Shift) => s.members.filter((x) => { const f = flagsOf(s, x); return f.bad.length || f.warn.length; }).length;
+
   return (
     <>
       {employees.length === 0 && <div className="pln-empty">Zatím nemáš žádné zaměstnance. Nejdřív je přijmi na stránce Zaměstnanci.</div>}
 
-      <div className="pln-card">
-        <div className="pln-head">
-          <div>
-            <h2>Souhrn dne</h2>
-            <p>Každý člověk může být jen na jedné směně. Volných zaměstnanců: <strong>{free.length}</strong>. Ranní a odpolední: 2× vedení, 1× hlavní pokladní, 1× pekař, 2× krabicování, 1× attendant + brigádníci podle potřeby. Mezisměna: 1 člověk. Vlastní směny (např. noční) mají počty, které jsi jim nastavil(a).</p>
-          </div>
-          <button className="pln-btn primary" onClick={confirmPlan}>✓ Potvrdit plán</button>
-        </div>
-        <div className="pln-sum">
-          {plan.map((s) => {
-            const cov = covOf(s);
-            const st = fillState(cov);
-            return (
-              <div key={s.id} className="pln-sumitem" style={{ borderColor: st === "bad" ? "#fecaca" : st === "warn" ? "#fde68a" : "#e7ebf2" }}>
-                <span>{s.name} · {s.start}–{s.end}</span>
-                <strong>{filledTotal(cov)}/{needTotal(cov)} míst · {cov.present} lidí</strong>
-                <small style={{ color: cov.missing.length ? "#b42318" : "#067647" }}>{cov.missing.length ? `Chybí ${missingText(cov)}` : "✓ Obsazeno"}</small>
-                <small style={{ display: "block", color: "#667085", fontWeight: 600, marginTop: 2 }}>mzdy ≈ {money(shiftCost(s))} / den</small>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
       {overLimit.length > 0 && (
-        <div className="pln-card" style={{ borderColor: "#fecaca", background: "#fef3f2" }}>
-          <div className="pln-head">
-            <div>
-              <h2 style={{ color: "#b42318" }}>⚠ Brigádníci přes limit DPP / DPČ</h2>
-              <p>{overLimit.map((x) => `${x.e.name} (${x.s.name}): ${x.issue}`).join(" · ")}. Odeber je z některé směny nebo jim směnu zkrať.</p>
-            </div>
-          </div>
+        <div className="pe-alert">
+          <strong>⚠ Brigádníci přes limit DPP / DPČ:</strong> {overLimit.map((x) => `${x.e.name} (${x.s.name}) – ${x.issue}`).join(" · ")}. Odeber je z některé směny nebo jim směnu zkrať.
         </div>
       )}
 
-      <div className="pln-board">
+      <div className="pe-wrap">
+        <div className="pe-toolbar">
+          <span>Volných lidí: <strong>{free.length}</strong> · každý může být jen na jedné směně · klikni na člověka pro úpravu</span>
+          <span style={{ flex: 1 }} />
+          <button className="pln-btn" onClick={() => setClosed(Object.fromEntries(plan.map((s) => [s.id, true])))}>Sbalit vše</button>
+          <button className="pln-btn" onClick={() => setClosed({})}>Rozbalit vše</button>
+          <button className="pln-btn primary" onClick={confirmPlan}>✓ Potvrdit plán</button>
+        </div>
+
         {plan.map((s, si) => {
           const cov = covOf(s);
           const mid = isMidShift(s);
           const flex = isFlexShift(s);
           const need = needTotal(cov);
           const filled = filledTotal(cov);
+          const st = fillState(cov);
           const allowed = POSITIONS.filter((p) => !mid || !MID_EXCLUDED.includes(p.name));
           const freshName = s.members.find((m) => m.fresh);
-          let idx = 0;
+          const color = TONE[shiftTone(s, si) % TONE.length];
+          const isClosed = !!closed[s.id];
+          const issues = issuesCount(s);
+          const posRow = (key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode) => (
+            <div key={key} className={`pe-row ${low ? "low" : ""}`}>
+              <div className="pe-pos" title={hint}>
+                <span className="ic" style={{ background: `${iconColor}1c`, color: iconColor }}>{icon}</span>
+                <span className="lb">{label}</span>
+                <span className={`ct ${low ? "low" : ""}`}>{count}</span>
+              </div>
+              <div className="pe-people">
+                {people.map((x) => pill(s, x))}
+                {slots}
+              </div>
+              {people.some((x) => picked?.sid === s.id && picked.eid === x.employeeId) && editor(s)}
+            </div>
+          );
           return (
-            <div key={s.id} className={`pln-shift t${shiftTone(s, si)} ${mid ? "is-mid" : ""}`}>
-              <div className="pln-shift-top">
-                <div className="row">
-                  <h3>{s.name}{s.custom && <small style={{ marginLeft: 6, fontSize: 11, fontWeight: 600, color: "#667085" }}>vlastní</small>}</h3>
-                  {s.custom && (
-                    <span style={{ display: "inline-flex", gap: 4 }}>
-                      {onEditShift && <button className="pln-btn" style={{ padding: "2px 8px", fontSize: 12 }} title="Upravit směnu" onClick={() => onEditShift(s)}>✎</button>}
-                      {onDeleteShift && <button className="pln-btn" style={{ padding: "2px 8px", fontSize: 12 }} title="Smazat směnu" onClick={() => onDeleteShift(s)}>🗑</button>}
-                    </span>
-                  )}
-                  <span className="time">
-                    <input type="time" value={s.start} onChange={(e) => setTime(s, { start: e.target.value })} />–
-                    <input type="time" value={s.end} onChange={(e) => setTime(s, { end: e.target.value })} />
+            <div key={s.id} className={`pe-shift ${st}`} style={{ ["--c" as string]: color }}>
+              <div className="pe-sh" onClick={() => setClosed((c) => ({ ...c, [s.id]: !c[s.id] }))}>
+                <span className="pe-chev">{isClosed ? "▸" : "▾"}</span>
+                <h3>{s.name}</h3>
+                {s.custom && <span className="pln-tag">vlastní</span>}
+                <span className="pe-time" onClick={(ev) => ev.stopPropagation()}>
+                  <input type="time" value={s.start} onChange={(e) => setTime(s, { start: e.target.value })} />–
+                  <input type="time" value={s.end} onChange={(e) => setTime(s, { end: e.target.value })} />
+                </span>
+                <span className={`pe-stat ${st}`}>{filled}/{need} {cov.missing.length ? `· chybí ${missingText(cov)}` : "· ✓ obsazeno"}</span>
+                {issues > 0 && <span className="pe-stat warn">⚠ {issues} {issues === 1 ? "upozornění" : "upozornění"}</span>}
+                <span className="pe-meta">
+                  {s.members.length} lidí · ≈ {money(shiftCost(s))}
+                  {!mid && (needsOf(s).fresh > 0 || freshName) && <> · ❦ {freshName ? byId.get(freshName.employeeId)?.name.split(" ")[0] ?? "?" : <b style={{ color: "#b54708" }}>čerstvost nevybrána</b>}</>}
+                  {!mid && cov.cash > 0 && <> · ₭ {cov.cash}</>}
+                  {shiftHours(s) > SHIFT_NORM && <> · ⚠ {shiftHours(s)} h</>}
+                </span>
+                {s.custom && (
+                  <span onClick={(ev) => ev.stopPropagation()} style={{ display: "inline-flex", gap: 4 }}>
+                    {onEditShift && <button className="pln-btn sm" title="Upravit směnu" onClick={() => onEditShift(s)}>✎</button>}
+                    {onDeleteShift && <button className="pln-btn sm" title="Smazat směnu" onClick={() => onDeleteShift(s)}>🗑</button>}
                   </span>
-                </div>
-                <div className="meta">
-                  <span>Obsazeno <strong>{filled}/{need}</strong></span>
-                  <span>{s.members.length} lidí celkem</span>
-                  <span>≈ {money(shiftCost(s))}</span>
-                  {shiftHours(s) > SHIFT_NORM && <span>⚠ {shiftHours(s)} h → přesčasy</span>}
-                </div>
-                <div className="prog"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%` }} /></div>
-              </div>
-
-              <div className="pln-shift-body">
-                {flex ? (
-                  // Mezisměna (1 člověk) nebo vlastní směna jen s počtem lidí: pozici každému vybereš.
-                  <div className={`pln-sec ${cov.present < cov.totalNeed ? "low" : ""}`}>
-                    <div className="pln-sec-h">
-                      <span className="pln-ico">{cov.totalNeed}</span>
-                      <b>{mid ? "Na mezisměně" : "Na směně"}</b>
-                      <small>{cov.totalNeed === 1 ? "jeden člověk" : `${cov.totalNeed} lidé`}, pozici vybereš</small>
-                      <span className={`pln-cnt ${cov.present < cov.totalNeed ? "low" : cov.present > cov.totalNeed ? "over" : ""}`}>{cov.present}/{cov.totalNeed}{cov.present > cov.totalNeed ? ` · ${cov.present - cov.totalNeed} navíc` : ""}</span>
-                    </div>
-                    {[...s.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)).map((x) => <PersonRow key={x.employeeId} s={s} x={x} index={idx++} />)}
-                    {Array.from({ length: Math.max(0, Math.max(mid ? 1 : 0, cov.totalNeed) - s.members.length) }, (_, i) => (
-                      <SlotPicker key={i} s={s} pos={null} label={mid ? "+ Obsadit mezisměnu…" : "+ Obsadit směnu…"} />
-                    ))}
-                    {!mid && s.members.length >= cov.totalNeed && <SlotPicker s={s} pos={null} label="+ Přidat dalšího člověka…" />}
-                  </div>
-                ) : (
-                  allowed.map((p) => {
-                    const people = s.members.filter((m) => m.position === p.name);
-                    const row = cov.rows.find((r) => r.name === p.name);
-                    const n = row?.need ?? 0;
-                    const count = row?.count ?? 0;
-                    if (p.name === "Bez pozice" && people.length === 0) return null;
-                    const low = count < n;
-                    const empty = Math.max(0, n - people.length);
-                    return (
-                      <div key={p.name} className={`pln-sec ${low ? "low" : p.name === "Bez pozice" ? "warn" : ""}`}>
-                        <div className="pln-sec-h">
-                          <span className="pln-ico" style={{ background: `${PLN_SWATCH[p.name]}18`, color: PLN_SWATCH[p.name] }}>{p.icon}</span>
-                          <b title={p.hint}>{p.name}</b>
-                          <small>{p.hint}</small>
-                          <span className={`pln-cnt ${low ? "low" : n === 0 ? "free" : ""}`}>{n === 0 ? `${count}` : `${count}/${n}`}</span>
-                        </div>
-                        {people.map((x) => <PersonRow key={x.employeeId} s={s} x={x} index={idx++} />)}
-                        {Array.from({ length: empty }, (_, i) => <SlotPicker key={i} s={s} pos={p.name} label={`+ Obsadit: ${p.short}…`} />)}
-                        {n === 0 && p.name === "Brigádník" && <SlotPicker s={s} pos="Brigádník" label="+ Přidat brigádníka…" />}
-                      </div>
-                    );
-                  })
                 )}
-                {!flex && s.custom && cov.present < cov.totalNeed && (
-                  <div className="pln-sec low">
-                    <div className="pln-sec-h">
-                      <span className="pln-ico">+</span>
-                      <b>Další lidé</b>
-                      <small>celkem má být na směně {cov.totalNeed} lidí</small>
-                    </div>
-                    <SlotPicker s={s} pos={null} label="+ Přidat člověka…" />
-                  </div>
-                )}
-
-                <div className="pln-foot">
-                  {!mid && (needsOf(s).fresh > 0 || freshName) && (
-                    <span className={`pln-chip ${freshName ? "ok" : "warn"}`} title="Vyber u člověka se zaměřením Čerstvost tlačítkem ❦ Čerstvost">
-                      ❦ Čerstvost: {freshName ? byId.get(freshName.employeeId)?.name ?? "?" : "nevybráno"}
-                    </span>
-                  )}
-                  {!mid && <span className="pln-chip cash">₭ Pokladny 2–4: {cov.cash} {cov.cash === 1 ? "člověk" : "lidi"}</span>}
-                  {cov.unassigned > 0 && <span className="pln-chip warn">? Bez pozice: {cov.unassigned}</span>}
-                  {cov.absent > 0 && <span className="pln-chip bad">Nepřítomno: {cov.absent}</span>}
-                  {cov.missing.length === 0 && <span className="pln-chip ok">✓ Obsazeno</span>}
-                </div>
               </div>
+              <div className="pe-prog"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%` }} /></div>
+
+              {!isClosed && (
+                <div className="pe-body">
+                  {flex
+                    ? posRow("flex", String(cov.totalNeed), color, mid ? "Na mezisměně" : "Na směně", "pozici každému vybereš",
+                        `${cov.present}/${cov.totalNeed}`, cov.present < cov.totalNeed,
+                        [...s.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)),
+                        <>
+                          {Array.from({ length: Math.max(0, Math.max(mid ? 1 : 0, cov.totalNeed) - s.members.length) }, (_, i) => (
+                            <SlotPicker key={i} s={s} pos={null} label={mid ? "Obsadit mezisměnu…" : "Obsadit…"} />
+                          ))}
+                          {!mid && s.members.length >= cov.totalNeed && <SlotPicker s={s} pos={null} label="Přidat dalšího…" />}
+                        </>)
+                    : allowed.map((p) => {
+                        const people = s.members.filter((m) => m.position === p.name);
+                        const row = cov.rows.find((r) => r.name === p.name);
+                        const n = row?.need ?? 0;
+                        const count = row?.count ?? 0;
+                        if (p.name === "Bez pozice" && people.length === 0) return null;
+                        if (n === 0 && people.length === 0 && p.name !== "Brigádník") return null;
+                        const empty = Math.max(0, n - people.length);
+                        return posRow(p.name, p.icon, PLN_SWATCH[p.name] ?? "#667085", p.name, p.hint, n === 0 ? String(count) : `${count}/${n}`, count < n, people,
+                          <>
+                            {Array.from({ length: empty }, (_, i) => <SlotPicker key={i} s={s} pos={p.name} label={`Obsadit: ${p.short}…`} />)}
+                            {n === 0 && p.name === "Brigádník" && <SlotPicker s={s} pos="Brigádník" label="Přidat brigádníka…" />}
+                          </>);
+                      })}
+                  {!flex && s.custom && cov.present < cov.totalNeed &&
+                    posRow("more", "+", color, "Další lidé", `celkem má být na směně ${cov.totalNeed} lidí`, `${cov.present}/${cov.totalNeed}`, true, [],
+                      <SlotPicker s={s} pos={null} label="Přidat člověka…" />)}
+                  {cov.unassigned > 0 && <div className="pe-note warn">? Bez pozice: {cov.unassigned} – přiděl jim pozici (klikni na člověka)</div>}
+                </div>
+              )}
             </div>
           );
         })}
