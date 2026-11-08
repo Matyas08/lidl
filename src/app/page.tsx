@@ -8494,16 +8494,24 @@ function BossPage({ msgs, pending, onSend, hour, stamp, stats }: {
 
 type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[] };
 type ChatPending = { id: string; contactId: string; text: string; dueMs: number };
-type ChatContact = { id: string; name: string; role: string; about: string; personality: string; areas: Category[] };
+type ChatContact = { id: string; name: string; role: string; about: string; personality: string; areas: Category[]; kind: "lead" | "emp"; brig?: boolean };
 const isPlainObject = (x: unknown) => !!x && typeof x === "object" && !Array.isArray(x);
 const BOSS_CHAT = "boss";
 const chatContacts = (staff: Employee[]): ChatContact[] => {
   const out: ChatContact[] = [];
   const lenka = staff.find((e) => e.id === LENKA_ID && e.terminatedDay == null);
-  if (lenka) out.push({ id: LENKA_ID, name: lenka.name, role: "Zástupce manažera", about: "Dohled nad chodem celé prodejny (7:00–19:00)", personality: lenka.personality ?? "Spolehlivá a věcná", areas: [] });
+  if (lenka) out.push({ id: LENKA_ID, name: lenka.name, role: "Zástupce manažera", about: "Dohled nad chodem celé prodejny (7:00–19:00)", personality: lenka.personality ?? "Spolehlivá a věcná", areas: [], kind: "lead" });
   LEADERS.forEach((l) => {
-    if (staff.some((e) => e.id === l.id && e.terminatedDay == null)) out.push({ id: l.id, name: l.name, role: l.role, about: l.areaLabel, personality: l.personality, areas: l.areas });
+    if (staff.some((e) => e.id === l.id && e.terminatedDay == null)) out.push({ id: l.id, name: l.name, role: l.role, about: l.areaLabel, personality: l.personality, areas: l.areas, kind: "lead" });
   });
+  // Běžní zaměstnanci a brigádníci (přidávají se přes +).
+  staff.filter((e) => e.terminatedDay == null && !e.guestOf && !isManagement(e.id) && !LEADERS.some((l) => l.id === e.id))
+    .sort((a, b) => a.name.localeCompare(b.name, "cs"))
+    .forEach((e) => out.push({
+      id: e.id, name: e.name, role: e.role ?? (isBrigadnik(e) ? `Brigádník ${e.contract}` : "Zaměstnanec HPP"),
+      about: e.position ? `Pozice: ${e.position}` : "Práce na prodejně", personality: e.personality ?? "Běžný kolega",
+      areas: [], kind: e.role ? "lead" : "emp", brig: isBrigadnik(e),
+    }));
   return out;
 };
 const normCz = (t: string) => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
@@ -8546,7 +8554,7 @@ const WA_CSS = `
 .wa-side-h { display: flex; align-items: center; gap: 8px; padding: 14px; border-bottom: 1px solid #f2f4f7; }
 .wa-side-h h3 { margin: 0; font-size: 17px; flex: 1; }
 .wa-new { border: 0; background: #16a34a; color: #fff; border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
-.wa-pick { border-bottom: 1px solid #f2f4f7; background: #f9fafb; padding: 8px; display: grid; gap: 4px; }
+.wa-pick { border-bottom: 1px solid #f2f4f7; background: #f9fafb; padding: 8px; display: grid; gap: 4px; max-height: 360px; overflow-y: auto; }
 .wa-pick button { text-align: left; border: 1px solid #e4e7ec; background: #fff; border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
 .wa-pick button:hover { background: #f0fdf4; border-color: #86efac; }
 .wa-list { overflow-y: auto; flex: 1; }
@@ -8607,11 +8615,15 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
 }) {
   const [open, setOpen] = useState<string>(BOSS_CHAT);
   const [picking, setPicking] = useState(false);
+  const [q, setQ] = useState("");
   const [text, setText] = useState("");
   const [topic, setTopic] = useState<string | undefined>(undefined);
   const box = useRef<HTMLDivElement | null>(null);
   const byId = new Map(contacts.map((c) => [c.id, c]));
-  const shown = list.filter((id) => byId.has(id));
+  // Vedení (Lenka + vedoucí) je v seznamu napevno, zaměstnance a brigádníky si přidáváš přes +.
+  const leads = contacts.filter((c) => c.kind === "lead");
+  const shown = list.filter((id) => byId.get(id)?.kind === "emp");
+  const emps = contacts.filter((c) => c.kind === "emp" && normCz(c.name).includes(normCz(q.trim())));
   const msgsOf = (id: string) => chats[id] ?? [];
   const last = (id: string) => { const m = msgsOf(id); return m[m.length - 1]; };
   const unreadOf = (id: string) => msgsOf(id).filter((m) => m.from === "them" && m.ms > (seen[id] ?? 0)).length;
@@ -8641,15 +8653,22 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
       <aside className="wa-side">
         <div className="wa-side-h">
           <h3>Chaty</h3>
-          <button className="wa-new" onClick={() => setPicking(!picking)}>{picking ? "Zavřít" : "+ Nová zpráva"}</button>
+          <button className="wa-new" onClick={() => { setPicking(!picking); setQ(""); }}>{picking ? "Zavřít" : "+ Nová zpráva"}</button>
         </div>
         {picking && (
           <div className="wa-pick">
-            <small style={{ color: "#667085", padding: "0 4px" }}>Komu chceš napsat?</small>
-            {contacts.map((c) => (
-              <button key={c.id} onClick={() => { onAdd(c.id); setOpen(c.id); setPicking(false); }}>
-                <strong>{c.name}</strong> <small style={{ color: "#667085" }}>· {c.role}{onDutyOf(c.id) ? " · na směně" : ""}</small>
-              </button>
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Hledat zaměstnance…" autoFocus
+              style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 8, padding: "6px 10px" }} />
+            {[["Kmenoví zaměstnanci (HPP)", emps.filter((c) => !c.brig)], ["Brigádníci (DPP, DPČ)", emps.filter((c) => c.brig)]].map(([title, l]) => (
+              <div key={title as string} style={{ display: "grid", gap: 4 }}>
+                <small style={{ color: "#667085", padding: "4px 4px 0", fontWeight: 700 }}>{title as string}</small>
+                {(l as ChatContact[]).length === 0 && <small style={{ color: "#98a2b3", padding: "0 4px" }}>nikdo</small>}
+                {(l as ChatContact[]).map((c) => (
+                  <button key={c.id} onClick={() => { onAdd(c.id); setOpen(c.id); setPicking(false); setQ(""); }}>
+                    <strong>{c.name}</strong> <small style={{ color: "#667085" }}>· {c.about.replace("Pozice: ", "")}{onDutyOf(c.id) ? " · 🟢 na směně" : ""}</small>
+                  </button>
+                ))}
+              </div>
             ))}
           </div>
         )}
@@ -8662,6 +8681,22 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
             </div>
             {bossUnread > 0 && <span className="wa-badge">{bossUnread}</span>}
           </div>
+          <div style={{ padding: "8px 14px 4px", fontSize: 11, fontWeight: 700, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em" }}>Vedení</div>
+          {leads.map((c) => {
+            const l = last(c.id);
+            const u = unreadOf(c.id);
+            return (
+              <div key={c.id} className={`wa-item ${open === c.id ? "on" : ""}`} onClick={() => setOpen(c.id)}>
+                {avatar(c.id)}
+                <div className="wa-meta">
+                  <strong>{c.name} <small>{timeOf(l?.ms)}</small></strong>
+                  <span>{l ? `${l.from === "me" ? "Ty: " : ""}${l.text}` : c.role}</span>
+                </div>
+                {u > 0 && <span className="wa-badge">{u}</span>}
+              </div>
+            );
+          })}
+          {shown.length > 0 && <div style={{ padding: "8px 14px 4px", fontSize: 11, fontWeight: 700, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em" }}>Zaměstnanci</div>}
           {shown.map((id) => {
             const c = byId.get(id) as ChatContact;
             const l = last(id);
@@ -8679,7 +8714,7 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
               </div>
             );
           })}
-          {shown.length === 0 && <div style={{ padding: 14, fontSize: 13, color: "#667085" }}>Přes „+ Nová zpráva“ si přidej Lenku nebo kteréhokoli vedoucího.</div>}
+          {shown.length === 0 && <div style={{ padding: 14, fontSize: 13, color: "#667085" }}>Přes „+ Nová zpráva“ si přidej kteréhokoli zaměstnance nebo brigádníka.</div>}
         </div>
       </aside>
 
@@ -8696,7 +8731,9 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
             <div className="wa-empty">
               {isBoss
                 ? "Napiš Tomášovi – hlas problémy na prodejně, žádej o schválení nebo pomoc s lidmi."
-                : `Napiš ${cur?.name.split(" ")[0]} třeba „Koukám, že chybí zboží u masa“, „Zlevni jogurty o 40 %“, „Vyhoď prošlé pečivo“ nebo „Objednej mléko“. Když je na směně, sám to převezme a zařídí.`}
+                : cur?.kind === "emp"
+                  ? `Napiš ${cur?.name.split(" ")[0]} třeba „Doplň mléko“, „Upeč rohlíky“, „Zlevni jogurty o 30 %“ nebo „Vyhoď prošlé banány“. Když je na směně, udělá to sám(a).`
+                  : `Napiš ${cur?.name.split(" ")[0]} třeba „Koukám, že chybí zboží u masa“, „Zlevni jogurty o 40 %“, „Vyhoď prošlé pečivo“ nebo „Objednej mléko“. Když je na směně, sám to převezme a zařídí.`}
             </div>
           )}
           {curMsgs.map((m) => (
@@ -8876,7 +8913,7 @@ export default function Home() {
   // WhatsApp s Lenkou a vedoucími.
   const [chats, setChats] = usePersisted<Record<string, ChatMsg[]>>("sms-chats-v1", {}, isPlainObject);
   const [chatPending, setChatPending] = usePersisted<ChatPending[]>("sms-chat-pending-v1", [], Array.isArray);
-  const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [LENKA_ID], Array.isArray);
+  const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [], Array.isArray);
   const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
   const chatInflight = useRef<Set<string>>(new Set());
   const [sessions, setSessions] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
@@ -9406,7 +9443,27 @@ export default function Home() {
       l.forEach((p) => applyDiscount(p.id, pct));
       if (l.length) done.push(`zlevňuju o ${pct} %: ${list(l)}`); else notes.push("nic, co by brzy končilo, tam teď není – nemám co zlevnit");
     }
-    if (it.restock) {
+    const emp = contact?.kind === "emp";
+    if (it.restock && emp) {
+      // Běžný zaměstnanec: jde to doplnit sám (jednu věc najednou).
+      const me = employees.find((e) => e.id === cid);
+      const busy = stockTasks.find((t) => t.employeeId === cid);
+      const need = scope.filter((p) => !stockTasks.some((t) => t.productId === p.id) && (named ? p.shelf < p.max : p.shelf === 0 || nearLow(p) || (p.shelf > 0 && p.expires < day)));
+      const can = need.filter((p) => p.warehouse > 0 && (!isBake(p) || (hasFocus(me, "Pekárna") && !ovenBroken(equipment))));
+      if (busy) notes.push(`teď ještě doplňuju ${productOf(busy.productId)?.name ?? "něco jiného"}, pak se na to vrhnu`);
+      else if (can.length && me) {
+        const p = can[0];
+        const secs = restockSeconds(me, stats[cid], day, isBake(p));
+        setStockTasks((l) => [...l, { id: crypto.randomUUID(), productId: p.id, employeeId: cid, doneAt: absHour + 1, startMs: Date.now() + devOffset(), durationMs: secs * 1000 }]);
+        addEvent("▣", "gold", `${me.name} ${isBake(p) ? "peče" : "doplňuje"}`, `${p.name} · na tvou zprávu`);
+        done.push(`jdu ${isBake(p) ? "upéct" : "doplnit"} ${p.name}${can.length > 1 ? ` (pak ještě ${can.slice(1, 4).map((x) => x.name).join(", ")})` : ""}`);
+      }
+      if (need.some((p) => isBake(p)) && !hasFocus(me, "Pekárna")) notes.push("péct nemůžu, nemám zaměření na pekárnu – musí pekař");
+      else if (need.some((p) => isBake(p)) && ovenBroken(equipment)) notes.push("pec nefunguje, péct teď nejde");
+      if (need.some((p) => p.warehouse === 0)) notes.push(`ve skladu není ${need.filter((p) => p.warehouse === 0).slice(0, 3).map((p) => p.name).join(", ")} – musí se objednat`);
+      if (!need.length) notes.push("koukal jsem a je to doplněné");
+    }
+    if (it.restock && !emp) {
       const need = scope.filter((p) => !stockTasks.some((t) => t.productId === p.id) && (named ? p.shelf < p.max : p.shelf === 0 || nearLow(p) || (p.shelf > 0 && p.expires < day)));
       const can = need.filter((p) => p.warehouse > 0);
       const empty = need.filter((p) => p.warehouse === 0);
@@ -9421,12 +9478,18 @@ export default function Home() {
       }
       if (!need.length) notes.push("koukal jsem a regály jsou doplněné, nic nechybí");
     }
-    if (it.order) {
+    if (it.order && emp) notes.push("objednávky dělá vedení – napiš to prosím Lence nebo vedoucímu");
+    if (it.order && !emp) {
       const l = (named ? scope : scope.filter((p) => p.warehouse < p.min || levelOf(p, day) !== "ok")).filter((p) => whCap(p) - p.warehouse - p.ordered > 0).slice(0, 10);
       l.forEach((p) => stockActions.order(p.id));
       if (l.length) done.push(`objednávám: ${list(l)}`); else notes.push("není co objednat – sklad je plný nebo už je objednáno");
     }
-    if (it.fix) {
+    if (it.fix && emp) {
+      const br = equipment.filter((e) => e.broken && e.fixAt == null && EQUIP_INFO[e.kind].martin);
+      if (br.length && martinOnDuty) br.forEach((e) => { sendMartin(e.id); done.push(`řekl jsem Martinovi, jde opravit ${e.name}`); });
+      else notes.push(equipment.some((e) => e.broken) ? "Martin tu teď není – asi bude potřeba zavolat servis (Přehled → Vybavení)" : "mně to přijde, že všechno funguje");
+    }
+    if (it.fix && !emp) {
       const br = equipment.filter((e) => e.broken && e.fixAt == null);
       if (!br.length) notes.push(equipment.some((e) => e.broken) ? "oprava už běží" : "všechno vybavení funguje");
       br.forEach((e) => {
@@ -9478,7 +9541,9 @@ export default function Home() {
       const history = (chats[cid] ?? []).slice(-12).map((m) => ({ role: m.from === "me" ? "user" as const : "assistant" as const, content: m.text }));
       if (!history.length || history[history.length - 1].role !== "user") history.push({ role: "user", content: text });
       const system = [
-        `Jsi ${contact.name}, ${contact.role.toLowerCase()} v supermarketu (prodejna ${MY_STORE}). Na starost máš: ${contact.about}. Povaha: ${contact.personality}.`,
+        contact.kind === "emp"
+          ? `Jsi ${contact.name}, ${contact.role} v supermarketu (prodejna ${MY_STORE}). ${contact.about}. Povaha: ${contact.personality}. Jsi řadový zaměstnanec – objednávky a rozhodování nechává na vedení.`
+          : `Jsi ${contact.name}, ${contact.role.toLowerCase()} v supermarketu (prodejna ${MY_STORE}). Na starost máš: ${contact.about}. Povaha: ${contact.personality}.`,
         "Píšeš si na WhatsAppu se svým šéfem, manažerem prodejny Matyášem. Odpovídej česky, krátce (1–3 věty), přirozeně jako v chatu, tykáte si. Bez odrážek a podpisu. Na otázky odpovídej věcně podle stavu prodejny níže.",
         res.onDuty ? "Teď jsi v práci na směně." : "Teď NEJSI v práci – nic jsi udělat nemohl(a), řekni to.",
         res.done.length ? `Na základě jeho zprávy jsi právě udělal(a) tohle – zmiň to konkrétně a nic dalšího si nevymýšlej: ${res.done.join("; ")}.` : "V prodejně jsi teď nic neudělal(a); když chce akci, kterou nejde udělat, vysvětli proč podle poznámek.",
