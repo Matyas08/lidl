@@ -30,6 +30,7 @@ type Employee = {
   skills?: Skills; // schopnosti z životopisu
   trainingQueue?: string[]; // školení, která má udělat jako první
   workDays?: number[]; // brigádník: dny v týdnu, kdy může chodit (0 = pondělí)
+  vacationDays?: number; // individuální roční nárok na dovolenou (jinak podle pravidel)
   focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
 };
@@ -6186,7 +6187,8 @@ const initialLeaves = (): LeaveRequest[] =>
       ]
     : [];
 
-function LeavePanel({ leaves, employees, plan, onDecide, onClose }: {
+function LeavePanel({ leaves, employees, plan, onDecide, onClose, check }: {
+  check?: (l: LeaveRequest) => LeaveCheckResult;
   leaves: LeaveRequest[];
   employees: Employee[];
   plan: Shift[];
@@ -6209,6 +6211,7 @@ function LeavePanel({ leaves, employees, plan, onDecide, onClose }: {
               <small style={{ color: shift ? "#b54708" : "#667085" }}>
                 {shift ? `Je na směně ${shift.name} (${pos}) – během volna tam bude chybět.` : "Není v plánu směn, volno neovlivní provoz."}
               </small>
+              {check && l.state === "Čeká" && <LeaveIssues check={check(l)} />}
             </span>
             {l.state === "Čeká" ? (
               <>
@@ -6222,6 +6225,383 @@ function LeavePanel({ leaves, employees, plan, onDecide, onClose }: {
         );
       })}
     </TaskPanel>
+  );
+}
+
+/* ---------- Dovolené: nárok, kontrola obsazenosti, automatické schvalování ---------- */
+
+type LeaveRules = {
+  yearDays: number; // roční nárok kmenového zaměstnance (HPP) ve dnech
+  brigDays: number; // roční nárok brigádníka (0 = jen neplacené volno, nárok se nehlídá)
+  maxOff: number; // kolik lidí smí být na dovolené současně
+  maxPerPos: number; // kolik lidí ze stejné pozice smí být pryč současně
+  minNotice: number; // kolik dní předem musí žádost přijít (0 = nehlídá se)
+  auto: boolean; // žádosti bez problému se schválí samy
+};
+const DEFAULT_LEAVE_RULES: LeaveRules = { yearDays: 20, brigDays: 0, maxOff: 2, maxPerPos: 1, minNotice: 0, auto: false };
+const isLeaveRules = (x: unknown) => !!x && typeof x === "object" && typeof (x as LeaveRules).yearDays === "number" && typeof (x as LeaveRules).maxOff === "number";
+
+const yearOfDay = (d: number) => Math.floor((d - 1) / GAME_YEAR);
+// Kolik dní dovolené rozsah „stojí“: jen dny, kdy by člověk normálně chodil do práce (případně jen v daném roce).
+const leaveDaysOf = (e: Employee, from: number, to: number, year?: number) => {
+  const wd = workDaysOf(e);
+  let n = 0;
+  for (let d = from; d <= to; d++) {
+    if (year !== undefined && yearOfDay(d) !== year) continue;
+    if (wd.includes(weekdayIndex(d))) n++;
+  }
+  return n;
+};
+const dnyText = (n: number) => `${n} ${n === 1 ? "den" : n >= 2 && n <= 4 ? "dny" : "dní"}`;
+const entitlementOf = (e: Employee, r: LeaveRules) => e.vacationDays ?? (isBrigadnik(e) ? r.brigDays : r.yearDays);
+const hasEntitlement = (e: Employee, r: LeaveRules) => entitlementOf(e, r) > 0;
+
+type LeaveBalance = { ent: number; used: number; planned: number; pending: number; left: number };
+const leaveBalance = (e: Employee, leaves: LeaveRequest[], r: LeaveRules, year: number, today: number, skipId?: string): LeaveBalance => {
+  let used = 0, planned = 0, pending = 0;
+  leaves.filter((l) => l.employeeId === e.id && l.id !== skipId).forEach((l) => {
+    for (let d = l.from; d <= l.to; d++) {
+      if (yearOfDay(d) !== year || !workDaysOf(e).includes(weekdayIndex(d))) continue;
+      if (l.state === "Schváleno") { if (d < today) used++; else planned++; }
+      else if (l.state === "Čeká") pending++;
+    }
+  });
+  const ent = entitlementOf(e, r);
+  return { ent, used, planned, pending, left: ent - used - planned };
+};
+
+type LeaveIssue = { kind: "nárok" | "kapacita" | "pozice" | "termín" | "minulost"; text: string };
+type LeaveCheckResult = { days: number; issues: LeaveIssue[]; blocking: boolean };
+// Kontrola žádosti: nárok, kolik lidí je v těch dnech pryč (celkem i ze stejné pozice), včasnost.
+const leaveCheck = (l: { id?: string; employeeId: string; from: number; to: number }, employees: Employee[], leaves: LeaveRequest[],
+  r: LeaveRules, posOf: (id: string) => Position | undefined, today: number): LeaveCheckResult => {
+  const e = employees.find((x) => x.id === l.employeeId);
+  if (!e) return { days: 0, issues: [], blocking: false };
+  const issues: LeaveIssue[] = [];
+  const days = leaveDaysOf(e, l.from, l.to);
+  if (l.to < today) issues.push({ kind: "minulost", text: "Termín už proběhl." });
+  if (hasEntitlement(e, r)) {
+    for (let y = yearOfDay(l.from); y <= yearOfDay(l.to); y++) {
+      const need = leaveDaysOf(e, l.from, l.to, y);
+      const b = leaveBalance(e, leaves, r, y, today, l.id);
+      if (need > b.left) issues.push({ kind: "nárok", text: `Nemá nárok: chce ${dnyText(need)}, zbývá mu ${Math.max(0, b.left)} z ${b.ent}${yearOfDay(l.from) !== yearOfDay(l.to) ? ` (rok ${y + 1})` : ""}.` });
+    }
+  }
+  if (r.minNotice > 0 && l.from - today < r.minNotice) issues.push({ kind: "termín", text: `Žádost přišla pozdě – má přijít aspoň ${r.minNotice} dní předem.` });
+  const pos = posOf(e.id);
+  const others = leaves.filter((x) => x.state === "Schváleno" && x.id !== l.id && x.employeeId !== e.id && x.from <= l.to && x.to >= l.from);
+  const fullDays: number[] = [];
+  const posDays: number[] = [];
+  for (let d = Math.max(l.from, today); d <= l.to; d++) {
+    const off = new Set(others.filter((x) => d >= x.from && d <= x.to).map((x) => x.employeeId));
+    if (off.size + 1 > r.maxOff) fullDays.push(d);
+    if (pos && [...off].filter((id) => posOf(id) === pos).length + 1 > r.maxPerPos) posDays.push(d);
+  }
+  if (fullDays.length) issues.push({ kind: "kapacita", text: `V ${fullDays.length === 1 ? "1 den" : `${fullDays.length} dnech`} by bylo pryč víc než ${r.maxOff} lidí najednou.` });
+  if (posDays.length) issues.push({ kind: "pozice", text: `Z pozice ${pos} by bylo pryč víc než ${r.maxPerPos} ${r.maxPerPos === 1 ? "člověk" : "lidé"} najednou.` });
+  return { days, issues, blocking: issues.some((i) => i.kind === "nárok" || i.kind === "minulost") };
+};
+// Pozice člověka podle šablony směn, jinak podle jeho zařazení.
+const posOfFrom = (plan: Shift[], employees: Employee[]) => (id: string): Position | undefined =>
+  plan.flatMap((s) => s.members).find((m) => m.employeeId === id)?.position ?? employees.find((e) => e.id === id)?.position;
+
+const LV_INPUT: Record<string, string | number> = { padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", fontSize: 13 };
+const LV_LABEL: Record<string, string | number> = { display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" };
+const issueColor = (k: LeaveIssue["kind"]) => (k === "nárok" || k === "minulost" ? "#b42318" : "#b54708");
+
+function LeaveIssues({ check }: { check: LeaveCheckResult }) {
+  if (!check.issues.length) return <small style={{ display: "block", color: "#067647", fontWeight: 600 }}>✓ Nárok i obsazenost v pořádku</small>;
+  return (
+    <>
+      {check.issues.map((i) => (
+        <small key={i.text} style={{ display: "block", color: issueColor(i.kind), fontWeight: 600 }}>⚠ {i.text}</small>
+      ))}
+    </>
+  );
+}
+
+function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, dateOf, onDecide, onUpdate, setNotice }: {
+  leaves: LeaveRequest[];
+  setLeaves: React.Dispatch<React.SetStateAction<LeaveRequest[]>>;
+  employees: Employee[];
+  plan: Shift[];
+  rules: LeaveRules;
+  setRules: (r: LeaveRules) => void;
+  day: number;
+  dateOf: (d: number) => string;
+  onDecide: (id: string, approve: boolean) => void;
+  onUpdate: (id: string, patch: Partial<Employee>) => void;
+  setNotice: (text: string) => void;
+}) {
+  const team = employees.filter((e) => !e.guestOf && e.terminatedDay == null).sort((a, b) => a.name.localeCompare(b.name, "cs"));
+  const byId = new Map(team.map((e) => [e.id, e]));
+  const posOf = posOfFrom(plan, team);
+  const check = (l: { id?: string; employeeId: string; from: number; to: number }) => leaveCheck(l, team, leaves, rules, posOf, day);
+  const year = yearOfDay(day);
+  const pending = leaves.filter((l) => l.state === "Čeká" && byId.has(l.employeeId)).sort((a, b) => a.from - b.from);
+  const upcoming = leaves.filter((l) => l.state === "Schváleno" && l.to >= day && byId.has(l.employeeId)).sort((a, b) => a.from - b.from);
+  const history = leaves.filter((l) => (l.state !== "Čeká" && !(l.state === "Schváleno" && l.to >= day)) && byId.has(l.employeeId)).sort((a, b) => b.from - a.from).slice(0, 15);
+
+  // Zadání dovolené manažerem
+  const [who, setWho] = useState(team[0]?.id ?? "");
+  const [from, setFrom] = useState(day + 1);
+  const [to, setTo] = useState(day + 1);
+  const [reason, setReason] = useState("Dovolená");
+  const draft = { employeeId: who, from, to: Math.max(from, to) };
+  const draftCheck = who ? check(draft) : null;
+  const dayOptions = Array.from({ length: 120 }, (_, i) => day + i);
+  const addLeave = () => {
+    const e = byId.get(who);
+    if (!e || !draftCheck) return;
+    if (draftCheck.blocking) return setNotice(`Dovolenou nejde zapsat: ${draftCheck.issues.filter((i) => i.kind === "nárok" || i.kind === "minulost").map((i) => i.text).join(" ")}`);
+    if (draftCheck.issues.length && !window.confirm(`${e.name}: ${draftCheck.issues.map((i) => i.text).join(" ")}\n\nPřesto zapsat?`)) return;
+    setLeaves((list) => [...list, { id: crypto.randomUUID(), employeeId: e.id, from: draft.from, to: draft.to, reason: reason.trim() || "Dovolená", state: "Schváleno" }]);
+    setNotice(`${e.name}: dovolená ${dateOf(draft.from)} – ${dateOf(draft.to)} zapsána (${draftCheck.days} dní).`);
+  };
+  const cancel = (l: LeaveRequest) => {
+    if (!window.confirm(`Zrušit dovolenou ${byId.get(l.employeeId)?.name} ${dateOf(l.from)} – ${dateOf(l.to)}?`)) return;
+    // Když už běží, zkrátí se do včerejška; jinak se zruší celá.
+    setLeaves((list) => list.map((x) => (x.id !== l.id ? x : l.from < day ? { ...x, to: day - 1 } : { ...x, state: "Zamítnuto" as const })));
+    setNotice("Dovolená zrušena – dny se vrátily do nároku.");
+  };
+
+  // Kalendář: 4 týdny od zvoleného pondělí
+  const [offset, setOffset] = useState(0);
+  const start = weekStartOf(day) + offset * 7;
+  const cal = Array.from({ length: 28 }, (_, i) => start + i).filter((d) => d >= 1);
+  const stateOn = (e: Employee, d: number) => {
+    const l = leaves.find((x) => x.employeeId === e.id && (x.state === "Schváleno" || x.state === "Čeká") && d >= x.from && d <= x.to);
+    if (l) return l.state === "Schváleno" ? "D" : "?";
+    if (e.status === "Nemoc" && d >= day && d <= (e.sickUntil ?? day)) return "N";
+    return "";
+  };
+  const calRows = team.filter((e) => cal.some((d) => stateOn(e, d)));
+  const offCount = (d: number) => team.filter((e) => stateOn(e, d) === "D").length;
+  const num = (v: string, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(v) || 0)));
+
+  return (
+    <>
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Pravidla dovolených</h2>
+            <p>Nárok se počítá na herní rok (360 dní). Dovolená „stojí“ jen dny, kdy by člověk normálně chodil do práce. Kmenoví (HPP) mají v plánu směn každý den.</p>
+          </div>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "flex-end" }}>
+          <label style={LV_LABEL}>Nárok HPP (dní / rok)
+            <input type="number" min={0} max={60} value={rules.yearDays} onChange={(e) => setRules({ ...rules, yearDays: num(e.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Nárok brigádníka (dní / rok)
+            <input type="number" min={0} max={60} value={rules.brigDays} onChange={(e) => setRules({ ...rules, brigDays: num(e.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Max. lidí pryč najednou
+            <input type="number" min={1} max={20} value={rules.maxOff} onChange={(e) => setRules({ ...rules, maxOff: num(e.target.value, 1, 20) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Max. ze stejné pozice
+            <input type="number" min={1} max={10} value={rules.maxPerPos} onChange={(e) => setRules({ ...rules, maxPerPos: num(e.target.value, 1, 10) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={LV_LABEL}>Žádat aspoň (dní předem)
+            <input type="number" min={0} max={30} value={rules.minNotice} onChange={(e) => setRules({ ...rules, minNotice: num(e.target.value, 0, 30) })} style={{ ...LV_INPUT, width: 90 }} />
+          </label>
+          <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, color: "#344054", paddingBottom: 6 }}>
+            <input type="checkbox" checked={rules.auto} onChange={(e) => setRules({ ...rules, auto: e.target.checked })} />
+            <span><strong>Automatické schvalování</strong><br /><small style={{ color: "#667085" }}>žádosti bez jediného problému se schválí samy, ostatní nechá na tobě</small></span>
+          </label>
+        </div>
+        <p style={{ fontSize: 12, color: "#667085", margin: "10px 0 0" }}>Brigádník s nárokem 0 si bere neplacené volno – nárok se u něj nehlídá, jen obsazenost. Individuální nárok nastavíš v tabulce níže.</p>
+      </section>
+
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Čekající žádosti ({pending.length})</h2>
+            <p>Červeně = nejde schválit (není nárok nebo termín proběhl). Oranžově = jde, ale provoz to oslabí.</p>
+          </div>
+          {pending.some((l) => !check(l).issues.length) && (
+            <button className="start-button" onClick={() => pending.filter((l) => !check(l).issues.length).forEach((l) => onDecide(l.id, true))}>
+              ✓ Schválit všechny bez problému ({pending.filter((l) => !check(l).issues.length).length})
+            </button>
+          )}
+        </div>
+        {pending.length === 0 && <div className="empty-employees">Žádná žádost nečeká.</div>}
+        {pending.map((l) => {
+          const e = byId.get(l.employeeId) as Employee;
+          const c = check(l);
+          const b = leaveBalance(e, leaves, rules, yearOfDay(l.from), day, l.id);
+          return (
+            <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
+              <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
+                <strong>{e.name}</strong> <small style={{ color: "#667085" }}>{e.contract} · {posOf(e.id) ?? "bez pozice"}</small><br />
+                {dateOf(l.from)} – {dateOf(l.to)} · {c.days} {c.days === 1 ? "den" : c.days < 5 ? "dny" : "dní"} · {l.reason}
+                {hasEntitlement(e, rules) && <small style={{ color: "#667085" }}> · nárok: zbývá {b.left} z {b.ent}</small>}
+                <LeaveIssues check={c} />
+              </span>
+              <button className="start-button" disabled={c.blocking} title={c.blocking ? "Nejde schválit" : ""}
+                onClick={() => { if (c.issues.length && !window.confirm(`${e.name}: ${c.issues.map((i) => i.text).join(" ")}\n\nPřesto schválit?`)) return; onDecide(l.id, true); }}>Schválit</button>
+              <button className="dismiss-button" onClick={() => onDecide(l.id, false)}>Zamítnout</button>
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Kalendář dovolených</h2>
+            <p>D = schválená dovolená · ? = čeká na schválení · N = nemoc. Dole je, kolik lidí je ten den pryč (červeně nad limit {rules.maxOff}).</p>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="speed-button" onClick={() => setOffset((o) => o - 4)}>‹ Dřív</button>
+            <button className={`speed-button ${offset === 0 ? "selected" : ""}`} onClick={() => setOffset(0)}>Teď</button>
+            <button className="speed-button" onClick={() => setOffset((o) => o + 4)}>Později ›</button>
+          </div>
+        </div>
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ borderCollapse: "collapse", fontSize: 12, minWidth: 900, width: "100%" }}>
+            <thead>
+              <tr>
+                <th style={{ textAlign: "left", padding: "4px 8px", color: "#667085", minWidth: 150 }}>Zaměstnanec</th>
+                {cal.map((d) => (
+                  <th key={d} style={{ padding: "2px 0", width: 26, textAlign: "center", color: d === day ? "#2563eb" : weekdayIndex(d) >= 5 ? "#98a2b3" : "#667085", fontWeight: d === day ? 800 : 600 }}>
+                    {DAY_SHORT[weekdayIndex(d)]}<br /><span style={{ fontWeight: 500 }}>{/\d+\./.test(dateOf(d)) ? dateOf(d).split(".")[0] : d}</span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {calRows.length === 0 && (
+                <tr><td colSpan={cal.length + 1} style={{ padding: 12, color: "#667085" }}>V těchto 4 týdnech nemá nikdo dovolenou ani žádost.</td></tr>
+              )}
+              {calRows.map((e) => (
+                <tr key={e.id} style={{ borderTop: "1px solid #eef1f6" }}>
+                  <td style={{ padding: "4px 8px", whiteSpace: "nowrap" }}><strong>{e.name}</strong> <small style={{ color: "#98a2b3" }}>{e.contract}</small></td>
+                  {cal.map((d) => {
+                    const st = stateOn(e, d);
+                    const bg = st === "D" ? "#dbe7ff" : st === "?" ? "#fef0c7" : st === "N" ? "#fee4e2" : d === day ? "#f5f8ff" : "transparent";
+                    const fg = st === "D" ? "#2456b8" : st === "?" ? "#b54708" : "#b42318";
+                    return <td key={d} style={{ textAlign: "center", background: bg, color: fg, fontWeight: 700, height: 26, border: "1px solid #fff" }}>{st}</td>;
+                  })}
+                </tr>
+              ))}
+              <tr style={{ borderTop: "2px solid #e4e7ec" }}>
+                <td style={{ padding: "4px 8px", fontWeight: 700, color: "#344054" }}>Pryč celkem</td>
+                {cal.map((d) => {
+                  const n = offCount(d);
+                  return <td key={d} style={{ textAlign: "center", fontWeight: 800, color: n > rules.maxOff ? "#b42318" : n === rules.maxOff ? "#b54708" : "#98a2b3" }}>{n || ""}</td>;
+                })}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Zapsat dovolenou</h2>
+            <p>Dovolenou můžeš zadat komukoli sama. Zapíše se rovnou jako schválená, hra ale nejdřív zkontroluje nárok a obsazenost.</p>
+          </div>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
+          <label style={LV_LABEL}>Zaměstnanec
+            <select value={who} onChange={(e) => setWho(e.target.value)} style={{ ...LV_INPUT, minWidth: 200 }}>
+              {team.map((e) => {
+                const b = leaveBalance(e, leaves, rules, year, day);
+                return <option key={e.id} value={e.id}>{e.name} ({e.contract}{hasEntitlement(e, rules) ? ` · zbývá ${b.left} dní` : ""})</option>;
+              })}
+            </select>
+          </label>
+          <label style={LV_LABEL}>Od
+            <select value={from} onChange={(e) => { const v = Number(e.target.value); setFrom(v); if (to < v) setTo(v); }} style={LV_INPUT}>
+              {dayOptions.map((d) => <option key={d} value={d}>{weekdayOf(d)} {dateOf(d)}</option>)}
+            </select>
+          </label>
+          <label style={LV_LABEL}>Do
+            <select value={Math.max(from, to)} onChange={(e) => setTo(Number(e.target.value))} style={LV_INPUT}>
+              {dayOptions.filter((d) => d >= from).map((d) => <option key={d} value={d}>{weekdayOf(d)} {dateOf(d)}</option>)}
+            </select>
+          </label>
+          <label style={LV_LABEL}>Důvod
+            <input value={reason} onChange={(e) => setReason(e.target.value)} style={{ ...LV_INPUT, width: 180 }} />
+          </label>
+          <button className="start-button" disabled={!who || !!draftCheck?.blocking} onClick={addLeave}>✓ Zapsat dovolenou</button>
+        </div>
+        {draftCheck && (
+          <div style={{ marginTop: 8, fontSize: 13, color: "#344054" }}>
+            {draftCheck.days} {draftCheck.days === 1 ? "den" : draftCheck.days < 5 ? "dny" : "dní"} dovolené
+            <LeaveIssues check={draftCheck} />
+          </div>
+        )}
+      </section>
+
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Naplánované dovolené ({upcoming.length})</h2>
+            <p>Schválené dovolené, které ještě neskončily. Zrušením se dny vrátí do nároku.</p>
+          </div>
+        </div>
+        {upcoming.length === 0 && <div className="empty-employees">Nikdo nemá naplánovanou dovolenou.</div>}
+        {upcoming.map((l) => {
+          const e = byId.get(l.employeeId) as Employee;
+          const running = l.from <= day;
+          return (
+            <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
+              <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
+                <strong>{e.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {leaveDaysOf(e, l.from, l.to)} dní · {l.reason}
+                {running && <small style={{ marginLeft: 6, color: "#2456b8", fontWeight: 700 }}>právě čerpá</small>}
+              </span>
+              <button className="dismiss-button" onClick={() => cancel(l)}>{running ? "Ukončit dřív" : "Zrušit"}</button>
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Nárok na dovolenou · rok {year + 1}</h2>
+            <p>Vyčerpáno = už proběhlo · naplánováno = schválené do budoucna · zbývá = nárok − vyčerpáno − naplánováno.</p>
+          </div>
+        </div>
+        <div className="employee-table roster">
+          <div className="table-header"><span>ZAMĚSTNANEC</span><span>NÁROK</span><span>VYČERPÁNO</span><span>NAPLÁNOVÁNO</span><span>ČEKÁ</span><span>ZBÝVÁ</span></div>
+          {team.map((e) => {
+            const b = leaveBalance(e, leaves, rules, year, day);
+            return (
+              <div className="employee-row" key={e.id}>
+                <div className="employee-name"><div><strong>{e.name}</strong><span>{e.contract} · {posOf(e.id) ?? "bez pozice"}</span></div></div>
+                <div className="employee-pay">
+                  <input type="number" min={0} max={60} value={b.ent} title="Individuální nárok – přepíše pravidlo"
+                    onChange={(ev) => onUpdate(e.id, { vacationDays: num(ev.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 64 }} />
+                  <span>{e.vacationDays !== undefined ? <button className="skip-button" style={{ padding: "1px 6px", fontSize: 11 }} onClick={() => onUpdate(e.id, { vacationDays: undefined })}>podle pravidla</button> : "podle pravidla"}</span>
+                </div>
+                <div className="employee-pay"><strong>{b.used}</strong><span>dní</span></div>
+                <div className="employee-pay"><strong>{b.planned}</strong><span>dní</span></div>
+                <div className="employee-pay"><strong>{b.pending}</strong><span>dní</span></div>
+                <div className="employee-pay">
+                  <strong style={{ color: !b.ent ? "#98a2b3" : b.left <= 0 ? "#b42318" : b.left <= 3 ? "#b54708" : "#16743a" }}>{b.ent ? b.left : "—"}</strong>
+                  <span>{b.ent ? "dní" : "neplacené volno"}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {history.length > 0 && (
+        <section className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Historie</h2><p>Posledních 15 vyřízených žádostí a proběhlých dovolených</p></div></div>
+          {history.map((l) => (
+            <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
+              <span style={{ flex: 1, fontSize: 13, color: "#344054" }}><strong>{byId.get(l.employeeId)?.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {l.reason}</span>
+              <Chip label={l.state === "Schváleno" ? "Vyřešený" : "Urgentní"} text={l.state === "Schváleno" ? "Vyčerpáno" : l.state} />
+            </div>
+          ))}
+        </section>
+      )}
+    </>
   );
 }
 
@@ -7381,6 +7761,7 @@ const navigation = [
   { icon: "▦", label: "Přehled" },
   { icon: "♙", label: "Zaměstnanci" },
   { icon: "▤", label: "Plán směn" },
+  { icon: "☀", label: "Dovolené" },
   { icon: "⇄", label: "Výpomoc" },
   { icon: "◎", label: "Training" },
   { icon: "◫", label: "Mapa prodejny" },
@@ -7557,6 +7938,8 @@ export default function Home() {
   const [reportReqs, setReportReqs] = usePersisted<ReportReq[]>("sms-report-reqs-v1", [], isReportReqs);
   const logWriteOff = (rec: WriteOffRec) => setWriteoffs((list) => [rec, ...list].slice(0, 3000));
   const [leaves, setLeaves] = usePersisted<LeaveRequest[]>("sms-leaves-v1", initialLeaves, Array.isArray);
+  const [leaveRulesRaw, setLeaveRules] = usePersisted<LeaveRules>("sms-leave-rules-v1", DEFAULT_LEAVE_RULES, isLeaveRules);
+  const leaveRules = { ...DEFAULT_LEAVE_RULES, ...leaveRulesRaw };
   const [tasksDone, setTasksDone] = usePersisted<Record<string, number>>("sms-tasks-done-v1", {}, isRecord);
   const [events, setEvents] = useState<GameEvent[]>(INITIAL_EVENTS);
   const [openTask, setOpenTask] = useState<"shift" | "stock" | "leave" | null>(null);
@@ -8255,13 +8638,42 @@ export default function Home() {
   };
 
   /* --- Žádosti o volno --- */
+  // Kontrola žádosti o volno podle pravidel dovolených (nárok, obsazenost).
+  const checkLeave = (l: { id?: string; employeeId: string; from: number; to: number }, list: LeaveRequest[] = leaves) =>
+    leaveCheck(l, employees.filter((e) => !e.guestOf), list, leaveRules, posOfFrom(plan, employees), day);
   const decideLeave = (id: string, approve: boolean) => {
     const l = leaves.find((x) => x.id === id);
     if (!l) return;
+    if (approve) {
+      const c = checkLeave(l);
+      if (c.blocking) return setNotice(`Volno pro ${nameOf(l.employeeId)} nejde schválit: ${c.issues.filter((i) => i.kind === "nárok" || i.kind === "minulost").map((i) => i.text).join(" ")}`);
+    }
     setLeaves((list) => list.map((x) => (x.id === id ? { ...x, state: approve ? "Schváleno" : "Zamítnuto" } : x)));
     addEvent(approve ? "✓" : "×", approve ? "green" : "red", `Volno ${approve ? "schváleno" : "zamítnuto"}`, `${nameOf(l.employeeId)} · den ${l.from}–${l.to}`);
     logFor(l.employeeId, {}, `Žádost o volno (den ${l.from}–${l.to}) ${approve ? "schválena" : "zamítnuta"}`);
   };
+
+  // Automatické schvalování: žádost bez jediného problému (nárok, obsazenost, termín) se schválí sama.
+  useEffect(() => {
+    if (!leaveRules.auto) return;
+    const pend = leaves.filter((l) => l.state === "Čeká" && l.to >= day).sort((a, b) => a.from - b.from);
+    if (!pend.length) return;
+    let list = leaves;
+    const ok: LeaveRequest[] = [];
+    pend.forEach((l) => {
+      // Počítá i s tím, co se právě schválilo, ať se nepřekročí limit najednou.
+      if (checkLeave(l, list).issues.length) return;
+      list = list.map((x) => (x.id === l.id ? { ...x, state: "Schváleno" as const } : x));
+      ok.push(l);
+    });
+    if (!ok.length) return;
+    setLeaves(list);
+    ok.forEach((l) => {
+      addEvent("✓", "green", "Volno schváleno automaticky", `${nameOf(l.employeeId)} · ${dateOf(l.from)} – ${dateOf(l.to)}`);
+      logFor(l.employeeId, {}, `Žádost o volno (${dateOf(l.from)} – ${dateOf(l.to)}) schválena automaticky`);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leaves, leaveRules.auto, leaveRules.yearDays, leaveRules.brigDays, leaveRules.maxOff, leaveRules.maxPerPos, leaveRules.minNotice, day]);
 
   // Schválené volno: v daných dnech je člověk na dovolené, potom se vrací.
   useEffect(() => {
@@ -9238,10 +9650,11 @@ export default function Home() {
     if (kind === "leave") {
       const l = leaves.find((x) => x.id === a);
       if (!l) return;
-      const overlapping = leaves.filter((x) => x.id !== l.id && x.state === "Schváleno" && x.from <= l.to && x.to >= l.from).length;
-      const approve = overlapping < 2;
+      // Lenka se řídí pravidly dovolených: schválí jen žádost bez problému.
+      const c = checkLeave(l);
+      const approve = c.issues.length === 0;
       decideLeave(l.id, approve);
-      return lenkaSay(`${approve ? "Schválila" : "Zamítla"} volno – ${nameOf(l.employeeId)}${approve ? "" : " (v těch dnech už chybí moc lidí)"}`);
+      return lenkaSay(`${approve ? "Schválila" : "Zamítla"} volno – ${nameOf(l.employeeId)}${approve ? "" : ` (${c.issues[0].text.replace(/\.$/, "")})`}`);
     }
     if (kind === "stock") {
       const p = products.find((x) => x.id === a);
@@ -9608,7 +10021,7 @@ export default function Home() {
                 />
               )}
               {openTask === "leave" && (
-                <LeavePanel leaves={leaves} employees={employees} plan={safePlan} onDecide={decideLeave} onClose={() => setOpenTask(null)} />
+                <LeavePanel leaves={leaves} employees={employees} plan={safePlan} onDecide={decideLeave} onClose={() => setOpenTask(null)} check={(l) => checkLeave(l)} />
               )}
 
               <div className="bottom-grid">
@@ -9651,6 +10064,8 @@ export default function Home() {
                   ? "Spravuj svůj tým, pracovní smlouvy, docházku a měsíční mzdové náklady."
                   : activePage === "Plán směn"
                   ? "Naplánuj směny na dny dopředu. Šablona platí pro každý den, konkrétní den si můžeš upravit zvlášť."
+                  : activePage === "Dovolené"
+                  ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
                   : activePage === "Mapa prodejny"
                   ? "Podívej se, kdo kde v prodejně právě pracuje a kde chybí lidé."
                   : activePage === "Zásoby a zboží"
@@ -9681,6 +10096,10 @@ export default function Home() {
               ) : activePage === "Plán směn" ? (
                 <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
                   employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
+              ) : activePage === "Dovolené" ? (
+                <LeavePage leaves={leaves} setLeaves={setLeaves} employees={employees} plan={safePlan} rules={leaveRules} setRules={setLeaveRules}
+                  day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice}
+                  onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Mapa prodejny" ? (
                 <StoreMap plan={safePlan} employees={employees} activeShifts={activeShifts} />
               ) : activePage === "Zásoby a zboží" ? (
