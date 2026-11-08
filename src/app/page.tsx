@@ -153,6 +153,8 @@ const isFlexShift = (s: Shift) => (s.needs ? !hasPosNeeds(s.needs) : isMidShift(
 const isOvernight = (s: { start: string; end: string }) => toMin(s.end) <= toMin(s.start);
 // Přípona id u noční směny, která po půlnoci ještě běží ze včerejšího plánu.
 const PREV_SHIFT = "@prev";
+// Jak daleko dopředu jde plánovat směny (dny).
+const PLAN_HORIZON = 35;
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
 const sumNeeds = (list: Shift[]): Needs => ({
@@ -876,6 +878,28 @@ const PLN_CSS = `
 .pln-dot { width: 7px; height: 7px; flex: 0 0 7px; }
 .pln-dot.ok { background: #12b76a; } .pln-dot.warn { background: #f79009; } .pln-dot.bad { background: #f04438; }
 .pln-dayh.sel { background: #f5f8ff; color: #1d4ed8 !important; }
+
+/* --- Přepínač a měsíční kalendář --- */
+.pln-seg { display: inline-flex; border: 1px solid #d0d5dd; border-radius: 8px; overflow: hidden; }
+.pln-seg button { border: 0; border-left: 1px solid #d0d5dd; background: #fff; font: inherit; font-size: 13px; font-weight: 600; color: #344054; padding: 6px 12px; cursor: pointer; }
+.pln-seg button:first-child { border-left: 0; }
+.pln-seg button.on { background: #f2f4f7; color: #101828; }
+.pln-seg button:disabled { color: #d0d5dd; cursor: default; }
+.pln-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 14px; }
+.pln-cal-h { font-size: 11px; font-weight: 600; color: #667085; text-transform: uppercase; letter-spacing: .04em; padding: 0 4px 2px; }
+.pln-cal-d { display: flex; flex-direction: column; gap: 3px; align-items: stretch; text-align: left; min-height: 104px; border: 1px solid #e4e7ec; border-radius: 8px; background: #fff; padding: 7px 8px; font: inherit; cursor: pointer; }
+.pln-cal-d:hover { border-color: #98a2b3; }
+.pln-cal-d.sel { border-color: #1d4ed8; box-shadow: 0 0 0 2px rgba(29,78,216,.15); }
+.pln-cal-d.today .dt { color: #1d4ed8; }
+.pln-cal-d.past { background: #f9fafb; border-color: #f2f4f7; cursor: default; }
+.pln-cal-d.past .dt { color: #d0d5dd; }
+.pln-cal-d .dt { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: #101828; margin-bottom: 2px; }
+.pln-cal-d .own { margin-left: auto; font-size: 11px; color: #98a2b3; }
+.pln-cal-d .ln { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; color: #475467; }
+.pln-cal-d .ln .sn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pln-cal-d .ln .sc { font-variant-numeric: tabular-nums; }
+.pln-cal-d .ln.bad { color: #b42318; font-weight: 600; }
+.pln-cal-d .off { font-size: 11px; color: #98a2b3; margin-top: auto; }
 `;
 
 const PLN_SWATCH: Record<string, string> = {
@@ -1192,8 +1216,17 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   const [sel, setSel] = useState<"template" | number>(day);
   const [printOpen, setPrintOpen] = useState(false);
   const [printStart, setPrintStart] = useState(day);
-  const days = Array.from({ length: 8 }, (_, i) => day + i);
-  const selDay = sel === "template" ? null : Math.max(sel, day);
+  // Týdenní tabulka: 8 dní od zvoleného týdne; měsíční kalendář: celé týdny do PLAN_HORIZON dní dopředu.
+  const [view, setView] = useState<"week" | "month">("week");
+  const [weekOff, setWeekOff] = useState(0);
+  const lastDay = day + PLAN_HORIZON - 1;
+  const weekStart = Math.min(day + weekOff * 7, lastDay - 7);
+  const days = Array.from({ length: 8 }, (_, i) => weekStart + i);
+  const selDay = sel === "template" ? null : Math.min(Math.max(sel, day), lastDay);
+  const pickDay = (d: number) => {
+    setSel(d);
+    if (typeof document !== "undefined") setTimeout(() => document.getElementById("pln-editor")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
   const ids = new Set(employees.map((e) => e.id));
   const own = selDay !== null ? dayPlans[String(selDay)] : undefined;
   const shown = cleanPlan(selDay === null ? template : own ?? template, ids);
@@ -1221,7 +1254,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
       if (!own && d !== selDay && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(d))) return 0;
       return shiftHours(sh);
     };
-    return brigPlanCheck(e, shiftHours(s), att, day, selDay, hoursOn, day + 7);
+    return brigPlanCheck(e, shiftHours(s), att, day, selDay, hoursOn, lastDay);
   };
 
   /* --- Vlastní směny (např. noční): název, od–do, počet lidí, případně rozpis pozic --- */
@@ -1316,6 +1349,16 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     setSel(target);
     setNotice(`Plán zkopírován na ${dayLabel(target)}.`);
   };
+  // Zkopíruje plán vybraného dne na stejný den v týdnu ve všech dalších týdnech (do konce plánování).
+  const copyWeekly = () => {
+    if (selDay === null) return;
+    const targets: number[] = [];
+    for (let d = selDay + 7; d <= lastDay; d += 7) targets.push(d);
+    if (!targets.length) return setNotice("Dál už plánovat nejde.");
+    if (!window.confirm(`Zkopírovat plán (${dayLabel(selDay)}) na ${targets.length} dalších ${DAY_SHORT[weekdayIndex(selDay)]}: ${targets.map((d) => dateOf(d)).join(", ")}?`)) return;
+    setDayPlans((dp) => ({ ...dp, ...Object.fromEntries(targets.map((d) => [String(d), dp[String(selDay)] ?? template])) }));
+    setNotice(`Plán zkopírován na ${targets.length} dalších ${DAY_SHORT[weekdayIndex(selDay)]}.`);
+  };
   const saveAsTemplate = () => {
     if (selDay === null || !window.confirm("Nastavit plán tohoto dne jako šablonu pro všechny dny bez vlastního plánu?")) return;
     setTemplate(shown);
@@ -1336,7 +1379,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         {printOpen && (
           <PrintPlan
             days={Array.from({ length: 7 }, (_, i) => Math.max(day, printStart) + i)}
-            startOptions={Array.from({ length: 8 }, (_, i) => day + i)}
+            startOptions={Array.from({ length: PLAN_HORIZON - 6 }, (_, i) => day + i)}
             start={Math.max(day, printStart)} setStart={setPrintStart}
             planOf={planOfDayLocal} staffOf={staffOf} allEmployees={employees} dateOf={dateOf} day={day}
             onClose={() => setPrintOpen(false)} />
@@ -1345,20 +1388,72 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
           <button className={`pln-day ${sel === "template" ? "sel" : ""}`} onClick={() => setSel("template")}>
             <small>Vzor</small><strong>Šablona</strong><em>pro všechny dny</em>
           </button>
-          <span style={{ fontSize: 12, color: "#667085", flex: 1, minWidth: 200 }}>Den vybereš kliknutím na jeho sloupec v tabulce.</span>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, color: "#344054", cursor: "pointer" }}>
-            <input type="checkbox" checked={faces} onChange={(e) => setFaces(e.target.checked)} /> Zobrazit lidi v tabulce
-          </label>
+          <div className="pln-seg">
+            <button className={view === "week" ? "on" : ""} onClick={() => setView("week")}>Týden</button>
+            <button className={view === "month" ? "on" : ""} onClick={() => setView("month")}>Měsíc</button>
+          </div>
+          {view === "week" && (
+            <div className="pln-seg">
+              <button disabled={weekOff <= 0} onClick={() => setWeekOff((w) => Math.max(0, w - 1))}>‹</button>
+              <button onClick={() => setWeekOff(0)} className={weekOff === 0 ? "on" : ""}>Od dneška</button>
+              <button disabled={weekStart + 8 > lastDay} onClick={() => setWeekOff((w) => w + 1)}>›</button>
+            </div>
+          )}
+          <span style={{ fontSize: 12, color: "#667085", flex: 1, minWidth: 200 }}>
+            {view === "week" ? "Den vybereš kliknutím na jeho sloupec." : "Klikni na den v kalendáři a pod ním ho naplánuješ."} Plánovat jde {PLAN_HORIZON} dní dopředu (do {dateOf(lastDay)}).
+          </span>
+          {view === "week" && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, color: "#344054", cursor: "pointer" }}>
+              <input type="checkbox" checked={faces} onChange={(e) => setFaces(e.target.checked)} /> Zobrazit lidi
+            </label>
+          )}
         </div>
 
+        {view === "month" && (() => {
+          const ws = weekStartOf(day);
+          const weeks = Math.ceil((lastDay - ws + 1) / 7);
+          return (
+            <div className="pln-cal">
+              {DAY_SHORT.map((w) => <div key={w} className="pln-cal-h">{w}</div>)}
+              {Array.from({ length: weeks * 7 }, (_, i) => ws + i).map((d) => {
+                if (d < day || d > lastDay) return <div key={d} className="pln-cal-d past"><span className="dt">{d >= 1 ? dateOf(d) : ""}</span></div>;
+                const st = staffOf(d);
+                const pl = planOfDayLocal(d);
+                const n = off(d);
+                return (
+                  <button key={d} className={`pln-cal-d ${selDay === d ? "sel" : ""} ${d === day ? "today" : ""}`} onClick={() => pickDay(d)}>
+                    <span className="dt">
+                      <span className={`pln-dot ${dayState(d)}`} />
+                      {d === day ? "Dnes" : dateOf(d)}
+                      {dayPlans[String(d)] && <span className="own" title="Vlastní plán dne">✎</span>}
+                    </span>
+                    {pl.map((sh) => {
+                      const cov = coverageOf(sh.members, st, needsOf(sh));
+                      const need = needTotal(cov);
+                      const filled = filledTotal(cov);
+                      const bad = cov.missing.length > 0;
+                      return (
+                        <span key={sh.id} className={`ln ${bad ? "bad" : ""}`} title={`${sh.name} ${sh.start}–${sh.end}: ${bad ? `chybí ${missingText(cov)}` : "obsazeno"}`}>
+                          <span className="sn">{sh.name}</span><span className="sc">{filled}/{need}</span>
+                        </span>
+                      );
+                    })}
+                    {n > 0 && <span className="off">{n} nepřítomno</span>}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
+
         {/* Týdenní přehled: řádky = směny, sloupce = dny. */}
-        <div className="pln-matrix">
+        {view === "week" && <div className="pln-matrix">
           <table>
             <thead>
               <tr>
                 <th className="rowh">Směna</th>
                 {days.map((d) => (
-                  <th key={d} className={`pln-dayh ${selDay === d ? "sel" : ""}`} onClick={() => setSel(d)} title="Upravit tento den">
+                  <th key={d} className={`pln-dayh ${selDay === d ? "sel" : ""}`} onClick={() => pickDay(d)} title="Upravit tento den">
                     <span className={`pln-dot ${dayState(d)}`} style={{ marginRight: 5 }} />
                     {d === day ? "Dnes" : d === day + 1 ? "Zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{dayPlans[String(d)] ? " ✎" : ""}
                     <em>{off(d) ? `${off(d)} nepřítomno` : "všichni k dispozici"}</em>
@@ -1416,8 +1511,8 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
               ))}
             </tbody>
           </table>
-        </div>
-        {faces && <div className="pln-legend">
+        </div>}
+        {view === "week" && faces && <div className="pln-legend">
           {POSITIONS.filter((p) => p.name !== "Bez pozice").map((p) => (
             <span key={p.name}><i className="pln-face" style={{ width: 12, height: 12, background: PLN_SWATCH[p.name] }} />{p.short}</span>
           ))}
@@ -1427,7 +1522,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         </div>}
       </div>
 
-      <div className="pln-bar">
+      <div className="pln-bar" id="pln-editor" style={{ scrollMarginTop: 12 }}>
         <span className="grow">
           <strong>{selDay === null ? "Šablona" : dayLabel(selDay)}</strong>
           {selDay === null
@@ -1436,7 +1531,8 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
           {selDay === day ? " Přesuny během směny na Přehledu se ukládají sem." : ""}
         </span>
         {selDay !== null && own && <button className="pln-btn" onClick={resetDay}>Vrátit na šablonu</button>}
-        {selDay !== null && <button className="pln-btn" onClick={copyNext}>Kopírovat na další den →</button>}
+        {selDay !== null && selDay < lastDay && <button className="pln-btn" onClick={copyNext}>Kopírovat na další den →</button>}
+        {selDay !== null && selDay + 7 <= lastDay && <button className="pln-btn" onClick={copyWeekly}>Kopírovat na další {DAY_SHORT[weekdayIndex(selDay)]} ↻</button>}
         {selDay !== null && own && <button className="pln-btn" onClick={saveAsTemplate}>Použít jako šablonu</button>}
       </div>
 
