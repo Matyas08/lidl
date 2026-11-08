@@ -31,6 +31,7 @@ type Employee = {
   trainingQueue?: string[]; // školení, která má udělat jako první
   workDays?: number[]; // brigádník: dny v týdnu, kdy může chodit (0 = pondělí)
   vacationDays?: number; // individuální roční nárok na dovolenou (jinak podle pravidel)
+  discipline?: DiscRec[]; // napomenutí, výtky, srážky, pochvaly a bonusy
   focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
 };
@@ -2563,7 +2564,9 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
 
 type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[] };
 
-function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining }: {
+function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf }: {
+  onDiscipline: (employeeId: string, kind: DiscKind, reason: string, amount?: number) => void;
+  dateOf: (d: number) => string;
   onDuty: Set<string>;
   plannedIds: Map<string, { d: number; name: string }>;
   sessions: TrainingSession[];
@@ -2636,6 +2639,8 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
         onShift={onDuty.has(profile.id)}
         session={sessions.find((x) => x.employeeId === profile.id)}
         onSendTraining={(trainingId) => onSendTraining(profile.id, trainingId)}
+        onDiscipline={(kind, reason, amount) => onDiscipline(profile.id, kind, reason, amount)}
+        dateOf={dateOf}
       />
     );
   }
@@ -2675,6 +2680,11 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               </span>
             )}
             {idle && !tone2 && <span style={{ color: "#b42318", fontWeight: 700 }}>⚠ 0 h · nemá naplánovanou směnu</span>}
+            {activePenalties(e, day).length > 0 && (
+              <span style={{ color: "#b42318", fontWeight: 600, fontSize: 12 }} title="Postihy za posledních 30 dní">
+                ⚠ {activePenalties(e, day).map((r) => r.kind.toLowerCase()).join(", ")}
+              </span>
+            )}
           </div>
         </div>
         <div className="employee-role">
@@ -2816,6 +2826,23 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
                 </div>
               ))}
             </div>
+          </div>
+
+          <div className="panel subpage-panel">
+            <div className="panel-heading"><div><h2>Kázeň a odměny</h2><p>Poslední napomenutí, výtky, srážky, pochvaly a bonusy. Udělit je můžeš v profilu zaměstnance nebo přes WhatsApp vedoucímu („dej Jakubovi výtku za prošlé maso“).</p></div></div>
+            {(() => {
+              const all = employees.flatMap((e) => (e.discipline ?? []).map((r) => ({ e, r }))).sort((a, b) => b.r.day - a.r.day).slice(0, 25);
+              return all.length === 0 ? <div className="empty-employees">Zatím nikdo nic nedostal.</div> : all.map(({ e, r }) => (
+                <div key={r.id} className="add-row" style={{ alignItems: "center" }}>
+                  <span style={{ width: 24, height: 24, borderRadius: 6, display: "inline-grid", placeItems: "center", background: `${DISC_INFO[r.kind].color}18`, color: DISC_INFO[r.kind].color, fontWeight: 800 }}>{DISC_INFO[r.kind].icon}</span>
+                  <span style={{ flex: 1, fontSize: 13, color: "#344054" }}>
+                    <strong>{e.name}</strong> · <span style={{ color: DISC_INFO[r.kind].color, fontWeight: 600 }}>{r.kind}{r.amount ? ` ${money(r.amount)}` : ""}</span> · {r.reason}
+                    <small style={{ display: "block", color: "#667085" }}>{dateOf(r.day)} · {r.by}</small>
+                  </span>
+                  <button className="skip-button" onClick={() => setProfileId(e.id)}>Profil</button>
+                </div>
+              ));
+            })()}
           </div>
 
           <div className="panel subpage-panel">
@@ -3015,7 +3042,108 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
 
 /* ---------- Osobní profil zaměstnance ---------- */
 
-function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining }: {
+/* ---------- Kázeň a odměny: napomenutí → výtka → srážka, pochvala a bonus ---------- */
+type DiscKind = "Napomenutí" | "Výtka" | "Srážka" | "Pochvala" | "Bonus";
+type DiscRec = { id: string; day: number; kind: DiscKind; reason: string; amount?: number; by: string };
+const DISC_KINDS: DiscKind[] = ["Napomenutí", "Výtka", "Srážka", "Pochvala", "Bonus"];
+const PENALTIES: DiscKind[] = ["Napomenutí", "Výtka", "Srážka"];
+const DISC_WINDOW = 30; // za kolik dní se postih „promlčí“ (pro další stupeň)
+const DISC_SRAZKA = 500;
+const DISC_BONUS = 1000;
+const DISC_INFO: Record<DiscKind, { icon: string; color: string; perf: number; text: string }> = {
+  "Napomenutí": { icon: "!", color: "#b54708", perf: -2, text: "ústní upozornění, výkon −2" },
+  "Výtka": { icon: "⚠", color: "#c4320a", perf: -4, text: "písemná výtka, výkon −4" },
+  "Srážka": { icon: "−", color: "#b42318", perf: -5, text: "srážka z výplaty, výkon −5" },
+  "Pochvala": { icon: "★", color: "#067647", perf: 2, text: "pochvala, výkon +2" },
+  "Bonus": { icon: "+", color: "#067647", perf: 3, text: "bonus do výplaty, výkon +3" },
+};
+const activePenalties = (e: Employee, day: number) => (e.discipline ?? []).filter((r) => PENALTIES.includes(r.kind) && day - r.day < DISC_WINDOW);
+// Další stupeň postihu podle toho, co člověk dostal za posledních 30 dní.
+const nextPenalty = (e: Employee, day: number): DiscKind => {
+  const a = activePenalties(e, day);
+  if (a.some((r) => r.kind === "Výtka" || r.kind === "Srážka")) return "Srážka";
+  if (a.some((r) => r.kind === "Napomenutí")) return "Výtka";
+  return "Napomenutí";
+};
+const applyDisc = (e: Employee, rec: DiscRec): Employee => {
+  const money_ = rec.amount && (rec.kind === "Srážka" || rec.kind === "Bonus") ? rec.amount : 0;
+  return {
+    ...e,
+    performance: Math.max(0, Math.min(100, e.performance + DISC_INFO[rec.kind].perf)),
+    bonuses: money_ ? [...(e.bonuses ?? []), { day: rec.day, amount: rec.kind === "Srážka" ? -money_ : money_, note: `${rec.kind}: ${rec.reason}` }] : e.bonuses,
+    discipline: [...(e.discipline ?? []), rec],
+    history: [...(e.history ?? []), { day: rec.day, text: `${rec.kind}${money_ ? ` ${money(money_)}` : ""}: ${rec.reason} (${rec.by})` }],
+  };
+};
+
+function DisciplinePanel({ employee, day, dateOf, onGive }: {
+  employee: Employee;
+  day: number;
+  dateOf: (d: number) => string;
+  onGive: (kind: DiscKind, reason: string, amount?: number) => void;
+}) {
+  const [kind, setKind] = useState<DiscKind>(nextPenalty(employee, day));
+  const [reason, setReason] = useState("");
+  const [amount, setAmount] = useState(String(DISC_SRAZKA));
+  const list = [...(employee.discipline ?? [])].reverse();
+  const active = activePenalties(employee, day);
+  const needsAmount = kind === "Srážka" || kind === "Bonus";
+  const give = () => {
+    if (!reason.trim()) return;
+    const a = needsAmount ? Math.max(0, Math.round(Number(amount) || 0)) : undefined;
+    onGive(kind, reason.trim(), a);
+    setReason("");
+    setKind(kind === "Pochvala" || kind === "Bonus" ? kind : nextPenalty({ ...employee, discipline: [...(employee.discipline ?? []), { id: "x", day, kind, reason: "", by: "" }] }, day));
+  };
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Kázeň a odměny</h2>
+          <p>Postihy jdou postupně: napomenutí → výtka → srážka z výplaty. Za posledních {DISC_WINDOW} dní: {active.length ? active.map((r) => r.kind.toLowerCase()).join(", ") : "nic"} – další stupeň by byl <strong>{nextPenalty(employee, day).toLowerCase()}</strong>.</p>
+        </div>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "flex-end" }}>
+        <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Co udělit
+          <select value={kind} onChange={(e) => { const k = e.target.value as DiscKind; setKind(k); setAmount(String(k === "Bonus" ? DISC_BONUS : DISC_SRAZKA)); }}
+            style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 8, padding: "6px 8px" }}>
+            {DISC_KINDS.map((k) => <option key={k} value={k}>{DISC_INFO[k].icon} {k}{k === nextPenalty(employee, day) ? " (další stupeň)" : ""}</option>)}
+          </select>
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054", flex: 1, minWidth: 220 }}>Důvod
+          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={kind === "Pochvala" || kind === "Bonus" ? "např. skvěle zvládnutá směna" : "např. prošlé maso v regálu"}
+            onKeyDown={(e) => { if (e.key === "Enter") give(); }}
+            style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 8, padding: "6px 8px" }} />
+        </label>
+        {needsAmount && (
+          <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Částka (Kč)
+            <input type="number" min={0} value={amount} onChange={(e) => setAmount(e.target.value)} style={{ width: 100, font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 8, padding: "6px 8px" }} />
+          </label>
+        )}
+        <button className={PENALTIES.includes(kind) ? "dismiss-button" : "start-button"} disabled={!reason.trim()} onClick={give}>
+          {PENALTIES.includes(kind) ? `Udělit ${kind.toLowerCase()}` : kind === "Bonus" ? "Dát bonus" : "Pochválit"}
+        </button>
+      </div>
+      <small style={{ display: "block", color: "#667085", marginTop: 6 }}>{DISC_INFO[kind].icon} {kind}: {DISC_INFO[kind].text}{needsAmount ? " – promítne se do výplaty tento měsíc" : ""}.</small>
+      <div style={{ marginTop: 12 }}>
+        {list.length === 0 && <div className="empty-employees">Zatím žádné záznamy.</div>}
+        {list.map((r) => (
+          <div key={r.id} className="add-row" style={{ alignItems: "center", opacity: PENALTIES.includes(r.kind) && day - r.day >= DISC_WINDOW ? 0.55 : 1 }}>
+            <span style={{ width: 24, height: 24, borderRadius: 6, display: "inline-grid", placeItems: "center", background: `${DISC_INFO[r.kind].color}18`, color: DISC_INFO[r.kind].color, fontWeight: 800 }}>{DISC_INFO[r.kind].icon}</span>
+            <span style={{ flex: 1, fontSize: 13, color: "#344054" }}>
+              <strong style={{ color: DISC_INFO[r.kind].color }}>{r.kind}{r.amount ? ` ${money(r.amount)}` : ""}</strong> · {r.reason}
+              <small style={{ display: "block", color: "#667085" }}>{dateOf(r.day)} · udělil(a) {r.by}{PENALTIES.includes(r.kind) && day - r.day >= DISC_WINDOW ? " · promlčeno" : ""}</small>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining, onDiscipline, dateOf }: {
+  onDiscipline: (kind: DiscKind, reason: string, amount?: number) => void;
+  dateOf: (d: number) => string;
   onShift: boolean;
   session?: TrainingSession;
   onSendTraining: (trainingId: string) => void;
@@ -3186,6 +3314,8 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
           </>
         )}
       </div>
+
+      {employee.id !== MANAGER_ID ? <DisciplinePanel employee={employee} day={day} dateOf={dateOf} onGive={onDiscipline} /> : null}
 
       <div className="panel subpage-panel">
         <div className="panel-heading"><div><h2>Školení</h2><p>Jak si vede ve školeních, která jsi vytvořil(a)</p></div></div>
@@ -9230,6 +9360,17 @@ export default function Home() {
     if (!by) setNotice(`${trainer.name} bude zaučovat ${trainee.name}. Do výplaty dostane +${money(TRAINER_BONUS)}.`);
   };
   // Chat s regionálním manažerem: odpověď přijde vždy do minuty.
+  /* --- Kázeň a odměny --- */
+  const giveDiscipline = (employeeId: string, kind: DiscKind, reason: string, amount?: number, by = "Matyáš Tibitanzl") => {
+    const e = staff.find((x) => x.id === employeeId);
+    if (!e) return;
+    const rec: DiscRec = { id: crypto.randomUUID(), day, kind, reason, amount, by };
+    setStaff((list) => list.map((x) => (x.id === employeeId ? applyDisc(x, rec) : x)));
+    logFor(employeeId, {}, `${kind}${amount ? ` ${money(amount)}` : ""}: ${reason}`);
+    addEvent(DISC_INFO[kind].icon, PENALTIES.includes(kind) ? "red" : "green", `${kind}: ${e.name}`, `${reason}${amount ? ` · ${money(amount)}` : ""}${by !== "Matyáš Tibitanzl" ? ` · udělil(a) ${by}` : ""}`);
+    if (by === "Matyáš Tibitanzl") setNotice(`${e.name}: ${kind.toLowerCase()}${amount ? ` ${money(amount)}` : ""} – ${reason}.`);
+  };
+
   /* --- AI a WhatsApp s vedoucími --- */
   // Krátký popis stavu prodejny pro AI (jen skutečná data ze hry).
   const storeContext = () => {
@@ -9348,7 +9489,20 @@ export default function Home() {
     const firstOf = (e: Employee) => normCz(e.name).split(" ")[0];
     const ambiguous = people.length > 1 && new Set(people.map(({ e }) => firstOf(e))).size < people.length;
     const wantsAssign = !isQuestion && !ambiguous && people.length > 0 && (wantCash || wantFresh || !!posWanted);
-    const wantsAction = it.restock || it.discount || it.writeoff || it.order || it.fix || wantsAssign;
+    // Kázeň přes WhatsApp: „dej Jakubovi výtku za prošlé maso“, „pochval Evu“, „srážka 500 Kč Petrovi“.
+    const discKind: DiscKind | "next" | null = /napomen/.test(tn) ? "Napomenutí" : /vytk/.test(tn) ? "Výtka" : /srazk|strhni|strhnout/.test(tn) ? "Srážka"
+      : /pochval/.test(tn) ? "Pochvala" : /bonus|odmen/.test(tn) ? "Bonus" : /postih|potrestej|potrestat|trest/.test(tn) ? "next" : null;
+    const discTargets = discKind ? employees.filter((e) => e.id !== MANAGER_ID && e.id !== cid && (() => {
+      const [first, ...rest] = normCz(e.name).split(" ");
+      const last = rest.join(" ");
+      return (first.length >= 3 && new RegExp(`\\b${stem(first)}`).test(tn)) || (last.length >= 4 && new RegExp(`\\b${stem(last)}`).test(tn));
+    })()) : [];
+    const discOne = discTargets.length > 1 && discTargets.some((e) => normCz(e.name).split(" ").slice(1).some((l) => l.length >= 4 && tn.includes(stem(l))))
+      ? discTargets.filter((e) => normCz(e.name).split(" ").slice(1).some((l) => l.length >= 4 && tn.includes(stem(l)))) : discTargets;
+    const wantsDisc = !!discKind && !isQuestion && discOne.length >= 1;
+    // Důvod postihu („za prošlé maso“) nemá spustit vyhazování ani doplňování – jde jen o kázeň.
+    if (wantsDisc) { it.restock = false; it.discount = false; it.writeoff = false; it.order = false; it.fix = false; it.status = false; }
+    const wantsAction = it.restock || it.discount || it.writeoff || it.order || it.fix || wantsAssign || wantsDisc;
     // Odpovědi na otázky „kdo…“ přímo z dat ze hry (AI je dostane jako fakt, bez AI je pošle vestavěná odpověď).
     const facts: string[] = [];
     if (isQuestion) {
@@ -9430,6 +9584,20 @@ export default function Home() {
       notes.push(`koho myslíš – ${people.map(({ e }) => e.name).join(", nebo ")}?`);
     } else if ((wantCash || wantFresh || posWanted) && !people.length && !it.fix && !isQuestion) {
       notes.push("nevím, koho myslíš – napiš jméno někoho, kdo je teď na směně");
+    }
+    if (wantsDisc && discKind) {
+      if (contact?.kind !== "lead") notes.push("napomenutí, výtky a odměny uděluje vedení – napiš to prosím vedoucímu nebo Lence");
+      else if (discOne.length > 1 && new Set(discOne.map((e) => normCz(e.name).split(" ")[0])).size < discOne.length) notes.push(`koho myslíš – ${discOne.map((e) => e.name).join(", nebo ")}?`);
+      else {
+        const why = text.match(/\bza\s+(.+)$/i)?.[1]?.replace(/[.!?]+$/, "").trim() || "na pokyn manažera";
+        const amt = Number(tn.match(/(\d[\d ]{1,6})\s*(kc|korun|,-)/)?.[1]?.replace(/\s/g, "")) || undefined;
+        discOne.forEach((e) => {
+          const kind = discKind === "next" ? nextPenalty(e, day) : discKind;
+          const amount = kind === "Srážka" ? amt ?? DISC_SRAZKA : kind === "Bonus" ? amt ?? DISC_BONUS : undefined;
+          giveDiscipline(e.id, kind, why, amount, contact?.name ?? "vedoucí");
+          done.push(`${e.name.split(" ")[0]} dostal${/a$/.test(e.name.split(" ")[0]) ? "a" : ""} ${kind.toLowerCase()}${amount ? ` ${money(amount)}` : ""} (${why})`);
+        });
+      }
     }
     const named = it.productIds.length > 0;
     const scope = named ? products.filter((p) => it.productIds.includes(p.id))
@@ -11503,7 +11671,7 @@ export default function Home() {
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
-                  onTerminate={terminateEmployee} onUpdate={updateEmployee} />
+                  onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf} />
               ) : activePage === "Plán směn" ? (
                 <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
                   employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
