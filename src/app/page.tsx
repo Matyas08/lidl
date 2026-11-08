@@ -7497,6 +7497,7 @@ type AutoSettings = {
   autoOrder: boolean; // večer se samo objedná zboží, kterého je ve skladu málo
   candidates: boolean; // chodí nové životopisy
   resignations?: boolean; // zaměstnanci můžou sami podat výpověď
+  chatIncoming?: boolean; // kolegové sami píšou na WhatsApp
   selfTraining: boolean; // školení si dělají sami během směn (bez posílání)
   homeTraining: boolean; // ve volnu si školení dělají sami doma
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
@@ -7745,6 +7746,7 @@ function SettingsPage({ settings, setSettings, onReset }: {
     { key: "sickness", name: "Nemoci a omluvenky", text: "Ráno před směnou může někdo onemocnět – pošle omluvenku a na pár dní vypadne. Musíš za něj najít náhradu." },
     { key: "homeTraining", name: "Školení doma ve volnu", text: "Zapnuto = kdo nemá směnu (volno), si přes den sám doma projde kus školení, nemusíš ho posílat. Nemocní ne." },
     { key: "selfTraining", name: "Školení si dělají sami", text: "Vypnuto = školení dělají jen ti, které pošleš do zázemí z jejich profilu. Zapnuto = během směn si je postupně dělají i sami." },
+    { key: "chatIncoming", name: "Zprávy od kolegů na WhatsApp", text: "Zapnuto = Lenka, vedoucí i zaměstnanci ti sami píšou: co v jejich úseku došlo nebo končí, kdo chybí na směně, porucha, nemoc, výpověď, shrnutí směny, poděkování – a občas i jen tak: rada, nápad, postřeh od zákazníků nebo pokec. Na zprávu můžeš rovnou odpovědět (např. „jo, doplň to“) a vedoucí to udělá." },
     { key: "resignations", name: "Výpovědi zaměstnanců", text: "Zapnuto = zaměstnanci můžou sami podat výpověď – častěji po výtkách a srážkách, zamítnutém volnu nebo přetížení, občas i jen tak. Najdeš je v Zaměstnanci → Personální oddělení a v Prioritách dne, kde je můžeš zkusit přemluvit." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
@@ -8690,7 +8692,7 @@ const parseChat = (text: string, products: Product[]): ChatIntent => {
   // „Prošlé“ samo znamená vyhodit, jen když nejde o slevu („zlevni, je skoro prošlé“).
   const writeoff = /odepi|odeps|vyhod|vyrad/.test(t) || (!discount && /prosl|zkazen|po datu/.test(t));
   const order = /objedn/.test(t);
-  const fix = /oprav|nefung|porouch|rozbit|zasekl|nejde (kasa|pokladn|pec|chlaz|vah|dver|tisk)/.test(t);
+  const fix = /oprav|nefung|porouch|rozbit|zasekl|servis|nejde (kasa|pokladn|pec|chlaz|vah|dver|tisk)/.test(t);
   const scoped = productIds.length > 0 || cats.length > 0;
   const restock = /dopln|chybi|chybej|prazdn|doslo|dosl[aoy]|dojd|nasklad|vybal|nachystej|upec|upect|napec|vyloz|dodelej/.test(t)
     || (!discount && !writeoff && !order && !fix && scoped && /koukn|podivej|vyres|zarid|postar|res to|mrkni/.test(t));
@@ -9070,6 +9072,8 @@ export default function Home() {
   const [chatPending, setChatPending] = usePersisted<ChatPending[]>("sms-chat-pending-v1", [], Array.isArray);
   const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [], Array.isArray);
   const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
+  const [chatAuto, setChatAuto] = usePersisted<Record<string, number>>("sms-chat-auto-v1", {}, isPlainObject); // co už kolegové napsali sami (aby se neopakovali)
+  const prevStatus = useRef<Record<string, Status>>({});
   const chatInflight = useRef<Set<string>>(new Set());
   const [aiStatus, setAiStatus] = useState<string | null>(null); // proč AI neodpovídá (null = funguje)
   const [sessions, setSessions] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
@@ -9945,6 +9949,134 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMs, clockReady, chatPending.length]);
 
+  // Kolegové píšou sami: jednou za herní hodinu se podívají, jestli se v prodejně něco nestalo, a napíšou (max. 2 zprávy za hodinu).
+  useEffect(() => {
+    if (!clockReady) return;
+    const S2 = { ...DEFAULT_AUTO, ...autoSettings };
+    // Nemoc: zapamatuj si stav, ať víme, kdo onemocněl právě teď.
+    const before = prevStatus.current;
+    prevStatus.current = Object.fromEntries(employees.map((e) => [e.id, e.status]));
+    if (S2.chatIncoming === false || !Object.keys(before).length) return;
+    const sent = { ...chatAuto };
+    const out: { cid: string; text: string; key: string }[] = [];
+    const add = (cid: string, key: string, text: string) => {
+      if (sent[key] != null || out.some((o) => o.key === key) || out.some((o) => o.cid === cid) || out.length >= 2) return;
+      out.push({ cid, text, key });
+    };
+    const first = (id: string) => nameOf(id).split(" ")[0];
+    const list3 = (l: Product[]) => `${l.slice(0, 3).map((p) => p.name).join(", ")}${l.length > 3 ? ` a další (${l.length - 3})` : ""}`;
+    const contacts = chatContacts(staff);
+    // 1) Někdo právě onemocněl – napíše sám.
+    employees.filter((e) => e.status === "Nemoc" && before[e.id] && before[e.id] !== "Nemoc" && !e.guestOf && e.id !== MANAGER_ID).forEach((e) => {
+      add(e.id, `sick-${e.id}-${day}`, pick([`Ahoj, je mi fakt špatně, dneska nepřijdu 🤒${e.sickUntil ? ` Doktor mi dal neschopenku do ${dateOf(e.sickUntil)}.` : ""}`, `Ahoj, omlouvám se, ale jsem nemocný/á a do práce nedorazím. Snad se brzo dám dohromady.`, `Dobrý den, ležím s horečkou, dneska to nedám. Promiň 🙁`]));
+    });
+    // 2) Výpověď podaná dnes – napíše to osobně.
+    employees.filter((e) => e.resign?.state === "Podaná" && e.resign.day === day).forEach((e) => {
+      add(e.id, `resign-${e.id}-${e.resign!.day}`, `Ahoj, chtěl(a) bych ti říct osobně, že jsem podal(a) výpověď. ${e.resign!.reason} Poslední den mám ${dateOf(e.resign!.lastDay)}.`);
+    });
+    // 3) Poděkování za pochvalu / bonus.
+    employees.forEach((e) => (e.discipline ?? []).filter((r) => r.day === day && (r.kind === "Pochvala" || r.kind === "Bonus")).forEach((r) => {
+      add(e.id, `thx-${r.id}`, r.kind === "Bonus" ? `Díky moc za bonus${r.amount ? ` ${money(r.amount)}` : ""}! To mě fakt potěšilo 🙂` : "Díky za pochvalu, to je fajn slyšet 🙂");
+    }));
+    // 4) Porucha – napíše Martin (když je v práci), jinak Lenka.
+    equipment.filter((q) => q.broken && q.since != null && absHour - q.since <= 1).forEach((q) => {
+      const who = chatOnDuty("lead-pechanek") ? "lead-pechanek" : chatOnDuty(LENKA_ID) ? LENKA_ID : null;
+      if (!who) return;
+      add(who, `eq-${q.id}-${q.since}`, who === "lead-pechanek"
+        ? `${q.name} nefunguje – ${q.fault ?? "porucha"}. ${EQUIP_INFO[q.kind].martin ? "Jdu se na to podívat." : "Tohle sám neopravím, bude potřeba servis. Mám ho zavolat?"}`
+        : `Hele, ${q.name.charAt(0).toLowerCase()}${q.name.slice(1)} nefunguje (${q.fault ?? "porucha"}). Martin tu není – zavoláme servis?`);
+    });
+    // 5) Lenka: na běžící směně chybí lidi.
+    if (chatOnDuty(LENKA_ID)) {
+      activeShifts.forEach((sh) => {
+        const cov = coverageOf(sh.members, employees, needsOf(sh));
+        if (cov.missing.length) add(LENKA_ID, `miss-${sh.id}-${day}`, `Na ${sh.name.toLowerCase()} nám chybí ${missingText(cov)}. Nemáš někoho, koho bych tam mohla dát? Případně si půjčíme z Výpomoci.`);
+      });
+      // Shrnutí po ranní směně (ve 14:00).
+      if (hour === 14) add(LENKA_ID, `sum-${day}`, `Ranní za námi 👍 Zatím ${money(today.revenue)} tržby, ${today.customers} zákazníků${today.writeOffs ? `, odpisy ${money(today.writeOffs)}` : ", bez odpisů"}.${products.filter((p) => levelOf(p, day) === "out").length ? ` Došlo ${products.filter((p) => levelOf(p, day) === "out").length} druhů zboží, ať to odpolední dorovná.` : ""}`);
+    }
+    // 6) Vedoucí úseku: co v jejich úseku došlo / je prošlé / končí.
+    contacts.filter((c) => c.kind === "lead" && c.areas.length && chatOnDuty(c.id)).forEach((c) => {
+      const mine = products.filter((p) => c.areas.includes(p.category) && !stockTasks.some((t) => t.productId === p.id));
+      const outL = mine.filter((p) => levelOf(p, day) === "out");
+      const expL = mine.filter((p) => levelOf(p, day) === "expired");
+      const soonL = mine.filter((p) => levelOf(p, day) === "soon" && !p.discount);
+      const slot = Math.floor(absHour / 4);
+      if (expL.length && chance(0.7)) add(c.id, `exp-${c.id}-${slot}`, `V ${c.about.toLowerCase().includes("pečivo") ? "pekárně" : "mém úseku"} je prošlé: ${list3(expL)}. Mám to vyhodit?`);
+      else if (outL.length && chance(0.6)) add(c.id, `out-${c.id}-${slot}`, `Hele, došlo nám ${list3(outL)}.${outL.some((p) => p.warehouse === 0) ? " Něco z toho není ani ve skladu." : ""} Mám to poslat doplnit?`);
+      else if (soonL.length && hour >= 10 && hour <= 18 && chance(0.4)) add(c.id, `soon-${c.id}-${day}`, `${list3(soonL)} ${soonL.length === 1 ? "končí" : "končí"} zítra nebo dnes. Zlevníme o 30 %?`);
+    });
+    // 7) Jen tak: rada, nápad, postřeh od zákazníků, otázka nebo obyčejný pokec (asi jednou za pár hodin).
+    let casual: { cid: string; key: string; seed: string; text: string } | null = null;
+    if (!out.length && hour >= 7 && hour <= 21 && chance(0.16)) {
+      const pool = contacts.filter((c) => chatOnDuty(c.id) || (c.kind === "emp" && chatList.includes(c.id) && chance(0.3)));
+      const c = pool.length ? pick(pool) : null;
+      if (c) {
+        const mine = c.areas.length ? products.filter((p) => c.areas.includes(p.category)) : products;
+        const best = [...mine].sort((x, y) => y.perHour - x.perHour)[0];
+        const slow = [...mine].filter((p) => p.warehouse > p.max).sort((x, y) => y.warehouse / Math.max(1, y.perHour) - x.warehouse / Math.max(1, x.perHour))[0];
+        const lowShelf = mine.filter((p) => levelOf(p, day) === "low");
+        const ideas: [string, string][] = [
+          ["tip-best", best ? `Hele, ${best.name} letí jak divý, prodáme ho fakt hodně. Možná bych ho dal(a) i na druhé místo, třeba k pokladnám 🙂` : ""],
+          ["tip-slow", slow ? `Všiml(a) jsem si, že ${slow.name} máme ve skladu hodně a moc to nejde. Nechceš na to udělat nějakou akci?` : ""],
+          ["tip-low", lowShelf.length ? `Jen pro info – ${list3(lowShelf)} začíná docházet. Zatím to nehoří, ale do večera bych to dorovnal(a).` : ""],
+          ["tip-queue", today.customers > 300 ? "Dneska je tu narváno 😅 Kdyby se tvořily fronty, klidně stáhnu někoho z regálů na pokladnu." : ""],
+          ["tip-clean", "Napadlo mě, že bychom mohli ráno před otevřením projít regály s čelováním, ať to vypadá hezky. Zabere to 10 minut a je to vidět."],
+          ["tip-fifo", "Malá rada pro nováčky: ať dávají novější zboží dozadu a starší dopředu. Ušetříme tím dost odpisů."],
+          ["tip-pekarna", "Kdybychom večer pekli trochu méně a spíš dopékali podle potřeby, bylo by míň vyhazování pečiva."],
+          ["praise", "Zákaznice mi teď říkala, že je u nás vždycky hezky čisto a milá obsluha. Tak to předávám 😊"],
+          ["complain", "Jeden pán si stěžoval, že nemohl najít trvanlivé mléko. Možná bychom mohli dát lepší cedulku."],
+          ["idea-tasting", "Co kdybychom o víkendu udělali ochutnávku? Třeba sýrů nebo pečiva – lidi to mají rádi a víc koupí."],
+          ["idea-team", "Nešlo by někdy udělat malé posezení pro tým? Lidi by to ocenili, poslední dobou toho bylo hodně."],
+          ["coffee", "Kávovar ve svačinárně zase hází chyby 🙄 Kdyby šlo, koupíme nový, ten starý už dosluhuje."],
+          ["small-talk", pick(["Dneska je venku hrozná zima, lidi chodí zmrzlí 🥶", "Mám dneska dobrou náladu, tak ti jen chci říct, že je fajn s tebou dělat 🙂", "Konečně pátek… teda aspoň v mé hlavě 😄", "Viděl(a) jsem, že naproti otevírají nový obchod. Snad nám nepřetáhnou zákazníky 😬"])],
+          ["ask", "Můžu se zeptat, jestli bych příští měsíc mohl(a) zkusit i jinou pozici? Rád(a) bych se něco nového naučil(a)."],
+        ];
+        const opts = ideas.filter(([k, t]) => t && sent[`casual-${c.id}-${k}-${day}`] == null && !(c.kind === "emp" && /^tip-(slow|pekarna)$/.test(k)));
+        if (opts.length) {
+          const [k, t] = pick(opts);
+          casual = { cid: c.id, key: `casual-${c.id}-${k}-${day}`, seed: t, text: t };
+        }
+      }
+    }
+    if (casual) {
+      const cs = casual;
+      const contact = contacts.find((c) => c.id === cs.cid)!;
+      sent[cs.key] = day;
+      setChatAuto((m) => ({ ...m, [cs.key]: day }));
+      const system = [
+        `Jsi ${contact.name}, ${contact.role.toLowerCase()} v supermarketu (prodejna ${MY_STORE}). ${contact.about}. Povaha: ${contact.personality}.`,
+        "Píšeš SÁM OD SEBE na WhatsApp svému šéfovi, manažerovi prodejny Matyášovi. Tykáte si. Napiš jednu krátkou zprávu (1–2 věty) česky, přirozeně jako v chatu, bez podpisu a bez uvozovek.",
+        `Téma zprávy (drž se ho, ale napiš to po svém): ${cs.seed}`,
+        `Stav prodejny (fakta nevymýšlej, používej jen tato):\n${storeContext()}`,
+      ].join("\n");
+      askAI(system, [{ role: "user", content: "Napiš zprávu." }]).then((ai) => {
+        const text = (ai || cs.text).trim();
+        setChats((c) => ({ ...c, [cs.cid]: [...(c[cs.cid] ?? []), { id: crypto.randomUUID(), from: "them" as const, text, stamp, ms: Date.now() + devOffset() }].slice(-300) }));
+        if (contact.kind === "emp") setChatList((l) => (l.includes(cs.cid) ? l : [cs.cid, ...l]));
+        addEvent("✆", "gold", `WhatsApp: ${contact.name}`, text.length > 90 ? `${text.slice(0, 90)}…` : text);
+      });
+    }
+    if (!out.length) return;
+    const ms = Date.now() + devOffset();
+    setChats((c) => {
+      const next = { ...c };
+      out.forEach((o, i) => { next[o.cid] = [...(next[o.cid] ?? []), { id: crypto.randomUUID(), from: "them" as const, text: o.text, stamp, ms: ms + i }].slice(-300); });
+      return next;
+    });
+    // Zaměstnanci, kteří napsali, se objeví v seznamu chatů.
+    setChatList((l) => [...out.map((o) => o.cid).filter((id) => contacts.find((c) => c.id === id)?.kind === "emp" && !l.includes(id)), ...l]);
+    // Zapamatovat, co už napsali (staré záznamy po 3 dnech pryč).
+    setChatAuto(() => {
+      const n: Record<string, number> = {};
+      Object.entries(sent).forEach(([k, v]) => { if (day - v <= 3) n[k] = v; });
+      out.forEach((o) => { n[o.key] = day; });
+      return n;
+    });
+    out.forEach((o) => addEvent("✆", "gold", `WhatsApp: ${nameOf(o.cid)}`, o.text.length > 90 ? `${o.text.slice(0, 90)}…` : o.text));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady]);
+
   const sendToBoss = (text: string, topic?: string) => {
     const now = Date.now() + devOffset();
     setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms: now, topic }].slice(-400));
@@ -10191,7 +10323,7 @@ export default function Home() {
       if (!p || p.shelf === 0) return;
       // Odpis = ztráta nákupní ceny (přepočteno na celý sortiment, stejně jako tržby).
       const loss = Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
-      patchProduct(id, { shelf: 0, discount: false });
+      patchProduct(id, { shelf: 0, discount: false, discountPct: undefined }); // odpis prošlého = sleva zpět na 0 %
       // Zboží je zaplacené už při objednávce – odpis je ztráta v hospodaření, z účtu nic neodchází.
       setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss }));
       logWriteOff(woRecord(p, p.shelf, "Prošlé", "Matyáš Tibitanzl", day, clock));
@@ -10226,7 +10358,9 @@ export default function Home() {
       const fromShelf = Math.min(q, p.shelf);
       const fromWh = q - fromShelf;
       const loss = Math.round(q * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
-      patchProduct(id, { shelf: p.shelf - fromShelf, warehouse: p.warehouse - fromWh, discount: p.shelf - fromShelf === 0 ? false : p.discount });
+      // Odpis prošlého zboží (nebo prázdný regál) = sleva zpět na 0 %.
+      const resetDisc = reason === "Prošlé" || p.shelf - fromShelf === 0;
+      patchProduct(id, { shelf: p.shelf - fromShelf, warehouse: p.warehouse - fromWh, discount: resetDisc ? false : p.discount, discountPct: resetDisc ? undefined : p.discountPct });
       setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss }));
       logWriteOff(woRecord(p, q, reason, "Matyáš Tibitanzl", day, clock, note?.trim() || undefined));
       addEvent("✕", "red", `Odpis: ${p.name}`, `${q} ks · ${reason}${note ? ` · ${note}` : ""}`);
@@ -10601,7 +10735,7 @@ export default function Home() {
           }
           prods = prods.map((x) => (x.id === p.id ? {
             ...x, shelf: base + qty, warehouse: x.warehouse - qty,
-            expires: base === 0 ? d + x.shelfLife : x.expires, discount: base === 0 ? false : x.discount,
+            expires: base === 0 ? d + x.shelfLife : x.expires, discount: base === 0 ? false : x.discount, discountPct: base === 0 ? undefined : x.discountPct,
           } : x));
           awayNew.push({
             id: crypto.randomUUID(), productId: p.id, name: p.name, category: p.category, qty, by: who, byId: worker.employeeId,
@@ -10841,7 +10975,7 @@ export default function Home() {
         const p = expired[0];
         if (p) {
           const loss = Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
-          prods = prods.map((x) => (x.id === p.id ? { ...x, shelf: 0, discount: false } : x));
+          prods = prods.map((x) => (x.id === p.id ? { ...x, shelf: 0, discount: false, discountPct: undefined } : x));
           // Zboží bylo zaplacené při objednávce – odpis je ztráta v hospodaření, z účtu už nic neodchází.
           acc = { ...acc, writeOffs: acc.writeOffs + loss };
           woNew.push(woRecord(p, p.shelf, "Prošlé", l.name, dh, `${pad(h)}:00`, `kontrola resortu ${l.areas[0]}`));
@@ -10906,7 +11040,10 @@ export default function Home() {
           const qty = Math.min(p.shelf, 1 + Math.floor(Math.random() * 3));
           const who = byId.get(pick(duty).x.employeeId)?.name ?? "Směna";
           const loss = Math.round(qty * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
-          prods = prods.map((x) => (x.id === p.id ? { ...x, shelf: x.shelf - qty } : x));
+          prods = prods.map((x) => (x.id === p.id ? {
+            ...x, shelf: x.shelf - qty,
+            ...(x.shelf - qty === 0 ? { discount: false, discountPct: undefined } : {}),
+          } : x));
           acc = { ...acc, writeOffs: acc.writeOffs + loss };
           woNew.push(woRecord(p, qty, reason, who, dh, `${pad(h)}:00`, pick(notes[reason])));
           ev("✕", "red", `Odpis: ${p.name}`, `${qty} ks · ${reason.toLowerCase()} · zapsal(a) ${who}`, t);
@@ -11223,7 +11360,7 @@ export default function Home() {
         const xQty = Math.min(x.warehouse, x.max - xBase);
         return {
           ...x, shelf: xBase + xQty, warehouse: x.warehouse - xQty,
-          expires: xBase === 0 ? day + x.shelfLife : x.expires, discount: xBase === 0 ? false : x.discount,
+          expires: xBase === 0 ? day + x.shelfLife : x.expires, discount: xBase === 0 ? false : x.discount, discountPct: xBase === 0 ? undefined : x.discountPct,
         };
       }));
       if (isBake(p)) {
