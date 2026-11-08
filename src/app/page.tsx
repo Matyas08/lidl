@@ -979,6 +979,11 @@ const PLN_CSS = `
 .pe-sec-slots .pln-slot { margin: 0; border: 1px dashed #d0d5dd; border-radius: 8px; background: #fff; padding: 0 0 0 8px; display: flex; align-items: center; gap: 4px; min-height: 32px; box-shadow: none; }
 .pe-sec-slots .pln-slot i { font-style: normal; color: #667085; background: none; width: auto; height: auto; }
 .pe-sec-slots .pln-slot select { flex: 1; min-width: 0; font-size: 12px; border: 0; background: transparent; color: #475467; padding: 4px; }
+/* Malé „+“ pro přidání člověka navíc nad limit pozice. */
+.pln-slot.mini, .pe-people .pln-slot.mini, .pe-sec-slots .pln-slot.mini { position: relative; width: 28px; height: 28px; min-height: 0; flex: 0 0 28px; padding: 0; margin: 0; justify-self: start; justify-content: center; border: 1px dashed #d0d5dd; border-radius: 7px; background: #fff; gap: 0; cursor: pointer; }
+.pln-slot.mini:hover { border-color: #98a2b3; background: #f9fafb; }
+.pln-slot.mini i { width: auto; height: auto; flex: none; background: none; color: #667085; font-size: 15px; line-height: 1; font-weight: 700; }
+.pln-slot.mini select { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; opacity: 0; cursor: pointer; padding: 0; }
 .pe-card { position: relative; background: #fff; border: 1px solid #e4e7ec; border-radius: 8px; padding: 7px 8px; display: grid; gap: 6px; cursor: grab; }
 .pe-card:active { cursor: grabbing; }
 .pe-card.warn { border-color: #fec84b; }
@@ -1954,7 +1959,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   };
 
   // Výběr člověka do prázdného slotu (rovnou přidá).
-  const SlotPicker = ({ s, pos, label }: { s: Shift; pos: Position | null; label: string }) => {
+  const SlotPicker = ({ s, pos, label, mini }: { s: Shift; pos: Position | null; label: string; mini?: boolean }) => {
     const offDay = (e: Employee) => planDay != null && isBrigadnik(e) && !e.guestOf && !workDaysOf(e).includes(weekdayIndex(planDay));
     const list = [...candidatesFor(s, pos)].sort((a, b) => Number(offDay(a)) - Number(offDay(b)));
     const ok = list.filter((e) => !blocked(e, s));
@@ -1965,9 +1970,9 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       return `${e.name} · ${lead && e.role ? e.role : e.contract}${e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
     };
     return (
-      <div className="pln-slot">
+      <div className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
         <i>+</i>
-        <select value="" onChange={(ev) => ev.target.value && add(s, ev.target.value, pos)}>
+        <select value="" aria-label={label} onChange={(ev) => ev.target.value && add(s, ev.target.value, pos)}>
           <option value="">{ok.length ? label : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
           {lead ? (
             ok.length > 0 && <optgroup label="Vedoucí, zástupci, manažeři">{ok.map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>
@@ -2279,7 +2284,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                           {Array.from({ length: Math.max(0, Math.max(mid ? 1 : 0, cov.totalNeed) - s.members.length) }, (_, i) => (
                             <SlotPicker key={i} s={s} pos={null} label={mid ? "Obsadit mezisměnu…" : "Obsadit…"} />
                           ))}
-                          {!mid && s.members.length >= cov.totalNeed && <SlotPicker s={s} pos={null} label="Přidat dalšího…" />}
+                          {!mid && s.members.length >= cov.totalNeed && <SlotPicker s={s} pos={null} label="Přidat dalšího…" mini />}
                         </>)
                     : allowed.map((p) => {
                         const people = s.members.filter((m) => m.position === p.name);
@@ -2293,6 +2298,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                           <>
                             {Array.from({ length: empty }, (_, i) => <SlotPicker key={i} s={s} pos={p.name} label={`Obsadit: ${p.short}…`} />)}
                             {n === 0 && p.name === "Brigádník" && <SlotPicker s={s} pos="Brigádník" label="Přidat brigádníka…" />}
+                            {n > 0 && empty === 0 && <SlotPicker s={s} pos={p.name} label={`Přidat navíc: ${p.short}…`} mini />}
                           </>, p.name);
                       })}
                   {!flex && s.custom && cov.present < cov.totalNeed &&
