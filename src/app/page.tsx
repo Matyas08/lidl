@@ -780,61 +780,62 @@ const PLN_CSS = `
 .pln-chip.cash { background: #f4f3ff; color: #5925dc; }
 .pln-empty { text-align: center; color: #98a2b3; font-size: 13px; padding: 26px; border: 1.5px dashed #e4e7ec; border-radius: 14px; }
 
-/* --- Kompaktní editor dne (pe-*) --- */
-.pe-alert { background: #fef3f2; border: 1px solid #fecaca; color: #7a271a; border-radius: 14px; padding: 10px 14px; font-size: 13px; line-height: 1.45; }
-.pe-wrap { background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; padding: 14px; display: grid; gap: 10px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
-.pe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #475467; padding: 2px 4px 4px; }
-.pln-btn.sm { padding: 2px 8px; font-size: 12px; border-radius: 8px; }
-.pe-shift { border: 1px solid #e7ebf2; border-left: 4px solid var(--c); border-radius: 14px; background: #fff; overflow: hidden; }
-.pe-shift.bad { border-color: #fecaca; border-left-color: var(--c); }
-.pe-sh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 14px; cursor: pointer; user-select: none; }
-.pe-sh:hover { background: #fafbfc; }
-.pe-sh h3 { margin: 0; font-size: 15px; font-weight: 800; color: #101828; }
-.pe-chev { color: #98a2b3; font-size: 12px; width: 10px; }
-.pe-time { display: inline-flex; align-items: center; gap: 2px; background: #f2f4f7; border-radius: 8px; padding: 1px 4px; font-size: 13px; color: #475467; cursor: default; }
-.pe-time input { border: 0; background: transparent; font: inherit; font-weight: 700; color: #344054; width: 70px; }
-.pe-stat { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 2px 9px; background: #ecfdf3; color: #067647; }
-.pe-stat.warn { background: #fffaeb; color: #b54708; }
-.pe-stat.bad { background: #fef3f2; color: #b42318; }
-.pe-stat.none { background: #f2f4f7; color: #667085; }
+/* --- Kompaktní editor dne (pe-*) – střídmý profesionální vzhled --- */
+.pe-alert { background: #fffbfa; border: 1px solid #fda29b; color: #7a271a; border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.45; }
+.pe-wrap { background: #fff; border: 1px solid #e4e7ec; border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
+.pe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: #475467; }
+.pln-btn.sm { padding: 2px 8px; font-size: 12px; border-radius: 6px; }
+.pe-shift { border: 1px solid #e4e7ec; border-radius: 10px; background: #fff; overflow: hidden; }
+.pe-sh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 14px; cursor: pointer; user-select: none; background: #f9fafb; border-bottom: 1px solid #eaecf0; }
+.pe-sh:hover { background: #f2f4f7; }
+.pe-sh h3 { margin: 0; font-size: 14px; font-weight: 700; color: #101828; letter-spacing: 0; }
+.pe-chev { color: #98a2b3; font-size: 11px; width: 10px; }
+.pe-time { display: inline-flex; align-items: center; gap: 2px; background: #fff; border: 1px solid #d0d5dd; border-radius: 6px; padding: 0 4px; font-size: 13px; color: #475467; cursor: default; }
+.pe-time input { border: 0; background: transparent; font: inherit; font-weight: 500; color: #344054; width: 70px; }
+.pe-stat { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: #344054; }
+.pe-stat::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #12b76a; }
+.pe-stat.warn::before { background: #f79009; }
+.pe-stat.bad::before { background: #f04438; }
+.pe-stat.none::before { background: #98a2b3; }
+.pe-stat.bad { color: #b42318; }
+.pe-stat.warn { color: #b54708; }
 .pe-meta { font-size: 12px; color: #667085; margin-left: auto; }
-.pe-prog { height: 3px; background: #f2f4f7; }
-.pe-prog i { display: block; height: 100%; background: var(--c); }
-.pe-body { padding: 4px 14px 10px; }
-.pe-row { display: grid; grid-template-columns: 236px minmax(0, 1fr); align-items: center; gap: 4px 12px; padding: 6px 0; border-top: 1px dashed #eef1f6; }
-.pe-row:first-child { border-top: 0; }
-.pe-row.low .pe-pos .lb { color: #b42318; }
+.pe-prog { display: none; }
+.pe-body { padding: 0 14px 6px; }
+.pe-cols, .pe-row { display: grid; grid-template-columns: 230px 70px minmax(0, 1fr); align-items: center; gap: 4px 12px; }
+.pe-cols { padding: 8px 0 6px; font-size: 11px; font-weight: 600; color: #667085; text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid #eaecf0; }
+.pe-row { padding: 7px 0; border-bottom: 1px solid #f2f4f7; }
+.pe-row:last-child { border-bottom: 0; }
 .pe-pos { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.pe-pos .ic { width: 24px; height: 24px; border-radius: 7px; display: inline-grid; place-items: center; font-size: 12px; font-weight: 800; flex: 0 0 24px; }
-.pe-pos .lb { font-size: 13px; font-weight: 700; color: #344054; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pe-pos .ct { margin-left: auto; font-size: 11px; font-weight: 800; color: #067647; background: #ecfdf3; border-radius: 999px; padding: 1px 7px; }
-.pe-pos .ct.low { color: #b42318; background: #fef3f2; }
+.pe-pos .ic { width: 18px; text-align: center; font-size: 12px; color: #98a2b3; flex: 0 0 18px; }
+.pe-pos .lb { font-size: 13px; font-weight: 500; color: #344054; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-ct { font-size: 13px; font-variant-numeric: tabular-nums; color: #475467; }
+.pe-ct.low { color: #b42318; font-weight: 600; }
 .pe-people { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
-.pe-pill { position: relative; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #e4e7ec; background: #fff; border-radius: 999px; padding: 2px 10px 2px 2px; font: inherit; font-size: 13px; color: #101828; cursor: pointer; max-width: 100%; }
-.pe-pill:hover { border-color: #b8c4da; }
-.pe-pill.on { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.14); }
-.pe-pill.warn { border-color: #fcd34d; background: #fffcf0; }
-.pe-pill.bad { border-color: #fca5a5; background: #fff6f6; }
-.pe-pill.out { opacity: .55; text-decoration: line-through; }
-.pe-pill .av { width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 800; display: inline-grid; place-items: center; flex: 0 0 24px; }
-.pe-pill .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pe-pill em { font-style: normal; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 0 5px; }
-.pe-pill em.br { background: #fff4e5; color: #b54708; }
-.pe-pill em.g { background: #e0f2fe; color: #0369a1; }
-.pe-pill em.fr { background: #ecfdf3; color: #067647; }
-.pe-pill em.ca { background: #f4f3ff; color: #5b21b6; }
-.pe-pill .dot { position: absolute; top: -2px; right: -2px; width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; border: 2px solid #fff; }
-.pe-pill.bad .dot { background: #dc2626; }
-.pe-people .pln-slot { margin: 0; padding: 0 0 0 8px; border-radius: 999px; min-height: 30px; width: auto; display: inline-flex; align-items: center; gap: 4px; }
-.pe-people .pln-slot i { font-style: normal; }
-.pe-people .pln-slot select { width: auto; max-width: 220px; font-size: 12px; padding: 4px 6px; }
-.pe-edit { grid-column: 1 / -1; background: #f8fafc; border: 1px solid #dbe4f3; border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; }
+.pe-pill { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 28px; border: 1px solid #d0d5dd; background: #fff; border-radius: 6px; padding: 0 9px 0 3px; font: inherit; font-size: 13px; color: #101828; cursor: pointer; max-width: 100%; }
+.pe-pill:hover { background: #f9fafb; }
+.pe-pill.on { border-color: #1d4ed8; box-shadow: 0 0 0 2px rgba(29,78,216,.15); }
+.pe-pill.warn { border-color: #fec84b; }
+.pe-pill.bad { border-color: #fda29b; }
+.pe-pill.out { color: #98a2b3; text-decoration: line-through; }
+.pe-pill .av { width: 22px; height: 22px; border-radius: 4px; background: #f2f4f7; color: #475467; font-size: 10px; font-weight: 600; display: inline-grid; place-items: center; flex: 0 0 22px; }
+.pe-pill .nm { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-pill em { font-style: normal; font-size: 11px; font-weight: 500; color: #667085; }
+.pe-pill em.br, .pe-pill em.g { border: 1px solid #e4e7ec; border-radius: 4px; padding: 0 4px; }
+.pe-pill .dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: #f79009; border: 2px solid #fff; }
+.pe-pill.bad .dot { background: #f04438; }
+.pe-people .pln-slot { margin: 0; padding: 0 0 0 6px; border: 1px dashed #d0d5dd; border-radius: 6px; background: #fff; height: 28px; min-height: 0; width: auto; display: inline-flex; align-items: center; gap: 2px; box-shadow: none; }
+.pe-people .pln-slot i { font-style: normal; color: #667085; background: none; width: auto; height: auto; }
+.pe-people .pln-slot select { width: auto; max-width: 230px; font-size: 12px; padding: 2px 4px; color: #475467; background: transparent; border: 0; }
+.pe-edit { grid-column: 1 / -1; background: #f9fafb; border: 1px solid #e4e7ec; border-radius: 8px; padding: 10px 12px; margin: 4px 0; display: grid; gap: 8px; }
 .pe-edit-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; color: #101828; }
 .pe-edit-a { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pe-edit-a label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #475467; }
-.pe-edit-a select { border: 1px solid #d0d5dd; border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 13px; background: #fff; }
-.pe-edit-n { font-size: 12px; font-weight: 600; line-height: 1.5; }
-.pe-note { font-size: 12px; font-weight: 600; margin-top: 6px; }
+.pe-edit-a label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: #475467; }
+.pe-edit-a select { border: 1px solid #d0d5dd; border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 13px; background: #fff; }
+.pe-edit-n { font-size: 12px; line-height: 1.5; }
+.pe-edit .pln-tag { background: #fff; border: 1px solid #e4e7ec; color: #475467; }
+.pe-edit .pln-tgl { border-radius: 6px; }
+.pe-note { font-size: 12px; margin-top: 6px; }
 .pe-note.warn { color: #b54708; }
 .pln-cell .miss { font-size: 11px; font-weight: 600; color: #b42318; line-height: 1.3; margin-top: 2px; }
 .pln-cell .ok { font-size: 11px; color: #98a2b3; }
@@ -842,7 +843,29 @@ const PLN_CSS = `
 .pln-dayh:hover { background: #f2f4f7; }
 .pln-dayh.sel { background: #eff4ff; color: #1d4ed8 !important; }
 .pln-dayh em { display: block; font-style: normal; font-weight: 500; text-transform: none; letter-spacing: 0; font-size: 11px; color: #98a2b3; }
-@media (max-width: 720px) { .pe-row { grid-template-columns: 1fr; } .pe-meta { margin-left: 0; } }
+@media (max-width: 720px) { .pe-row, .pe-cols { grid-template-columns: 1fr 60px; } .pe-people { grid-column: 1 / -1; } .pe-meta { margin-left: 0; } }
+
+/* --- Jednotný střídmý vzhled celé stránky Plán směn --- */
+.pln { gap: 14px; }
+.pln-card { border-radius: 12px; box-shadow: none; border-color: #e4e7ec; padding: 18px 20px; }
+.pln-head h2 { font-size: 17px; font-weight: 700; letter-spacing: 0; }
+.pln-head p { font-size: 13px; }
+.pln-btn { border-radius: 8px; font-weight: 600; }
+.pln-btn.primary { background: #1d4ed8; border-color: #1d4ed8; }
+.pln-bar { border-radius: 10px; background: #fff; border-color: #e4e7ec; }
+.pln-day { border-radius: 8px; }
+.pln-day.sel { border-color: #1d4ed8; background: #f5f8ff; box-shadow: none; }
+.pln-matrix table { border-spacing: 0; }
+.pln-matrix th { font-weight: 600; letter-spacing: .03em; padding: 6px; border-bottom: 1px solid #eaecf0; }
+.pln-matrix td { border-bottom: 1px solid #f2f4f7; }
+.pln-cell { border: 0; border-radius: 0; background: #fff; padding: 8px; }
+.pln-cell:hover { background: #f9fafb; }
+.pln-cell.sel { background: #f5f8ff; }
+.pln-cell .bar { height: 3px; }
+.pln-rowname { font-weight: 700; font-size: 13px; }
+.pln-dot { width: 7px; height: 7px; flex: 0 0 7px; }
+.pln-dot.ok { background: #12b76a; } .pln-dot.warn { background: #f79009; } .pln-dot.bad { background: #f04438; }
+.pln-dayh.sel { background: #f5f8ff; color: #1d4ed8 !important; }
 `;
 
 const PLN_SWATCH: Record<string, string> = {
@@ -1670,7 +1693,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       <button key={x.employeeId} title={tip}
         className={`pe-pill ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${on ? "on" : ""}`}
         onClick={() => setPicked(on ? null : { sid: s.id, eid: x.employeeId })}>
-        <span className="av" style={{ background: PLN_SWATCH[x.position] ?? "#98a2b3" }}>{initials(e.name)}</span>
+        <span className="av">{initials(e.name)}</span>
         <span className="nm">{e.name}</span>
         {e.guestOf ? <em className="g">⇄</em> : isBrigadnik(e) ? <em className="br">{e.contract}</em> : null}
         {x.fresh && <em className="fr" title="Specialista čerstvosti">❦</em>}
@@ -1768,10 +1791,10 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           const posRow = (key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode) => (
             <div key={key} className={`pe-row ${low ? "low" : ""}`}>
               <div className="pe-pos" title={hint}>
-                <span className="ic" style={{ background: `${iconColor}1c`, color: iconColor }}>{icon}</span>
+                <span className="ic" data-c={iconColor}>{icon}</span>
                 <span className="lb">{label}</span>
-                <span className={`ct ${low ? "low" : ""}`}>{count}</span>
               </div>
+              <span className={`pe-ct ${low ? "low" : ""}`}>{count}</span>
               <div className="pe-people">
                 {people.map((x) => pill(s, x))}
                 {slots}
@@ -1780,17 +1803,17 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </div>
           );
           return (
-            <div key={s.id} className={`pe-shift ${st}`} style={{ ["--c" as string]: color }}>
+            <div key={s.id} className={`pe-shift ${st}`}>
               <div className="pe-sh" onClick={() => setClosed((c) => ({ ...c, [s.id]: !c[s.id] }))}>
                 <span className="pe-chev">{isClosed ? "▸" : "▾"}</span>
                 <h3>{s.name}</h3>
-                {s.custom && <span className="pln-tag">vlastní</span>}
+                {s.custom && <span style={{ fontSize: 11, color: "#667085", border: "1px solid #e4e7ec", borderRadius: 4, padding: "0 5px" }}>vlastní</span>}
                 <span className="pe-time" onClick={(ev) => ev.stopPropagation()}>
                   <input type="time" value={s.start} onChange={(e) => setTime(s, { start: e.target.value })} />–
                   <input type="time" value={s.end} onChange={(e) => setTime(s, { end: e.target.value })} />
                 </span>
-                <span className={`pe-stat ${st}`}>{filled}/{need} {cov.missing.length ? `· chybí ${missingText(cov)}` : "· ✓ obsazeno"}</span>
-                {issues > 0 && <span className="pe-stat warn">⚠ {issues} {issues === 1 ? "upozornění" : "upozornění"}</span>}
+                <span className={`pe-stat ${st}`}>{filled}/{need} {cov.missing.length ? `· chybí ${missingText(cov)}` : "obsazeno"}</span>
+                {issues > 0 && <span className="pe-stat warn">{issues} upozornění</span>}
                 <span className="pe-meta">
                   {s.members.length} lidí · ≈ {money(shiftCost(s))}
                   {!mid && (needsOf(s).fresh > 0 || freshName) && <> · ❦ {freshName ? byId.get(freshName.employeeId)?.name.split(" ")[0] ?? "?" : <b style={{ color: "#b54708" }}>čerstvost nevybrána</b>}</>}
@@ -1808,6 +1831,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
               {!isClosed && (
                 <div className="pe-body">
+                  <div className="pe-cols"><span>Pozice</span><span>Obsazeno</span><span>Zaměstnanci</span></div>
                   {flex
                     ? posRow("flex", String(cov.totalNeed), color, mid ? "Na mezisměně" : "Na směně", "pozici každému vybereš",
                         `${cov.present}/${cov.totalNeed}`, cov.present < cov.totalNeed,
@@ -6353,7 +6377,7 @@ type LeaveIssue = { kind: "nárok" | "kapacita" | "pozice" | "termín" | "minulo
 type LeaveCheckResult = { days: number; issues: LeaveIssue[]; blocking: boolean };
 // Kontrola žádosti: nárok, kolik lidí je v těch dnech pryč (celkem i ze stejné pozice), včasnost.
 const leaveCheck = (l: { id?: string; employeeId: string; from: number; to: number }, employees: Employee[], leaves: LeaveRequest[],
-  r: LeaveRules, posOf: (id: string) => Position | undefined, today: number): LeaveCheckResult => {
+  r: LeaveRules, posOf: (id: string) => Position | undefined, today: number, byManager = false): LeaveCheckResult => {
   const e = employees.find((x) => x.id === l.employeeId);
   if (!e) return { days: 0, issues: [], blocking: false };
   const issues: LeaveIssue[] = [];
@@ -6366,7 +6390,8 @@ const leaveCheck = (l: { id?: string; employeeId: string; from: number; to: numb
       if (need > b.left) issues.push({ kind: "nárok", text: `Nemá nárok: chce ${dnyText(need)}, zbývá mu ${Math.max(0, b.left)} z ${b.ent}${yearOfDay(l.from) !== yearOfDay(l.to) ? ` (rok ${y + 1})` : ""}.` });
     }
   }
-  if (r.minNotice > 0 && l.from - today < r.minNotice) issues.push({ kind: "termín", text: `Žádost přišla pozdě – má přijít aspoň ${r.minNotice} dní předem.` });
+  // Lhůta „předem“ platí jen pro žádosti zaměstnanců, ne když dovolenou zapisuje manažer.
+  if (!byManager && r.minNotice > 0 && l.from - today < r.minNotice) issues.push({ kind: "termín", text: `Žádost přišla pozdě – má přijít aspoň ${r.minNotice} dní předem.` });
   const pos = posOf(e.id);
   const others = leaves.filter((x) => x.state === "Schváleno" && x.id !== l.id && x.employeeId !== e.id && x.from <= l.to && x.to >= l.from);
   const fullDays: number[] = [];
@@ -6415,7 +6440,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
   const team = employees.filter((e) => !e.guestOf && e.terminatedDay == null).sort((a, b) => a.name.localeCompare(b.name, "cs"));
   const byId = new Map(team.map((e) => [e.id, e]));
   const posOf = posOfFrom(plan, team);
-  const check = (l: { id?: string; employeeId: string; from: number; to: number }) => leaveCheck(l, team, leaves, rules, posOf, day);
+  const check = (l: { id?: string; employeeId: string; from: number; to: number }, byManager = false) => leaveCheck(l, team, leaves, rules, posOf, day, byManager);
   const year = yearOfDay(day);
   const pending = leaves.filter((l) => l.state === "Čeká" && byId.has(l.employeeId)).sort((a, b) => a.from - b.from);
   const upcoming = leaves.filter((l) => l.state === "Schváleno" && l.to >= day && byId.has(l.employeeId)).sort((a, b) => a.from - b.from);
@@ -6427,7 +6452,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
   const [to, setTo] = useState(day + 1);
   const [reason, setReason] = useState("Dovolená");
   const draft = { employeeId: who, from, to: Math.max(from, to) };
-  const draftCheck = who ? check(draft) : null;
+  const draftCheck = who ? check(draft, true) : null;
   const dayOptions = Array.from({ length: 120 }, (_, i) => day + i);
   const addLeave = () => {
     const e = byId.get(who);
@@ -6435,7 +6460,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
     if (draftCheck.blocking) return setNotice(`Dovolenou nejde zapsat: ${draftCheck.issues.filter((i) => i.kind === "nárok" || i.kind === "minulost").map((i) => i.text).join(" ")}`);
     if (draftCheck.issues.length && !window.confirm(`${e.name}: ${draftCheck.issues.map((i) => i.text).join(" ")}\n\nPřesto zapsat?`)) return;
     setLeaves((list) => [...list, { id: crypto.randomUUID(), employeeId: e.id, from: draft.from, to: draft.to, reason: reason.trim() || "Dovolená", state: "Schváleno" }]);
-    setNotice(`${e.name}: dovolená ${dateOf(draft.from)} – ${dateOf(draft.to)} zapsána (${draftCheck.days} dní).`);
+    setNotice(`${e.name}: dovolená ${dateOf(draft.from)} – ${dateOf(draft.to)} zapsána (${dnyText(draftCheck.days)}).`);
   };
   const cancel = (l: LeaveRequest) => {
     if (!window.confirm(`Zrušit dovolenou ${byId.get(l.employeeId)?.name} ${dateOf(l.from)} – ${dateOf(l.to)}?`)) return;
@@ -6512,7 +6537,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
             <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
               <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
                 <strong>{e.name}</strong> <small style={{ color: "#667085" }}>{e.contract} · {posOf(e.id) ?? "bez pozice"}</small><br />
-                {dateOf(l.from)} – {dateOf(l.to)} · {c.days} {c.days === 1 ? "den" : c.days < 5 ? "dny" : "dní"} · {l.reason}
+                {dateOf(l.from)} – {dateOf(l.to)} · {dnyText(c.days)} · {l.reason}
                 {hasEntitlement(e, rules) && <small style={{ color: "#667085" }}> · nárok: zbývá {b.left} z {b.ent}</small>}
                 <LeaveIssues check={c} />
               </span>
@@ -6578,8 +6603,8 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
       <section className="panel subpage-panel">
         <div className="panel-heading">
           <div>
-            <h2>Zapsat dovolenou</h2>
-            <p>Dovolenou můžeš zadat komukoli sama. Zapíše se rovnou jako schválená, hra ale nejdřív zkontroluje nárok a obsazenost.</p>
+            <h2>Zapsat dovolenou (zadáváš ty)</h2>
+            <p>Tohle není žádost – dovolenou tu zapisuješ ty jako manažer a uloží se rovnou jako schválená. Hra jen zkontroluje nárok a obsazenost. Žádosti od zaměstnanců najdeš výš v „Čekající žádosti“.</p>
           </div>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
@@ -6608,7 +6633,12 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
         </div>
         {draftCheck && (
           <div style={{ marginTop: 8, fontSize: 13, color: "#344054" }}>
-            {draftCheck.days} {draftCheck.days === 1 ? "den" : draftCheck.days < 5 ? "dny" : "dní"} dovolené
+            {dnyText(draftCheck.days)} dovolené
+            {draftCheck.days === 0 && byId.get(who) && (
+              <small style={{ display: "block", color: "#667085" }}>
+                V těchto dnech nemá chodit do práce (chodí {daysText(workDaysOf(byId.get(who) as Employee))}) – z nároku se nic neodečte.
+              </small>
+            )}
             <LeaveIssues check={draftCheck} />
           </div>
         )}
@@ -6628,7 +6658,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
           return (
             <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
               <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
-                <strong>{e.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {leaveDaysOf(e, l.from, l.to)} dní · {l.reason}
+                <strong>{e.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {dnyText(leaveDaysOf(e, l.from, l.to))} · {l.reason}
                 {running && <small style={{ marginLeft: 6, color: "#2456b8", fontWeight: 700 }}>právě čerpá</small>}
               </span>
               <button className="dismiss-button" onClick={() => cancel(l)}>{running ? "Ukončit dřív" : "Zrušit"}</button>
