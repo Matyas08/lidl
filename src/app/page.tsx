@@ -32,6 +32,7 @@ type Employee = {
   workDays?: number[]; // brigádník: dny v týdnu, kdy může chodit (0 = pondělí)
   vacationDays?: number; // individuální roční nárok na dovolenou (jinak podle pravidel)
   discipline?: DiscRec[]; // napomenutí, výtky, srážky, pochvaly a bonusy
+  resign?: Resignation; // podaná výpověď (běží výpovědní lhůta)
   focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
 };
@@ -2564,9 +2565,11 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
 
 type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[] };
 
-function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf }: {
+function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign }: {
   onDiscipline: (employeeId: string, kind: DiscKind, reason: string, amount?: number) => void;
   dateOf: (d: number) => string;
+  onPersuade: (employeeId: string, how: "bonus" | "raise") => void;
+  onAcceptResign: (employeeId: string, now: boolean) => void;
   onDuty: Set<string>;
   plannedIds: Map<string, { d: number; name: string }>;
   sessions: TrainingSession[];
@@ -2680,6 +2683,9 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               </span>
             )}
             {idle && !tone2 && <span style={{ color: "#b42318", fontWeight: 700 }}>⚠ 0 h · nemá naplánovanou směnu</span>}
+            {e.resign?.state === "Podaná" && (
+              <span style={{ color: "#b42318", fontWeight: 700, fontSize: 12 }}>✉ Podal(a) výpověď – poslední den {dateOf(e.resign.lastDay)}</span>
+            )}
             {activePenalties(e, day).length > 0 && (
               <span style={{ color: "#b42318", fontWeight: 600, fontSize: 12 }} title="Postihy za posledních 30 dní">
                 ⚠ {activePenalties(e, day).map((r) => r.kind.toLowerCase()).join(", ")}
@@ -2749,7 +2755,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
         {([
           ["list", "♙ Zaměstnanci", `${employees.length} lidí · ${onLeave} na dovolené · ${sick} nemocných`],
           ["train", "✎ Školení", `${trainings.length} školení`],
-          ["hr", "▤ Personální oddělení", `nábor (${candidates.length} uchazečů) · povýšení · ukončení`],
+          ["hr", "▤ Personální oddělení", `${employees.filter((e) => e.resign?.state === "Podaná").length ? `⚠ ${employees.filter((e) => e.resign?.state === "Podaná").length} výpovědi · ` : ""}nábor (${candidates.length}) · povýšení · kázeň`],
         ] as const).map(([k, t, sub]) => (
           <button key={k} onClick={() => setTab(k)} style={{
             textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer", font: "inherit",
@@ -2790,6 +2796,34 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
 
       {tab === "hr" && (
         <>
+          {(() => {
+            const res = employees.filter((e) => e.resign?.state === "Podaná").sort((a, b) => (a.resign?.lastDay ?? 0) - (b.resign?.lastDay ?? 0));
+            return (
+              <div className="panel subpage-panel" style={res.length ? { borderColor: "#fda29b" } : undefined}>
+                <div className="panel-heading"><div><h2>Výpovědi {res.length > 0 && <span style={{ color: "#b42318" }}>({res.length})</span>}</h2><p>Kdo podal výpověď a do kdy ještě chodí. Můžeš ho zkusit přemluvit (max. 2 pokusy) – bonus nebo přidání na mzdě; víc pomůže, když odchází kvůli penězům, méně, když se stěhuje.</p></div></div>
+                {res.length === 0 && <div className="empty-employees">Nikdo teď výpověď nepodal.</div>}
+                {res.map((e) => {
+                  const r = e.resign as Resignation;
+                  const left = r.lastDay - day;
+                  const done = (r.tries ?? 0) >= 2;
+                  return (
+                    <div key={e.id} className="add-row" style={{ alignItems: "center", flexWrap: "wrap" }}>
+                      <span style={{ flex: 1, minWidth: 260, fontSize: 13, color: "#344054" }}>
+                        <strong>{e.name}</strong> <small style={{ color: "#667085" }}>· {e.contract}{e.position ? ` · ${e.position}` : ""}</small><br />
+                        „{r.reason}“
+                        <small style={{ display: "block", color: left <= 2 ? "#b42318" : "#667085" }}>Podáno {dateOf(r.day)} · poslední den {dateOf(r.lastDay)} ({left <= 0 ? "dnes" : `za ${left} ${left === 1 ? "den" : left < 5 ? "dny" : "dní"}`}){r.tries ? ` · pokusů přemluvit: ${r.tries}` : ""}</small>
+                      </span>
+                      {!done && <button className="start-button" onClick={() => onPersuade(e.id, "bonus")}>Nabídnout bonus {money(isBrigadnik(e) ? 1000 : 2000)}</button>}
+                      {!done && <button className="start-button" onClick={() => onPersuade(e.id, "raise")}>Přidat 10 % na mzdě</button>}
+                      {!done && <button className="skip-button" onClick={() => onAcceptResign(e.id, false)}>Přijmout výpověď</button>}
+                      <button className="dismiss-button" onClick={() => { if (window.confirm(`${e.name} odejde hned dnes (dohodou). Pokračovat?`)) onAcceptResign(e.id, true); }}>Odejít hned</button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
           <div className="panel subpage-panel">
             <div className="panel-heading">
               <div><h2>Nábor</h2><p>Uchazeči a inzeráty</p></div>
@@ -3041,6 +3075,27 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
 }
 
 /* ---------- Osobní profil zaměstnance ---------- */
+
+/* ---------- Výpovědi: zaměstnanec může sám odejít (kvůli problémům, naštvání nebo jen tak) ---------- */
+type ResignCause = "postihy" | "volno" | "přetížení" | "peníze" | "jen tak";
+type Resignation = { day: number; lastDay: number; reason: string; cause: ResignCause; state: "Podaná" | "Stažená"; tries?: number };
+const RESIGN_NOTICE_HPP = 14; // výpovědní lhůta v herních dnech
+const RESIGN_NOTICE_BRIG = 5;
+const RESIGN_TEXT: Record<ResignCause, string[]> = {
+  "postihy": ["Po té výtce už tu nechci dál pracovat.", "Pořád dostávám jen postihy, mám toho dost.", "Srážka z výplaty byla poslední kapka."],
+  "volno": ["Zamítli jste mi volno, které jsem nutně potřeboval(a). Odcházím.", "Nemůžu si vzít volno, ani když ho potřebuju – končím."],
+  "přetížení": ["Mám moc hodin a jsem vyčerpaný(á).", "Pořád přesčasy a žádné volno, takhle to nejde."],
+  "peníze": ["Jinde mi nabídli víc peněz.", "Za tu mzdu to dál dělat nechci."],
+  "jen tak": ["Stěhuju se do jiného města.", "Našel(a) jsem si práci blíž domova.", "Jdu studovat a nebudu to stíhat.", "Chci zkusit něco úplně jiného.", "Rodinné důvody – potřebuju víc času doma."],
+};
+// Jak snadno ho jde přemluvit (podle důvodu odchodu): s bonusem / s přidáním na mzdě.
+const RESIGN_PERSUADE: Record<ResignCause, { bonus: number; raise: number }> = {
+  "postihy": { bonus: 0.35, raise: 0.5 },
+  "volno": { bonus: 0.4, raise: 0.45 },
+  "přetížení": { bonus: 0.3, raise: 0.45 },
+  "peníze": { bonus: 0.45, raise: 0.8 },
+  "jen tak": { bonus: 0.12, raise: 0.2 },
+};
 
 /* ---------- Kázeň a odměny: napomenutí → výtka → srážka, pochvala a bonus ---------- */
 type DiscKind = "Napomenutí" | "Výtka" | "Srážka" | "Pochvala" | "Bonus";
@@ -7325,6 +7380,7 @@ type AutoSettings = {
   awayRestock?: boolean; // když nejsi přihlášený, lidé sami doplní, co skoro chybí (potvrdíš po přihlášení)
   autoOrder: boolean; // večer se samo objedná zboží, kterého je ve skladu málo
   candidates: boolean; // chodí nové životopisy
+  resignations?: boolean; // zaměstnanci můžou sami podat výpověď
   selfTraining: boolean; // školení si dělají sami během směn (bez posílání)
   homeTraining: boolean; // ve volnu si školení dělají sami doma
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
@@ -7573,6 +7629,7 @@ function SettingsPage({ settings, setSettings, onReset }: {
     { key: "sickness", name: "Nemoci a omluvenky", text: "Ráno před směnou může někdo onemocnět – pošle omluvenku a na pár dní vypadne. Musíš za něj najít náhradu." },
     { key: "homeTraining", name: "Školení doma ve volnu", text: "Zapnuto = kdo nemá směnu (volno), si přes den sám doma projde kus školení, nemusíš ho posílat. Nemocní ne." },
     { key: "selfTraining", name: "Školení si dělají sami", text: "Vypnuto = školení dělají jen ti, které pošleš do zázemí z jejich profilu. Zapnuto = během směn si je postupně dělají i sami." },
+    { key: "resignations", name: "Výpovědi zaměstnanců", text: "Zapnuto = zaměstnanci můžou sami podat výpověď – častěji po výtkách a srážkách, zamítnutém volnu nebo přetížení, občas i jen tak. Najdeš je v Zaměstnanci → Personální oddělení a v Prioritách dne, kde je můžeš zkusit přemluvit." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
     { key: "awayRestock", name: "Doplňování, když nejsi přihlášený", text: "Zapnuto = když nejsi ve hře, lidé na směně (i na noční) sami doplní a upečou zboží, které skoro dochází, a vyřadí prošlé. Po přihlášení to najdeš v Zásobách → Doplněno bez tebe a jen to odklikneš. Když je prázdný i sklad, zapíšou, co je potřeba objednat." },
@@ -9360,6 +9417,38 @@ export default function Home() {
     if (!by) setNotice(`${trainer.name} bude zaučovat ${trainee.name}. Do výplaty dostane +${money(TRAINER_BONUS)}.`);
   };
   // Chat s regionálním manažerem: odpověď přijde vždy do minuty.
+  /* --- Výpovědi: přemluvit / přijmout / ukončit hned --- */
+  const persuade = (id: string, how: "bonus" | "raise") => {
+    const e = staff.find((x) => x.id === id);
+    if (!e?.resign || e.resign.state !== "Podaná") return;
+    if ((e.resign.tries ?? 0) >= 2) return setNotice(`${e.name} už se nechce bavit – rozhodl(a) se.`);
+    const bonus = isBrigadnik(e) ? 1000 : 2000;
+    const p = RESIGN_PERSUADE[e.resign.cause][how];
+    const ok = Math.random() < p;
+    const rec: DiscRec | null = how === "bonus" ? { id: crypto.randomUUID(), day, kind: "Bonus", reason: "aby zůstal(a)", amount: bonus, by: "Matyáš Tibitanzl" } : null;
+    setStaff((list) => list.map((x) => {
+      if (x.id !== id || !x.resign) return x;
+      let y: Employee = { ...x, resign: { ...x.resign, tries: (x.resign.tries ?? 0) + 1, state: ok ? "Stažená" : "Podaná", day: ok ? day : x.resign.day } };
+      if (rec) y = applyDisc(y, rec);
+      if (how === "raise") y = isBrigadnik(y) ? { ...y, rate: Math.round((y.rate ?? rateOf(y)) * 1.1) } : { ...y, salary: Math.round(y.salary * 1.1 / 100) * 100 };
+      return { ...y, history: [...(y.history ?? []), { day, text: `${how === "bonus" ? `Nabídnut bonus ${money(bonus)}` : "Přidáno 10 % na mzdě"} – ${ok ? "výpověď stáhl(a)" : "i tak odchází"}` }] };
+    }));
+    addEvent(ok ? "✓" : "×", ok ? "green" : "red", ok ? `${e.name} zůstává` : `${e.name} i tak odchází`, how === "bonus" ? `Bonus ${money(bonus)}` : "Přidáno 10 % na mzdě");
+    setNotice(ok ? `${e.name}: „Dobře, tak to ještě zkusím.“ Výpověď stažena.` : `${e.name}: „Díky, ale už jsem rozhodnutý(á).“ ${(e.resign.tries ?? 0) + 1 >= 2 ? "Další pokus už nemá smysl." : "Můžeš to zkusit ještě jednou."}`);
+  };
+  const acceptResign = (id: string, now: boolean) => {
+    const e = staff.find((x) => x.id === id);
+    if (!e?.resign) return;
+    if (now) {
+      setStaff((list) => list.map((x) => (x.id === id ? { ...x, terminatedDay: day, history: [...(x.history ?? []), { day, text: "Odchod dohodou ihned (výpověď)" }] } : x)));
+      addEvent("×", "red", `Odešel(a): ${e.name}`, "Dohodou ihned");
+      setNotice(`${e.name} odchází hned dnes.`);
+    } else {
+      setStaff((list) => list.map((x) => (x.id === id && x.resign ? { ...x, resign: { ...x.resign, tries: 2 } } : x)));
+      setNotice(`Výpověď přijata – ${e.name} bude chodit do ${dateOf(e.resign.lastDay)}.`);
+    }
+  };
+
   /* --- Kázeň a odměny --- */
   const giveDiscipline = (employeeId: string, kind: DiscKind, reason: string, amount?: number, by = "Matyáš Tibitanzl") => {
     const e = staff.find((x) => x.id === employeeId);
@@ -9406,6 +9495,7 @@ export default function Home() {
       `Zítřejší plán (${weekdayOf(tmr)} ${dateOf(tmr)}):\n${planOfDay(tmr).map((sh) => `- ${crew(sh, tmrStaff)}`).join("\n") || "- nic"}`,
       `Z vedení teď v práci: ${leadersOn.join(", ") || "nikdo"}${lenkaE ? ` (Lenka chodí 7:00–19:00)` : ""}.`,
       `Nepřítomní: ${away.map((e) => `${e.name} – ${e.status.toLowerCase()}${e.status === "Nemoc" && e.sickUntil ? ` do ${dateOf(e.sickUntil)}` : ""}`).join(", ") || "nikdo"}.`,
+      `Podané výpovědi: ${employees.filter((e) => e.resign?.state === "Podaná").map((e) => `${e.name} (poslední den ${dateOf(e.resign!.lastDay)}, důvod: ${e.resign!.reason})`).join(", ") || "žádné"}.`,
       `Schválené dovolené v příštích 7 dnech: ${leaves.filter((l) => l.state === "Schváleno" && l.to >= day && l.from <= day + 7).map((l) => `${nm(l.employeeId)} ${dateOf(l.from)}–${dateOf(l.to)}`).join(", ") || "žádné"}. Čekající žádosti o volno: ${leaves.filter((l) => l.state === "Čeká").length}.`,
       `Prošlé v regálu: ${names(products.filter((p) => levelOf(p, day) === "expired"))}. Došlo: ${names(products.filter((p) => levelOf(p, day) === "out"))}. Dochází: ${names(products.filter((p) => levelOf(p, day) === "low"))}. Končí dnes/zítra: ${names(products.filter((p) => levelOf(p, day) === "soon"))}.`,
       `Zlevněné zboží: ${products.filter((p) => p.discount).map((p) => `${p.name} −${discPct(p)} %`).slice(0, 8).join(", ") || "nic"}.`,
@@ -10447,6 +10537,43 @@ export default function Home() {
 
       /* ----- Automatika ----- */
 
+      // Výpovědi: kdo má poslední den za sebou, odchází; ráno v 8:00 může někdo nový podat výpověď.
+      if (h === 0) {
+        emps = emps.map((e) => {
+          if (e.terminatedDay != null || !e.resign || e.resign.state !== "Podaná" || d <= e.resign.lastDay) return e;
+          ev("×", "red", `Odešel(a): ${e.name}`, `Skončila výpovědní lhůta · ${e.resign.reason}`, t);
+          return { ...e, terminatedDay: e.resign.lastDay, history: [...(e.history ?? []), { day: d, text: `Odchod po výpovědi (${e.resign.reason})` }] };
+        });
+      }
+      if (h === 8 && S.resignations !== false) {
+        const mult = [0, 0.6, 1, 1.6][k];
+        emps = emps.map((e) => {
+          if (e.terminatedDay != null || e.guestOf || isManagement(e.id) || LEADERS.some((l) => l.id === e.id) || (e.resign && e.resign.state === "Podaná")) return e;
+          if (e.resign && d - e.resign.day < 30) return e; // kdo se nechal přemluvit, měsíc neodchází
+          const recent = (e.discipline ?? []).filter((r) => d - r.day < 30);
+          const risks: [ResignCause, number][] = [
+            ["postihy", recent.reduce((n, r) => n + (r.kind === "Napomenutí" ? 0.004 : r.kind === "Výtka" ? 0.009 : r.kind === "Srážka" ? 0.016 : 0), 0)],
+            ["volno", leaveList.filter((l) => l.employeeId === e.id && l.state === "Zamítnuto" && l.from >= d - 14).length * 0.007],
+            ["přetížení", (() => {
+              let hrs = 0;
+              for (let x = d - 7; x < d; x++) hrs += attendance[x]?.[e.id]?.h ?? 0;
+              return (isBrigadnik(e) ? hrs > 30 : hrs > 52) ? 0.006 : 0;
+            })()],
+            ["peníze", e.performance < 60 ? 0.003 : 0],
+            ["jen tak", 0.0008],
+          ];
+          let total = risks.reduce((n, [, r]) => n + r, 0) * mult;
+          if (recent.some((r) => r.kind === "Pochvala" || r.kind === "Bonus")) total *= 0.5; // pochvala a bonus drží lidi
+          if (!chance(total)) return e;
+          const cause = [...risks].sort((a, b) => b[1] - a[1])[0][0];
+          const reason = pick(RESIGN_TEXT[cause]);
+          const lastDay = d + (isBrigadnik(e) ? RESIGN_NOTICE_BRIG : RESIGN_NOTICE_HPP);
+          ev("✉", "red", `Výpověď: ${e.name}`, `„${reason}“ · poslední den ${lastDay}. den`, t);
+          st = addStats(st, e.id, {}, `${tStamp} · Podal(a) výpověď: ${reason}`);
+          return { ...e, resign: { day: d, lastDay, reason, cause, state: "Podaná" as const }, history: [...(e.history ?? []), { day: d, text: `Podal(a) výpověď: ${reason}` }] };
+        });
+      }
+
       // Ráno v 5:00: kdo se uzdravil, se vrací; někdo může onemocnět.
       if (h === 5) {
         emps = emps.map((e) => {
@@ -11116,6 +11243,11 @@ export default function Home() {
       open: () => document.getElementById("equip-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }),
       acts: [{ label: "Zavolat servis na vše", run: () => brokenEq.filter((e) => e.fixAt == null).forEach((e) => callService(e.id)), disabled: !brokenEq.some((e) => e.fixAt == null) }] as PrioAct[],
     },
+    {
+      key: "resign", count: employees.filter((e) => e.resign?.state === "Podaná").length, dot: "urgent", title: "Výpovědi zaměstnanců",
+      sub: `Personál · ${employees.filter((e) => e.resign?.state === "Podaná").map((e) => e.name).slice(0, 3).join(", ")} – zkus je přemluvit`,
+      open: () => setActivePage("Zaměstnanci"), acts: [] as PrioAct[],
+    },
     { key: "help", count: openHelpCount, dot: "warning", title: "Žádosti o výpomoc", sub: `Jiné prodejny · ${openHelpCount} čeká`, open: () => setActivePage("Výpomoc"), acts: [] as PrioAct[] },
     { key: "rep", count: redReports, dot: "urgent", title: "Reporty pod 85 %", sub: `Úseky · ${redReports} dnes v červených číslech`, open: () => setActivePage("Reporty"), acts: [] as PrioAct[] },
     { key: "mail", count: openMails, dot: "normal", title: "Nevyřízené e-maily", sub: `Komunikace · ${openMails} čeká`, open: () => setActivePage("Komunikace"), acts: [] as PrioAct[] },
@@ -11671,7 +11803,7 @@ export default function Home() {
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
-                  onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf} />
+                  onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign} />
               ) : activePage === "Plán směn" ? (
                 <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
                   employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
