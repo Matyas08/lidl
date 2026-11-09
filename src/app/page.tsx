@@ -7184,6 +7184,11 @@ function LeaveIssues({ check }: { check: LeaveCheckResult }) {
   );
 }
 
+// Skupiny lidí na stránce Dovolená: vedení / kmenoví HPP / brigádníci.
+const LV_GROUPS = ["Vedení", "HPP", "DPP / DPČ"] as const;
+const lvGroupOf = (e: Employee): (typeof LV_GROUPS)[number] => (isManagement(e.id) || e.role ? "Vedení" : isBrigadnik(e) ? "DPP / DPČ" : "HPP");
+const LV_GROUP_COLOR: Record<(typeof LV_GROUPS)[number], string> = { "Vedení": "#1d4ed8", HPP: "#344054", "DPP / DPČ": "#7a5af8" };
+
 function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, dateOf, onDecide, onUpdate, setNotice }: {
   leaves: LeaveRequest[];
   setLeaves: React.Dispatch<React.SetStateAction<LeaveRequest[]>>;
@@ -7355,7 +7360,10 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
               <table className="sch-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
                 <thead><tr style={{ textAlign: "left", color: "#667085" }}><th style={{ padding: 6 }}>Zaměstnanec</th><th>Od</th><th>Do</th><th>Pracovních dní</th><th>Zbude</th></tr></thead>
                 <tbody>
-                  {autoPlan.items.map((x, i) => {
+                  {LV_GROUPS.flatMap((g) => { const rows = autoPlan.items.filter((x) => { const e = byId.get(x.employeeId); return !!e && lvGroupOf(e) === g; }); return rows.length ? [
+                    <tr key={`g-${g}`}><td colSpan={5} style={{ padding: "10px 6px 3px", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: LV_GROUP_COLOR[g], borderBottom: `2px solid ${LV_GROUP_COLOR[g]}` }}>{g}</td></tr>,
+                    ...rows.map((x) => {
+                    const i = autoPlan.items.indexOf(x);
                     const e = byId.get(x.employeeId);
                     const b = e ? leaveBalance(e, leaves, rules, year, day) : null;
                     const after = b ? b.left - b.pending - autoPlan.items.filter((y) => y.employeeId === x.employeeId).reduce((n, y) => n + y.days, 0) : 0;
@@ -7365,7 +7373,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                         <td>{dateOf(x.from)}</td><td>{dateOf(x.to)}</td><td>{x.days}</td><td>{after}</td>
                       </tr>
                     );
-                  })}
+                  })] : []; })}
                 </tbody>
               </table>
             )}
@@ -7406,7 +7414,12 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
               {calRows.length === 0 && (
                 <tr><td colSpan={cal.length + 1} style={{ padding: 12, color: "#667085" }}>V těchto 4 týdnech nemá nikdo dovolenou ani žádost.</td></tr>
               )}
-              {calRows.map((e) => (
+              {LV_GROUPS.flatMap((g) => {
+                const rows = calRows.filter((e) => lvGroupOf(e) === g);
+                if (!rows.length) return [];
+                return [
+                  <tr key={`g-${g}`}><td colSpan={cal.length + 1} style={{ padding: "8px 8px 3px", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: LV_GROUP_COLOR[g], borderBottom: `2px solid ${LV_GROUP_COLOR[g]}` }}>{g} · {rows.length}</td></tr>,
+                  ...rows.map((e) => (
                 <tr key={e.id} style={{ borderTop: "1px solid #eef1f6" }}>
                   <td style={{ padding: "4px 8px", whiteSpace: "nowrap" }}><strong>{e.name}</strong> <small style={{ color: "#98a2b3" }}>{e.contract}</small></td>
                   {cal.map((d) => {
@@ -7416,7 +7429,9 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                     return <td key={d} style={{ textAlign: "center", background: bg, color: fg, fontWeight: 700, height: 26, border: "1px solid #fff" }}>{st}</td>;
                   })}
                 </tr>
-              ))}
+                  )),
+                ];
+              })}
               <tr style={{ borderTop: "2px solid #e4e7ec" }}>
                 <td style={{ padding: "4px 8px", fontWeight: 700, color: "#344054" }}>Pryč celkem</td>
                 {cal.map((d) => {
@@ -7462,10 +7477,14 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
           <label style={LV_LABEL}>Zaměstnanec
             <select value={who} onChange={(e) => setWho(e.target.value)} style={{ ...LV_INPUT, minWidth: 200 }}>
-              {team.map((e) => {
-                const b = leaveBalance(e, leaves, rules, year, day);
-                return <option key={e.id} value={e.id}>{e.name} ({e.contract}{hasEntitlement(e, rules) ? ` · zbývá ${b.left} dní` : ""})</option>;
-              })}
+              {LV_GROUPS.map((g) => team.some((e) => lvGroupOf(e) === g) && (
+                <optgroup key={g} label={g}>
+                  {team.filter((e) => lvGroupOf(e) === g).map((e) => {
+                    const b = leaveBalance(e, leaves, rules, year, day);
+                    return <option key={e.id} value={e.id}>{e.name} ({e.role ?? e.contract}{hasEntitlement(e, rules) ? ` · zbývá ${b.left} dní` : ""})</option>;
+                  })}
+                </optgroup>
+              ))}
             </select>
           </label>
           <label style={LV_LABEL}>Od
@@ -7577,11 +7596,13 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
         </div>
         <div className="employee-table roster">
           <div className="table-header"><span>ZAMĚSTNANEC</span><span>NÁROK</span><span>VYČERPÁNO</span><span>NAPLÁNOVÁNO</span><span>ČEKÁ</span><span>ZBÝVÁ</span></div>
-          {team.map((e) => {
+          {LV_GROUPS.flatMap((g) => { const rows = team.filter((e) => lvGroupOf(e) === g); return rows.length ? [
+            <div key={`g-${g}`} style={{ padding: "12px 12px 4px", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: LV_GROUP_COLOR[g], borderBottom: `2px solid ${LV_GROUP_COLOR[g]}` }}>{g} · {rows.length}</div>,
+            ...rows.map((e) => {
             const b = leaveBalance(e, leaves, rules, year, day);
             return (
               <div className="employee-row" key={e.id}>
-                <div className="employee-name"><div><strong>{e.name}</strong><span>{e.contract} · {posOf(e.id) ?? "bez pozice"}</span></div></div>
+                <div className="employee-name"><div><strong>{e.name}</strong><span>{e.role ? `${e.role} · ` : ""}{e.contract} · {posOf(e.id) ?? "bez pozice"}</span></div></div>
                 <div className="employee-pay">
                   <input type="number" min={0} max={60} value={b.ent} title="Individuální nárok – přepíše pravidlo"
                     onChange={(ev) => onUpdate(e.id, { vacationDays: num(ev.target.value, 0, 60) })} style={{ ...LV_INPUT, width: 64 }} />
@@ -7596,7 +7617,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                 </div>
               </div>
             );
-          })}
+          })] : []; })}
         </div>
       </section>
 
