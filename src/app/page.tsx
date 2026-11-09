@@ -138,7 +138,10 @@ type Member = { employeeId: string; position: Position; coversCash: boolean; fre
 type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory };
 // Inventura = zvláštní směna se seznamem úkolů, které se za ni musí stihnout.
 type InvTask = { id: string; text: string; done?: boolean; by?: "auto" | "me" };
-type Inventory = { tasks: InvTask[]; result?: string; ok?: boolean };
+type Inventory = { tasks: InvTask[]; result?: string; ok?: boolean; report?: InvReport };
+// Inventurní protokol: účetní (systémový) vs. skutečný stav každé položky.
+type InvLine = { id: string; name: string; category: string; price: number; book: number; real: number; expired: number };
+type InvReport = { day: number; date: string; start: string; end: string; people: string[]; lines: InvLine[]; tasksDone: number; tasksTotal: number };
 
 // Potřeba lidí se liší podle směny. Ranní a odpolední podle tabulky výše, mezisměna = 1 člověk.
 type Needs = { pos: Partial<Record<Position, number>>; cash: number; total: number; fresh: number };
@@ -1935,8 +1938,117 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   );
 }
 
+// Tolerance (norma přirozených úbytků) – rozdíl do 0,3 % hodnoty zásob je v pořádku.
+const INV_TOLERANCE = 0.003;
+function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => void; dateOf?: (d: number) => string }) {
+  const kc = (n: number) => `${Math.round(n).toLocaleString("cs-CZ")} Kč`;
+  const sg = (n: number) => (n > 0 ? `+${n}` : String(n));
+  const rows = r.lines.map((l) => {
+    const counted = l.book - l.expired;
+    const diff = l.real - counted;
+    return { ...l, counted, diff, diffKc: diff * l.price };
+  });
+  const bookKc = rows.reduce((n, l) => n + l.book * l.price, 0);
+  const realKc = rows.reduce((n, l) => n + l.real * l.price, 0);
+  const expKc = rows.reduce((n, l) => n + l.expired * l.price, 0);
+  const manko = rows.reduce((n, l) => n + (l.diffKc < 0 ? -l.diffKc : 0), 0);
+  const plus = rows.reduce((n, l) => n + (l.diffKc > 0 ? l.diffKc : 0), 0);
+  const net = plus - manko;
+  const pct = bookKc ? (net / bookKc) * 100 : 0;
+  const loss = manko - plus + expKc;
+  const ok = -net <= bookKc * INV_TOLERANCE;
+  const diffs = rows.filter((l) => l.diff !== 0).sort((a, b) => a.diffKc - b.diffKc);
+  const expired = rows.filter((l) => l.expired > 0).sort((a, b) => b.expired * b.price - a.expired * a.price);
+  const cats = [...new Set(rows.map((l) => l.category))].map((c) => {
+    const list = rows.filter((l) => l.category === c);
+    const m = list.reduce((n, l) => n + (l.diffKc < 0 ? -l.diffKc : 0), 0);
+    const p = list.reduce((n, l) => n + (l.diffKc > 0 ? l.diffKc : 0), 0);
+    return { c, items: list.length, bad: list.filter((l) => l.diff !== 0).length, book: list.reduce((n, l) => n + l.book * l.price, 0), real: list.reduce((n, l) => n + l.real * l.price, 0), m, p, exp: list.reduce((n, l) => n + l.expired * l.price, 0) };
+  }).sort((a, b) => (b.m - b.p) - (a.m - a.p));
+  const worst = cats[0];
+  const box = (label: string, value: string, color = "#111827") => (
+    <div style={{ border: "1px solid #9ca3af", padding: "5px 8px" }}><div style={{ fontSize: 9, color: "#4b5563", textTransform: "uppercase", letterSpacing: ".03em" }}>{label}</div><div style={{ fontSize: 15, fontWeight: 800, color }}>{value}</div></div>
+  );
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="plp">
+      <style>{PRINT_CSS}</style>
+      <div className="plp-toolbar">
+        <strong>📄 Inventurní protokol · {r.date}</strong>
+        <button className="go" onClick={() => window.print()}>Tisknout / PDF</button>
+        <button onClick={onClose}>Zavřít</button>
+      </div>
+      <div className="plp-sheet">
+        <div className="plp-head">
+          <div><h1>Inventurní protokol – fyzická inventura zásob</h1><div className="sub">Prodejna {MY_STORE} · inventura {r.date} {r.start}–{r.end} · úkoly splněny {r.tasksDone}/{r.tasksTotal}</div></div>
+          <div className="right"><b>{ok ? "V TOLERANCI" : "NAD TOLERANCÍ"}</b>norma úbytků {(INV_TOLERANCE * 100).toLocaleString("cs-CZ")} % hodnoty zásob</div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 8 }}>
+          {box("Účetní stav zásob", kc(bookKc))}
+          {box("Skutečný stav zásob", kc(realKc))}
+          {box("Inventurní rozdíl (netto)", `${net > 0 ? "+" : ""}${kc(net)}`, net < 0 ? "#b91c1c" : "#15803d")}
+          {box("Rozdíl v % zásob", `${pct > 0 ? "+" : ""}${pct.toLocaleString("cs-CZ", { maximumFractionDigits: 2 })} %`, ok ? "#15803d" : "#b91c1c")}
+          {box("Manko (chybí)", kc(manko), "#b91c1c")}
+          {box("Přebytek (navíc)", kc(plus), "#15803d")}
+          {box("Odpis prošlého", kc(expKc), "#b45309")}
+          {box("Celková ztráta", kc(Math.max(0, loss)), loss > 0 ? "#b91c1c" : "#15803d")}
+        </div>
+        <div style={{ fontSize: 10, marginBottom: 8, lineHeight: 1.5 }}>
+          <b>Shrnutí:</b> přepočteno {rows.length} položek, rozdíl zjištěn u {diffs.length} ({rows.length ? Math.round((diffs.length / rows.length) * 100) : 0} %), prošlé zboží odepsáno u {expired.length} položek.
+          {" "}{ok ? "Inventurní rozdíl je v toleranci přirozených úbytků." : `Manko přesahuje normu přirozených úbytků o ${kc(-net - bookKc * INV_TOLERANCE)} – doporučeno prošetřit příčiny (krádeže, chyby při příjmu, neodepsané škody).`}
+          {worst && worst.m - worst.p > 0 ? ` Nejvyšší manko: ${worst.c} (${kc(worst.m - worst.p)}).` : ""}
+        </div>
+        <table>
+          <thead><tr><th style={{ width: "26%" }}>Oddělení</th><th>Položek</th><th>S rozdílem</th><th>Účetní stav</th><th>Skutečný stav</th><th>Manko</th><th>Přebytek</th><th>Odpis prošlého</th><th>Rozdíl netto</th></tr></thead>
+          <tbody>
+            {cats.map((c) => (
+              <tr key={c.c}><td style={{ fontWeight: 700 }}>{c.c}</td><td style={{ textAlign: "right" }}>{c.items}</td><td style={{ textAlign: "right" }}>{c.bad}</td><td style={{ textAlign: "right" }}>{kc(c.book)}</td><td style={{ textAlign: "right" }}>{kc(c.real)}</td>
+                <td style={{ textAlign: "right", color: "#b91c1c" }}>{c.m ? kc(c.m) : "–"}</td><td style={{ textAlign: "right", color: "#15803d" }}>{c.p ? kc(c.p) : "–"}</td><td style={{ textAlign: "right", color: "#b45309" }}>{c.exp ? kc(c.exp) : "–"}</td>
+                <td style={{ textAlign: "right", fontWeight: 800, color: c.p - c.m < 0 ? "#b91c1c" : "#111827" }}>{c.p - c.m ? kc(c.p - c.m) : "–"}</td></tr>
+            ))}
+            <tr className="group"><td>Celkem</td><td style={{ textAlign: "right" }}>{rows.length}</td><td style={{ textAlign: "right" }}>{diffs.length}</td><td style={{ textAlign: "right" }}>{kc(bookKc)}</td><td style={{ textAlign: "right" }}>{kc(realKc)}</td><td style={{ textAlign: "right" }}>{kc(manko)}</td><td style={{ textAlign: "right" }}>{kc(plus)}</td><td style={{ textAlign: "right" }}>{kc(expKc)}</td><td style={{ textAlign: "right" }}>{kc(net)}</td></tr>
+          </tbody>
+        </table>
+        <div className="sign">
+          <div>Inventurní komise: {r.people.length ? r.people.join(", ") : "—"}</div>
+          <div>Vedoucí prodejny: Matyáš Tibitanzl · datum {r.date}</div>
+          <div>Podpis</div>
+        </div>
+      </div>
+      <div className="plp-sheet">
+        <div className="plp-head"><div><h1>Inventurní rozdíly po položkách</h1><div className="sub">Položky, kde se skutečný stav liší od účetního · seřazeno od největšího manka</div></div><div className="right"><b>{diffs.length} položek</b>{r.date}</div></div>
+        {diffs.length === 0 ? <div style={{ fontSize: 11, padding: 8 }}>Bez rozdílů – skutečný stav odpovídá účetnímu.</div> : (
+          <table>
+            <thead><tr><th style={{ width: "30%" }}>Položka</th><th style={{ width: "16%" }}>Oddělení</th><th>Cena / ks</th><th>Účetně ks</th><th>Skutečně ks</th><th>Rozdíl ks</th><th>Rozdíl Kč</th><th>Typ</th></tr></thead>
+            <tbody>
+              {diffs.map((l) => (
+                <tr key={l.id}><td style={{ fontWeight: 700 }}>{l.name}</td><td>{l.category}</td><td style={{ textAlign: "right" }}>{kc(l.price)}</td><td style={{ textAlign: "right" }}>{l.counted}</td><td style={{ textAlign: "right" }}>{l.real}</td>
+                  <td style={{ textAlign: "right", fontWeight: 800, color: l.diff < 0 ? "#b91c1c" : "#15803d" }}>{sg(l.diff)}</td>
+                  <td style={{ textAlign: "right", fontWeight: 800, color: l.diff < 0 ? "#b91c1c" : "#15803d" }}>{l.diffKc > 0 ? "+" : ""}{kc(l.diffKc)}</td><td style={{ textAlign: "center" }}>{l.diff < 0 ? "manko" : "přebytek"}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {expired.length > 0 && (
+          <>
+            <h3 style={{ fontSize: 12, margin: "10px 0 4px" }}>Odpis prošlého zboží při inventuře</h3>
+            <table>
+              <thead><tr><th style={{ width: "40%" }}>Položka</th><th>Oddělení</th><th>Ks</th><th>Cena / ks</th><th>Hodnota odpisu</th></tr></thead>
+              <tbody>{expired.map((l) => <tr key={l.id}><td>{l.name}</td><td>{l.category}</td><td style={{ textAlign: "right" }}>{l.expired}</td><td style={{ textAlign: "right" }}>{kc(l.price)}</td><td style={{ textAlign: "right", color: "#b45309", fontWeight: 700 }}>{kc(l.expired * l.price)}</td></tr>)}</tbody>
+            </table>
+          </>
+        )}
+        <div className="legend"><span><b>Účetní stav</b> = co eviduje systém (regál + sklad)</span><span><b>Skutečný stav</b> = co se při inventuře napočítalo</span><span><b>Manko</b> = chybí oproti systému</span><span><b>Přebytek</b> = navíc oproti systému</span>{dateOf ? <span>vytištěno {dateOf(r.day)}</span> : null}</div>
+        <div className="sign"><div>Sepsal(a)</div><div>Zkontroloval(a)</div><div>Schválil: Matyáš Tibitanzl</div></div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 // Seznam úkolů inventury (v plánu směn i v Přehledu).
-function InvChecklist({ inv, onToggle }: { inv: Inventory; onToggle?: (taskId: string) => void }) {
+function InvChecklist({ inv, onToggle, dateOf }: { inv: Inventory; onToggle?: (taskId: string) => void; dateOf?: (d: number) => string }) {
+  const [open, setOpen] = useState(false);
   const done = inv.tasks.filter((t) => t.done).length;
   return (
     <div style={{ margin: "6px 12px 8px", padding: "8px 10px", border: "1px solid #fedf89", background: "#fffcf5", borderRadius: 10 }}>
@@ -1955,6 +2067,8 @@ function InvChecklist({ inv, onToggle }: { inv: Inventory; onToggle?: (taskId: s
         ))}
       </div>
       {inv.result && <div style={{ marginTop: 6, fontSize: 12.5, fontWeight: 700, color: inv.ok ? "#067647" : "#b42318" }}>{inv.result}</div>}
+      {inv.report && <button className="pln-btn primary" style={{ marginTop: 6 }} onClick={() => setOpen(true)}>📄 Inventurní protokol</button>}
+      {open && inv.report && <InvReportView r={inv.report} onClose={() => setOpen(false)} dateOf={dateOf} />}
     </div>
   );
 }
@@ -9517,6 +9631,13 @@ export default function Home() {
   };
   // Inventura: tým během směny plní úkoly, po skončení se vyhodnotí a opraví sklad.
   const invDoneRef = useRef(new Set<string>());
+  const [invReport, setInvReport] = useState<InvReport | null>(null);
+  // Poslední dokončená inventura (protokol se ukládá do plánu toho dne).
+  const lastInv = useMemo(() => {
+    let best: InvReport | null = null;
+    Object.values(dayPlans).forEach((list) => list.forEach((s) => { const rep = s.inventory?.report; if (rep && (!best || rep.day > best.day)) best = rep; }));
+    return best as InvReport | null;
+  }, [dayPlans]);
   useEffect(() => {
     if (!clockReady) return;
     const presentOn = (s: Shift) => s.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).length;
@@ -9548,20 +9669,38 @@ export default function Home() {
         return;
       }
       // Hotovo: najdou se rozdíly (manko / přebytek) a sklad se opraví na skutečný stav.
-      let manko = 0, plus = 0;
-      const fix = new Map<string, number>();
-      products.forEach((p) => {
-        if (Math.random() > 0.18) return;
-        const delta = (Math.random() < 0.7 ? -1 : 1) * (1 + Math.floor(Math.random() * 3));
-        const real = Math.max(0, p.warehouse + delta) - p.warehouse;
-        if (!real) return;
-        fix.set(p.id, real);
-        if (real < 0) manko += -real * p.price; else plus += real * p.price;
+      // Každá položka: účetní stav (regál + sklad) → skutečný stav po přepočtu. Prošlé z regálu se rovnou odepíše.
+      const lines: InvLine[] = products.map((p) => {
+        const book = p.shelf + p.warehouse;
+        const expired = p.shelf > 0 && p.expires < day ? p.shelf : 0;
+        let real = book - expired;
+        if (real > 0 && Math.random() < 0.18) real = Math.max(0, real + (Math.random() < 0.7 ? -1 : 1) * (1 + Math.floor(Math.random() * 3)));
+        else if (real === 0 && Math.random() < 0.03) real = 1 + Math.floor(Math.random() * 2);
+        return { id: p.id, name: p.name, category: p.category, price: p.price, book, real, expired };
       });
-      if (fix.size) setProducts((list) => list.map((p) => (fix.has(p.id) ? { ...p, warehouse: Math.max(0, p.warehouse + (fix.get(p.id) ?? 0)) } : p)));
-      const result = `✓ Inventura dokončena · opraveno ${fix.size} položek · manko ${money(manko)} · přebytek ${money(plus)} · rozdíl ${money(plus - manko)}`;
-      editShift(id, (x) => (x.inventory ? { ...x, inventory: { ...x.inventory, result, ok: true } } : x));
-      addEvent("📋", manko - plus > 2000 ? "red" : "green", "Inventura dokončena", `Opraveno ${fix.size} položek · manko ${money(manko)} · přebytek ${money(plus)}`);
+      const byLine = new Map(lines.map((l) => [l.id, l]));
+      setProducts((list) => list.map((p) => {
+        const l = byLine.get(p.id);
+        if (!l || (l.real === l.book - l.expired && !l.expired)) return p;
+        // Rozdíl se srovná nejdřív ve skladu, co tam nestačí, z regálu.
+        let shelf = p.shelf - l.expired;
+        let wh = p.warehouse;
+        let diff = l.real - (l.book - l.expired);
+        if (diff >= 0) wh += diff;
+        else { const fromWh = Math.min(wh, -diff); wh -= fromWh; diff += fromWh; shelf = Math.max(0, shelf + diff); }
+        return { ...p, shelf, warehouse: wh, ...(l.expired && shelf === 0 ? { discount: false, discountPct: undefined } : {}) };
+      }));
+      let manko = 0, plus = 0;
+      lines.forEach((l) => { const d = (l.real - (l.book - l.expired)) * l.price; if (d < 0) manko -= d; else plus += d; });
+      const fixed = lines.filter((l) => l.real !== l.book - l.expired).length;
+      const report: InvReport = {
+        day: s.id === id ? day : day - 1, date: dateOf(s.id === id ? day : day - 1), start: s.start, end: s.end,
+        people: s.members.map((m) => nameOf(m.employeeId)).filter(Boolean), lines,
+        tasksDone: tasks.filter((t) => t.done).length, tasksTotal: tasks.length,
+      };
+      const result = `✓ Inventura dokončena · rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} · výsledek ${money(plus - manko)}`;
+      editShift(id, (x) => (x.inventory ? { ...x, inventory: { ...x.inventory, result, ok: true, report } } : x));
+      addEvent("📋", manko - plus > 2000 ? "red" : "green", "Inventura dokončena", `Rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} – protokol je v Přehledu i v plánu směn`);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady]);
@@ -12205,6 +12344,19 @@ export default function Home() {
                       <MissingLine cov={shiftCov} />
                     </div>
                   )}
+                  {lastInv && lastInv.day >= day - 14 && (() => {
+                    const net = lastInv.lines.reduce((n, l) => n + (l.real - (l.book - l.expired)) * l.price, 0);
+                    const exp = lastInv.lines.reduce((n, l) => n + l.expired * l.price, 0);
+                    return (
+                      <div className="crew-block" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                        <h3 style={{ margin: 0 }}>📋 Inventura {lastInv.date}</h3>
+                        <span style={{ fontSize: 13, color: net < 0 ? "#b42318" : "#067647", fontWeight: 700 }}>rozdíl {money(net)}</span>
+                        {exp > 0 && <span style={{ fontSize: 13, color: "#b54708" }}>· odpis prošlého {money(exp)}</span>}
+                        <button className="pln-btn primary" style={{ marginLeft: "auto" }} onClick={() => setInvReport(lastInv)}>📄 Inventurní protokol</button>
+                      </div>
+                    );
+                  })()}
+                  {invReport && <InvReportView r={invReport} onClose={() => setInvReport(null)} dateOf={dateOf} />}
                   {activeShifts.map((s) => (
                     <div className="crew-block" key={s.id}>
                       <h3>{s.name} směna{isMidShift(s) ? " (výpomoc)" : s.custom ? " (vlastní)" : ""}{s.id.endsWith(PREV_SHIFT) ? " (od včera)" : ""} · {s.start}–{s.end}</h3>
