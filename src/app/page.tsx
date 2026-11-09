@@ -76,8 +76,10 @@ const FOCUSES: { key: Focus; icon: string; text: string }[] = [
   { key: "Pekárna", icon: "◐", text: "Pekař – pečení z polotovarů, regál pečiva" },
 ];
 const hasFocus = (e: { focus?: Focus[] } | undefined, f: Focus) => !!e?.focus?.includes(f);
-const positionsFor = (e?: { contract: Contract; role?: string; focus?: Focus[] }, current?: Position, shift?: { name: string }) =>
-  POSITIONS.filter((p) =>
+const positionsFor = (e?: { contract: Contract; role?: string; focus?: Focus[]; id?: string }, current?: Position, shift?: { name: string; inventory?: unknown }) =>
+  isInvShift(shift)
+    ? POSITIONS.filter((p) => p.name === "Inventura" || (p.name === "Inventura vedení" && (canLead(e) || (!!e?.id && isManagement(e.id)) || current === p.name)))
+    : POSITIONS.filter((p) => !INV_POS.includes(p.name) &&
     (p.name !== "Vedení směny" || canLead(e)) &&
     (p.name !== "Pekař" || hasFocus(e, "Pekárna") || current === "Pekař") &&
     (p.name !== "Bez pozice" || current === "Bez pozice") &&
@@ -106,6 +108,8 @@ type Position =
   | "Attendant"
   | "Brigádník"
   | "Bez pozice"
+  | "Inventura vedení"
+  | "Inventura"
   // staré pozice – už se nevybírají, zůstávají jen kvůli starým datům (převedou se)
   | "Skladník"
   | "Specialista čerstvosti";
@@ -120,7 +124,12 @@ const POSITIONS: { name: Position; need: number; short: string; icon: string; hi
   { name: "Attendant", need: 1, short: "Attendant", icon: "✎", hint: "odpisy, kontrola prodejny, dokumentace" },
   { name: "Brigádník", need: 0, short: "Brigádníci", icon: "◇", hint: "kolik jich bude – bez povinného počtu" },
   { name: "Bez pozice", need: 0, short: "Bez pozice", icon: "?", hint: "přiděl jim pozici" },
+  // Jen na směně Inventura.
+  { name: "Inventura vedení", need: 0, short: "Inv. vedení", icon: "★", hint: "řídí inventuru, kontroluje a podepisuje protokol" },
+  { name: "Inventura", need: 0, short: "Inventura", icon: "📋", hint: "počítání zboží na prodejně a ve skladu" },
 ];
+const INV_POS: Position[] = ["Inventura vedení", "Inventura"];
+const isInvShift = (s?: { inventory?: unknown } | null) => !!s?.inventory;
 const posMeta = (p: Position) => POSITIONS.find((x) => x.name === p) ?? { name: p, need: 0, short: p, icon: "•", hint: "" };
 // Převod starých názvů pozic z uložených dat.
 const LEGACY_POS: Record<string, Position> = {
@@ -153,7 +162,14 @@ const MID_NEEDS: Needs = { pos: {}, cash: 0, total: 1, fresh: 0 };
 // Na mezisměně se pekárna, krabicování ani odbíhání na pokladnu neplánuje.
 const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování"];
 const isMidShift = (s: { name: string; needs?: Needs }) => !s.needs && s.name.trim().toLowerCase().startsWith("mezi");
-const needsOf = (s: Shift): Needs => s.needs ?? (isMidShift(s) ? MID_NEEDS : FULL_NEEDS);
+const needsOf = (s: Shift): Needs => {
+  // Inventura: 1× vedení inventury, zbytek počítá (i starší inventury uložené bez rozpisu pozic).
+  if (s.inventory && s.needs && !INV_POS.some((p) => (s.needs!.pos[p] ?? 0) > 0)) {
+    const t = Math.max(1, s.needs.total);
+    return { pos: { "Inventura vedení": 1, Inventura: Math.max(0, t - 1) }, cash: 0, total: t, fresh: 0 };
+  }
+  return s.needs ?? (isMidShift(s) ? MID_NEEDS : FULL_NEEDS);
+};
 // „Volná“ směna: jen počet lidí, pozici každému vybereš (mezisměna nebo vlastní směna bez rozpisu pozic).
 const hasPosNeeds = (n: Needs) => Object.values(n.pos).some((x) => (x ?? 0) > 0);
 const isFlexShift = (s: Shift) => (s.needs ? !hasPosNeeds(s.needs) : isMidShift(s));
@@ -259,11 +275,14 @@ const cleanPlan = (list: Shift[], validIds: Set<string>): Shift[] => {
       }).map((x) => {
         // Staré pozice → nové (Skladník / Specialista čerstvosti → „Bez pozice“, Dokumentace → Attendant).
         let pos = normPos(x.position);
+        // Na inventuře jen pozice inventury, jinde nikdy.
+        if (s.inventory && !INV_POS.includes(pos)) pos = "Inventura";
+        if (!s.inventory && INV_POS.includes(pos)) pos = "Bez pozice";
         const mid = isMidShift(s);
         // Na mezisměně se pekárna, krabicování ani pokladny 2–4 neplánují.
         if (mid && MID_EXCLUDED.includes(pos)) pos = "Bez pozice";
-        const fresh = !!x.fresh && !mid;
-        const cash = mid ? false : x.coversCash;
+        const fresh = !!x.fresh && !mid && !s.inventory;
+        const cash = mid || s.inventory ? false : x.coversCash;
         return pos === x.position && fresh === !!x.fresh && cash === x.coversCash ? x : { ...x, position: pos, fresh: fresh || undefined, coversCash: cash };
       }),
     }));
@@ -589,7 +608,7 @@ function MoveRow({ shifts, employees, onMove }: {
         ))}
       </select>
       <select value={to} onChange={(e) => setTo(e.target.value as Position)}>
-        {POSITIONS.filter((p) => p.name !== "Bez pozice").map((p) => <option key={p.name}>{p.name}</option>)}
+        {POSITIONS.filter((p) => p.name !== "Bez pozice" && !INV_POS.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}
       </select>
       <button
         className="start-button"
@@ -1496,7 +1515,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   };
 
   /* --- Vlastní směny (např. noční): název, od–do, počet lidí, případně rozpis pozic --- */
-  const CUSTOM_POS = POSITIONS.filter((p) => p.name !== "Bez pozice");
+  const CUSTOM_POS = POSITIONS.filter((p) => p.name !== "Bez pozice" && !INV_POS.includes(p.name));
   const emptyForm = { name: "", start: "22:00", end: "06:00", total: "3", fresh: false, scope: "all" as "all" | "day", pos: {} as Partial<Record<Position, string>> };
   const [csOpen, setCsOpen] = useState(false);
   const [csEdit, setCsEdit] = useState<string | null>(null);
@@ -1568,7 +1587,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     if (cur.some((x) => x.inventory)) return setNotice(`Na ${dateOf(d)} už inventura naplánovaná je – uprav tu stávající.`);
     const sh: Shift = {
       id: `inv-${crypto.randomUUID()}`, name: "Inventura", start: inv.start, end: inv.end, members: [], custom: true,
-      needs: { pos: {}, cash: 0, total, fresh: 0 },
+      needs: { pos: { "Inventura vedení": 1, Inventura: Math.max(0, total - 1) }, cash: 0, total, fresh: 0 },
       inventory: { tasks: tasks.map((text) => ({ id: crypto.randomUUID(), text })) },
     };
     if (d === selDay) setShown((l) => [...l, sh]);
@@ -1784,7 +1803,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
           </table>
         </div>}
         {view === "week" && faces && <div className="pln-legend">
-          {POSITIONS.filter((p) => p.name !== "Bez pozice").map((p) => (
+          {POSITIONS.filter((p) => p.name !== "Bez pozice" && !INV_POS.includes(p.name)).map((p) => (
             <span key={p.name}><i className="pln-face" style={{ width: 12, height: 12, background: PLN_SWATCH[p.name] }} />{p.short}</span>
           ))}
           <span><span className="pln-dot bad" /> nesmí (11 h odpočinek)</span>
@@ -1823,7 +1842,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
               <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Do
                 <input type="time" value={inv.end} onChange={(e) => setInv({ ...inv, end: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }} />
               </label>
-              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Počet lidí
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Počet lidí (1 vedení + počítání)
                 <input type="number" min={1} max={30} value={inv.total} onChange={(e) => setInv({ ...inv, total: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", width: 90 }} />
               </label>
               <span style={{ fontSize: 12, color: "#667085", paddingBottom: 8 }}>
@@ -2127,6 +2146,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     return list;
   };
   const defaultPosFor = (s: Shift, e: Employee): Position => {
+    if (s.inventory) return positionsFor(e, undefined, s).some((p) => p.name === "Inventura vedení") && !s.members.some((m) => m.position === "Inventura vedení") ? "Inventura vedení" : "Inventura";
     if (!isFlexShift(s)) return "Krabicování / doplňování";
     if (isBrigadnik(e)) return "Brigádník";
     return e.position && positionsFor(e, undefined, s).some((p) => p.name === e.position) ? e.position : "Attendant";
@@ -2453,7 +2473,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           const need = needTotal(cov);
           const filled = filledTotal(cov);
           const st = fillState(cov);
-          const allowed = POSITIONS.filter((p) => !mid || !MID_EXCLUDED.includes(p.name));
+          const allowed = s.inventory ? POSITIONS.filter((p) => INV_POS.includes(p.name)) : POSITIONS.filter((p) => !INV_POS.includes(p.name) && (!mid || !MID_EXCLUDED.includes(p.name)));
           const freshName = s.members.find((m) => m.fresh);
           const color = TONE[shiftTone(s, si) % TONE.length];
           const isClosed = !!closed[s.id];
@@ -2995,7 +3015,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
                 )}
                 {!(contract === "HPP" && role) && <label>Pozice
                   <select value={position} onChange={(e) => setPosition(e.target.value as Position)}>
-                    {POSITIONS.filter((p) => p.name !== "Vedení směny" && p.name !== "Bez pozice").map((p) => <option key={p.name}>{p.name}</option>)}
+                    {POSITIONS.filter((p) => p.name !== "Vedení směny" && p.name !== "Bez pozice" && !INV_POS.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}
                   </select>
                 </label>}
                 <div style={{ gridColumn: "1 / -1", fontSize: 13, color: "#344054" }}>
@@ -3800,7 +3820,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
           <h3>Pracovní zařazení a mzda</h3>
           <label>Pozice
             <select value={editPosition} onChange={(e) => setEditPosition(e.target.value as Position)}>
-              {POSITIONS.filter((p) => p.name !== "Bez pozice" && (p.name !== "Vedení směny" || (editRole && editContract === "HPP"))).map((p) => <option key={p.name}>{p.name}</option>)}
+              {POSITIONS.filter((p) => p.name !== "Bez pozice" && !INV_POS.includes(p.name) && (p.name !== "Vedení směny" || (editRole && editContract === "HPP"))).map((p) => <option key={p.name}>{p.name}</option>)}
             </select>
           </label>
           <label>Role ve vedení
@@ -8421,7 +8441,7 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
             {shifts.map((s) => <option key={s.id} value={s.id}>{s.name} {s.start}–{s.end}</option>)}
           </select>
           <select value={position} onChange={(e) => setPosition(e.target.value as Position)}>
-            {POSITIONS.filter((p) => p.name !== "Vedení směny" && p.name !== "Bez pozice").map((p) => <option key={p.name}>{p.name}</option>)}
+            {POSITIONS.filter((p) => p.name !== "Vedení směny" && p.name !== "Bez pozice" && !INV_POS.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}
           </select>
           <button className="skip-button" onClick={() => loadPool(store)}>Zobrazit volné lidi – {store}</button>
         </div>
