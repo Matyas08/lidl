@@ -605,7 +605,16 @@ const shiftSpan = (s: Shift, d: number): [number, number] => {
   return [st, en];
 };
 // Vrátí důvod, proč člověk na směnu v den d nemůže (krátký odpočinek před/po), nebo null.
-function restIssueFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[], label?: (dd: number) => string): string | null {
+const MAX_STREAK = 6; // nejvýš 6 směn za sebou, pak musí mít volno
+function restIssueFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[], label?: (dd: number) => string, hasPlan?: (dd: number) => boolean): string | null {
+  // Víc než 6 směn za sebou (počítají se jen dny, které mají vlastní plán – ne obecná šablona).
+  if (hasPlan) {
+    const works = (dd: number) => dd >= 1 && hasPlan(dd) && planOfDay(dd).some((x) => x.members.some((m) => m.employeeId === employeeId));
+    let back = 0, fwd = 0;
+    while (back < 14 && works(d - back - 1)) back++;
+    while (fwd < 14 && works(d + fwd + 1)) fwd++;
+    if (back + 1 + fwd > MAX_STREAK) return `${back + 1 + fwd} směn za sebou (${label ? `${label(d - back)} – ${label(d + fwd)}` : "bez volna"}) – max. ${MAX_STREAK}, pak musí mít volno`;
+  }
   const [st, en] = shiftSpan(shift, d);
   for (const dd of [d - 1, d + 1]) {
     if (dd < 1) continue; // před začátkem hry se nepracovalo
@@ -1204,16 +1213,16 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
       </div>
 
       {mode === "month" && (() => {
-        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, D = dovolená, N = nemoc, V = výpomoc, prázdné = volno).
+        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, V = volno, D = dovolená, N = nemoc, P = výpomoc jinde).
         const cell = (e: Employee, d: number) => {
           const st = staffOf(d).find((x) => x.id === e.id) ?? e;
           const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
           const m = sh?.members.find((x) => x.employeeId === e.id);
           if (st.status === "Dovolená") return { t: "D", cls: "off", h: 0 };
           if (st.status === "Nemoc") return { t: "N", cls: "off", h: 0 };
-          if (st.status === "Výpomoc") return { t: "V", cls: "off", h: 0 };
-          if (!sh || !m) return { t: "", cls: "", h: 0 };
-          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
+          if (st.status === "Výpomoc") return { t: "P", cls: "off", h: 0 };
+          if (!sh || !m) return { t: "V", cls: "off", h: 0 };
+          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "V", cls: "off", h: 0 };
           const c = code(sh.name);
           return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: shiftHours(sh) };
         };
@@ -1267,7 +1276,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             </table>
             <div className="legend">
               {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
-              <span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
+              <span><b>V</b> volno</span><span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>P</b> výpomoc jinde</span>
               <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span>
             </div>
             <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
@@ -1381,7 +1390,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                           );
                         }
                         const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
-                        return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
+                        return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : <b>V</b>)}</td>;
                       })}
                       <td className="sum">{hours ? `${Math.round(hours * 10) / 10} h` : "–"}</td>
                     </tr>
@@ -1394,7 +1403,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <span><span className="code R">R</span> ranní</span>
             <span><span className="code M">M</span> mezisměna</span>
             <span><span className="code O">O</span> odpolední</span>
-            <span><b>–</b> volno</span>
+            <span><b>V</b> volno</span>
             <span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span>
           </div>
           <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
@@ -1451,6 +1460,8 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   // Výkon: plán a lidi každého dne se během jednoho vykreslení spočítají jen jednou (dřív se to dělalo
   // znovu pro každou buňku tabulky, každého kandidáta a každý den kontroly limitů DPP/DPČ).
   const planCache = new Map<number, Shift[]>();
+  // Den má vlastní plán (ne jen obecnou šablonu) – jen takové dny se počítají do 6 směn za sebou.
+  const hasDayPlan = (d: number) => dayPlans[String(d)] !== undefined;
   const planOfDayLocal = (d: number) => {
     let pl = planCache.get(d);
     if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? template, ids); planCache.set(d, pl); }
@@ -1721,14 +1732,14 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                         <div className="bar"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%`, background: color }} /></div>
                         {!faces && (cov.missing.length ? <div className="miss" title={`Chybí ${missingText(cov)}`}>chybí {missingCount(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
                         {!faces && (() => {
-                          const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf)).length;
-                          return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek)</div> : null;
+                          const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf, hasDayPlan)).length;
+                          return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek / víc než {MAX_STREAK} směn)</div> : null;
                         })()}
                         {faces && <div className="pln-faces">
                           {[...sh.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)).map((m) => {
                             const e = dayById.get(m.employeeId) ?? byId.get(m.employeeId);
                             if (!e) return null;
-                            const rest = restIssueFor(e.id, d, sh, planOfDayLocal, dateOf);
+                            const rest = restIssueFor(e.id, d, sh, planOfDayLocal, dateOf, hasDayPlan);
                             const pi = pairingInfo(e, sh, dayPlan, dayById, d);
                             const flag = rest ? "#dc2626" : pi ? (pi.ok ? "#16a34a" : "#f59e0b") : "";
                             const what = [`${e.name} – ${m.position}${m.fresh ? " + čerstvost" : ""}${m.coversCash ? " + pokladny 2–4" : ""}`,
@@ -1839,7 +1850,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         allowGuests={selDay !== null}
         planDay={selDay}
         brigCheck={brigCheck}
-        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd))} />
+        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd), (dd) => dd === selDay || hasDayPlan(dd))} />
     </div>
   );
 }
@@ -1999,7 +2010,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </>
           )}
           {no.length > 0 && (
-            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h nebo limit DPP / DPČ`}>
+            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h, víc než ${MAX_STREAK} směn za sebou nebo limit DPP / DPČ`}>
               {no.map((e) => <option key={e.id} value={e.id} disabled>{e.name} – {blocked(e, s)}</option>)}
             </optgroup>
           )}
@@ -12028,7 +12039,7 @@ export default function Home() {
                     <div className="crew-block" key={s.id}>
                       <h3>{s.name} směna{isMidShift(s) ? " (výpomoc)" : s.custom ? " (vlastní)" : ""}{s.id.endsWith(PREV_SHIFT) ? " (od včera)" : ""} · {s.start}–{s.end}</h3>
                       <ShiftCrew shift={s} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
-                        restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf)}
+                        restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf, (dd) => dayPlans[String(dd)] !== undefined)}
                         pairInfo={(id) => {
                           const e = employees.find((x) => x.id === id);
                           return e ? pairingInfo(e, s, safePlan, new Map(employees.map((x) => [x.id, x])), day) : null;
