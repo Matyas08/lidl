@@ -135,7 +135,10 @@ const normEmpPos = (p: string): Position => {
 
 type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean };
 // custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
-type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs };
+type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory };
+// Inventura = zvláštní směna se seznamem úkolů, které se za ni musí stihnout.
+type InvTask = { id: string; text: string; done?: boolean; by?: "auto" | "me" };
+type Inventory = { tasks: InvTask[]; result?: string; ok?: boolean };
 
 // Potřeba lidí se liší podle směny. Ranní a odpolední podle tabulky výše, mezisměna = 1 člověk.
 type Needs = { pos: Partial<Record<Position, number>>; cash: number; total: number; fresh: number };
@@ -605,7 +608,16 @@ const shiftSpan = (s: Shift, d: number): [number, number] => {
   return [st, en];
 };
 // Vrátí důvod, proč člověk na směnu v den d nemůže (krátký odpočinek před/po), nebo null.
-function restIssueFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[], label?: (dd: number) => string): string | null {
+const MAX_STREAK = 6; // nejvýš 6 směn za sebou, pak musí mít volno
+function restIssueFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[], label?: (dd: number) => string, hasPlan?: (dd: number) => boolean): string | null {
+  // Víc než 6 směn za sebou (počítají se jen dny, které mají vlastní plán – ne obecná šablona).
+  if (hasPlan) {
+    const works = (dd: number) => dd >= 1 && hasPlan(dd) && planOfDay(dd).some((x) => x.members.some((m) => m.employeeId === employeeId));
+    let back = 0, fwd = 0;
+    while (back < 14 && works(d - back - 1)) back++;
+    while (fwd < 14 && works(d + fwd + 1)) fwd++;
+    if (back + 1 + fwd > MAX_STREAK) return `${back + 1 + fwd} směn za sebou (${label ? `${label(d - back)} – ${label(d + fwd)}` : "bez volna"}) – max. ${MAX_STREAK}, pak musí mít volno`;
+  }
   const [st, en] = shiftSpan(shift, d);
   for (const dd of [d - 1, d + 1]) {
     if (dd < 1) continue; // před začátkem hry se nepracovalo
@@ -1204,16 +1216,16 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
       </div>
 
       {mode === "month" && (() => {
-        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, D = dovolená, N = nemoc, V = výpomoc, prázdné = volno).
+        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, V = volno, D = dovolená, N = nemoc, P = výpomoc jinde).
         const cell = (e: Employee, d: number) => {
           const st = staffOf(d).find((x) => x.id === e.id) ?? e;
           const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
           const m = sh?.members.find((x) => x.employeeId === e.id);
           if (st.status === "Dovolená") return { t: "D", cls: "off", h: 0 };
           if (st.status === "Nemoc") return { t: "N", cls: "off", h: 0 };
-          if (st.status === "Výpomoc") return { t: "V", cls: "off", h: 0 };
-          if (!sh || !m) return { t: "", cls: "", h: 0 };
-          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
+          if (st.status === "Výpomoc") return { t: "P", cls: "off", h: 0 };
+          if (!sh || !m) return { t: "V", cls: "off", h: 0 };
+          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "V", cls: "off", h: 0 };
           const c = code(sh.name);
           return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: shiftHours(sh) };
         };
@@ -1267,7 +1279,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             </table>
             <div className="legend">
               {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
-              <span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
+              <span><b>V</b> volno</span><span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>P</b> výpomoc jinde</span>
               <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span>
             </div>
             <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
@@ -1381,7 +1393,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                           );
                         }
                         const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
-                        return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
+                        return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : <b>V</b>)}</td>;
                       })}
                       <td className="sum">{hours ? `${Math.round(hours * 10) / 10} h` : "–"}</td>
                     </tr>
@@ -1394,7 +1406,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <span><span className="code R">R</span> ranní</span>
             <span><span className="code M">M</span> mezisměna</span>
             <span><span className="code O">O</span> odpolední</span>
-            <span><b>–</b> volno</span>
+            <span><b>V</b> volno</span>
             <span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span>
           </div>
           <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
@@ -1451,6 +1463,8 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   // Výkon: plán a lidi každého dne se během jednoho vykreslení spočítají jen jednou (dřív se to dělalo
   // znovu pro každou buňku tabulky, každého kandidáta a každý den kontroly limitů DPP/DPČ).
   const planCache = new Map<number, Shift[]>();
+  // Den má vlastní plán (ne jen obecnou šablonu) – jen takové dny se počítají do 6 směn za sebou.
+  const hasDayPlan = (d: number) => dayPlans[String(d)] !== undefined;
   const planOfDayLocal = (d: number) => {
     let pl = planCache.get(d);
     if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? template, ids); planCache.set(d, pl); }
@@ -1543,6 +1557,33 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     if (hours > SHIFT_NORM) setNotice(`Pozor: směna ${name} má ${hours} h – co je nad ${SHIFT_NORM} h, počítá se jako přesčas.`);
     setCsOpen(false);
     setCsEdit(null);
+  };
+  /* --- Inventura: naplánovat zvláštní směnu s úkoly na zvolený den --- */
+  const [invOpen, setInvOpen] = useState(false);
+  const [inv, setInv] = useState({ day: 0, start: "20:00", end: "02:00", total: "6", tasks: [] as string[], add: "" });
+  const openInv = () => {
+    setInv({ day: selDay !== null && selDay > day ? selDay : day + 1, start: "20:00", end: "02:00", total: "6", tasks: invDefaultTasks(), add: "" });
+    setCsOpen(false);
+    setInvOpen(true);
+  };
+  const saveInv = () => {
+    const d = inv.day;
+    if (!/^\d{2}:\d{2}$/.test(inv.start) || !/^\d{2}:\d{2}$/.test(inv.end) || inv.start === inv.end) return setNotice("Zadej platný začátek a konec inventury.");
+    const total = Math.max(1, Math.min(30, Math.round(Number(inv.total) || 0)));
+    const tasks = inv.tasks.map((t) => t.trim()).filter(Boolean);
+    if (!tasks.length) return setNotice("Inventura potřebuje aspoň jeden úkol.");
+    const cur = d === selDay ? shown : planOfDayLocal(d);
+    if (cur.some((x) => x.inventory)) return setNotice(`Na ${dateOf(d)} už inventura naplánovaná je – uprav tu stávající.`);
+    const sh: Shift = {
+      id: `inv-${crypto.randomUUID()}`, name: "Inventura", start: inv.start, end: inv.end, members: [], custom: true,
+      needs: { pos: {}, cash: 0, total, fresh: 0 },
+      inventory: { tasks: tasks.map((text) => ({ id: crypto.randomUUID(), text })) },
+    };
+    if (d === selDay) setShown((l) => [...l, sh]);
+    else setDayPlans((dp) => ({ ...dp, [String(d)]: [...cleanPlan(dp[String(d)] ?? template, ids), sh] }));
+    setInvOpen(false);
+    setSel(d);
+    setNotice(`Inventura naplánovaná na ${dayLabel(d)} ${inv.start}–${inv.end} (${total} lidí, ${tasks.length} úkolů). Teď na ni přiřaď lidi.`);
   };
   const deleteCustom = (sh: Shift) => {
     if (!window.confirm(`Smazat směnu „${sh.name}“ ze šablony i ze všech dnů? Lidé na ní zařazení se uvolní.`)) return;
@@ -1721,14 +1762,14 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                         <div className="bar"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%`, background: color }} /></div>
                         {!faces && (cov.missing.length ? <div className="miss" title={`Chybí ${missingText(cov)}`}>chybí {missingCount(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
                         {!faces && (() => {
-                          const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf)).length;
-                          return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek)</div> : null;
+                          const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf, hasDayPlan)).length;
+                          return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek / víc než {MAX_STREAK} směn)</div> : null;
                         })()}
                         {faces && <div className="pln-faces">
                           {[...sh.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)).map((m) => {
                             const e = dayById.get(m.employeeId) ?? byId.get(m.employeeId);
                             if (!e) return null;
-                            const rest = restIssueFor(e.id, d, sh, planOfDayLocal, dateOf);
+                            const rest = restIssueFor(e.id, d, sh, planOfDayLocal, dateOf, hasDayPlan);
                             const pi = pairingInfo(e, sh, dayPlan, dayById, d);
                             const flag = rest ? "#dc2626" : pi ? (pi.ok ? "#16a34a" : "#f59e0b") : "";
                             const what = [`${e.name} – ${m.position}${m.fresh ? " + čerstvost" : ""}${m.coversCash ? " + pokladny 2–4" : ""}`,
@@ -1774,12 +1815,62 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         {selDay !== null && own && <button className="pln-btn" onClick={saveAsTemplate}>Použít jako šablonu</button>}
       </div>
 
+      {invOpen && (
+        <div className="pln-card">
+          <div className="pln-head"><div><h2>📋 Naplánovat inventuru</h2><p>Vytvoří na zvolený den směnu „Inventura“ s úkoly. Přiřaď na ni lidi – během směny úkoly plní (můžeš je odškrtávat i sám) a po skončení se spočítají rozdíly ve skladu.</p></div></div>
+          <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Den
+                <select value={inv.day} onChange={(e) => setInv({ ...inv, day: Number(e.target.value) })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }}>
+                  {Array.from({ length: 90 }, (_, i) => day + i).map((d) => <option key={d} value={d}>{dayLabel(d)}</option>)}
+                </select>
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Od
+                <input type="time" value={inv.start} onChange={(e) => setInv({ ...inv, start: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }} />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Do
+                <input type="time" value={inv.end} onChange={(e) => setInv({ ...inv, end: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }} />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Počet lidí
+                <input type="number" min={1} max={30} value={inv.total} onChange={(e) => setInv({ ...inv, total: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", width: 90 }} />
+              </label>
+              <span style={{ fontSize: 12, color: "#667085", paddingBottom: 8 }}>
+                {inv.start !== inv.end ? `${((toMin(inv.end) - toMin(inv.start) + 1440) % 1440) / 60} h${toMin(inv.end) <= toMin(inv.start) ? " · přes půlnoc" : ""}` : ""}
+              </span>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "#344054", marginBottom: 6 }}>Úkoly, které se musí za inventuru splnit ({inv.tasks.length})</div>
+              <ol style={{ margin: 0, paddingLeft: 20, display: "grid", gap: 4, fontSize: 13 }}>
+                {inv.tasks.map((t, i) => (
+                  <li key={i}>
+                    <span style={{ display: "inline-flex", gap: 6, alignItems: "center", width: "100%" }}>
+                      <input value={t} onChange={(e) => setInv({ ...inv, tasks: inv.tasks.map((x, j) => (j === i ? e.target.value : x)) })} style={{ flex: 1, padding: "4px 8px", borderRadius: 6, border: "1px solid #e4e7ec", font: "inherit" }} />
+                      <button className="pln-btn sm" title="Odebrat úkol" onClick={() => setInv({ ...inv, tasks: inv.tasks.filter((_, j) => j !== i) })}>✕</button>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                <input value={inv.add} placeholder="Přidat vlastní úkol…" onChange={(e) => setInv({ ...inv, add: e.target.value })}
+                  onKeyDown={(e) => { if (e.key === "Enter" && inv.add.trim()) setInv({ ...inv, tasks: [...inv.tasks, inv.add.trim()], add: "" }); }}
+                  style={{ flex: 1, padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit" }} />
+                <button className="pln-btn" disabled={!inv.add.trim()} onClick={() => setInv({ ...inv, tasks: [...inv.tasks, inv.add.trim()], add: "" })}>+ Přidat</button>
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="pln-btn primary" onClick={saveInv}>Naplánovat inventuru</button>
+              <button className="pln-btn" onClick={() => setInvOpen(false)}>Zrušit</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className={csOpen ? "pln-card" : "pln-bar"}>
         {csOpen ? (
           <div className="pln-head"><div><h2>{csEdit ? "Upravit vlastní směnu" : "Nová vlastní směna"}</h2><p>Zadej název, od kdy do kdy a kolik lidí na ní má být (případně i na jakých pozicích).</p></div></div>
         ) : (
           <>
             <span className="grow"><strong>Vlastní směny:</strong> {template.some((x) => x.custom) ? template.filter((x) => x.custom).map((x) => `${x.name} ${x.start}–${x.end}`).join(", ") : "zatím žádné – přidej třeba noční směnu na doplňování"}</span>
+            <button className="pln-btn" onClick={() => openInv()}>📋 Inventura</button>
             <button className="pln-btn primary" onClick={() => openCustom()}>+ Přidat vlastní směnu</button>
           </>
         )}
@@ -1839,7 +1930,31 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         allowGuests={selDay !== null}
         planDay={selDay}
         brigCheck={brigCheck}
-        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd))} />
+        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd), (dd) => dd === selDay || hasDayPlan(dd))} />
+    </div>
+  );
+}
+
+// Seznam úkolů inventury (v plánu směn i v Přehledu).
+function InvChecklist({ inv, onToggle }: { inv: Inventory; onToggle?: (taskId: string) => void }) {
+  const done = inv.tasks.filter((t) => t.done).length;
+  return (
+    <div style={{ margin: "6px 12px 8px", padding: "8px 10px", border: "1px solid #fedf89", background: "#fffcf5", borderRadius: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 700, color: "#93370d", marginBottom: 6 }}>
+        <span>📋 Úkoly inventury</span><span>{done}/{inv.tasks.length} hotovo</span>
+      </div>
+      <div style={{ height: 5, borderRadius: 99, background: "#fef0c7", overflow: "hidden", marginBottom: 6 }}>
+        <i style={{ display: "block", height: "100%", width: `${inv.tasks.length ? (done / inv.tasks.length) * 100 : 0}%`, background: done === inv.tasks.length ? "#16a34a" : "#f79009" }} />
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: "2px 12px" }}>
+        {inv.tasks.map((t) => (
+          <label key={t.id} style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12.5, color: t.done ? "#667085" : "#344054", textDecoration: t.done ? "line-through" : "none", cursor: onToggle ? "pointer" : "default" }}>
+            <input type="checkbox" checked={!!t.done} disabled={!onToggle} onChange={() => onToggle?.(t.id)} style={{ marginTop: 2 }} />
+            <span>{t.text}{t.done && t.by === "auto" ? <small style={{ color: "#98a2b3" }}> · tým</small> : null}</span>
+          </label>
+        ))}
+      </div>
+      {inv.result && <div style={{ marginTop: 6, fontSize: 12.5, fontWeight: 700, color: inv.ok ? "#067647" : "#b42318" }}>{inv.result}</div>}
     </div>
   );
 }
@@ -1999,7 +2114,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </>
           )}
           {no.length > 0 && (
-            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h nebo limit DPP / DPČ`}>
+            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h, víc než ${MAX_STREAK} směn za sebou nebo limit DPP / DPČ`}>
               {no.map((e) => <option key={e.id} value={e.id} disabled>{e.name} – {blocked(e, s)}</option>)}
             </optgroup>
           )}
@@ -2290,6 +2405,11 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                 )}
               </div>
               <div className="pe-prog"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%` }} /></div>
+              {s.inventory && (
+                <InvChecklist inv={s.inventory} onToggle={(tid) => setPlan((list) => list.map((x) => (x.id === s.id && x.inventory ? {
+                  ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const } : t)) },
+                } : x)))} />
+              )}
 
               {!isClosed && (
                 <div className={`pe-body ${layout}`}>
@@ -4036,6 +4156,17 @@ type Category =
   | "MOPRO" | "TIKO" | "MASO" | "Ovoce a zelenina" | "Pečivo"
   | "Trvanlivé a koření" | "Sladké a slané" | "Nápoje" | "Drogerie";
 
+// Výchozí úkoly inventury (kategorie se doplní podle sortimentu).
+const invDefaultTasks = (): string[] => [
+  "Uzavřít příjem zboží a připravit inventurní soupisy",
+  "Uklidit a srovnat sklad (zázemí) před počítáním",
+  "Spočítat zboží ve skladu",
+  ...CATEGORIES.map((c) => `Spočítat regály: ${c.name}`),
+  "Vytřídit a odepsat prošlé a poškozené zboží",
+  "Kontrolní přepočet (namátkově 10 % položek)",
+  "Spočítat pokladny a trezor",
+  "Zapsat rozdíly do systému a podepsat protokol",
+];
 const CATEGORIES: { name: Category; icon: string; note: string; fresh: boolean }[] = [
   { name: "MOPRO", icon: "❄", note: "Mléčné a chlazené výrobky z chladicích regálů", fresh: true },
   { name: "TIKO", icon: "✱", note: "Mražené zboží z mrazicích boxů", fresh: false },
@@ -9384,6 +9515,56 @@ export default function Home() {
     }
     setTodayPlan((list) => list.map((s) => (s.id === id ? fn(s) : s)));
   };
+  // Inventura: tým během směny plní úkoly, po skončení se vyhodnotí a opraví sklad.
+  const invDoneRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!clockReady) return;
+    const presentOn = (s: Shift) => s.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).length;
+    // 1) Probíhající inventura – každou hodinu odškrtne úkoly podle počtu lidí (cca 1 úkol na 2 lidi).
+    activeShifts.filter((s) => s.inventory && !s.inventory.result).forEach((s) => {
+      const n = presentOn(s);
+      if (!n) return;
+      const k = Math.max(1, Math.round(n / 2));
+      editShift(s.id, (x) => {
+        if (!x.inventory) return x;
+        let left = k;
+        return { ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (!t.done && left-- > 0 ? { ...t, done: true, by: "auto" as const } : t)) } };
+      });
+    });
+    // 2) Skončená inventura (dnešní bez přesahu přes půlnoc, nebo včerejší) – vyhodnocení.
+    const ended: { s: Shift; id: string }[] = [
+      ...safePlan.filter((s) => s.inventory && !s.inventory.result && !isOvernight(s) && nowMin >= toMin(s.end)).map((s) => ({ s, id: s.id })),
+      ...prevPlan.filter((s) => s.inventory && !s.inventory.result && (!isOvernight(s) || nowMin >= toMin(s.end))).map((s) => ({ s, id: `${s.id}${PREV_SHIFT}` })),
+    ];
+    ended.forEach(({ s, id }) => {
+      if (invDoneRef.current.has(id)) return;
+      invDoneRef.current.add(id);
+      const tasks = s.inventory!.tasks;
+      const missing = tasks.filter((t) => !t.done);
+      if (missing.length) {
+        const result = `✕ Inventura nedokončená – nesplněno ${missing.length} z ${tasks.length} úkolů. Stav skladu nejde potvrdit.`;
+        editShift(id, (x) => (x.inventory ? { ...x, inventory: { ...x.inventory, result, ok: false } } : x));
+        addEvent("📋", "red", "Inventura nedokončená", `Chybí: ${missing.slice(0, 3).map((t) => t.text).join(", ")}${missing.length > 3 ? ` a další (${missing.length - 3})` : ""}`);
+        return;
+      }
+      // Hotovo: najdou se rozdíly (manko / přebytek) a sklad se opraví na skutečný stav.
+      let manko = 0, plus = 0;
+      const fix = new Map<string, number>();
+      products.forEach((p) => {
+        if (Math.random() > 0.18) return;
+        const delta = (Math.random() < 0.7 ? -1 : 1) * (1 + Math.floor(Math.random() * 3));
+        const real = Math.max(0, p.warehouse + delta) - p.warehouse;
+        if (!real) return;
+        fix.set(p.id, real);
+        if (real < 0) manko += -real * p.price; else plus += real * p.price;
+      });
+      if (fix.size) setProducts((list) => list.map((p) => (fix.has(p.id) ? { ...p, warehouse: Math.max(0, p.warehouse + (fix.get(p.id) ?? 0)) } : p)));
+      const result = `✓ Inventura dokončena · opraveno ${fix.size} položek · manko ${money(manko)} · přebytek ${money(plus)} · rozdíl ${money(plus - manko)}`;
+      editShift(id, (x) => (x.inventory ? { ...x, inventory: { ...x.inventory, result, ok: true } } : x));
+      addEvent("📋", manko - plus > 2000 ? "red" : "green", "Inventura dokončena", `Opraveno ${fix.size} položek · manko ${money(manko)} · přebytek ${money(plus)}`);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady]);
   const setShiftMembers = (id: string, members: Member[]) => {
     const old = findShift(id);
     old?.members.forEach((o) => {
@@ -12027,8 +12208,13 @@ export default function Home() {
                   {activeShifts.map((s) => (
                     <div className="crew-block" key={s.id}>
                       <h3>{s.name} směna{isMidShift(s) ? " (výpomoc)" : s.custom ? " (vlastní)" : ""}{s.id.endsWith(PREV_SHIFT) ? " (od včera)" : ""} · {s.start}–{s.end}</h3>
+                      {s.inventory && (
+                        <InvChecklist inv={s.inventory} onToggle={(tid) => editShift(s.id, (x) => (x.inventory ? {
+                          ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const } : t)) },
+                        } : x))} />
+                      )}
                       <ShiftCrew shift={s} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
-                        restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf)}
+                        restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf, (dd) => dayPlans[String(dd)] !== undefined)}
                         pairInfo={(id) => {
                           const e = employees.find((x) => x.id === id);
                           return e ? pairingInfo(e, s, safePlan, new Map(employees.map((x) => [x.id, x])), day) : null;
