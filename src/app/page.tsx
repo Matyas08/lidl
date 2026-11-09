@@ -611,16 +611,7 @@ const shiftSpan = (s: Shift, d: number): [number, number] => {
   return [st, en];
 };
 // Vrátí důvod, proč člověk na směnu v den d nemůže (krátký odpočinek před/po), nebo null.
-const MAX_STREAK = 6; // nejvýš 6 směn za sebou, pak musí mít volno
-function restIssueFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[], label?: (dd: number) => string, hasPlan?: (dd: number) => boolean): string | null {
-  // Víc než 6 směn za sebou (počítají se jen dny, které mají vlastní plán – ne obecná šablona).
-  if (hasPlan) {
-    const works = (dd: number) => dd >= 1 && hasPlan(dd) && planOfDay(dd).some((x) => x.members.some((m) => m.employeeId === employeeId));
-    let back = 0, fwd = 0;
-    while (back < 14 && works(d - back - 1)) back++;
-    while (fwd < 14 && works(d + fwd + 1)) fwd++;
-    if (back + 1 + fwd > MAX_STREAK) return `${back + 1 + fwd} směn za sebou (${label ? `${label(d - back)} – ${label(d + fwd)}` : "bez volna"}) – max. ${MAX_STREAK}, pak musí mít volno`;
-  }
+function restIssueFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[], label?: (dd: number) => string): string | null {
   const [st, en] = shiftSpan(shift, d);
   for (const dd of [d - 1, d + 1]) {
     if (dd < 1) continue; // před začátkem hry se nepracovalo
@@ -1219,16 +1210,16 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
       </div>
 
       {mode === "month" && (() => {
-        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, V = volno, D = dovolená, N = nemoc, P = výpomoc jinde).
+        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, D = dovolená, N = nemoc, V = výpomoc, prázdné = volno).
         const cell = (e: Employee, d: number) => {
           const st = staffOf(d).find((x) => x.id === e.id) ?? e;
           const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
           const m = sh?.members.find((x) => x.employeeId === e.id);
           if (st.status === "Dovolená") return { t: "D", cls: "off", h: 0 };
           if (st.status === "Nemoc") return { t: "N", cls: "off", h: 0 };
-          if (st.status === "Výpomoc") return { t: "P", cls: "off", h: 0 };
-          if (!sh || !m) return { t: "V", cls: "off", h: 0 };
-          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "V", cls: "off", h: 0 };
+          if (st.status === "Výpomoc") return { t: "V", cls: "off", h: 0 };
+          if (!sh || !m) return { t: "", cls: "", h: 0 };
+          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
           const c = code(sh.name);
           return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: shiftHours(sh) };
         };
@@ -1282,7 +1273,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             </table>
             <div className="legend">
               {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
-              <span><b>V</b> volno</span><span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>P</b> výpomoc jinde</span>
+              <span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
               <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span>
             </div>
             <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
@@ -1396,7 +1387,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                           );
                         }
                         const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
-                        return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : <b>V</b>)}</td>;
+                        return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
                       })}
                       <td className="sum">{hours ? `${Math.round(hours * 10) / 10} h` : "–"}</td>
                     </tr>
@@ -1409,7 +1400,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <span><span className="code R">R</span> ranní</span>
             <span><span className="code M">M</span> mezisměna</span>
             <span><span className="code O">O</span> odpolední</span>
-            <span><b>V</b> volno</span>
+            <span><b>–</b> volno</span>
             <span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span>
           </div>
           <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
@@ -1466,8 +1457,6 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   // Výkon: plán a lidi každého dne se během jednoho vykreslení spočítají jen jednou (dřív se to dělalo
   // znovu pro každou buňku tabulky, každého kandidáta a každý den kontroly limitů DPP/DPČ).
   const planCache = new Map<number, Shift[]>();
-  // Den má vlastní plán (ne jen obecnou šablonu) – jen takové dny se počítají do 6 směn za sebou.
-  const hasDayPlan = (d: number) => dayPlans[String(d)] !== undefined;
   const planOfDayLocal = (d: number) => {
     let pl = planCache.get(d);
     if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? template, ids); planCache.set(d, pl); }
@@ -1765,14 +1754,14 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                         <div className="bar"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%`, background: color }} /></div>
                         {!faces && (cov.missing.length ? <div className="miss" title={`Chybí ${missingText(cov)}`}>chybí {missingCount(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
                         {!faces && (() => {
-                          const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf, hasDayPlan)).length;
-                          return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek / víc než {MAX_STREAK} směn)</div> : null;
+                          const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf)).length;
+                          return flags ? <div className="miss">⚠ {flags}× nesmí (odpočinek)</div> : null;
                         })()}
                         {faces && <div className="pln-faces">
                           {[...sh.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)).map((m) => {
                             const e = dayById.get(m.employeeId) ?? byId.get(m.employeeId);
                             if (!e) return null;
-                            const rest = restIssueFor(e.id, d, sh, planOfDayLocal, dateOf, hasDayPlan);
+                            const rest = restIssueFor(e.id, d, sh, planOfDayLocal, dateOf);
                             const pi = pairingInfo(e, sh, dayPlan, dayById, d);
                             const flag = rest ? "#dc2626" : pi ? (pi.ok ? "#16a34a" : "#f59e0b") : "";
                             const what = [`${e.name} – ${m.position}${m.fresh ? " + čerstvost" : ""}${m.coversCash ? " + pokladny 2–4" : ""}`,
@@ -1933,7 +1922,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         allowGuests={selDay !== null}
         planDay={selDay}
         brigCheck={brigCheck}
-        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd), (dd) => dd === selDay || hasDayPlan(dd))} />
+        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd))} />
     </div>
   );
 }
@@ -2228,7 +2217,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </>
           )}
           {no.length > 0 && (
-            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h, víc než ${MAX_STREAK} směn za sebou nebo limit DPP / DPČ`}>
+            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h nebo limit DPP / DPČ`}>
               {no.map((e) => <option key={e.id} value={e.id} disabled>{e.name} – {blocked(e, s)}</option>)}
             </optgroup>
           )}
@@ -2755,6 +2744,13 @@ type Candidate = {
   id: string; name: string; age: number; experience: string; about: string;
   skills: Skills; contract: Contract; expected: number; position: Position; arrived: number;
   workDays?: number[]; // brigádník: kdy může chodit
+  wantsRole?: LeadRole; // hlásí se na vedoucí funkci
+  cv?: CV; // krátký životopis
+};
+type LeadRole = "Vedoucí směny" | "Zástupce vedoucího";
+type CV = {
+  education: string; jobs: { where: string; role: string; years: string }[]; strengths: string[]; weakness: string;
+  motivation: string; start: string; languages: string; hobbies: string; reference: string; leadExp?: string;
 };
 const isCandidates = (x: unknown) => Array.isArray(x) && x.every((c) => c && typeof c.id === "string" && c.skills);
 
@@ -2769,6 +2765,52 @@ const ARCHETYPES: { exp: string; pos: Position; base: Skills; young?: boolean }[
   { exp: "Doplňování zboží v drogerii, 2 roky", pos: "Krabicování / doplňování", base: { pokladna: 2, cerstvost: 2, sklad: 4, pekarna: 1, spolehlivost: 4 } },
   { exp: "Obsluha v bistru, 2 roky", pos: "Hlavní pokladní", base: { pokladna: 4, cerstvost: 3, sklad: 2, pekarna: 2, spolehlivost: 3 } },
 ];
+// Uchazeči na vedoucí funkce (jen HPP).
+const LEAD_ARCHETYPES: { exp: string; role: LeadRole; base: Skills }[] = [
+  { exp: "Vedoucí směny v supermarketu, 4 roky", role: "Vedoucí směny", base: { pokladna: 4, cerstvost: 4, sklad: 4, pekarna: 2, spolehlivost: 5 } },
+  { exp: "Zástupce vedoucího v diskontu, 3 roky", role: "Zástupce vedoucího", base: { pokladna: 4, cerstvost: 3, sklad: 4, pekarna: 2, spolehlivost: 4 } },
+  { exp: "Vedoucí drogerie, 6 let", role: "Vedoucí směny", base: { pokladna: 4, cerstvost: 2, sklad: 4, pekarna: 1, spolehlivost: 5 } },
+  { exp: "Mistr ve výrobě, 5 let – chce do obchodu", role: "Vedoucí směny", base: { pokladna: 2, cerstvost: 3, sklad: 5, pekarna: 2, spolehlivost: 5 } },
+  { exp: "Hlavní pokladní, 7 let – chce se posunout", role: "Zástupce vedoucího", base: { pokladna: 5, cerstvost: 3, sklad: 3, pekarna: 2, spolehlivost: 4 } },
+];
+const CV_PLACES = ["Potraviny U Nádraží", "Hypermarket Jih", "Diskont Plus", "Drogerie Kvítek", "Pekárna Zlatý klas", "Logistika Vltava", "Bistro Na Rohu", "Sklad e-shopu Rychlík", "Čerpací stanice Rovná", "Zelenina Hájek", "Řeznictví Novák", "Kavárna Mlýnek", "Supermarket Sever", "Velkoobchod Budějovice"];
+const CV_SCHOOLS = ["SOU obchodní – prodavač/ka", "SŠ obchodní, maturita", "Gymnázium, maturita", "SOU potravinářské – pekař/ka", "Základní škola", "VOŠ ekonomická", "Bc. ekonomika a management", "SOU – kuchař/číšník", "Studuje SŠ (dálkově)"];
+const CV_STRENGTHS = ["rychlost u pokladny", "pečlivost", "komunikace se zákazníky", "fyzická zdatnost", "orientace v číslech", "spolehlivost a dochvilnost", "týmový hráč", "klid ve stresu", "samostatnost", "smysl pro pořádek", "znalost čerstvého zboží", "ochota učit se", "flexibilita na směny", "pozitivní přístup"];
+const CV_LEAD_STRENGTHS = ["vedení týmu 8–12 lidí", "plánování směn", "řešení reklamací a stížností", "zaučování nováčků", "práce s objednávkami a odpisy", "motivace lidí", "inventury a kontrola stavu"];
+const CV_WEAK = ["občas moc perfekcionista/ka", "neumí moc říkat ne", "nemá rád/a změny na poslední chvíli", "zatím malá praxe", "horší s počítačem", "potřebuje jasné zadání", "bývá netrpělivý/á", "nemůže o víkendech každý týden"];
+const CV_MOTIV = [
+  "Chci stabilní práci v týmu, kde se můžu dál učit.", "Bydlím kousek od prodejny a hledám práci nablízku.", "Baví mě kontakt s lidmi a práce, kde se pořád něco děje.",
+  "Po mateřské se chci vrátit do obchodu, kde jsem se cítila dobře.", "Potřebuju přivýdělek ke studiu a vyhovuje mi práce na směny.", "Láká mě větší prodejna a možnost kariérního růstu.",
+  "V minulé práci nebyla možnost se posunout, tady ji vidím.", "Chci práci, kde je vidět výsledek – plné regály a spokojení zákazníci.",
+];
+const CV_LEAD_MOTIV = [
+  "Mám zkušenosti s vedením lidí a chci je využít na větší prodejně.", "Rád/a vedu tým, který táhne za jeden provaz – a umím ho postavit.",
+  "Chci se posunout na pozici, kde budu mít odpovědnost za chod směny.", "V minulé firmě jsem zastupoval/a vedoucího a chci teď vést sám/sama.",
+];
+const CV_HOBBY = ["běh a turistika", "vaření a pečení", "fotbal", "čtení", "zahrádka", "počítačové hry", "jóga", "rybaření", "cyklistika", "hudba – hraje na kytaru", "crossfit", "pejsek a procházky"];
+const CV_REF = ["Reference od bývalého vedoucího: „Spolehlivý/á, rád/a bych ho/ji vzal/a zpátky.“", "Reference: dochvilný/á, bez absencí.", "Reference: šikovný/á, občas potřeboval/a víc vedení.", "Reference nedoložil/a.", "Reference: výborná práce se zákazníky."];
+const pickN = <T,>(arr: T[], n: number) => [...arr].sort(() => Math.random() - 0.5).slice(0, n);
+function makeCV(age: number, young: boolean, lead: boolean, exp: string): CV {
+  const years = (min: number, max: number) => { const y = min + Math.floor(Math.random() * (max - min + 1)); return `${y} ${y === 1 ? "rok" : y < 5 ? "roky" : "let"}`; };
+  const nJobs = young ? (Math.random() < 0.5 ? 1 : 0) : 1 + Math.floor(Math.random() * 3);
+  const jobs = [
+    { where: pick(CV_PLACES), role: exp.split(",")[0], years: exp.match(/\d+ (rok|roky|let)/)?.[0] ?? years(1, 4) },
+    ...pickN(CV_PLACES, nJobs).map((where) => ({ where, role: pick(["Prodavač/ka", "Pokladní", "Skladník/ice", "Doplňovač/ka zboží", "Obsluha", "Brigáda – doplňování", "Pomocná síla"]), years: young ? "brigáda" : years(1, 5) })),
+  ].filter((j) => !/^(Bez praxe|Student)/.test(j.role));
+  return {
+    education: young && age < 20 ? "Studuje SŠ" : pick(lead ? CV_SCHOOLS.filter((x) => !/Základní|Studuje/.test(x)) : CV_SCHOOLS),
+    jobs,
+    strengths: lead ? [...pickN(CV_LEAD_STRENGTHS, 2), ...pickN(CV_STRENGTHS, 1)] : pickN(CV_STRENGTHS, 3),
+    weakness: pick(CV_WEAK),
+    motivation: pick(lead ? CV_LEAD_MOTIV : CV_MOTIV),
+    start: pick(["ihned", "od příštího týdne", "za 2 týdny", "po výpovědní lhůtě (2 měsíce)", "od 1. dne příštího měsíce"]),
+    languages: pick(["čeština", "čeština, angličtina (základy)", "čeština, němčina (komunikativně)", "čeština, slovenština", "čeština, ukrajinština, angličtina", "čeština, angličtina (dobře)"]),
+    hobbies: pickN(CV_HOBBY, 2).join(", "),
+    reference: pick(CV_REF),
+    leadExp: lead ? pick(["vedl/a tým 6 lidí", "vedl/a tým 10 lidí", "zastupoval/a vedoucího při dovolených", "měl/a na starost ranní směny a objednávky", "vedl/a oddělení čerstvosti"]) : undefined,
+  };
+}
+
 const ABOUT = [
   "Jsem spolehlivý/á a rád/a pracuji s lidmi.", "Hledám stabilní práci blízko bydliště.", "Můžu nastoupit ihned.",
   "Chci se naučit něco nového a posunout se.", "Preferuji ranní směny.", "Mám řidičák a vlastní auto.",
@@ -2786,8 +2828,22 @@ const skillFor = (s: Skills | undefined, p: Position) => {
 };
 const dots = (n: number) => "●".repeat(n) + "○".repeat(5 - n);
 
-function makeCandidate(day: number): Candidate {
+function makeCandidate(day: number, lead = Math.random() < 0.15): Candidate {
   const female = Math.random() < 0.5;
+  if (lead) {
+    const la = pick(LEAD_ARCHETYPES);
+    const clampL = (n: number) => Math.max(1, Math.min(5, n));
+    const skillsL = Object.fromEntries((Object.keys(la.base) as (keyof Skills)[]).map((k) => [k, clampL(la.base[k] + Math.floor(Math.random() * 3) - 1)])) as Skills;
+    const [femL, mascL] = pick(surnames);
+    const ageL = 26 + Math.floor(Math.random() * 28);
+    const base = la.role === "Vedoucí směny" ? 37000 : 32000;
+    return {
+      id: crypto.randomUUID(), name: `${pick(female ? women : men)} ${female ? femL : mascL}`, age: ageL,
+      experience: la.exp, about: `Hlásím se na pozici ${la.role.toLowerCase()}.`, skills: skillsL, contract: "HPP",
+      expected: Math.round((base + skillAvg(skillsL) * 700 + Math.random() * 3000) / 500) * 500,
+      position: "Vedení směny", arrived: day, wantsRole: la.role, cv: makeCV(ageL, false, true, la.exp),
+    };
+  }
   const a = pick(ARCHETYPES);
   const clamp = (n: number) => Math.max(1, Math.min(5, n));
   const skills = Object.fromEntries(
@@ -2799,33 +2855,38 @@ function makeCandidate(day: number): Candidate {
     ? Math.round((25000 + avg * 1300 + Math.random() * 2500) / 500) * 500
     : Math.round((135 + avg * 9 + Math.random() * 20) / 5) * 5;
   const [fem, masc] = pick(surnames);
+  const age = a.young ? 18 + Math.floor(Math.random() * 7) : 22 + Math.floor(Math.random() * 37);
   return {
     id: crypto.randomUUID(),
     name: `${pick(female ? women : men)} ${female ? fem : masc}`,
-    age: a.young ? 18 + Math.floor(Math.random() * 7) : 22 + Math.floor(Math.random() * 37),
+    age,
     experience: a.exp,
     about: pick(ABOUT),
     skills, contract, expected, position: a.pos, arrived: day,
+    cv: makeCV(age, !!a.young, false, a.exp),
     workDays: contract === "HPP" ? undefined
       : [0, 1, 2, 3, 4, 5, 6].filter(() => Math.random() < 0.45).concat(Math.floor(Math.random() * 7))
         .filter((d, i, arr) => arr.indexOf(d) === i).sort((p, q) => p - q),
   };
 }
 
-type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[] };
+type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[]; role?: LeadRole };
 
 function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }: {
   candidates: Candidate[];
   trainings: Training[];
   onOffer: (candidateId: string, offer: Offer) => void;
   onReject: (candidateId: string) => void;
-  onAdvertise: () => void;
+  onAdvertise: (lead: boolean) => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [contract, setContract] = useState<Contract>("HPP");
   const [amount, setAmount] = useState("");
   const [position, setPosition] = useState<Position>("Krabicování / doplňování");
   const [chosen, setChosen] = useState<string[]>([]);
+  const [role, setRole] = useState<LeadRole | "">("");
+  const [cvOpen, setCvOpen] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"all" | "lead" | "other">("all");
 
   const open = (c: Candidate) => {
     if (openId === c.id) return setOpenId(null);
@@ -2833,6 +2894,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
     setContract(c.contract);
     setAmount(String(c.expected));
     setPosition(c.position);
+    setRole(c.wantsRole ?? "");
     setChosen(trainings.filter((t) => t.mandatory).map((t) => t.id));
   };
 
@@ -2840,7 +2902,8 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
     event.preventDefault();
     const n = Math.round(Number(amount));
     if (!Number.isFinite(n) || n <= 0) return;
-    onOffer(c.id, { contract, amount: n, position, trainingIds: chosen, workDays: contract === "HPP" ? undefined : c.workDays ?? [0, 2, 4] });
+    const asLead = contract === "HPP" && role ? role : undefined;
+    onOffer(c.id, { contract, amount: n, position: asLead ? "Vedení směny" : position, trainingIds: chosen, workDays: contract === "HPP" ? undefined : c.workDays ?? [0, 2, 4], role: asLead });
     setOpenId(null);
   };
 
@@ -2851,22 +2914,58 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
           <strong>Uchazeči o práci ({candidates.length})</strong><br />
           <small style={{ color: "#667085" }}>Životopisy chodí samy. Vyber podle schopností, nabídni smlouvu, mzdu a školení. Když nabídneš o hodně méně, než čeká, místo odmítne.</small>
         </span>
-        <button className="skip-button" onClick={onAdvertise}>Podat inzerát (1 500 Kč)</button>
+        <button className="skip-button" onClick={() => onAdvertise(false)}>Podat inzerát (1 500 Kč)</button>
+        <button className="skip-button" onClick={() => onAdvertise(true)}>🎖 Inzerát na vedoucího směny (3 000 Kč)</button>
       </div>
+      {candidates.some((c) => c.wantsRole) && (
+        <div style={{ display: "flex", gap: 6, margin: "0 0 10px" }}>
+          {([["all", `Všichni (${candidates.length})`], ["lead", `🎖 Na vedoucího (${candidates.filter((c) => c.wantsRole).length})`], ["other", `Ostatní (${candidates.filter((c) => !c.wantsRole).length})`]] as const).map(([k, l]) => (
+            <button key={k} className={filter === k ? "start-button" : "dismiss-button"} style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => setFilter(k)}>{l}</button>
+          ))}
+        </div>
+      )}
       {candidates.length === 0 && <div className="empty-employees">Zatím nikdo neposlal životopis. Počkej, nebo podej inzerát.</div>}
-      {candidates.map((c) => {
+      {candidates.filter((c) => (filter === "lead" ? !!c.wantsRole : filter === "other" ? !c.wantsRole : true)).map((c) => {
         const isOpen = openId === c.id;
         const ratioPreview = c.expected ? Math.round((Number(amount) / c.expected) * 100) : 100;
         return (
-          <div className="crew-block" key={c.id}>
+          <div className="crew-block" key={c.id} style={c.wantsRole ? { borderLeft: "4px solid #1d4ed8" } : undefined}>
             <div className="add-row">
               <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
+                {c.wantsRole && <span style={{ display: "inline-block", fontSize: 11, fontWeight: 800, color: "#fff", background: "#1d4ed8", borderRadius: 5, padding: "1px 7px", marginRight: 6 }}>🎖 hlásí se na: {c.wantsRole}</span>}
                 <strong>{c.name}</strong>, {c.age} let · <Chip label={c.contract === "HPP" ? "V řešení" : "Čeká na odpověď"} text={c.contract === "HPP" ? "Kmenový" : "Brigádník"} /> · {c.experience}<br />
                 <small style={{ color: "#667085" }}>„{c.about}“ · chce {c.contract}, {c.contract === "HPP" ? `${money(c.expected)} měsíčně` : `${money(c.expected)} za hodinu`} · hodí se na: {c.position}{c.workDays ? ` · může chodit: ${daysText(c.workDays)}` : ""}</small>
               </span>
+              {c.cv && <button className="skip-button" onClick={() => setCvOpen(cvOpen === c.id ? null : c.id)}>{cvOpen === c.id ? "Skrýt životopis" : "📄 Životopis"}</button>}
               <button className="start-button" onClick={() => open(c)}>{isOpen ? "Zavřít" : "Vybrat"}</button>
               <button className="dismiss-button" onClick={() => onReject(c.id)}>Odmítnout</button>
             </div>
+            {cvOpen === c.id && c.cv && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10, margin: "8px 0", padding: 12, background: "#f9fafb", border: "1px solid #eaecf0", borderRadius: 10, fontSize: 13, color: "#344054" }}>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", marginBottom: 4 }}>Pracovní zkušenosti</div>
+                  {c.cv.jobs.length ? c.cv.jobs.map((j, i) => <div key={i}>• <b>{j.role}</b> – {j.where} <span style={{ color: "#667085" }}>({j.years})</span></div>) : <div style={{ color: "#667085" }}>zatím bez praxe</div>}
+                  {c.cv.leadExp && <div style={{ marginTop: 4, color: "#1d4ed8", fontWeight: 600 }}>🎖 Zkušenost s vedením: {c.cv.leadExp}</div>}
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", margin: "8px 0 4px" }}>Vzdělání</div>
+                  <div>{c.cv.education}</div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", marginBottom: 4 }}>Silné stránky</div>
+                  <div>{c.cv.strengths.map((x) => `✓ ${x}`).join(" · ")}</div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", margin: "8px 0 4px" }}>Na čem pracuje</div>
+                  <div>{c.cv.weakness}</div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", margin: "8px 0 4px" }}>Jazyky · koníčky</div>
+                  <div>{c.cv.languages} · {c.cv.hobbies}</div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", marginBottom: 4 }}>Motivace</div>
+                  <div style={{ fontStyle: "italic" }}>„{c.cv.motivation}“</div>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", margin: "8px 0 4px" }}>Nástup · reference</div>
+                  <div>Může nastoupit: <b>{c.cv.start}</b></div>
+                  <div style={{ color: "#475467" }}>{c.cv.reference}</div>
+                </div>
+              </div>
+            )}
             <div className="coverage">
               {(Object.keys(SKILL_LABELS) as (keyof Skills)[]).map((k) => (
                 <div key={k} className={`coverage-item ${c.skills[k] <= 2 ? "low" : ""}`}>
@@ -2885,11 +2984,20 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
                 <label>{contract === "HPP" ? "Měsíční mzda v Kč" : "Hodinová sazba v Kč"}
                   <input type="number" min="1" value={amount} onChange={(e) => setAmount(e.target.value)} required />
                 </label>
-                <label>Pozice
+                {contract === "HPP" && (
+                  <label>Funkce
+                    <select value={role} onChange={(e) => setRole(e.target.value as LeadRole | "")}>
+                      <option value="">Bez funkce (běžný zaměstnanec)</option>
+                      <option value="Zástupce vedoucího">Zástupce vedoucího</option>
+                      <option value="Vedoucí směny">Vedoucí směny</option>
+                    </select>
+                  </label>
+                )}
+                {!(contract === "HPP" && role) && <label>Pozice
                   <select value={position} onChange={(e) => setPosition(e.target.value as Position)}>
                     {POSITIONS.filter((p) => p.name !== "Vedení směny" && p.name !== "Bez pozice").map((p) => <option key={p.name}>{p.name}</option>)}
                   </select>
-                </label>
+                </label>}
                 <div style={{ gridColumn: "1 / -1", fontSize: 13, color: "#344054" }}>
                   <strong>Školení, která udělá jako první</strong>
                   {trainings.length === 0 && <div style={{ color: "#667085" }}>Zatím nemáš žádné školení – vytvoř ho dole na stránce.</div>}
@@ -2904,6 +3012,9 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
                   </div>
                   <div style={{ marginTop: 8, color: contract === c.contract && ratioPreview >= 100 ? "#16743a" : ratioPreview < 85 ? "#b42318" : "#b54708" }}>
                     {contract !== c.contract && `Chtěl/a ${c.contract} – jiná smlouva ho/ji trochu odradí. `}
+                    {c.wantsRole && (contract !== "HPP" || !role) && `Hlásí se na ${c.wantsRole.toLowerCase()} – bez funkce nabídku nejspíš odmítne. `}
+                    {c.wantsRole === "Vedoucí směny" && role === "Zástupce vedoucího" && contract === "HPP" && "Chtěl/a vedoucího směny – nižší funkce ho/ji trochu odradí. "}
+                    {!c.wantsRole && role && contract === "HPP" && (c.skills.spolehlivost < 4 ? "Pozor: nemá zkušenost s vedením a spolehlivost má nízkou. " : "Nemá zkušenost s vedením – bude se to teprve učit. ")}
                     {ratioPreview < 85 ? `Nabízíš ${ratioPreview} % toho, co čeká – nejspíš odmítne.`
                       : ratioPreview < 100 ? `Nabízíš ${ratioPreview} % – přijme, ale nebude moc motivovaný/á.`
                       : ratioPreview >= 110 ? `Nabízíš ${ratioPreview} % – přijme s nadšením (vyšší výkon).`
@@ -2920,7 +3031,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
   );
 }
 
-type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[] };
+type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[]; role?: LeadRole };
 
 function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign }: {
   onDiscipline: (employeeId: string, kind: DiscKind, reason: string, amount?: number) => void;
@@ -2946,7 +3057,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   candidates: Candidate[];
   onOffer: (candidateId: string, offer: Offer) => void;
   onReject: (candidateId: string) => void;
-  onAdvertise: () => void;
+  onAdvertise: (lead: boolean) => void;
   onTerminate: (id: string) => void;
   onUpdate: (id: string, change: Partial<Employee>, note: string) => void;
 }) {
@@ -9762,21 +9873,22 @@ export default function Home() {
   };
 
   // Nástup: zaměstnanec se rovnou zařadí do směny, kde jeho pozice chybí, a začne se počítat do mezd.
-  const hireEmployee = ({ name, contract, amount, position, performance, skills, trainingQueue, workDays }: HireData) => {
+  const hireEmployee = ({ name, contract, amount, position, performance, skills, trainingQueue, workDays, role }: HireData) => {
     const id = crypto.randomUUID();
     const employee: Employee = {
       id, name, contract, position, status: "Aktivní", performance: performance ?? 70, hiredDay: day, skills, trainingQueue, workDays,
       onboarding: contract === "HPP" ? startOnboarding(skills, day) : undefined,
       salary: contract === "HPP" ? amount : 0,
       rate: contract === "HPP" ? undefined : amount,
-      history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${position}` }],
+      role,
+      history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` }],
     };
     setStaff((list) => [...list, employee]);
     const target = safePlan.find((s) => coverageOf(s.members, employees, needsOf(s)).missing.some((m) => m.position === position));
     if (target) {
       setAllPlans((list) => list.map((s) => (s.id === target.id && !s.members.some((m) => m.employeeId === id) ? { ...s, members: [...s.members, { employeeId: id, position, coversCash: false }] } : s)));
     }
-    addEvent("♙", "green", `Nástup: ${name}`, `${contract} · ${position}${target ? ` · ${target.name} směna` : ""}`);
+    addEvent("♙", "green", `Nástup: ${name}`, `${contract} · ${role ? `${role} · ` : ""}${position}${target ? ` · ${target.name} směna` : ""}`);
     setNotice(target
       ? `${name} nastoupil(a) a byl(a) automaticky zařazen(a) na směnu ${target.name} (${position}), kde tahle pozice chyběla.`
       : `${name} nastoupil(a). Žádné směně tahle pozice nechybí – zařaď ho/ji ručně v Plánu směn.`);
@@ -9882,18 +9994,19 @@ export default function Home() {
     if (!comparable && offer.contract === "HPP" && offer.amount < 1000) {
       return setNotice("U HPP zadej měsíční mzdu, ne hodinovou sazbu.");
     }
-    const effective = comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected;
+    const roleCut = c.wantsRole ? (!offer.role ? 0.25 : c.wantsRole === "Vedoucí směny" && offer.role === "Zástupce vedoucího" ? 0.06 : 0) : 0;
+    const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected) - roleCut;
     if (effective < 0.85) {
       setCandidates((list) => list.filter((x) => x.id !== candidateId));
-      addEvent("×", "red", `Uchazeč odmítl: ${c.name}`, `Nabídka ${Math.round(effective * 100)} % očekávání byla moc nízká`);
-      return setNotice(`${c.name} nabídku odmítl(a) – čekal(a) víc. Uchazeč(ka) odešel/odešla.`);
+      addEvent("×", "red", `Uchazeč odmítl: ${c.name}`, roleCut >= 0.25 ? `Hlásil(a) se na ${c.wantsRole?.toLowerCase()}, ale nabídka byla bez funkce` : `Nabídka ${Math.round(effective * 100)} % očekávání byla moc nízká`);
+      return setNotice(roleCut >= 0.25 ? `${c.name} nabídku odmítl(a) – hlásil(a) se na ${c.wantsRole?.toLowerCase()}, ne na běžné místo.` : `${c.name} nabídku odmítl(a) – čekal(a) víc. Uchazeč(ka) odešel/odešla.`);
     }
     const base = 50 + skillAvg(c.skills) * 6 + (skillFor(c.skills, offer.position) - 3) * 4;
     const mood = effective < 1 ? -5 : effective >= 1.1 ? 3 : 0;
     const performance = Math.max(40, Math.min(98, Math.round(base + mood)));
     hireEmployee({
       name: c.name, contract: offer.contract, amount: offer.amount, position: offer.position,
-      performance, skills: c.skills, trainingQueue: offer.trainingIds, workDays: offer.workDays,
+      performance, skills: c.skills, trainingQueue: offer.trainingIds, workDays: offer.workDays, role: offer.role,
     });
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
   };
@@ -9902,15 +10015,16 @@ export default function Home() {
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
     if (c) setNotice(`Životopis uchazeče ${c.name} jsi odmítl(a).`);
   };
-  const advertise = () => {
-    const cost = 1500;
-    pushTx("Výdaj", "Inzerce", cost, "Inzerát na volná místa");
+  const advertise = (lead = false) => {
+    const cost = lead ? 3000 : 1500;
+    pushTx("Výdaj", "Inzerce", cost, lead ? "Inzerát na vedoucího směny" : "Inzerát na volná místa");
     setCash((c) => c - cost);
     setToday((a) => ({ ...a, extra: a.extra + cost }));
-    const fresh = Array.from({ length: 3 }, () => makeCandidate(day));
+    const n = lead ? 2 + (Math.random() < 0.5 ? 1 : 0) : 3;
+    const fresh = Array.from({ length: n }, () => makeCandidate(day, lead ? true : undefined));
     setCandidates((list) => [...fresh, ...list].slice(0, 15));
-    addEvent("✉", "gold", "Inzerát zveřejněn", `Přišly 3 nové životopisy · ${money(cost)}`);
-    setNotice("Inzerát je venku – přišly 3 nové životopisy.");
+    addEvent("✉", "gold", lead ? "Inzerát na vedoucího směny" : "Inzerát zveřejněn", `Přišlo ${n} nových životopisů · ${money(cost)}`);
+    setNotice(lead ? `Inzerát na vedoucího směny je venku – přišlo ${n} životopisů od lidí se zkušeností s vedením.` : "Inzerát je venku – přišly 3 nové životopisy.");
   };
 
   /* --- Výpomoc na jiné prodejně --- */
@@ -12366,7 +12480,7 @@ export default function Home() {
                         } : x))} />
                       )}
                       <ShiftCrew shift={s} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
-                        restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf, (dd) => dayPlans[String(dd)] !== undefined)}
+                        restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf)}
                         pairInfo={(id) => {
                           const e = employees.find((x) => x.id === id);
                           return e ? pairingInfo(e, s, safePlan, new Map(employees.map((x) => [x.id, x])), day) : null;
