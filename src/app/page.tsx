@@ -20,6 +20,7 @@ type Employee = {
   terminatedDay?: number; // ukončený pracovní poměr – zůstává v historii
   sickUntil?: number; // automatická nemoc: do kterého dne
   guestOf?: string; // půjčený člověk z jiné prodejny
+  external?: boolean; // externista (není náš zaměstnanec) – např. oblastní manažer Tomáš Buřič
   trainer?: boolean; // schválená role trenéra (vedení je trenérem vždy)
   onboarding?: Onboarding; // týdenní zaučení nového HPP zaměstnance
   bonuses?: { day: number; amount: number; note: string; traineeId?: string }[]; // bonusy do výplaty
@@ -1028,9 +1029,13 @@ const PLN_CSS = `
 .pe-pill.k-dpp em.br, .pe-card.k-dpp em.ctag { background: #7a5af8; border-color: #7a5af8; color: #fff; font-weight: 700; }
 .pe-pill.k-dpc em.br, .pe-card.k-dpc em.ctag { background: #0e9384; border-color: #0e9384; color: #fff; font-weight: 700; }
 .pe-card em.ctag { font-style: normal; font-size: 10px; border-radius: 4px; padding: 0 5px; margin-right: 5px; border: 1px solid; }
+.pe-pill.k-ext, .pe-card.k-ext { border-left: 4px solid #c2410c; background: #fff7ed; }
+.pe-pill.k-ext .av, .pe-card.k-ext .av { background: #ffedd5; color: #9a3412; }
+.pe-pill em.ext, .pe-card em.ctag.ext { font-style: normal; font-size: 10px; font-weight: 800; background: #c2410c; color: #fff; border: 1px solid #c2410c; border-radius: 4px; padding: 0 5px; margin-left: 4px; }
+.pe-card em.ctag.ext { margin-left: 0; margin-right: 5px; }
 .pe-legend { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; font-size: 12px; color: #475467; }
 .pe-legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; margin-left: 4px; }
-.pe-legend i.k-dpp { background: #7a5af8; } .pe-legend i.k-dpc { background: #0e9384; }
+.pe-legend i.k-dpp { background: #7a5af8; } .pe-legend i.k-dpc { background: #0e9384; } .pe-legend i.k-ext { background: #c2410c; }
 .pe-card:active { cursor: grabbing; }
 .pe-card.warn { border-color: #fec84b; }
 .pe-card.bad { border-color: #fda29b; }
@@ -1082,6 +1087,7 @@ function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number
       const fromLeave = leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno");
       if (!fromLeave) return e;
     }
+    if (e.external) return { ...e, status: "Aktivní" as Status };
     if (e.guestOf) return { ...e, status: ((e.guestDays ?? []).includes(d) ? "Aktivní" : "Volno") as Status };
     return { ...e, status: "Aktivní" as Status };
   });
@@ -1202,7 +1208,8 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     { label: "Vedení", list: people.filter((e) => !!e.role && !e.guestOf) },
     { label: "Kmenoví zaměstnanci (HPP)", list: people.filter((e) => !e.role && !e.guestOf && !isBrigadnik(e)) },
     { label: "Brigádníci (DPP / DPČ)", list: people.filter((e) => !e.role && !e.guestOf && isBrigadnik(e)) },
-    { label: "Půjčení z jiných prodejen", list: people.filter((e) => !!e.guestOf) },
+    { label: "Půjčení z jiných prodejen", list: people.filter((e) => !!e.guestOf && !e.external) },
+    { label: "Externisté", list: people.filter((e) => !!e.external) },
   ].map((g) => ({ ...g, list: [...g.list].sort((a, b) => a.name.localeCompare(b.name, "cs")) })).filter((g) => g.list.length);
 
   const range = `${dateOf(days[0])} – ${dateOf(days[days.length - 1])}`;
@@ -1401,7 +1408,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                   let hours = 0;
                   return (
                     <tr key={e.id}>
-                      <td className="who">{e.name}<small>{e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}</small></td>
+                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}</small></td>
                       {days.map((d) => {
                         const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
                         const st = staffOf(d).find((x) => x.id === e.id) ?? e;
@@ -1947,7 +1954,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
 
       <PlanEditor key={String(sel)} plan={shown} setPlan={setShown} onEditShift={(sh) => openCustom(sh)} onDeleteShift={deleteCustom}
         // Šablona platí pro všechny dny – dnešní nemoc či dovolená nikomu nebrání v zařazení do šablony.
-        employees={selDay === null ? staff.filter((e) => !e.guestOf).map((e) => ({ ...e, status: "Aktivní" as Status })) : staff} setNotice={setNotice}
+        employees={selDay === null ? staff.filter((e) => !e.guestOf || e.external).map((e) => ({ ...e, status: "Aktivní" as Status })) : staff} setNotice={setNotice}
         allowGuests={selDay !== null}
         planDay={selDay}
         brigCheck={brigCheck}
@@ -2150,7 +2157,7 @@ function InvChecklist({ inv, onToggle, dateOf, people = [], onAssign }: {
 }
 
 // Barevné odlišení DPP / DPČ v plánu směn.
-const contractCls = (e: Employee) => (e.contract === "DPP" ? "k-dpp" : e.contract === "DPČ" ? "k-dpc" : "");
+const contractCls = (e: Employee) => (e.external ? "k-ext" : e.contract === "DPP" ? "k-dpp" : e.contract === "DPČ" ? "k-dpc" : "");
 
 function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null, onEditShift, onDeleteShift, brigCheck }: {
   brigCheck?: (e: Employee, s: Shift) => BrigCheck; // limity DPP / DPČ
@@ -2167,7 +2174,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   const byId = new Map(employees.map((e) => [e.id, e]));
   const taken = new Set(plan.flatMap((s) => s.members.map((x) => x.employeeId)));
   const free = employees
-    .filter((e) => e.status === "Aktivní" && !taken.has(e.id) && (!e.guestOf || allowGuests))
+    .filter((e) => e.status === "Aktivní" && !taken.has(e.id) && (!e.guestOf || e.external || allowGuests))
     .sort((a, b) => Number(!!a.guestOf) - Number(!!b.guestOf) || a.name.localeCompare(b.name));
   const patch = (id: string, change: Partial<Shift>) =>
     setPlan((list) => list.map((s) => (s.id === id ? { ...s, ...change } : s)));
@@ -2287,7 +2294,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const lead = pos === "Vedení směny";
     const text = (e: Employee) => {
       const other = shiftOfMember(e.id);
-      return `${e.name} · ${lead && e.role ? e.role : e.contract}${e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
+      return `${e.external ? "EXT · " : ""}${e.name} · ${lead && e.role ? e.role : e.contract}${e.external ? " · externista" : e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
     };
     return (
       <div className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
@@ -2295,12 +2302,16 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         <select value="" aria-label={label} onChange={(ev) => ev.target.value && add(s, ev.target.value, pos)}>
           <option value="">{ok.length ? label : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
           {lead ? (
-            ok.length > 0 && <optgroup label="Vedoucí, zástupci, manažeři">{ok.map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>
+            <>
+              {ok.some((e) => !e.external) && <optgroup label="Vedoucí, zástupci, manažeři">{ok.filter((e) => !e.external).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
+              {ok.some((e) => e.external) && <optgroup label="Externisté">{ok.filter((e) => e.external).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
+            </>
           ) : (
             <>
               {ok.some((e) => !e.guestOf && !isBrigadnik(e) && !isManagement(e.id)) && <optgroup label="Kmenoví (HPP)">{ok.filter((e) => !e.guestOf && !isBrigadnik(e) && !isManagement(e.id)).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
               {ok.some((e) => !e.guestOf && isBrigadnik(e)) && <optgroup label="Brigádníci (DPP / DPČ)">{ok.filter((e) => !e.guestOf && isBrigadnik(e)).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
-              {ok.some((e) => e.guestOf) && <optgroup label="Půjčení z jiných prodejen">{ok.filter((e) => e.guestOf).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
+              {ok.some((e) => e.guestOf && !e.external) && <optgroup label="Půjčení z jiných prodejen">{ok.filter((e) => e.guestOf && !e.external).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
+              {ok.some((e) => e.external) && <optgroup label="Externisté">{ok.filter((e) => e.external).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
               {ok.some((e) => isManagement(e.id)) && <optgroup label="Vedení prodejny">{ok.filter((e) => isManagement(e.id)).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
             </>
           )}
@@ -2343,7 +2354,8 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             <strong>{e.name}</strong>
             <small>
               {isBrigadnik(e) && <em className="ctag">{e.contract}</em>}
-              {e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")}${isBrigadnik(e) ? "" : ` · ${e.contract}`}` : isBrigadnik(e) ? "" : e.contract}
+              {e.external && <em className="ctag ext">EXTERNISTA</em>}
+              {e.external ? "oblastní vedení" : e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")}${isBrigadnik(e) ? "" : ` · ${e.contract}`}` : isBrigadnik(e) ? "" : e.contract}
               {e.role ? ` · ${e.role}` : ""}
               {(e.focus ?? []).map((fc) => (fc === "Pekárna" ? " · ◐ pekárna" : " · ❦ čerstvost")).join("")}
             </small>
@@ -2438,7 +2450,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         <span className="pe-open" role="button" tabIndex={0} onClick={() => setPicked(on ? null : { sid: s.id, eid: x.employeeId })}>
           <span className="av">{initials(e.name)}</span>
           <span className="nm">{e.name}</span>
-          {e.guestOf && <em className="g">⇄</em>}
+          {e.external ? <em className="ext" title="Externista – oblastní manažer">EXT</em> : e.guestOf && <em className="g">⇄</em>}
           {isBrigadnik(e) && <em className="br">{e.contract}</em>}
           {isBrigadnik(e) && !e.guestOf && brigCheck && (() => { const c = brigCheck(e, { ...s, members: s.members.filter((m) => m.employeeId !== e.id) }); return c.pct != null && c.pct >= LIMIT_WARN ? <LimitBar pct={c.pct} text={c.note} compact /> : null; })()}
         </span>
@@ -2522,7 +2534,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
       <div className="pe-wrap">
         <div className="pe-toolbar">
-          <span className="pe-legend"><i className="k-dpp" />DPP <i className="k-dpc" />DPČ</span>
+          <span className="pe-legend"><i className="k-dpp" />DPP <i className="k-dpc" />DPČ <i className="k-ext" />Externista</span>
           <span>Volných lidí: <strong>{free.filter((e) => !isManagement(e.id)).length}</strong> · <b>×</b> odebere · <b>přetažením</b> přesuneš na jinou pozici nebo směnu{layout === "rows" ? " · klik na jméno = podrobnosti" : ""}</span>
           <span style={{ flex: 1 }} />
           <div className="pln-seg">
@@ -2653,7 +2665,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
 /* ---------- Vedení prodejny: vedoucí směn a jejich zástupci ---------- */
 
-type Role = "Manažer prodejny" | "Zástupce manažera" | "Vedoucí směny" | "Zástupce vedoucího";
+type Role = "Manažer prodejny" | "Zástupce manažera" | "Vedoucí směny" | "Zástupce vedoucího" | "Oblastní manažer";
 type Leader = {
   id: string;
   name: string;
@@ -3291,7 +3303,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   );
 
   // Povýšení / degradace (Personální oddělení).
-  const ROLE_SALARY: Record<Role, number> = { "Manažer prodejny": 55000, "Zástupce manažera": 44000, "Vedoucí směny": 38000, "Zástupce vedoucího": 33000 };
+  const ROLE_SALARY: Record<Role, number> = { "Manažer prodejny": 55000, "Zástupce manažera": 44000, "Vedoucí směny": 38000, "Zástupce vedoucího": 33000, "Oblastní manažer": 0 };
   const ROLE_ORDER: (Role | "")[] = ["", "Zástupce vedoucího", "Vedoucí směny", "Zástupce manažera"];
   const setRole = (e: Employee, role: Role | "") => {
     if (isBrigadnik(e)) return setNotice("Brigádník nemůže mít vedoucí roli – nejdřív mu změň smlouvu na HPP.");
@@ -9049,6 +9061,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
 
 /* ---------- Nadřízený: regionální manažer Tomáš Buřič (chat) ---------- */
 const BOSS_NAME = "Tomáš Buřič";
+const EXT_TOMAS_ID = "ext-tomas-buric";
 const BOSS_ROLE = "Regionální manažer · region Jih";
 const BOSS_PHOTO = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCADcANwDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDhI5rye/LyszMerHtV2/1W5uYI7WZi6x/dOeay31O4tLoxnG1upr1r4ZeF7eG1l8Q61bKOQtssw592CmvmcyxsMHQdaav2S3ZjGPM7Gt4MstQ8S+FtKgvkjs47N/MTBw8yjoCOw9fWtnRzZ6bqd5HLcwR38mdlukgVY0z1Na2s6rpmlWsjz3MUbtESj7gpI9BXk2nXumw65Ff3m+WNWyWcbgST1r86w3tsZKpV+GO6Xnvp3OitU9k4q56F4i8SQW9ldwaxeQ3lpIoQwQygOxPTGO1cNba1Z6lJF/ZsBiulIRYVUBB2H196xPG3iK01jxFd3tsu22RFjTcNpbAxmuo8DRaFoWiJrevStbzysTEssZAwOmK9apTdOgqtS7l07t9rHI6jq1LdEc/4h8LeIbi5SfWZoRcXEgjggWQZb6emK597h9PVpJJXAXKEbsk9sV6LrGsWmsznV440VNgSN85OPUehNcvevZW8UPm20QSEMzcZZ2PQmuzCVZtWr7rf17GU6STvFmPfz3Etp+/kQIir8znGB6VhvDb3wW682G4Dn7mfukfzrYF1DqK3SuqSRBCXQjkVhNHG1oksR2KzY4/hAr1MO24WkrE2uzO1Kdmn8lJEUsf3mOmK7L4aGWPXri1iG7zLNjkDocjFTeG/hrb66f7U1WeUQEfu4IuJH+pxwK9Jt7Ox0C0SC1sBBHGvyj+Jm9eMk/U19BDLXXhaekTaFOTdzGk8GW9/OZ7u8kjZE2uYx8uM5xn61RvrO+fzLaw1KG8EYwisSsh9iMYP1qTUtQmmuWcSXEY5AQEIADWHqF9IpTZM67fRySPxq/7Jw0aappaLzOpYVPVmVNqHiDT9Du7DVle1tvP84PjLE4xg47VzGr+Lbi+8MTaYokkcy70lY4YqDyD6jNeh2+ryajA9tqEnmKw4kcDJ9iB/OuN8TaJBb3CT2zxqhGARwDjt7U6uGSScdVHoY1MM46o5XTYJRZP5jGOeQgEgfdHoKdp9m8V2DEWBiORKwzk1chQyT+W+5QBuJA61MGLM6AnbnC4rzKtaTb8zmckhbzVPtOjw6NHHxFM05lzn5cdPzrn57+40s4tmKNMjRvxncrDBFXtVvhp8pihUGSWMI3qB7VkbDfTrMS64fAU+1b0KSgrvYtO9pMbaoI3iby9mRkgmqGrRIt2pQ8so3emau6uZobtsHaXUY/DiqTx71diwckgDmu2nde8zaKvqdFYRT6jaLBYx+ax+Ut0UH61etfB99LPLcahcwJJGmbbYcqT3DfhWP4Y8N3WtLMI7lreFeNwzy3pir2tQ2WhvDZSXhvNgAMaZGG77jXFKVqjp0pa+hELXaRpNd3cF3Y2QikXTrNgfM4Imb8OAAT0rY8TWa6hHYxTsZYhukWNeCrEDPPXBx0rO8IaFHrEt1dT3P7iBQSF4Cgn7oHY1qzyW93M9uboRtDEzRxfxvt5rhnH96ow3RMk1K/Q5kXkckwgiVcRgKo/uj1HrTbrSbm5mMi3EqjphWwKxtWsrrSdU+2RTs8cjcuw7+h9q6CHxFZLCnmrIXIydgyK7vZuFuTVEyg73gdL4Zsm1jVoH2jMJ8xgwyOOnFezWkDS3Ftfa9dIlmrFdk77cYHXHYVyXwh8Iaxpmo2Wv3ccAs7pWjVHPzMpH38dsYpvxQePXdf8AsllPtswAks7EkZzzj2AxXyuPnSx+PdDm91R3XR/5nTyKC55v5FzWofD/AIk1nUdRjeOTTrECFNrHa7gc49R9K5LV7yPaEsEkRBxvPP5VtDwmY9JaTSpoJLSAqohL7WlY98d65W/uriC6NrcJ5bxnIXtmtMLS9pUVKErqGmvl1ZzVOac7tWRv6kkNroEbWsFrLcMVka4l/wBYmPQGrOp2Wu+J4rLU5beUaTtVY3fgEdyAKl8KfD/VdevEn8QwSwaWUL4zteU9hjqBW34t8c22j3EWiW8bLa2UiKtsqjaqjBIrGtWhKsoUbSmvuV9DWVNRjzTdjCvdIn0O2jt2/ciMh44zycNyM1kaxZtLYLcT3Iijk5JI5PPatvV/FNrrF7NcygpuG5UcgFlA7CvMtW1hxcH55fs4OURmyFFduCwNV1LSe277+hmlf0Owe+0BdBgt9L06SG9Ubbm6kblz7e1dj4J8FaNdaFHqGrRySkuWRT8qsB/Mcda8y8HqPEF42nxnMszKYVIzk55r3m7tRK0Wnof3EKqjAcDC/Svcy/L4c8nK/uvTzubUoOU9diV9jxKLSCOCEDChFxx9axNXttRkU+VuAHTb1rqZVWGJQBgY4+lUJJST1wK9vEOSWjPZw9GL6HnFxo9+5YzRl+c52lW/Os6bSroylltSSOh65r1lG3cYB+opGhQ9Yk6egrhjUqLS52PDwPKrPRLm6+aeLABwFJwcVf1XwE91ZSFWId1zjsR7134tod/MSj8KsysiQH5RjGK6qScldnPUpqOi2PnzT9I+z6rFa6gj/IxKp0Enopqn4s1CLT1M3lKDu2qq8bj/AIV654r0CC/iF1GNkinO4Dv2NeJfE22nj1S3yv7loyVUZ4bvmuTEYGMqirLbqeJiaNp7aGCjtqLC4aQGaTOAB93HaryRmS2EkiGNlIHHc+tTafpsjW9u8K7UTBJ7k+lWbcY86JxhucA/SuV1FOdl0OWTtoctqO64u3VmLbQNv0qnFG7EQqjeaxwAOatvCEnKkEODg5PWuz8Bafa26XWoTorXBdYogexPpXRiMQqFNytc3T00NHQBB4b0ONr8rG6LkqPvMTz0rnYNKtNZ1+FFZnmuZDKwzwqe/wCFbnxDs0022gv4kJctslY88nofwqzovh2z8MQprV7fNcXV1DtRVUYywz8v4V5NKtFUXWi/ene3r/wDJQcX6mw9tDptmbfT4448HPkqfv8Auxry++utS0jxImo3ikTI+Sg+6UPBx6jBrrvD+vS6vr8xZPIEaH917dKi8e6X9ultxGyK21sn0HpW2CSozcJ6t7sI1GpOMjJ8S6haX2nJbWsySTblYheePr61QtfD5ECebOUYjO1QOKfp+izohEKo069T2psVlLIGNzNL5mSDsPAr0IyjBcqZcU0rRdj6M0zXptZ8O2cVvbyyfuBbxrEpOwjg4Pqa4PxdqU1i8doIxDJu+4xy2R/e9K6/UfiDp/hjwbpUENq1vd20KqYtu0s/4e/JrxLU9XluJ5b68m8yady7HOeTXzeV5bTlVlVUbRvs+/8AkVJczvJ3Ou03xrdaUG+1t5p8xHUIOAAeR+VTa/4otLzxVb6lYrFMlqFkww+V264NcIl4JVyOSfWq92xgj3+bh3/hFe0suoqfOlZ6r7wPpH4geNoB8KhdTSRWN5qSr9mggky4BPqOegOa4fS9BtINItL7U7l18xRJK7Hk59z3rzXQNJk1LUITeu7xRjIBOQB6e1eheP7HUbbwtayvC5trh12y7vlUAcAD3rxaeDhgakMNGWspXv5dkXWqOtJXWxwuu3e/W7iW0uHeFHKxkn+Go5wskEc0rB/UVTlQJApjUknqBVfZI7JANwL9BX01krMix6h8FLKK48S3d7EDtsrYsq4BG5jt7+2a9m0sKzu2c5+Xn+dee/BqODTtPvbVYAsvlIZJD1kYn+ldzp2+CVySSuTjNdOHxEZU1Jd2dWFXMm0adyxYBOu0YqqsasecCpmJYdcUwRMfunNY4itzPQ9vDwSQ9IFB4oMYxTVMqnBHFBct/DXJ7251DZIl6g81DMR5bDPGKkaJ2OSwAqGaMqNucg11UZtGVWCauULgK9r5Rzlh0rx74jWxktJ3wN9uVKv3GTj+Rr1fUbkwPsUDcVzmvOfEESz3NwJPmhlU7h+FdkZc0WkePi4XRyQR44IU5EY+VW9fU1j6jZTRO00Em9UOSM81sf2yiaTp/nRBwXJzjsTxWFrOt2iX91HacKxCgDscc187h4VOZ2R4vK3Kxj3EZNwzpkuTuxRealcQeUltM8e0iTap/iHen26NC5nk3HjAUdak+xrqE5WKSGJgMgyNtz+deldX97U6k1Y7G21SLxLo2k2d6+95Jla5Poitzn61pfFOaGLxFp2g2eEIgEmOwBPAH4CuT07SQmnyRi68tpiSzRMCQPSp725urjWV1GQpcXEECQLKw/hQYBx6156wsIT509Fey82ZxmloRadb6hpV+0ymOIuMMTgtjPTnpV/ULuSxRJb22nBmUOm4cuD0NbF5Bca9or3EvkR4XzkmRcEDH3ffvXNW9nKbmV57m4uI2YMhmHJA6f8A6q1jU6u1/wAzOpGKd2zW0wWlqJbrVpYbFJQNsTSgO3ufQe1MfxD4bgbbFbo6HkMsJIP41neHfCsOv+N0s9QUSwpGZ5Nz4BUdiR0PtXU+ILOy0i8S103TLWa2WJSrZJHOenNZVqKveTbv20RpZLc1PiD4RutTtl1aGZWhgjJaMfXkivLL1GmKRIpb3FegaV4/iTw7rdjeMVLsWtUHPDdR9K5GeQWtmJkVTnB962y1V6alTrdHo/IdrLQoWo8kMshAK+tQXKmeUSBgQvNRxsbmdmcnaTmnkCFjtyVNejazGbHh3VMa1p7sUEKzx+YHOFK7hkN7V7B+0Vq95HoWj2drJbNZSy79sYyxYDgLjjbzXBfD74ZP4ytZb1ryOxtyxUGRCd5xzjtivU7TwNpPh2z0u+8W+JReXFqPKsBKR5EPPGB37cmvlcyxuFjjYVL80oXXLZt3e1jamm4tLqcJ8HPA9n4kluL3WmnJtyPKsUjO6U9cnj7vbFeg+LdWfWtJns7zwra6PjAt5ZYgDhTyygcg1Vb4s6fZav8AYTcJcGAFVa1QhC/Zc9/rWF4t8W32oWEN5dX9vNksRbp96NR/e9MmuWs8VWxjjUTUXa2uz+QpOKhyR3F8EvPaajcgAsphzuAwAARXploDMgKDPIArhPhzYXr6c19q9xGkE+5ooUXLqCCAT6LXomm2ht9K8wnJJJB9u1fU4Gm1T5JbI6MJCVOOq32K19qNtYyCNpVZ+hGeBVM+I7JDiSZYx6k8VgeJYbueXybdZCp5YxDnPuT0FcDcaHqlzqZtJkMcaykNJ85Qp/e3ZrOVT2rbSske9GPs0lu2e12+qwXCAxSpIp7g1JJdLCuTgD1NeY+EtNbT7+Mu0pjyAeTx9fUV3PidhHpUrKxJCkDFcsZTlflOuSS0YXXirSbb5ZbyFW/u7uarReLdOnOFkjKZ65ry2bws955zDLXCqWAkDYJ/u1Ppnh29ieVmsfLSPbsZRskPqcjgge9ddKTSujnqxd7Pqd3rM8U+y4gcFCMe4rz/AMS3HkeYOPunOfSu3tbWSTTg0gw4XB+XFcJ4z0jVNTubmDTraaUiPcxReg612U6l1zo8vFxcU47nAXuqxWWm2EYjDtyAuemDxWC1uGvmmMhjLjzPpUBSUzK1yW+Ung9qlsbWbUbkRojyM5wAvU0lBU47njwSjuawgnmUSgFumMVYGlnUYRKf3T9ASvJrrrPQLew0dFupPmC4OTtC/iax5rm2hH7udWQDlkGQvtXkrEucn7PXzMJKW0TIj0CWaZIFXan8UmelXTFb6ZO1hChJaBmc5yfbNTeEtQWafUprk4WJQwB7DmorMJfX8moK5ZpTwQPunr+lW5T5nGey/Nml+XVnR6He/ZvDFlY3EcsbZZHyMEJu4zmny2VgsrLGVuVGSWVw232IHSs+61AXQTLhrh22LGeSPc1eMcOhaI6qoU7SXfoX9TXFVlJyTe76GUkpP1OM1/U7m6na3smMVrExJZMqztjGOOwFZ8Wo68kMcdrcOIY12qNucCorrxDNeTR+WEigt/ljTaOnv65rpbO5iuLaNtqDAxiNeBXstyoxS5TabUehj2FxH9k3zOvmH1rTtkTUbfaxBzwAK5h0+XJJAz2qdbtraNfKkII6c11SjfYbRsweH7u5vUtLJPMllbaiZHzGty2+FnjOeZIJNEuIldwnmsRsXJ6kg9Ky/Bttf6zrllbi8W2eaUATt0THOf0r6J8QeJYPhvpmkT6jdXeovNKEkbAHy7SdwUd+leNmOZSw9RUadnOSdl5o1p0k05PZHGa/Kvwi8EQaMmvXV9qMdwJIYAirF1ywPcr+Nea+LPFWo+NL6G+v4IbZY4wkcEBOwdycHuaq+MdYuPFmtT6tNJIEZsRo38K9qq28DLHuByFHU0YHARpRVask6r3du5MpX0RZ0DD+ItNtSSqyzAMe+K9G8ajRxNpOjQxm3t5pQ95LnnAPr6V5/wCE7Uap4rst8nlKjbtw9RXU+PbOS0vBdlt9qw8oE/wsBmscZaWNhBytozNOzPU/Bc+najo0M9mxW1gR4lLHPyo7Dr+VdXZX6XulwshJUgkZGMjJ7V5Z8IZQfB13bx4Z0u32rnGQwVsfzr0awu98WzyjFJHhHQj7pxXo4SKoNw6H1EkqmGpzW6EvI25I+uelY1xavICHuZSDnKoAM/jjNdFKokTnrWdOba0j3ORx0A706kaa95nXRcmtDJtLAiXCltg525yKtawjTQsh7EVasJ3vI2dQiIG246Ut9alUd5GCqRnJNbUI0+W66k1OZya7GBBYB2Hns7EdDuwRWhb6dDvAJdx6MxNNGoC2mjjmCSI65yB0rUtjDKA6EYz3qLU3Jx6lWny36DNQQQ2cmcEYrBhiN/p7MLho/LkwQhweOhNa+tXahSg5AHNZOkxReVL5JOJI8O2ON2adb4OWJnh4/vOaXQ8I+INhFB44vba2jG2SRSETjDMASMfU02HQNR0W8XZIYJAcO0ZzsHpWvd2ll4j8U39/eXscMZumZSpwxAbgD8BVnWp7SG4lNnDc3M0wyzknbx6muKpiXzKlHV2Pla8oty5d76FC+jjkg330skirzgsSSfpXH3Oou858lTHCp+VGGfrn3rVur+eaZPNQbFyFHQt71kXSRNeEoSFP3u+K6cNS9nH3jCndKzZp6fo2qazbSS6fGI4m4clsCTHYVc0m0/s4/YGmVrp2ZmAPCkYGK6JdfHh7wXAohiin8sx25HJYH+L2rknv5BPotm6hDGPNJK4djIecmsIyqVlK6sr6fIc1dHUakmhaL4TtLm1d5PEJvz5hKnYIgOn/AOqs7xD4lg1SJbPYQI2xMVGUcdtp9M1sa0I7GyswLVCXJIOP5muVnut8kjMkSIoOdtRQS0m1dq5lJxsrIrRWcF1chUt1iibG447e9bIs4YFEcMTKg6ZOM+9YOhXzX/iC2tmIS3klwQOreldXrGqWWn3rW7DJUA9M4q8VKopqHW1xzjJHEvE8g2quTWZcxyITuBBHavobwj4P8LafpR1C/wBNmuXeLncrNtOOeOx964TxnB4akvoWitpIkKEP7Htn3rso4yE58sNTq5GldnnunajPFIo8xl9MHGK7zWfGupeItG07Tr4iaWzYlJi2S67cAH6V59NEhn2RZ2lsLnrir97M9jBHHE4LDBJrath6dScZtarYn0LN/e+TBtZfnzk4rPPiCYoUBOzvVPzZLiRmkYnNVwvz7feuiNGKWpaib1h4gOn3UFzCGBRgxrr9e8bx+J7JLKKExoJfMLFuvFeeLbPdSLFEuTXR6UbXSAu6LzZejL6Vw4vDUeZVLXkthSgr3PVvg9efZry6t5TH9kuAgUv0Ew6fmCR+VevTFxPuIzkYzXzn4I1UQeLdPt5pdtrJKW2E4CntXY+EfFWtXXxAewutTln0xZpIoo2wQcg45xk4rk9pL2jjLtc9HBYtRh7OfyPU7yYqPlJ5rIkTfKJZySoOQuK2p4gRu7g4rnfEV4+nQLNHaz3ZBwUhxn681w1JOU7H0lGVok17BDdFWVGDKdw2sQM/hWbeJqN8whmBEB4JDcmmab4guNStTJbrZ2jAE7LuUh+P0rRuW1SESqbzQ0CRh/OErHd14A9f8a7HSk2mkSpx+0yvaww6fF5CxgLjp1NWo28lN0eQhPI9K5XVPEGq28yJFFDqLMQAYlZP1NdRp0Us1krzo0Tsw3Rk5x+NTiouMoyasVTm7NEdyzTo2T0B5puo3sGl+GWvXkjiKw7Y9xwC5GAf61ZvUSGFsHAIrxXxpqWq6pcJbXUkkdtAT5UO3C47H3J9a6adT3dTycdiVQTfVlS1hhu9RXytrxRjBIHDEVb8QTeRZiNNy5Ybtvp7+1BK+HdGhj3JLdzrvkx/yyQ1S8XalHLewx2kgeGa2RtqjJDdOa4Kd51lK2mtvkfLSjzy5jDhbz7mWd0BTGBkdPQVBNbW5ugsSMseOR6mp45nidIdjFQMtgd6sXbtPDHNBBM6DrtTOD+Fd/NLm9SrWZf8Mf8AE81UwvbmaCxQHkZVB0/nWx418ORX9kNUt8JeWwBUjjIXtUHwt0y9Z9Zn8llimhUKScbiG5x9K3tSZI9JvfOZQiKc7uh7fzrzK8pU8UuTZW/4IpqzTRzlxrEmvaZaylN7wx7D5Y4Zh3rjns7hbd1nkaDc5yHIFaS+IP7Lubc2iw3Oxg7xuMxke+KydTlOsa1PPdbLVZJDJ5SAhEH91c9K9bD0nG8non95dOHVj9NltLHVEnhZZ2jQbQOPm9a2o2ivg00sbM+cE5FZFrbiC4doogscgBi3NlgP/r07yzMS7KwOf4a2klzcw6j10PYdD8eaho5VdQgintZFPAHK1yPiG6ttWupXEARZJSUA7Cs651R2AgbkAYFVlvGaRV6BeRWtLAUKUuaMbM7bporSaBBunJBGOR7UNotuwgJySeCauWt3JMLjec81HBdySzJG2CqniuyyC0SE6Dbr9oJB6fL7URaDaNJAxTkjJq4LySaeVXxtA9OtV2vJPLUg4KnAoBOK1J7fSraBpHRMHPFTLpsP2tD5eQVyeKrJPKdPaQsd27rVq6uykEZUkMV60uRXuVeO9gksoHKvsIKtwRW1onnW+rW7W67XRw6n3HNc7BcSs0aEnDcmu0+HOjXeteJZL1iy6dpcZubuTHAUA4Qf7TdB+JqJ0uZWSBNLWx7PDcreWiTAFfMXO3+6fSovL3uwYA55xUGharJrOmLd3CpEXd8KBgIoPA/AVciYE4LDI/WvBrYVwnc93DV3yWluULnw9p9wu7yQjdcj/CqP9hWKHy/m446Yrfni3Abe/eq/2U7cZXPXgVTdS/xHZCrZFGHSrWBR5cK5H8RHNWHzGm4kYHSpfMSIZY8jisu9vd/yLyPStZU5VElLU55VeV3Mvxdd3sOh3lxY20k5iXDOq5WPP8R9hXkGq38uqQx2s8UolUgpIp+8fpXsuuW91J4L1R0eVbcSKblo+qJt6kdxXlFrfWemfabhcTycC381cEE98VxVHUjUcXHbbzPmsdXcq2uyMW9S60+cPcsZPOxkN1wBwKc+harfWdzqmnWkrWkeFndFGExzye1a+q28Op+HDfEqt5bTgM5/iz/SqHhfxRrGjX15Z2Rie31OP7PcRvGGDL6jPQ+9XCpUlSbhbmT1TOO0ebXYzdtxMkaCFhzyuM5Heug8F6jfaHqyzabNGpjU74JSNsy91we9RS3AtpCkcckbDjAbgVf1qwTRtGFxEga9mGfNA5U+3pSliJRklazewnFdy3davMlzePA8UBuCQfKG0KCckKO1UvDvhjW/E/2qW3sRf2yhpmgeTCyhDwuPrWl8LYYNUvZ4tSs1Zri2eBJbvcY1cjhyQPl9M1f17TNI8HQQWh15otZd9k1nZyEi2GMncwPI6fXNcMq8oVHTh8Xe1/N7Dp0mle55fr2svrZggl02w08225f9Hi8s9f4vXHSq1wgukgSdwzp90jkMK1tX0K/bT4dWaylis5ZCFnZTiXnqPWs9BmRB5W4jhgRggete77dzXMnqGqeorWyQQLJIeFGAT1qgZPmPbJ4Ga07iaS5YoyIAOBt9KzXjj3HaAw9adO7j7xDNqeLDlqSOEFg54BqKXVJbefZJGuXHAqCS/lVWiIA75r120d6WpetFCG4VcEdc02ygYv5gHArOtBcTpKLckN3ptjJfSTm2WTYe9IL62NeKBjJNJ2ANVvKYoOOCc1DbfannmgMxwo596iVZpI2O9gF6Urgza8gx6Yy8Ek5pLiLeIUJA4qppem3mqQlIBPNLnCRRKWZj7Ac16L4d+AHifV3gn1SRdKtDhpPObM23vhB0P1q4RcnohSlZanNeGvC2oeIdVt7DTbczTE84HyovdmPYD1r6R/4ROz8GfD680yxQM7QO80uPmnk28sf5AelbfhXw1pfhjTEtNJs0toiBkjl393bqxq7rMIns/JbkPlT+VbunywfcITvNI8e+HF/LqHhtZbgAMZnG30HHFdFco5w0RIYfrXK/DnMOm31q/DW97NGR6YbH9K60SbetfN1JSvZn0KgrXRnT6vJbj95FIh9VUkGqJ8Qb5NwLk+gU10ayRy/KwUg+1FxaWsMXmEA+gxXHO/NY0hexzX265ufuxOP9phj9KlitvLjJfJY96uuFf7qgCpI4cnHau2LcVZGXK5O7NvwIA9ze20iK8Uka7lYZBzng+tcJ41+BN4L6a98PJFc2jHelmz7ZIj3Ck8Mvp3r0TwIoZ76UHIWYRD8FH+NdlsDZHSvboUYVqS5uh4OPgvas+Mtd0fUNEmNtqFpPZy8b45lKhz+PX8Ko24+z3kc8YGVYEc9a+1L7S7LU7c21/aW93CRgpPGHH615zrn7P3hnU5/tGnzXWlMDkRxYkiz7BuR+BrneW8qajqjidPqz5r1XWjPezNEu1c5wexr0L4fp/wAJlq9hd6hCi6DpgWS9ll4Qv2H54o8V/ADXPD8lzfLOmo2AG/zLdD5g9mTqPqM1T0bZp1kUEuo22lnJmWEZjlkXG1Dnj614+cJU6aowXvbX7Lr8y3KEbaHceOviZp/9tXfhzw5LYWCTKIJtSRNwAxyFCj8M14mlhcx38t1LIJWLk7iMkkdCc9q6Xx74Xh8KXdhenUIHn1NHunhhGFt1J4Ax9awIdXsnjKRsWY8H/E1wYKjGlQU6Oql/THNt77lq+8RambC0gu7gzQRBjDCowsYJ5wKxLnUSZzM0LCR02sG9OxqPUPtZMUsEgaNMqUI6mq264mUyXTAbRjLDB47V6lKm4x0IbtqNS6EOBtld85J7YNXLDTbg24ZNNkcMSdzjr/8AWqDThbY+2XG44OI4+74/pW+51Kba8dwsakcLtzj8aVWryPlRM5JGHqjA3kDY5FPWES3RUjqvFQ36k3KewFWbdSt5H3BWvbtodyY3R/3Utyo6gVHpG5tR3N3zXV+B/h14h8X3VzJptnttRw11OdkQPoD3P0rvvDv7OF/bahFcazrFp9mBy8VoGMjewYgAfXmtIUZS6EOaUjyvQNC1LW9alttLsp7uZh92Jc7fqegH1r1Twh+zxcuVn8U3ywp1+yWjbnP+8/QfhmvaNK0bT9Cs0stMs4bO3X+CNQMn1J6k+5q6GQdTn6V1ww8VuZubb0Mzw74X0bwvbi10XTreyTGCyL87e7MeSfxrWf5j5PTdxmmq+G+VPzp1uGkugT0UE1q12Jt1LyKAoA6AYFVr9d+1fYmroXiq9wP3g+lZMqOjPFRH/Yvi/XLUDCTXRuFHb5wD/PNb4bcgIqp4+sja+KobocLcQgZ/2lOP5EUtsxKYPJr5jExcakl5n1NFqVOMl2Lf3V46VXmnlnIjYYVTknPWnLL1WgP/ALPPrXM90WluhUj+YA0+ZjFEzdwM06Ndz5H4mor9gIZDnt0q5MIxsdH8N4T/AGG8x6z3MsmfUZwP5V2o7H1rC8H6c+neH7GCRcOI9zD3Ylv61vqPlFfS4WPJBLyPmsVLnqOXmJIG2Ep94cj3piSMV+7ipwPeo3Ta3TANdBzgrg9R+OaytY8IaF4htlt9Q0+CWNSWUDKFWPUgrjmtUAYpQM1nOnCfxq4NHhfj39n/AFS9uRPoF4L+B/laG+lxJEPQN/EPyNcBqvwT8W+GQ1xHokl1GSCxtWE2z8Bz+lfWtOGTXK8BRtZKyJlG58IX8N3aXDN5IVsk7WyGU/SstbMztJPLKVCn52Y5LH0r6u+KXwXs/F039r6S0dnq3BlGPkuh7+j+/fvXzHrdgdN1W5tZ4riKSC4MZik+VgwODkVzYmDhv8iZIm03Q7iewSeKLgnBL9vpWum+NQoI44rYktJlso4baNxBGoVn28H6H+tO0uysp7NXVhIckM2c85r5aeKT96psYuCk9Tip5bBLzLO7RcfNiu7+F3ga38ca1NNIsiaXZgebJ0LseiL7nuewrjrfSr/XZLXS9PsWuLqY4RI15PufQDuTwK+l/hn4Wl8E+GvsF40El3LM00hh5VcgALnvjHWvtqEeZ6rQ7ZT00OstYIrS3itbeJYYIVCRxoMBVHapDKxOAAKWJt/OKaR85+tehzIxsNIJOSSacqgc04CnbeKL3LET71XLRAAzepqrtxTXLsu1ZpYx/sNioldK47XNYAntUMo+fPWseTThOCHnuCD6yH/GorWw/sm5E8JcxkbXUknI9fqK5/aa2aL9npe5T8Z+HpNZiha2AaaFyyKeN2RyP8+lcgEMU6RyI6MDtdTwQfevUN6TpuRgw9R2rB8XeHJb2FdQtI99zFgsidZV/wAR+tceNwftP3kdz0cDjOS1Oexy7wfI2Ouaighdz1IFTx3OXZscdwetLdXG0IFUKCcZzXiugz2VPoSsBHEdvXpWn4a0ZL+T7XcKDDE+FU/xv/gP51lfY3n2IjklyFUepNd5CkOjWMFuiltg2oo6ue5P4134HDRlLmeyOHH13CPLHdl+MHABNZd9c38140VncCKBAASqAkt35NKJby6ULIyxr3WPPP41aggWNcAdK9eUl0PEirbleG2vGwZb64b6ED+VX7eHyhy8jk93YmnKuBTjTirCk7jhxTgcUxRThTbIHU5OtNpQ2CKYDXQMSDXh3x5+Feq+ItW07xBoNg15LGhju4YyAxAOVbHfuDjnpXtk0p8xgpzVSaOaQ58wipqU1UjyyJaPGovhjr3ijwzLcajFe2M4hJhs48LubHGT6V5ZbvLpQezKeW0LlGXGcEcGvbfGmvahJqz2T3ktvpulbZJdrFRLIwyFbHUe1eTeLbqw1HWpJ7BBDFtUMtvGQhcDk8+tfF4mlFOVKLukzKtG8U1oeo/CLwxH4bsHn1C1mj1O9Zo8un+rjXHy57ZPJ9eK9HMadcVi+FptRv7GS+1MBXlfbEoXGEHf8T/KtR5dpKcYHSvtabSgjZr3rEqMEkAHQ0rfeOagRiSDnpVhhjBJ3Gne5Y5Din0xR+FOwc0XCw8KDSNEeq0gYg9aeJD6VSmyeUjDNH94VMNsg9aAyt1FJ5K9VOD9aTUWUm0NNoMlkYoT6GnCS6iI/eBlHUFeakXevUbh7U8Op6jH4Vk4tbMpOL3MDxDoC6pG1zbRrHc4zlfuy+x9D71xjK3mGKVSjqdpVuCpr1JBsPy8qeorB8YaB9vtGvLND9siXIA/5ar/AHfr6Vx4ig5K63PQwuK5XyT2KHhO2E1zJeSf6u3GFz/ePf8AAfzroAHuZjM49lHoKh0TTGsdKht3A343SY7uetaUUe0Dit6VNU4KKOfEVvaVHISOLGKmVcUoGKcBWqic7YoHFBGelKKWrIYgGKeOlNHJpwoDYOlV1kLSHuop9zJ5cRPtUMBKoOmTQxIM5diPWgnFL0BJ70xfmJ5poGeYfGW0ntLWHUYUH2V5FF0QOjjhGP5kflXlX2eRsvDJtV/mIHrX01qmkW2t6ddadepvtrmJopF9iO3v3/CvnnxD4Y1rwjqb6UtlJdwxgNFPGpIkQ9D7HqCPUV83m2Bcavt4bPc5qiad0e/k/u1z1xVWRNzZqQyhoUcHIZQQfwqEOWOK+iqS1sdMVYmRcCrO07VOetQxxtt5qdcCMEDnPNC0KQ8DpTguaUU8DiqFcYFB5pfLp4pR1oHcYEApQKfjnmnL1pARjI6U4P6ipBS4BoQDAQenFExJj24yetPwBxSr8z57ZpiCJMRcjnFKo4qdh8p+lQ1KQ7jsYpM0UoANMTYozQKBxS0AhQKWgDFIxwKBMqXh3ukY+ppM7Tj0FUry5dbjCZGeM0wXB8zYXJPGSKiTsXFGjK2MjsBk1A04hjHd26CmXNwFUjOR/OoYjlzJIct29qq9hNFqIyMfm474qaxZbpZi6j93K0YyOwx/jTYBsjaVs4xU+kIqWYcgAys0nPuabSkrMmxzEEbwhrVhxGxCn1XtVy2hTPPWpXCybZQOCOaXZxuXrTaW42wlcIu3NMjnHksDjg1RvkdnDhjkdqrfbDEp3Y561lKeupSjob8ThwCDxipxWFbaiHRCjAsowRWvBPvUVUZJkNE4GTSgYpB1pwxitBBSjjmkp2KRVwLYoDigrkUmzFIY7OalhHyg8VDg496mgH7tfx/nQBMfun6VCOlTdqhHQUEBilHegfrRnGaAFHSlHWmjninrQO4tQ3D7EJ9qmPFZ2oS4DAHFNCMy6nEYaWRtsaAux9AOTWfpF9JLCLqaNmmny0cQHKr2z6cVV8T3gZILJHANwwD84IjHLf4fjSaJeJNekAjODisKj97Q3hsbqGSQgSrhvQVoQWygZIpLa3EfzyMCx5PPQUS3YOUtxux1aqT7k2HXrkxCGP7znav1NXHPk7Y04VFAqjZRs9z50n3IQSM/3jUkl+xcmOFnXPXFWpEtGMLp7eM7UDDqBT7TU4rlthXypf7jHr9Kj/5ZVnX6DKsMhvUdRWMpuOpXLc172H93v/hPWsC9CGOQZ4INVrnWb5wbc3DbPYDNGsQhNH0qVXkDXW4S/N97FY1sRFNK25cInP6be3kOtzS287S2pYJ5R+7kDnFekWc4eJGXkEZrk9Fs4VlbC9/6V0loPKYKvA9KnDzbbCrFJGzG2QKlBzVWIkVOp6V3ox6Eg5p1MU80+mSKKKKKBhUkTbIsn1NR1JFyn/AjSKJFfcMdD3GOlRCrCKAOB1OarnqaSExc8UUUUyRV61IOBTE605ulADZH2g81hahOcnbye1a10xCGsVQJLgbucVUQuYUmijU/EGnrMNzBuRz9zIJH0ro9Y0bTNNME9pZxW8rMRujBGRirGlW0f2+5nx+8jhCqfTJ5/lU99CtxbQGXLmOQ4z7j/wCtXizqP61yHWtjOgWW4ABUqn6mtCKPauNuMU6M7V4wMUlzKyQs4PIFenFdWZNjZssot06dXIp6x7VAHAqC2OIwe55NTZPrRuJ6H//Z";
 type BossMsg = { id: string; from: "me" | "boss"; text: string; stamp: string; ms: number; topic?: string };
@@ -9584,6 +9597,17 @@ export default function Home() {
   // Všichni zaměstnanci včetně ukončených (kvůli historii); aktivní tým je bez ukončených.
   const [staff, setStaff, staffReady] = usePersisted<Employee[]>(STORAGE_KEY, () => (DEMO_DATA ? makeEmployees() : []), isEmployeeList);
   const employees = useMemo(() => staff.filter((e) => e.terminatedDay == null), [staff]);
+  // Oblastní manažer Tomáš Buřič – externista, jde ho dát do směny jako vedení (není v zaměstnancích, mzdách ani dovolených).
+  useEffect(() => {
+    if (!staffReady || staff.some((e) => e.id === EXT_TOMAS_ID)) return;
+    setStaff((list) => (list.some((e) => e.id === EXT_TOMAS_ID) ? list : [...list, {
+      id: EXT_TOMAS_ID, name: BOSS_NAME, contract: "HPP" as Contract, salary: 0, status: "Aktivní" as Status, performance: 95,
+      hiredDay: 1, position: "Vedení směny" as Position, role: "Oblastní manažer" as Role, guestOf: "Externista · oblastní vedení", external: true,
+      skills: { pokladna: 4, cerstvost: 4, sklad: 4, pekarna: 3, spolehlivost: 5 },
+      history: [{ day: 1, text: "Externista – oblastní manažer, může vést směnu" }],
+    } as Employee]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffReady]);
   const former = useMemo(() => staff.filter((e) => e.terminatedDay != null), [staff]);
   const setEmployees = setStaff;
   const [plan, setPlan, planReady] = usePersisted<Shift[]>(
@@ -10089,6 +10113,7 @@ export default function Home() {
       let changed = false;
       const next = list.map((e) => {
         if (e.terminatedDay != null) return e;
+        if (e.external) return e;
         if (e.guestOf) {
           const gd = e.guestDays ?? [];
           // Po posledním dni výpomoci se vrací na svou prodejnu (zůstane v historii mezd).
