@@ -146,7 +146,17 @@ type Member = { employeeId: string; position: Position; coversCash: boolean; fre
 // custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
 type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory };
 // Inventura = zvláštní směna se seznamem úkolů, které se za ni musí stihnout.
-type InvTask = { id: string; text: string; done?: boolean; by?: "auto" | "me" };
+type InvTask = { id: string; text: string; done?: boolean; by?: "auto" | "me"; who?: string; progress?: number };
+// Jak dlouho úkol trvá průměrnému člověku (minuty) a jak rychlý kdo je.
+const invTaskMins = (text: string) => /ve skladu/i.test(text) ? 120 : /Spočítat regály/i.test(text) ? 80 : /Kontrolní přepočet/i.test(text) ? 60 : /pokladny a trezor/i.test(text) ? 40 : 45;
+const invSpeed = (e?: { id: string; performance?: number; skills?: Skills }) => {
+  if (!e) return 1;
+  const own = ([...e.id].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 7 - 3) * 0.05; // každý má trochu jiné tempo
+  const v = ((e.performance ?? 70) / 75) * (0.75 + (e.skills?.sklad ?? 3) * 0.08) + own;
+  return Math.max(0.5, Math.min(1.7, Math.round(v * 100) / 100));
+};
+const invSpeedLabel = (v: number) => (v >= 1.25 ? "⚡ rychlý" : v >= 0.95 ? "běžné tempo" : v >= 0.75 ? "pomalejší" : "🐢 pomalý");
+type InvPerson = { id: string; name: string; present: boolean; speed: number; lead: boolean };
 type Inventory = { tasks: InvTask[]; result?: string; ok?: boolean; report?: InvReport };
 // Inventurní protokol: účetní (systémový) vs. skutečný stav každé položky.
 type InvLine = { id: string; name: string; category: string; price: number; book: number; real: number; expired: number };
@@ -2055,24 +2065,82 @@ function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => vo
 }
 
 // Seznam úkolů inventury (v plánu směn i v Přehledu).
-function InvChecklist({ inv, onToggle, dateOf }: { inv: Inventory; onToggle?: (taskId: string) => void; dateOf?: (d: number) => string }) {
+function InvChecklist({ inv, onToggle, dateOf, people = [], onAssign }: {
+  inv: Inventory; onToggle?: (taskId: string) => void; dateOf?: (d: number) => string;
+  people?: InvPerson[]; onAssign?: (taskId: string, who: string | null) => void;
+}) {
   const [open, setOpen] = useState(false);
   const done = inv.tasks.filter((t) => t.done).length;
+  const byId = new Map(people.map((p) => [p.id, p]));
+  // Každý dělá najednou jen jeden úkol – první nehotový, který má přidělený; další čekají ve frontě.
+  const activeOf = new Map<string, string>();
+  inv.tasks.forEach((t) => { if (!t.done && t.who && !activeOf.has(t.who)) activeOf.set(t.who, t.id); });
+  const eta = (t: InvTask, sp: number) => Math.max(1, Math.round(((100 - (t.progress ?? 0)) / 100) * invTaskMins(t.text) / sp));
   return (
     <div style={{ margin: "6px 12px 8px", padding: "8px 10px", border: "1px solid #fedf89", background: "#fffcf5", borderRadius: 10 }}>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 700, color: "#93370d", marginBottom: 6 }}>
         <span>📋 Úkoly inventury</span><span>{done}/{inv.tasks.length} hotovo</span>
       </div>
-      <div style={{ height: 5, borderRadius: 99, background: "#fef0c7", overflow: "hidden", marginBottom: 6 }}>
+      <div style={{ height: 5, borderRadius: 99, background: "#fef0c7", overflow: "hidden", marginBottom: 8 }}>
         <i style={{ display: "block", height: "100%", width: `${inv.tasks.length ? (done / inv.tasks.length) * 100 : 0}%`, background: done === inv.tasks.length ? "#16a34a" : "#f79009" }} />
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: "2px 12px" }}>
-        {inv.tasks.map((t) => (
-          <label key={t.id} style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12.5, color: t.done ? "#667085" : "#344054", textDecoration: t.done ? "line-through" : "none", cursor: onToggle ? "pointer" : "default" }}>
-            <input type="checkbox" checked={!!t.done} disabled={!onToggle} onChange={() => onToggle?.(t.id)} style={{ marginTop: 2 }} />
-            <span>{t.text}{t.done && t.by === "auto" ? <small style={{ color: "#98a2b3" }}> · tým</small> : null}</span>
-          </label>
-        ))}
+      {people.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 6, marginBottom: 8 }}>
+          {people.map((p) => {
+            const tid = activeOf.get(p.id);
+            const t = tid ? inv.tasks.find((x) => x.id === tid) : undefined;
+            const queue = inv.tasks.filter((x) => !x.done && x.who === p.id).length;
+            const mine = inv.tasks.filter((x) => x.done && x.who === p.id).length;
+            return (
+              <div key={p.id} style={{ border: "1px solid #f5e1b5", background: "#fff", borderRadius: 8, padding: "5px 8px", fontSize: 12, opacity: p.present ? 1 : 0.55 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                  <b>{p.lead ? "★ " : ""}{p.name}</b>
+                  <span style={{ color: "#667085" }}>{invSpeedLabel(p.speed)}</span>
+                </div>
+                {!p.present ? <div style={{ color: "#b42318" }}>není na směně</div>
+                  : t ? (
+                    <>
+                      <div style={{ color: "#344054", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={t.text}>{t.text}</div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <div style={{ flex: 1, height: 7, borderRadius: 99, background: "#f2f4f7", overflow: "hidden" }}>
+                          <i style={{ display: "block", height: "100%", width: `${Math.min(100, t.progress ?? 0)}%`, background: "#2563eb", transition: "width .6s" }} />
+                        </div>
+                        <span style={{ fontWeight: 700, color: "#1d4ed8", minWidth: 32, textAlign: "right" }}>{Math.floor(t.progress ?? 0)} %</span>
+                      </div>
+                      <div style={{ color: "#667085" }}>ještě ≈ {eta(t, p.speed)} min{queue > 1 ? ` · ve frontě ${queue - 1}` : ""} · hotovo {mine}</div>
+                    </>
+                  ) : <div style={{ color: "#667085" }}>volný – vezme si další úkol · hotovo {mine}</div>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div style={{ display: "grid", gap: 3 }}>
+        {inv.tasks.map((t) => {
+          const p = t.who ? byId.get(t.who) : undefined;
+          const active = !t.done && t.who && activeOf.get(t.who) === t.id;
+          return (
+            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "auto 1fr auto 120px", gap: 8, alignItems: "center", fontSize: 12.5 }}>
+              <input type="checkbox" checked={!!t.done} disabled={!onToggle} onChange={() => onToggle?.(t.id)} />
+              <span style={{ color: t.done ? "#667085" : "#344054", textDecoration: t.done ? "line-through" : "none" }}>
+                {t.text}{t.done && t.by === "auto" && p ? <small style={{ color: "#98a2b3" }}> · {p.name.split(" ")[0]}</small> : null}
+              </span>
+              {onAssign && !t.done && people.length > 0 ? (
+                <select value={t.who ?? ""} onChange={(e) => onAssign(t.id, e.target.value || null)} style={{ font: "inherit", fontSize: 12, padding: "2px 4px", borderRadius: 6, border: "1px solid #e4e7ec", maxWidth: 150 }}>
+                  <option value="">— kdo bude volný —</option>
+                  {people.map((x) => <option key={x.id} value={x.id}>{x.lead ? "★ " : ""}{x.name}</option>)}
+                </select>
+              ) : <span style={{ fontSize: 12, color: "#667085" }}>{p?.name ?? ""}</span>}
+              {t.done ? <span style={{ fontSize: 11, color: "#067647", fontWeight: 700 }}>✓ hotovo</span>
+                : active ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <div style={{ flex: 1, height: 6, borderRadius: 99, background: "#f2f4f7", overflow: "hidden" }}><i style={{ display: "block", height: "100%", width: `${Math.min(100, t.progress ?? 0)}%`, background: "#2563eb", transition: "width .6s" }} /></div>
+                    <span style={{ fontSize: 11, color: "#1d4ed8", fontWeight: 700 }}>{Math.floor(t.progress ?? 0)}%</span>
+                  </div>
+                ) : <span style={{ fontSize: 11, color: "#98a2b3" }}>{t.who ? "ve frontě" : `≈ ${invTaskMins(t.text)} min`}</span>}
+            </div>
+          );
+        })}
       </div>
       {inv.result && <div style={{ marginTop: 6, fontSize: 12.5, fontWeight: 700, color: inv.ok ? "#067647" : "#b42318" }}>{inv.result}</div>}
       {inv.report && <button className="pln-btn primary" style={{ marginTop: 6 }} onClick={() => setOpen(true)}>📄 Inventurní protokol</button>}
@@ -2529,8 +2597,13 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
               </div>
               <div className="pe-prog"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%` }} /></div>
               {s.inventory && (
-                <InvChecklist inv={s.inventory} onToggle={(tid) => setPlan((list) => list.map((x) => (x.id === s.id && x.inventory ? {
-                  ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const } : t)) },
+                <InvChecklist inv={s.inventory}
+                  people={s.members.map((m) => { const e = byId.get(m.employeeId); return { id: m.employeeId, name: e?.name ?? "?", present: isPresent(e), speed: invSpeed(e), lead: m.position === "Inventura vedení" }; })}
+                  onAssign={(tid, who) => setPlan((list) => list.map((x) => (x.id === s.id && x.inventory ? {
+                    ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, who: who ?? undefined, progress: who === t.who ? t.progress : 0 } : t)) },
+                  } : x)))}
+                  onToggle={(tid) => setPlan((list) => list.map((x) => (x.id === s.id && x.inventory ? {
+                  ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const, progress: !t.done ? 100 : 0 } : t)) },
                 } : x)))} />
               )}
 
@@ -9769,20 +9842,49 @@ export default function Home() {
     Object.values(dayPlans).forEach((list) => list.forEach((s) => { const rep = s.inventory?.report; if (rep && (!best || rep.day > best.day)) best = rep; }));
     return best as InvReport | null;
   }, [dayPlans]);
+  // Průběh inventury po minutách: každý dělá svůj úkol vlastním tempem, volní si sami berou další.
+  const invTickRef = useRef<number | null>(null);
   useEffect(() => {
     if (!clockReady) return;
-    const presentOn = (s: Shift) => s.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).length;
-    // 1) Probíhající inventura – každou hodinu odškrtne úkoly podle počtu lidí (cca 1 úkol na 2 lidi).
+    const abs = (day - 1) * 1440 + nowMin;
+    const last = invTickRef.current;
+    if (last == null || abs < last) { invTickRef.current = abs; return; }
+    const elapsed = Math.min(180, abs - last);
+    if (elapsed < 1) return;
+    invTickRef.current = abs;
     activeShifts.filter((s) => s.inventory && !s.inventory.result).forEach((s) => {
-      const n = presentOn(s);
-      if (!n) return;
-      const k = Math.max(1, Math.round(n / 2));
       editShift(s.id, (x) => {
         if (!x.inventory) return x;
-        let left = k;
-        return { ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (!t.done && left-- > 0 ? { ...t, done: true, by: "auto" as const } : t)) } };
+        const tasks = x.inventory.tasks.map((t) => ({ ...t }));
+        const here = x.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId)));
+        let changed = false;
+        here.forEach((m) => {
+          const e = employees.find((q) => q.id === m.employeeId);
+          const sp = invSpeed(e);
+          let budget = elapsed; // minuty práce, které má člověk k dispozici
+          while (budget > 0) {
+            let t = tasks.find((q) => !q.done && q.who === m.employeeId);
+            if (!t) {
+              // Volný – vezme si další nepřidělený úkol (vedení inventury raději kontrolu, pokladny a protokol).
+              const free = tasks.filter((q) => !q.done && !q.who);
+              const pref = m.position === "Inventura vedení" ? free.find((q) => /Kontrolní|protokol|pokladny|Uzavřít/i.test(q.text)) : free.find((q) => !/protokol/i.test(q.text));
+              t = pref ?? free[0];
+              if (!t) break;
+              t.who = m.employeeId; t.progress = 0; changed = true;
+            }
+            const need = ((100 - (t.progress ?? 0)) / 100) * invTaskMins(t.text) / sp; // minut do konce
+            if (budget >= need) { t.progress = 100; t.done = true; t.by = "auto"; budget -= need; }
+            else { t.progress = Math.min(99.9, (t.progress ?? 0) + (budget * sp / invTaskMins(t.text)) * 100); budget = 0; }
+            changed = true;
+          }
+        });
+        return changed ? { ...x, inventory: { ...x.inventory, tasks } } : x;
       });
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMin, day, clockReady]);
+  useEffect(() => {
+    if (!clockReady) return;
     // 2) Skončená inventura (dnešní bez přesahu přes půlnoc, nebo včerejší) – vyhodnocení.
     const ended: { s: Shift; id: string }[] = [
       ...safePlan.filter((s) => s.inventory && !s.inventory.result && !isOvernight(s) && nowMin >= toMin(s.end)).map((s) => ({ s, id: s.id })),
@@ -12495,8 +12597,13 @@ export default function Home() {
                     <div className="crew-block" key={s.id}>
                       <h3>{s.name} směna{isMidShift(s) ? " (výpomoc)" : s.custom ? " (vlastní)" : ""}{s.id.endsWith(PREV_SHIFT) ? " (od včera)" : ""} · {s.start}–{s.end}</h3>
                       {s.inventory && (
-                        <InvChecklist inv={s.inventory} onToggle={(tid) => editShift(s.id, (x) => (x.inventory ? {
-                          ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const } : t)) },
+                        <InvChecklist inv={s.inventory} dateOf={dateOf}
+                          people={s.members.map((m) => { const e = employees.find((x) => x.id === m.employeeId); return { id: m.employeeId, name: e?.name ?? "?", present: isPresent(e), speed: invSpeed(e), lead: m.position === "Inventura vedení" }; })}
+                          onAssign={(tid, who) => editShift(s.id, (x) => (x.inventory ? {
+                            ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, who: who ?? undefined, progress: who === t.who ? t.progress : 0 } : t)) },
+                          } : x))}
+                          onToggle={(tid) => editShift(s.id, (x) => (x.inventory ? {
+                          ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const, progress: !t.done ? 100 : 0 } : t)) },
                         } : x))} />
                       )}
                       <ShiftCrew shift={s} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
