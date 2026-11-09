@@ -7230,6 +7230,76 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
     setNotice("Dovolená zrušena – dny se vrátily do nároku.");
   };
 
+  // Automatické rozvržení zbytku dovolené do konce prosince (každému zbude max. KEEP dní, prodejna zůstane obsazená).
+  type AutoLeave = { employeeId: string; from: number; to: number; days: number };
+  const [autoPlan, setAutoPlan] = useState<{ items: AutoLeave[]; notes: string[]; end: number; keep: number } | null>(null);
+  const [keep, setKeep] = useState(4);
+  const realDate = (d: number) => (GAME_START_MS == null ? null : new Date(GAME_START_MS + (d - 1) * 86400000 + 43200000));
+  const decEnd = () => {
+    const now = realDate(day);
+    if (!now) return day + 60;
+    const end = new Date(now.getFullYear(), 11, 31, 12).getTime();
+    return day + Math.max(0, Math.round((end - (GAME_START_MS as number) - (day - 1) * 86400000 - 43200000) / 86400000));
+  };
+  const isRush = (d: number) => { const dt = realDate(d); return !!dt && dt.getMonth() === 11 && dt.getDate() >= 18 && dt.getDate() <= 24; };
+  const buildAutoPlan = () => {
+    const end = decEnd();
+    const startD = day + 1;
+    const items: AutoLeave[] = [];
+    const notes: string[] = [];
+    const taken = leaves.filter((l) => l.state === "Schváleno" || l.state === "Čeká");
+    const offOn = (d: number) => new Set([...taken.filter((x) => d >= x.from && d <= x.to).map((x) => x.employeeId), ...items.filter((x) => d >= x.from && d <= x.to).map((x) => x.employeeId)]);
+    const busy = (e: Employee, d: number) => offOn(d).has(e.id) || (e.status === "Nemoc" && d <= (e.sickUntil ?? day)) || (e.resign?.state === "Podaná" && d > e.resign.lastDay);
+    const okDay = (e: Employee, d: number, allowRush: boolean) => {
+      if (!allowRush && isRush(d)) return false;
+      if (busy(e, d)) return false;
+      const off = offOn(d);
+      if (off.size + 1 > rules.maxOff) return false;
+      const pos = posOf(e.id);
+      if (pos && [...off].filter((id) => posOf(id) === pos).length + 1 > rules.maxPerPos) return false;
+      // Vedení (Matyáš, Lenka) a vedoucí úseků nikdy pryč dva najednou.
+      const lead = isManagement(e.id) || !!e.role;
+      if (lead && [...off].some((id) => { const o = byId.get(id); return !!o && (isManagement(o.id) || !!o.role); })) return false;
+      return true;
+    };
+    const need = team.filter((e) => hasEntitlement(e, rules) && !(e.resign?.state === "Podaná" && e.resign.lastDay <= day))
+      .map((e) => ({ e, n: leaveBalance(e, leaves, rules, year, day).left - leaveBalance(e, leaves, rules, year, day).pending - keep }))
+      .filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+    for (const { e, n } of need) {
+      let restN = n;
+      const wd = workDaysOf(e);
+      for (const allowRush of [false, true]) {
+        // Začátky bloků rozprostřené po celém období: nejdřív dny s nejmenším počtem lidí pryč.
+        let guard = 0;
+        while (restN > 0 && guard++ < 40) {
+          const starts = Array.from({ length: Math.max(0, end - startD + 1) }, (_, i) => startD + i)
+            .filter((d) => wd.includes(weekdayIndex(d)) && okDay(e, d, allowRush))
+            .sort((a, b) => offOn(a).size - offOn(b).size || a - b);
+          let placed = false;
+          for (const st of starts) {
+            // Blok max. 5 pracovních dní (zbytek se rozdělí do dalších bloků).
+            let d = st, got = 0, last = st;
+            while (d <= end && got < Math.min(5, restN) && okDay(e, d, allowRush)) {
+              if (wd.includes(weekdayIndex(d))) { got++; last = d; }
+              d++;
+            }
+            if (got > 0) { items.push({ employeeId: e.id, from: st, to: last, days: got }); restN -= got; placed = true; break; }
+          }
+          if (!placed) break;
+        }
+      }
+      if (restN > 0) notes.push(`${e.name}: ${dnyText(restN)} se nevešlo – v těch dnech už je pryč moc lidí (limit ${rules.maxOff} najednou / ${rules.maxPerPos} z pozice). Zbude mu ${dnyText(keep + restN)}.`);
+    }
+    items.sort((a, b) => a.from - b.from);
+    setAutoPlan({ items, notes, end, keep });
+  };
+  const confirmAutoPlan = () => {
+    if (!autoPlan || !autoPlan.items.length) return;
+    setLeaves((list) => [...list, ...autoPlan.items.map((x) => ({ id: crypto.randomUUID(), employeeId: x.employeeId, from: x.from, to: x.to, reason: "Dovolená (rozvrženo do konce roku)", state: "Schváleno" as const }))]);
+    setNotice(`Zapsáno ${autoPlan.items.length} dovolených pro ${new Set(autoPlan.items.map((x) => x.employeeId)).size} lidí do ${dateOf(autoPlan.end)}.`);
+    setAutoPlan(null);
+  };
+
   // Kalendář: 4 týdny od zvoleného pondělí
   const [offset, setOffset] = useState(0);
   const start = weekStartOf(day) + offset * 7;
@@ -7265,6 +7335,49 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
       </div>
       {lvTab === "cal" && (
         <>
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Rozvrhnout zbytek dovolené do konce prosince</h2>
+            <p>Navrhne každému dovolenou tak, aby mu zbylo nejvýš zadaný počet dní. Hlídá limit {rules.maxOff} lidí najednou, {rules.maxPerPos} z jedné pozice, aby nebyli pryč dva vedoucí zároveň, a týden před Vánoci (18.–24. 12.) nechává volný, dokud to jde.</p>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <label style={{ fontSize: 13, color: "#344054" }}>Nechat max.{" "}
+              <input type="number" min={0} max={20} value={keep} onChange={(e) => setKeep(Math.max(0, Math.min(20, Math.round(Number(e.target.value) || 0))))} style={{ ...LV_INPUT, width: 60 }} /> dní
+            </label>
+            <button className="start-button" onClick={buildAutoPlan}>Navrhnout</button>
+          </div>
+        </div>
+        {autoPlan && (
+          <div style={{ display: "grid", gap: 8 }}>
+            {autoPlan.items.length === 0 && <div className="empty-employees">Nikomu nezbývá víc než {autoPlan.keep} dní – není co rozvrhovat.</div>}
+            {autoPlan.items.length > 0 && (
+              <table className="sch-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead><tr style={{ textAlign: "left", color: "#667085" }}><th style={{ padding: 6 }}>Zaměstnanec</th><th>Od</th><th>Do</th><th>Pracovních dní</th><th>Zbude</th></tr></thead>
+                <tbody>
+                  {autoPlan.items.map((x, i) => {
+                    const e = byId.get(x.employeeId);
+                    const b = e ? leaveBalance(e, leaves, rules, year, day) : null;
+                    const after = b ? b.left - b.pending - autoPlan.items.filter((y) => y.employeeId === x.employeeId).reduce((n, y) => n + y.days, 0) : 0;
+                    return (
+                      <tr key={i} style={{ borderTop: "1px solid #eaecf0" }}>
+                        <td style={{ padding: 6 }}><strong>{e?.name}</strong> <small style={{ color: "#667085" }}>{e?.contract}{posOf(x.employeeId) ? ` · ${posOf(x.employeeId)}` : ""}</small></td>
+                        <td>{dateOf(x.from)}</td><td>{dateOf(x.to)}</td><td>{x.days}</td><td>{after}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+            {autoPlan.notes.map((t) => <small key={t} style={{ color: "#b54708", fontWeight: 600 }}>⚠ {t}</small>)}
+            <div style={{ display: "flex", gap: 8 }}>
+              {autoPlan.items.length > 0 && <button className="start-button" onClick={confirmAutoPlan}>Zapsat vše jako schválené</button>}
+              <button className="dismiss-button" onClick={buildAutoPlan}>Navrhnout znovu</button>
+              <button className="dismiss-button" onClick={() => setAutoPlan(null)}>Zavřít</button>
+            </div>
+          </div>
+        )}
+      </section>
       <section className="panel subpage-panel">
         <div className="panel-heading">
           <div>
@@ -9964,6 +10077,15 @@ export default function Home() {
           : `Jsi ${contact.name}, ${contact.role.toLowerCase()} v supermarketu (prodejna ${MY_STORE}). Na starost máš: ${contact.about}. Povaha: ${contact.personality}.`,
         "Píšeš si na WhatsAppu se svým šéfem, manažerem prodejny Matyášem. Odpovídej česky, krátce (1–3 věty), přirozeně jako v chatu, tykáte si. Bez odrážek a podpisu. Na otázky odpovídej věcně podle stavu prodejny níže.",
         res.onDuty ? "Teď jsi v práci na směně." : "Teď NEJSI v práci – nic jsi udělat nemohl(a), řekni to.",
+        (() => {
+          // Vlastní dovolená tohohle člověka – ať ví, co má v systému schválené.
+          const me = staff.find((e) => e.id === cid);
+          const mine = leaves.filter((l) => l.employeeId === cid && l.to >= day && (l.state === "Schváleno" || l.state === "Čeká")).sort((a, b) => a.from - b.from);
+          const bal = me && hasEntitlement(me, leaveRules) ? leaveBalance(me, leaves, leaveRules, yearOfDay(day), day) : null;
+          const list = mine.map((l) => `${dateOf(l.from)}–${dateOf(l.to)} (${l.state === "Schváleno" ? "schváleno" : "čeká na schválení"})`).join(", ");
+          return `Tvoje dovolená v systému: ${list || "žádná naplánovaná"}.${bal ? ` Nárok letos ${bal.ent} dní, vyčerpáno ${bal.used}, naplánováno ${bal.planned}, zbývá ${bal.left}.` : ""} `
+            + "Když ti Matyáš napíše, že ti dal nebo naplánoval dovolenou, ber to tak, že je zapsaná a schválená v systému (manažer ji zapisuje rovnou jako schválenou a podle zákoníku práce může čerpání dovolené určit). Reaguj normálně a lidsky – většinou poděkuj nebo potvrď termín. Nerozčiluj se a netvrď, že nic schváleného nemáš. Když by ti termín opravdu nevyhovoval, slušně se zeptej, jestli by šel posunout.";
+        })(),
         res.done.length ? `Na základě jeho zprávy jsi právě udělal(a) tohle – zmiň to konkrétně a nic dalšího si nevymýšlej: ${res.done.join("; ")}.` : "V prodejně jsi teď nic neudělal(a); když chce akci, kterou nejde udělat, vysvětli proč podle poznámek.",
         res.notes.length ? `Fakta a poznámky ze systému (odpověz přesně podle nich, jména a pozice neměň): ${res.notes.join("; ")}.` : "",
         `Aktuální stav prodejny z informačního systému (používej jen tato fakta – kdo je na směně, kdo odbíhá na pokladnu, kdo dělá čerstvost atd.; když se Matyáš ptá, odpověz podle nich):\n${storeContext()}`,
