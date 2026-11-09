@@ -7189,7 +7189,8 @@ const LV_GROUPS = ["Vedení", "HPP", "DPP / DPČ"] as const;
 const lvGroupOf = (e: Employee): (typeof LV_GROUPS)[number] => (isManagement(e.id) || e.role ? "Vedení" : isBrigadnik(e) ? "DPP / DPČ" : "HPP");
 const LV_GROUP_COLOR: Record<(typeof LV_GROUPS)[number], string> = { "Vedení": "#1d4ed8", HPP: "#344054", "DPP / DPČ": "#7a5af8" };
 
-function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, dateOf, onDecide, onUpdate, setNotice }: {
+function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, dateOf, onDecide, onUpdate, setNotice, onPlanned }: {
+  onPlanned?: (items: { employeeId: string; from: number; to: number }[]) => void; // napsat lidem na WhatsApp
   leaves: LeaveRequest[];
   setLeaves: React.Dispatch<React.SetStateAction<LeaveRequest[]>>;
   employees: Employee[];
@@ -7226,6 +7227,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
     if (draftCheck.blocking) return setNotice(`Dovolenou nejde zapsat: ${draftCheck.issues.filter((i) => i.kind === "nárok" || i.kind === "minulost").map((i) => i.text).join(" ")}`);
     if (draftCheck.issues.length && !window.confirm(`${e.name}: ${draftCheck.issues.map((i) => i.text).join(" ")}\n\nPřesto zapsat?`)) return;
     setLeaves((list) => [...list, { id: crypto.randomUUID(), employeeId: e.id, from: draft.from, to: draft.to, reason: reason.trim() || "Dovolená", state: "Schváleno" }]);
+    onPlanned?.([{ employeeId: e.id, from: draft.from, to: draft.to }]);
     setNotice(`${e.name}: dovolená ${dateOf(draft.from)} – ${dateOf(draft.to)} zapsána (${dnyText(draftCheck.days)}).`);
   };
   const cancel = (l: LeaveRequest) => {
@@ -7301,6 +7303,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
   const confirmAutoPlan = () => {
     if (!autoPlan || !autoPlan.items.length) return;
     setLeaves((list) => [...list, ...autoPlan.items.map((x) => ({ id: crypto.randomUUID(), employeeId: x.employeeId, from: x.from, to: x.to, reason: "Dovolená (rozvrženo do konce roku)", state: "Schváleno" as const }))]);
+    onPlanned?.(autoPlan.items);
     setNotice(`Zapsáno ${autoPlan.items.length} dovolených pro ${new Set(autoPlan.items.map((x) => x.employeeId)).size} lidí do ${dateOf(autoPlan.end)}.`);
     setAutoPlan(null);
   };
@@ -10054,7 +10057,8 @@ export default function Home() {
     const quick = outN || expN
       ? `${outN ? `došlo ${outN} druhů zboží` : ""}${outN && expN ? " a " : ""}${expN ? `${expN}× prošlé v regálu` : ""} – mám to vyřešit?`
       : "regály jsou v pořádku";
-    const small = /^(ahoj|cau|cus|nazdar|dobry den|zdravim|hoj)\b/.test(tt) ? `Ahoj! Jsem na place, ${quick}.`
+    const small = /naplanoval jsem ti dovolenou|zapsal jsem ti dovolenou/.test(tt) ? pick(["Super, díky moc! To se hodí 🙂", "Díky, beru na vědomí 👍 Aspoň si odpočinu.", "Paráda, děkuju! Už se těším.", "Ok, díky za info. Zapíšu si to do kalendáře."])
+      : /^(ahoj|cau|cus|nazdar|dobry den|zdravim|hoj)\b/.test(tt) ? `Ahoj! Jsem na place, ${quick}.`
       : /dekuj|diky|dik\b/.test(tt) ? "Není zač 🙂"
       : /\?/.test(text) ? `Koukám na to – ${quick}.`
       : `Jasně, beru na vědomí. Jinak ${quick}.`;
@@ -10071,6 +10075,19 @@ export default function Home() {
     setChatList((l) => (l.includes(cid) ? l : [cid, ...l]));
     const on = chatOnDuty(cid);
     setChatPending((l) => [...l, { id: crypto.randomUUID(), contactId: cid, text, dueMs: ms + (on ? 10000 + Math.random() * 20000 : 60000 + Math.random() * 120000) }]);
+  };
+  // Naplánovaná dovolená → Matyáš to dotyčnému napíše na WhatsApp a ten odpoví.
+  const notifyLeave = (items: { employeeId: string; from: number; to: number }[]) => {
+    const contacts = chatContacts(staff);
+    const byEmp = new Map<string, { from: number; to: number }[]>();
+    items.forEach((x) => byEmp.set(x.employeeId, [...(byEmp.get(x.employeeId) ?? []), { from: x.from, to: x.to }]));
+    byEmp.forEach((ranges, id) => {
+      if (id === MANAGER_ID || !contacts.some((c) => c.id === id)) return;
+      const first = nameOf(id).split(" ")[0];
+      const txt = ranges.sort((a, b) => a.from - b.from).map((r) => (r.from === r.to ? dateOf(r.from) : `${dateOf(r.from)}–${dateOf(r.to)}`));
+      const list = txt.length > 1 ? `${txt.slice(0, -1).join(", ")} a ${txt[txt.length - 1]}` : txt[0];
+      sendChat(id, `Ahoj ${first}, naplánoval jsem ti dovolenou: ${list}. Je to zapsané a schválené v systému 🙂`);
+    });
   };
   // Doručení odpovědí z WhatsAppu: vedoucí nejdřív udělá, co má, pak odpoví (AI, jinak vestavěná odpověď).
   useEffect(() => {
@@ -12237,7 +12254,7 @@ export default function Home() {
                   employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
               ) : activePage === "Dovolené" ? (
                 <LeavePage leaves={leaves} setLeaves={setLeaves} employees={employees} plan={safePlan} rules={leaveRules} setRules={setLeaveRules}
-                  day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice}
+                  day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
                 <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
