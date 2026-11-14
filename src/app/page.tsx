@@ -8253,7 +8253,7 @@ type AutoSettings = {
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
   intensity: 1 | 2 | 3; // jak často se věci dějí
 };
-const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, selfTraining: false, homeTraining: true, intensity: 2 };
+const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, selfTraining: false, homeTraining: true, intensity: 2 };
 const INTENSITY_LABEL: Record<number, string> = { 1: "Klidný provoz", 2: "Běžný provoz", 3: "Hektický provoz" };
 
 const pick = <T,>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
