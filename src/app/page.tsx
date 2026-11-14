@@ -364,51 +364,180 @@ const isPresent = (e?: Employee) => !!e && e.status === "Aktivní";
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const STORE_ID = process.env.NEXT_PUBLIC_STORE_ID || "prodejna-014";
-const supabase = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+// Požadavek odeslaný při zavírání stránky dostane keepalive, aby ho prohlížeč dokončil i po zavření (limit ~64 kB).
+let keepaliveOnce = false;
+const supabase = SUPABASE_URL && SUPABASE_KEY
+  ? createClient(SUPABASE_URL, SUPABASE_KEY, {
+      global: {
+        fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+          const keepalive = keepaliveOnce;
+          keepaliveOnce = false;
+          return fetch(input, keepalive ? { ...init, keepalive: true } : init);
+        },
+      },
+    })
+  : null;
 
-const pendingSaves = new Map<string, unknown>();
+const pendingSaves = new Map<string, unknown>(); // fronta změn pro databázi
+const lastQueued = new Map<string, unknown>(); // co už je načtené / zařazené k uložení (porovnává se podle reference)
+const liveValues = new Map<string, () => unknown>(); // aktuální hodnoty všech usePersisted – pro uložení při zavření
+let remoteCache: Map<string, unknown> | null = null; // stav z databáze načtený jedním dotazem
+let remoteRows: Promise<Map<string, unknown> | null> | null = null;
 let storageLocked = false; // po smazání dat už nic neukládáme (stránka se obnoví)
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let flushing = false;
+let retryMs = 0;
+
+// Klíče, jejichž poslední změna ještě není potvrzená databází. Přežije zavření stránky:
+// při dalším otevření se taková změna vezme z prohlížeče a pošle se znovu (jinak by ji přepsal starší stav z databáze).
+const UNSYNCED_KEY = "sms-unsynced";
+let unsynced: Set<string> | null = null;
+function unsyncedKeys(): Set<string> {
+  if (!unsynced) {
+    try {
+      const raw: unknown = JSON.parse(localStorage.getItem(UNSYNCED_KEY) || "[]");
+      unsynced = new Set(Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string") : []);
+    } catch { unsynced = new Set(); }
+  }
+  return unsynced;
+}
+function writeUnsynced() {
+  try { localStorage.setItem(UNSYNCED_KEY, JSON.stringify(Array.from(unsyncedKeys()))); } catch { /* plné úložiště */ }
+}
+
+function scheduleFlush(ms = 1500) {
+  if (!saveTimer) saveTimer = setTimeout(() => { void flushSaves(); }, ms);
+}
 
 // Změny se do databáze posílají dávkově (max. jednou za 1,5 s), ať se nezahltí.
-async function flushSaves() {
+// Když se uložení nepovede, dávka se vrátí do fronty a zkouší se znovu (5 s, 10 s … max. 60 s).
+async function flushSaves(closing = false) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-  if (!supabase || pendingSaves.size === 0) return;
-  const rows = Array.from(pendingSaves.entries()).map(([key, value]) => ({
-    store_id: STORE_ID, key, value, updated_at: new Date().toISOString(),
-  }));
+  const db = supabase;
+  if (!db || storageLocked || pendingSaves.size === 0) return;
+  if (flushing) { scheduleFlush(300); return; }
+  flushing = true;
+  const batch = Array.from(pendingSaves.entries());
   pendingSaves.clear();
-  const { error } = await supabase.from("app_state").upsert(rows, { onConflict: "store_id,key" });
-  if (error) console.warn("Supabase: uložení se nepovedlo", error.message);
+  const rows = batch.map(([key, value]) => ({ store_id: STORE_ID, key, value, updated_at: new Date().toISOString() }));
+  let failed: string | null = null;
+  try {
+    keepaliveOnce = closing;
+    const { error } = await db.from("app_state").upsert(rows, { onConflict: "store_id,key" });
+    if (error) failed = error.message;
+  } catch (e) {
+    failed = e instanceof Error ? e.message : "síť";
+  }
+  keepaliveOnce = false;
+  flushing = false;
+  if (storageLocked) return;
+  if (failed) {
+    // Novější hodnota ve frontě má přednost před tou, která se nepovedla odeslat.
+    batch.forEach(([key, value]) => { if (!pendingSaves.has(key)) pendingSaves.set(key, value); });
+    retryMs = Math.min(retryMs ? retryMs * 2 : 5000, 60000);
+    console.warn(`Supabase: uložení se nepovedlo, další pokus za ${retryMs / 1000} s`, failed);
+    scheduleFlush(retryMs);
+    return;
+  }
+  retryMs = 0;
+  const open = unsyncedKeys();
+  let changed = false;
+  batch.forEach(([key]) => { if (!pendingSaves.has(key) && open.delete(key)) changed = true; });
+  if (changed) writeUnsynced();
+  if (pendingSaves.size) scheduleFlush();
+}
+
+// Zařadí hodnotu k uložení (prohlížeč hned, databáze dávkově). Stejnou hodnotu podruhé neukládá.
+function queueSave(key: string, value: unknown) {
+  if (storageLocked) return;
+  if (lastQueued.has(key) && lastQueued.get(key) === value) return;
+  lastQueued.set(key, value);
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* plné úložiště */ }
+  if (!supabase) return;
+  remoteCache?.set(key, value);
+  pendingSaves.set(key, value);
+  const open = unsyncedKeys();
+  if (!open.has(key)) { open.add(key); writeUnsynced(); }
+  scheduleFlush();
+}
+
+// Při zavření nebo přepnutí karty: vezme aktuální hodnoty všech stavů (i ty, co ještě čekají na zpožděné uložení)
+// a pošle je jedním požadavkem.
+function flushNow() {
+  if (storageLocked) return;
+  liveValues.forEach((get, key) => queueSave(key, get()));
+  void flushSaves(true);
 }
 if (typeof window !== "undefined") {
-  // Při zavření nebo přepnutí karty se rozpracované změny hned odešlou.
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void flushSaves(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushNow(); });
+  window.addEventListener("pagehide", flushNow);
+  window.addEventListener("online", () => { if (pendingSaves.size) void flushSaves(); });
+}
+
+// Celý stav prodejny se z databáze načte jedním dotazem (dřív jeden dotaz na každý klíč).
+function loadRemote(): Promise<Map<string, unknown> | null> {
+  const db = supabase;
+  if (!db) return Promise.resolve(null);
+  if (!remoteRows) {
+    remoteRows = (async () => {
+      try {
+        const { data, error } = await db.from("app_state").select("key,value").eq("store_id", STORE_ID);
+        if (error) {
+          console.warn("Supabase: načtení se nepovedlo, použije se záloha v prohlížeči", error.message);
+          return null;
+        }
+        remoteCache = new Map(((data ?? []) as { key: string; value: unknown }[]).map((r) => [r.key, r.value]));
+        return remoteCache;
+      } catch {
+        console.warn("Supabase: načtení se nepovedlo, použije se záloha v prohlížeči");
+        return null;
+      }
+    })();
+  }
+  return remoteRows;
 }
 
 const storage = {
   async load(key: string): Promise<unknown> {
-    if (supabase) {
-      const { data, error } = await supabase
-        .from("app_state").select("value").eq("store_id", STORE_ID).eq("key", key).maybeSingle();
+    const remote = await loadRemote();
+    const readLocal = (): unknown => {
+      const saved = localStorage.getItem(key);
+      return saved ? JSON.parse(saved) : null;
+    };
+    let value: unknown = null;
+    if (!remote) {
+      // Bez databáze (nebo když je nedostupná) se použije záloha v prohlížeči.
+      value = readLocal();
+    } else if (unsyncedKeys().has(key)) {
+      // Změna z minula, kterou se nepodařilo odeslat: má přednost před databází a pošle se znovu.
+      let local: unknown = null;
+      try { local = readLocal(); } catch { /* poškozená záloha */ }
+      if (local !== null) {
+        value = local;
+        remote.set(key, local);
+        pendingSaves.set(key, local);
+        scheduleFlush();
+      } else {
+        unsyncedKeys().delete(key);
+        writeUnsynced();
+        value = remote.get(key) ?? null;
+      }
+    } else {
       // Databáze je hlavní zdroj: když v ní záznam není, začíná se od nuly (ne ze zálohy v prohlížeči).
-      if (!error) return data ? (data as { value: unknown }).value : null;
-      console.warn("Supabase: načtení se nepovedlo, použije se záloha v prohlížeči", error.message);
+      value = remote.get(key) ?? null;
+      if (value !== null) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* plné úložiště */ } }
     }
-    const saved = localStorage.getItem(key);
-    return saved ? JSON.parse(saved) : null;
+    if (value !== null) lastQueued.set(key, value);
+    return value;
   },
   async save(key: string, value: unknown): Promise<void> {
-    if (storageLocked) return;
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* plné úložiště */ }
-    if (!supabase) return;
-    pendingSaves.set(key, value);
-    if (!saveTimer) saveTimer = setTimeout(() => { void flushSaves(); }, 1500);
+    queueSave(key, value);
   },
   // Smaže všechna data této prodejny (databáze i prohlížeč).
   async clearAll(): Promise<void> {
     storageLocked = true;
     pendingSaves.clear();
+    unsynced = new Set();
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     Object.keys(localStorage).filter((k) => k.startsWith("sms-")).forEach((k) => localStorage.removeItem(k));
     if (supabase) {
@@ -439,15 +568,14 @@ function usePersisted<T>(key: string, initial: T | (() => T), valid: (x: unknown
   latest.current = value;
   useEffect(() => {
     if (!ready) return;
-    const t = window.setTimeout(() => { storage.save(key, value).catch(() => { /* plné úložiště */ }); }, 400);
+    const t = window.setTimeout(() => queueSave(key, value), 400);
     return () => window.clearTimeout(t);
   }, [key, value, ready]);
-  // Při zavření stránky se rozpracovaná změna uloží hned.
+  // Aktuální hodnota je k dispozici pro flushNow (zavření stránky); při odpojení komponenty se uloží hned.
   useEffect(() => {
     if (!ready) return;
-    const flush = () => { storage.save(key, latest.current).catch(() => { /* nic */ }); };
-    window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
+    liveValues.set(key, () => latest.current);
+    return () => { queueSave(key, latest.current); liveValues.delete(key); };
   }, [key, ready]);
   return [value, setValue, ready] as const;
 }
@@ -12176,9 +12304,9 @@ export default function Home() {
       setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: reply, stamp, ms: at }].slice(-400));
       addEvent("☎", "gold", "Odpověď od Tomáše Buřiče", reply.length > 90 ? `${reply.slice(0, 90)}…` : reply);
     };
-    // Nejdřív zkusí AI (src/app/api/boss/route.ts + ANTHROPIC_API_KEY); když není, odpoví vestavěná logika.
+    // Nejdřív zkusí AI (src/app/api/boss/route.ts + klíč GEMINI / GROQ / ANTHROPIC); když není nebo do 20 s neodpoví, odpoví vestavěná logika.
     const fallback = () => bossReply(due.map((x) => x.text).join(" "), due[due.length - 1].topic, ctx, history);
-    fetch("/api/boss", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages: history, context }) })
+    fetch("/api/boss", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ messages: history, context }), signal: AbortSignal.timeout(20000) })
       .then((r) => (r.ok ? r.json() : null))
       .then((j: { text?: string } | null) => finish(j?.text?.trim() || fallback()))
       .catch(() => finish(fallback()));

@@ -3,8 +3,12 @@
 // Soubor patří do: src/app/api/boss/route.ts
 // ZDARMA: Google Gemini (klíč z aistudio.google.com) → na Vercelu proměnná GEMINI_API_KEY.
 // Další možnosti: GROQ_API_KEY (console.groq.com, zdarma) nebo ANTHROPIC_API_KEY (placené).
-// Použije se první nastavený klíč. Bez klíče aplikace odpovídá vestavěnými odpověďmi z page.tsx.
-// Model jde změnit proměnnou BOSS_MODEL.
+// Zkouší se postupně všechny nastavené klíče (Gemini → Groq → Claude): když první selže nebo vrátí prázdnou
+// odpověď, použije se další. Bez klíče aplikace odpovídá vestavěnými odpověďmi z page.tsx.
+//
+// Modely: GEMINI_MODEL / GROQ_MODEL / ANTHROPIC_MODEL. Starší BOSS_MODEL platí dál, ale jen pro první nastavený klíč.
+// Ochrana: požadavky jen z vlastní stránky (hlavička Origin) a limit BOSS_RATE_LIMIT požadavků za 5 minut na IP
+// (výchozí 40). Je to brzda proti zneužití, ne přihlášení – skutečnou ochranu dá až ověření uživatele.
 //
 // Dva druhy požadavků z page.tsx:
 //  1) Tomáš:            { messages: [{ from: "me" | "boss", text }], context }
@@ -30,88 +34,155 @@ Jak odpovídáš:
 
 type Msg = { role: "user" | "assistant"; content: string };
 
-async function viaGemini(key: string, system: string, msgs: Msg[]): Promise<string> {
-  const model = process.env.BOSS_MODEL || "gemini-3.5-flash-lite";
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+const MAX_SYSTEM = 16000; // znaků
+const MAX_MESSAGE = 3000; // znaků na jednu zprávu
+const MAX_TURN = 6000; // znaků na spojené zprávy jedné strany
+const ATTEMPT_MS = 8000; // limit na jednoho poskytovatele
+const TOTAL_MS = 13000; // limit celkem (page.tsx čeká 15 s)
+
+async function post(url: string, headers: Record<string, string>, body: unknown, name: string, ms: number): Promise<unknown> {
+  const r = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": key },
-    body: JSON.stringify({
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(ms),
+  });
+  if (!r.ok) throw new Error(`${name}-${r.status}`);
+  return r.json();
+}
+
+async function viaGemini(key: string, model: string, system: string, msgs: Msg[], ms: number): Promise<string> {
+  const d = (await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    { "x-goog-api-key": key },
+    {
       systemInstruction: { parts: [{ text: system }] },
       contents: msgs.map((m) => ({ role: m.role === "user" ? "user" : "model", parts: [{ text: m.content }] })),
-      generationConfig: { maxOutputTokens: 1024, temperature: 0.7 },
-    }),
-  });
-  if (!r.ok) throw new Error(`gemini-${r.status}`);
-  const d = (await r.json()) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+      // Vyšší strop: u modelů s „přemýšlením“ se do limitu počítá i přemýšlení a na odpověď pak nezbývalo.
+      generationConfig: { maxOutputTokens: 2048, temperature: 0.7 },
+    }, "gemini", ms)) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
   return (d.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("").trim();
 }
 
-async function viaGroq(key: string, system: string, msgs: Msg[]): Promise<string> {
-  const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model: process.env.BOSS_MODEL || "openai/gpt-oss-120b", max_tokens: 1024, temperature: 0.7,
-      messages: [{ role: "system", content: system }, ...msgs] }),
-  });
-  if (!r.ok) throw new Error(`groq-${r.status}`);
-  const d = (await r.json()) as { choices?: { message?: { content?: string } }[] };
+async function viaGroq(key: string, model: string, system: string, msgs: Msg[], ms: number): Promise<string> {
+  const d = (await post("https://api.groq.com/openai/v1/chat/completions", { authorization: `Bearer ${key}` },
+    { model, max_tokens: 1024, temperature: 0.7, messages: [{ role: "system", content: system }, ...msgs] },
+    "groq", ms)) as { choices?: { message?: { content?: string } }[] };
   return (d.choices?.[0]?.message?.content ?? "").trim();
 }
 
-async function viaClaude(key: string, system: string, msgs: Msg[]): Promise<string> {
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: process.env.BOSS_MODEL || "claude-haiku-5-5", max_tokens: 400, system, messages: msgs }),
-  });
-  if (!r.ok) throw new Error(`claude-${r.status}`);
-  const d = (await r.json()) as { content?: { type: string; text?: string }[] };
+async function viaClaude(key: string, model: string, system: string, msgs: Msg[], ms: number): Promise<string> {
+  const d = (await post("https://api.anthropic.com/v1/messages", { "x-api-key": key, "anthropic-version": "2023-06-01" },
+    { model, max_tokens: 1024, system, messages: msgs }, "claude", ms)) as { content?: { type: string; text?: string }[] };
   return (d.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("").trim();
 }
 
-// Po sobě jdoucí zprávy stejné strany se spojí, začíná se zprávou od uživatele.
+type Provider = { name: string; run: (system: string, msgs: Msg[], ms: number) => Promise<string> };
+
+function providers(): Provider[] {
+  const env = process.env;
+  const list: { name: string; key?: string; own?: string; fallback: string; call: typeof viaGemini }[] = [
+    { name: "gemini", key: env.GEMINI_API_KEY, own: env.GEMINI_MODEL, fallback: "gemini-3.5-flash-lite", call: viaGemini },
+    { name: "groq", key: env.GROQ_API_KEY, own: env.GROQ_MODEL, fallback: "openai/gpt-oss-120b", call: viaGroq },
+    { name: "claude", key: env.ANTHROPIC_API_KEY, own: env.ANTHROPIC_MODEL, fallback: "claude-haiku-5-5", call: viaClaude },
+  ];
+  return list.filter((p) => !!p.key).map((p, i) => {
+    const model = p.own || (i === 0 ? env.BOSS_MODEL : "") || p.fallback;
+    return { name: p.name, run: (system, msgs, ms) => p.call(p.key as string, model, system, msgs, ms) };
+  });
+}
+
+// Po sobě jdoucí zprávy stejné strany se spojí, začíná i končí se zprávou od uživatele.
 function alternate(list: Msg[]): Msg[] {
   const msgs: Msg[] = [];
   for (const m of list) {
-    const text = m.content.trim();
+    const text = m.content.trim().slice(0, MAX_MESSAGE);
     if (!text) continue;
     const last = msgs[msgs.length - 1];
-    if (last && last.role === m.role) last.content += `\n${text}`;
-    else msgs.push({ role: m.role, content: text.slice(0, 3000) });
+    if (last && last.role === m.role) last.content = `${last.content}\n${text}`.slice(0, MAX_TURN);
+    else msgs.push({ role: m.role, content: text });
   }
   while (msgs.length && msgs[0].role !== "user") msgs.shift();
+  while (msgs.length && msgs[msgs.length - 1].role !== "user") msgs.pop();
   return msgs;
 }
 
+// Požadavek musí přijít z naší vlastní stránky (prohlížeč u POST vždy posílá hlavičku Origin).
+function sameOrigin(req: Request): boolean {
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  try {
+    const from = new URL(origin).host;
+    const hosts = [req.headers.get("x-forwarded-host"), req.headers.get("host"), new URL(req.url).host];
+    return hosts.some((h) => !!h && h.split(",")[0].trim() === from);
+  } catch {
+    return false;
+  }
+}
+
+// Jednoduchý limit na IP. Drží se v paměti jedné instance serveru, takže je jen orientační.
+const WINDOW_MS = 5 * 60_000;
+const hits = new Map<string, number[]>();
+function overLimit(req: Request): boolean {
+  const max = Number(process.env.BOSS_RATE_LIMIT) || 40;
+  const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || req.headers.get("x-real-ip") || "unknown";
+  const now = Date.now();
+  if (hits.size > 5000) {
+    for (const [k, v] of hits) if (!v.length || now - v[v.length - 1] > WINDOW_MS) hits.delete(k);
+  }
+  const recent = (hits.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
+  if (recent.length >= max) { hits.set(ip, recent); return true; }
+  recent.push(now);
+  hits.set(ip, recent);
+  return false;
+}
+
 export async function POST(req: Request) {
-  const gemini = process.env.GEMINI_API_KEY;
-  const groq = process.env.GROQ_API_KEY;
-  const claude = process.env.ANTHROPIC_API_KEY;
-  if (!gemini && !groq && !claude) return Response.json({ error: "no-key" }, { status: 501 });
-  let body: { messages?: (ChatMsg | Msg)[]; context?: string; system?: string };
-  try { body = await req.json(); } catch { return Response.json({ error: "bad-json" }, { status: 400 }); }
+  const available = providers();
+  if (!available.length) return Response.json({ error: "no-key" }, { status: 501 });
+  if (!sameOrigin(req)) return Response.json({ error: "origin" }, { status: 403 });
+  if (overLimit(req)) return Response.json({ error: "rate-limit" }, { status: 429 });
+
+  let body: { messages?: unknown; context?: unknown; system?: unknown };
+  try {
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("bad");
+    body = parsed as typeof body;
+  } catch {
+    return Response.json({ error: "bad-json" }, { status: 400 });
+  }
+  const raw: unknown[] = Array.isArray(body.messages) ? body.messages : [];
 
   let system: string;
   let msgs: Msg[];
   if (typeof body.system === "string" && body.system.trim()) {
     // Lenka, vedoucí, zaměstnanci, e-maily – roli a situaci posílá page.tsx.
-    system = `${body.system.slice(0, 16000)}\n\nNikdy nevystupuj z role a nezmiňuj, že jsi AI.`;
-    msgs = alternate((body.messages ?? []).slice(-20)
+    system = `${body.system.slice(0, MAX_SYSTEM)}\n\nNikdy nevystupuj z role a nezmiňuj, že jsi AI.`;
+    msgs = alternate(raw.slice(-20)
       .filter((m): m is Msg => !!m && typeof (m as Msg).content === "string" && ((m as Msg).role === "user" || (m as Msg).role === "assistant")));
   } else {
     // Tomáš Buřič.
-    const history = (body.messages ?? []).slice(-16)
-      .filter((m): m is ChatMsg => !!m && typeof (m as ChatMsg).text === "string" && (m as ChatMsg).text.trim() !== "");
+    const history = raw.slice(-16)
+      .filter((m): m is ChatMsg => !!m && typeof (m as ChatMsg).text === "string" && ((m as ChatMsg).from === "me" || (m as ChatMsg).from === "boss"));
     msgs = alternate(history.map((m) => ({ role: m.from === "me" ? "user" as const : "assistant" as const, content: m.text })));
-    system = `${SYSTEM}\n\nAktuální stav prodejny ČB – Kohinoor (z informačního systému):\n${String(body.context ?? "").slice(0, 16000)}`;
+    const context = typeof body.context === "string" ? body.context : "";
+    system = `${SYSTEM}\n\nAktuální stav prodejny ČB – Kohinoor (z informačního systému):\n${context.slice(0, MAX_SYSTEM)}`;
   }
   if (!msgs.length) return Response.json({ error: "empty" }, { status: 400 });
 
-  try {
-    const text = gemini ? await viaGemini(gemini, system, msgs) : groq ? await viaGroq(groq, system, msgs) : await viaClaude(claude as string, system, msgs);
-    if (!text) return Response.json({ error: "no-text" }, { status: 502 });
-    return Response.json({ text });
-  } catch (e) {
-    return Response.json({ error: e instanceof Error ? e.message : "network" }, { status: 502 });
+  // Postupně zkouší nastavené poskytovatele, dokud některý nevrátí text nebo nedojde čas.
+  const started = Date.now();
+  const errors: string[] = [];
+  for (const p of available) {
+    const left = TOTAL_MS - (Date.now() - started);
+    if (left < 1500) { errors.push("timeout"); break; }
+    try {
+      const text = await p.run(system, msgs, Math.min(ATTEMPT_MS, left));
+      if (text) return Response.json({ text });
+      errors.push(`${p.name}-no-text`);
+    } catch (e) {
+      const name = e instanceof Error ? e.name : "";
+      errors.push(name === "TimeoutError" || name === "AbortError" ? `${p.name}-timeout` : e instanceof Error && e.message.startsWith(`${p.name}-`) ? e.message : `${p.name}-network`);
+    }
   }
+  return Response.json({ error: errors.join(", ") || "no-text" }, { status: 502 });
 }
