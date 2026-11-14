@@ -339,6 +339,8 @@ const memberCovers = (s: Shift, x: Member, min: number) => {
 const shiftsAtMin = (plan: Shift[], min: number): Shift[] => plan
   .map((s) => (s.members.some(hasOwnTime) ? { ...s, members: s.members.filter((x) => memberCovers(s, x, min)) } : s))
   .filter((s) => shiftCovers(s, min) || (s.members.length > 0 && s.members.some(hasOwnTime)));
+const PLAN_LAYOUT_EVENT = "sms-plan-layout-change";
+const readPlanLayout = (): "cards" | "rows" => { try { return localStorage.getItem("sms-plan-layout") === "rows" ? "rows" : "cards"; } catch { return "cards"; } };
 const minToTime = (m: number) => { const v = ((Math.round(m) % 1440) + 1440) % 1440; return `${pad(Math.floor(v / 60))}:${pad(v % 60)}`; };
 
 type AttFixKind = "příchod" | "odchod" | "pauza";
@@ -815,13 +817,35 @@ const shiftSpan = (s: Shift, d: number): [number, number] => {
   return [st, en];
 };
 // Vrátí důvod, proč člověk na směnu v den d nemůže (krátký odpočinek před/po), nebo null.
+// Začátek a konec práce člověka ve směně v minutách od začátku hry – s jeho vlastním časem, pokud ho má.
+const memberSpan = (s: Shift, d: number, employeeId: string): [number, number] => {
+  const x = s.members.find((m) => m.employeeId === employeeId);
+  const t = x ? memberTimes(s, x) : { start: s.start, end: s.end };
+  const st = (d - 1) * 1440 + toMin(t.start);
+  let en = (d - 1) * 1440 + toMin(t.end);
+  if (en <= st) en += 1440;
+  return [st, en];
+};
+// Nejdřívější příchod, kterým se dodrží odpočinek po směně z předchozího dne (null = není potřeba nebo to pozdějším příchodem nejde).
+function lateStartFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[]): string | null {
+  if (d < 2) return null;
+  const [st, en] = memberSpan(shift, d, employeeId);
+  const prev = planOfDay(d - 1).find((x) => x.members.some((m) => m.employeeId === employeeId));
+  if (!prev) return null;
+  const oe = memberSpan(prev, d - 1, employeeId)[1];
+  const need = Math.ceil((oe + MIN_REST_H * 60) / 15) * 15;
+  if (need <= st || need > en - 120) return null; // aspoň 2 hodiny práce musí zbýt
+  const next = planOfDay(d + 1).find((x) => x.members.some((m) => m.employeeId === employeeId));
+  if (next && memberSpan(next, d + 1, employeeId)[0] - en < MIN_REST_H * 60) return null;
+  return minToTime(need - (d - 1) * 1440);
+}
 function restIssueFor(employeeId: string, d: number, shift: Shift, planOfDay: (dd: number) => Shift[], label?: (dd: number) => string): string | null {
-  const [st, en] = shiftSpan(shift, d);
+  const [st, en] = memberSpan(shift, d, employeeId);
   for (const dd of [d - 1, d + 1]) {
     if (dd < 1) continue; // před začátkem hry se nepracovalo
     const other = planOfDay(dd).find((x) => x.members.some((m) => m.employeeId === employeeId));
     if (!other) continue;
-    const [os, oe] = shiftSpan(other, dd);
+    const [os, oe] = memberSpan(other, dd, employeeId);
     const gap = dd < d ? st - oe : os - en;
     if (gap < MIN_REST_H * 60) {
       const when = label ? label(dd) : dd < d ? "den předtím" : "den potom";
@@ -2131,7 +2155,8 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         allowGuests={selDay !== null}
         planDay={selDay}
         brigCheck={brigCheck}
-        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd))} />
+        restIssue={selDay === null ? undefined : (id, s) => restIssueFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)), (dd) => dateOf(dd))}
+        lateStart={selDay === null ? undefined : (id, s) => lateStartFor(id, selDay, s, (dd) => (dd === selDay ? shown : planOfDayLocal(dd)))} />
     </div>
   );
 }
@@ -2332,7 +2357,8 @@ function InvChecklist({ inv, onToggle, dateOf, people = [], onAssign }: {
 // Barevné odlišení DPP / DPČ v plánu směn.
 const contractCls = (e: Employee) => (e.external ? "k-ext" : e.contract === "DPP" ? "k-dpp" : e.contract === "DPČ" ? "k-dpc" : "");
 
-function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null, onEditShift, onDeleteShift, brigCheck }: {
+function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuests = false, planDay = null, onEditShift, onDeleteShift, brigCheck, lateStart }: {
+  lateStart?: (employeeId: string, s: Shift) => string | null;
   brigCheck?: (e: Employee, s: Shift) => BrigCheck; // limity DPP / DPČ
   onEditShift?: (s: Shift) => void; // úprava vlastní směny (název, čas, počty lidí)
   onDeleteShift?: (s: Shift) => void; // smazání vlastní směny
@@ -2399,18 +2425,20 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     if (isBrigadnik(e)) return "Brigádník";
     return e.position && positionsFor(e, undefined, s).some((p) => p.name === e.position) ? e.position : "Attendant";
   };
-  const add = (s: Shift, employeeId: string, pos: Position | null) => {
+  // late = čas pozdějšího příchodu, kterým se dodrží 11 h odpočinku (jinak by člověk na směnu nesměl).
+  const add = (s: Shift, employeeId: string, pos: Position | null, late?: string) => {
     const e = byId.get(employeeId);
     if (!e) return;
-    const issue = blocked(e, s);
+    const issue = late ? brigCheck?.(e, s).issue ?? null : blocked(e, s);
     if (issue) return setNotice(`${e.name} na tuto směnu nemůže: ${issue}.`);
     const position = pos ?? defaultPosFor(s, e);
     const from = shiftOfMember(employeeId);
     setPlan((list) => list.map((x) => {
-      if (x.id === s.id) return { ...x, members: [...x.members.filter((m) => m.employeeId !== employeeId), { employeeId, position, coversCash: false }] };
+      if (x.id === s.id) return { ...x, members: [...x.members.filter((m) => m.employeeId !== employeeId), { employeeId, position, coversCash: false, ...(late ? { from: late, to: s.end } : {}) }] };
       if (x.id === from?.id) return { ...x, members: x.members.filter((m) => m.employeeId !== employeeId) };
       return x;
     }));
+    if (late) return setNotice(`${e.name} přidán(a) na ${s.name} s pozdějším příchodem v ${late} – odpočinek ${MIN_REST_H} h je dodržen.`);
     if (from && from.id !== s.id) setNotice(`${e.name} přesunut(a) ze směny ${from.name} na ${s.name} (${position}).`);
   };
   const update = (s: Shift, id: string, change: Partial<Member>) =>
@@ -2472,7 +2500,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     return (
       <div className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
         <i>+</i>
-        <select value="" aria-label={label} onChange={(ev) => ev.target.value && add(s, ev.target.value, pos)}>
+        <select value="" aria-label={label} onChange={(ev) => { const [id, late] = ev.target.value.split("@"); if (id) add(s, id, pos, late || undefined); }}>
           <option value="">{ok.length ? label : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
           {lead ? (
             <>
@@ -2489,8 +2517,14 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </>
           )}
           {no.length > 0 && (
-            <optgroup label={`Nemůžou – odpočinek ${MIN_REST_H} h nebo limit DPP / DPČ`}>
-              {no.map((e) => <option key={e.id} value={e.id} disabled>{e.name} – {blocked(e, s)}</option>)}
+            <optgroup label={`Odpočinek ${MIN_REST_H} h nebo limit DPP / DPČ – jen s pozdějším příchodem, nebo vůbec`}>
+              {no.map((e) => {
+                // Když jde odpočinek dodržet pozdějším příchodem, člověka lze přidat – přijde později.
+                const late = restIssue?.(e.id, s) && !brigCheck?.(e, s).issue ? lateStart?.(e.id, s) ?? null : null;
+                return late
+                  ? <option key={e.id} value={`${e.id}@${late}`}>{e.name} – přijde později, od {late} (odpočinek {MIN_REST_H} h)</option>
+                  : <option key={e.id} value={e.id} disabled>{e.name} – {blocked(e, s)}</option>;
+              })}
             </optgroup>
           )}
         </select>
@@ -2505,7 +2539,16 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   const [layout, setLayout] = useState<"cards" | "rows">(() => {
     try { return localStorage.getItem("sms-plan-layout") === "rows" ? "rows" : "cards"; } catch { return "cards"; }
   });
-  useEffect(() => { try { localStorage.setItem("sms-plan-layout", layout); } catch { /* nic */ } }, [layout]);
+  useEffect(() => {
+    try { localStorage.setItem("sms-plan-layout", layout); } catch { /* nic */ }
+    window.dispatchEvent(new Event(PLAN_LAYOUT_EVENT));
+  }, [layout]);
+  // Horní přepínač Karty / Tabulka na stránce Docházka mění totéž zobrazení.
+  useEffect(() => {
+    const sync = () => { const v = readPlanLayout(); setLayout((cur) => (cur === v ? cur : v)); };
+    window.addEventListener(PLAN_LAYOUT_EVENT, sync);
+    return () => window.removeEventListener(PLAN_LAYOUT_EVENT, sync);
+  }, []);
 
   // Karta člověka (zobrazení Karty): jméno, pozice, ❦ / ₭, upozornění – vše hned vidět, bez rozklikávání.
   const personCard = (s: Shift, x: Member) => {
@@ -9917,7 +9960,8 @@ const TL_NAME_W = 230;
 const TL_STEP = 15; // časy se posouvají po 15 minutách
 const isTime = (v: string) => /^\d\d:\d\d$/.test(v);
 
-function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTime, fixes, onResolveFix, dateOf, onOpenPlan, onOpenMails }: {
+function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, onSetTime, fixes, onResolveFix, dateOf, onOpenPlan, onOpenMails }: {
+  view: "line" | "fix";
   day: number;
   nowMin: number;
   employees: Employee[];
@@ -9928,10 +9972,10 @@ function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTi
   fixes: AttFix[];
   onResolveFix: (id: string, from: string, to: string, pause: number) => void;
   dateOf: (d: number) => string;
-  onOpenPlan: (layout?: "cards" | "rows") => void;
+  onOpenPlan: () => void;
   onOpenMails: () => void;
 }) {
-  const [tab, setTab] = useState<"line" | "fix">("line");
+  const tab = view;
   const [sel, setSel] = useState(day);
   const [first, setFirst] = useState(day);
   const [picked, setPicked] = useState<string | null>(null); // `${shiftId}|${employeeId}`
@@ -10008,26 +10052,9 @@ function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTi
     const c = coverageOf(on.flatMap((s) => s.members), staff, sumNeeds(on.filter((s) => shiftCovers(s, min))));
     return { h: (axis0 / 60 + i) % 24, n: c.present, short: c.missing.length > 0, need: c.totalNeed };
   });
-  const tabBtn = (on: boolean, first_ = false) => ({
-    display: "inline-flex", alignItems: "center", gap: 8, minHeight: 40, padding: "0 16px", border: 0, borderLeft: first_ ? 0 : "1px solid #d5dce5", cursor: "pointer", font: "inherit",
-    background: on ? "#e8efff" : "#fff", color: on ? "#1a3a8a" : "#344054", fontWeight: on ? 700 : 600,
-  });
 
   return (
-    <div style={{ marginTop: 22 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
-        <div role="group" aria-label="Zobrazení" style={{ display: "flex", flexWrap: "wrap", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden", background: "#fff" }}>
-          <button style={tabBtn(false, true)} onClick={() => onOpenPlan("cards")} title="Otevře Plán směn v zobrazení Karty">Karty</button>
-          <button style={tabBtn(false)} onClick={() => onOpenPlan("rows")} title="Otevře Plán směn v zobrazení Tabulka">Tabulka</button>
-          <button style={tabBtn(tab === "line")} aria-pressed={tab === "line"} onClick={() => setTab("line")}>Časová osa</button>
-          <button style={tabBtn(tab === "fix")} aria-pressed={tab === "fix"} onClick={() => setTab("fix")}>
-            Korektury docházky
-            {openFixes.length > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{openFixes.length}</span>}
-          </button>
-        </div>
-        <button className="start-button" onClick={() => onOpenPlan()} title="Potvrzení plánu je v Plánu směn">✓ Potvrdit plán</button>
-      </div>
-
+    <div>
       {tab === "line" && (
         <>
           <div className="panel subpage-panel" style={{ padding: 12, display: "flex", gap: 8, alignItems: "stretch" }}>
@@ -10098,7 +10125,7 @@ function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTi
                           <div style={{ padding: "6px 8px" }}><strong style={{ display: "block", fontSize: 13, color: "#9a3412" }}>Neobsazeno</strong><span style={{ fontSize: 12, color: "#5b6676" }}>nikdo není ve směně</span></div>
                           <div style={{ position: "relative", height: 44, ...grid }}>
                             <button onClick={() => onOpenPlan()} style={{ position: "absolute", left: pct(toMin(s.start)), width: wide(toMin(s.start), endMin(s.start, s.end)), top: 7, height: 30, boxSizing: "border-box", border: "1px dashed #c2410c", borderRadius: 6, background: "#fff7ed", color: "#9a3412", fontSize: 12, fontWeight: 700, cursor: "pointer", font: "inherit" }}>
-                              <span style={{ fontSize: 12, fontWeight: 700 }}>+ Obsadit v Plánu směn</span>
+                              <span style={{ fontSize: 12, fontWeight: 700 }}>+ Obsadit v plánu (Karty)</span>
                             </button>
                           </div>
                         </div>,
@@ -10114,6 +10141,8 @@ function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTi
                       const to = live ? live.to : endMin(t.start, t.end);
                       const own = hasOwnTime(x) || !!live;
                       const here = isPresent(e) || e.status === "Školení";
+                      const rest = here ? restIssueFor(x.employeeId, selDay, s, planOf, dateOf) : null;
+                      const late = rest ? lateStartFor(x.employeeId, selDay, s, planOf) : null;
                       const on = picked === key;
                       const col = e.contract === "DPČ" ? { bg: "#c9f0e4", bd: "#0b7a66", fg: "#07483c" } : e.contract === "DPP" ? { bg: "#e9e3ff", bd: "#5b3fd1", fg: "#3b2596" } : { bg: "#dbe7ff", bd: "#2463eb", fg: "#1a3a8a" };
                       const hrs = Math.round(((to - from) / 60) * 100) / 100;
@@ -10123,6 +10152,7 @@ function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTi
                           <div style={{ padding: "6px 8px", boxShadow: on ? "inset 3px 0 0 #2463eb" : undefined, opacity: here ? 1 : 0.7 }}>
                             <strong style={{ display: "block", fontSize: 13 }}>{e.name}</strong>
                             <span style={{ fontSize: 12, color: "#5b6676" }}>{e.contract} · {x.position}{here ? "" : ` · ${e.status.toLowerCase()}`}</span>
+                            {rest && <small style={{ display: "block", color: "#b42318", fontWeight: 700 }} title={`Nesmí: ${rest}`}>⚠ krátký odpočinek{late ? ` – stačí příchod v ${late}` : ""}</small>}
                           </div>
                           <div data-track="1" style={{ position: "relative", height: 44, ...grid }}>
                             {own && <div aria-hidden="true" style={{ position: "absolute", left: pct(toMin(s.start)), width: wide(toMin(s.start), endMin(s.start, s.end)), top: 7, height: 30, boxSizing: "border-box", border: "1px dashed #667085", borderRadius: 6 }} />}
@@ -10177,6 +10207,12 @@ function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTi
                               {hasOwnTime(x) && <button className="skip-button" onClick={() => onSetTime(selDay, s.id, x.employeeId, null, null, scope)}>Vrátit na {s.start}–{s.end}</button>}
                               <button className="start-button" onClick={() => setPicked(null)}>Hotovo</button>
                             </div>
+                            {rest && (
+                              <p style={{ flexBasis: "100%", margin: 0, fontSize: 12, color: "#b42318", fontWeight: 700, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+                                Nesmí: {rest}.
+                                {late && toMin(late) < to && <button className="start-button" onClick={() => commit(s.id, x.employeeId, toMin(late), to)}>Přijde později – od {late}</button>}
+                              </p>
+                            )}
                             {(hrs > SHIFT_NORM || outside) && (
                               <p style={{ flexBasis: "100%", margin: 0, fontSize: 12, color: "#9a3412", fontWeight: 700 }}>
                                 {hrs > SHIFT_NORM ? `Pozor: ${hrs} h je přes ${SHIFT_NORM} h – přesčas. ` : ""}
@@ -10280,11 +10316,49 @@ function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTi
 }
 const FIX_COLS = "1.5fr 1.3fr 1.1fr 1.6fr 2.4fr 1.5fr";
 
+// Horní přepínač stránky Docházka: Karty a Tabulka (plán směn), Časová osa a Korektury docházky vedle sebe.
+function ShiftViewBar({ view, setView, openFixes }: {
+  view: "plan" | "line" | "fix";
+  setView: (v: "plan" | "line" | "fix") => void;
+  openFixes: number;
+}) {
+  const [layout, setLayout] = useState<"cards" | "rows">("cards");
+  useEffect(() => {
+    const sync = () => setLayout(readPlanLayout());
+    sync();
+    window.addEventListener(PLAN_LAYOUT_EVENT, sync);
+    return () => window.removeEventListener(PLAN_LAYOUT_EVENT, sync);
+  }, []);
+  const pickLayout = (l: "cards" | "rows") => {
+    try { localStorage.setItem("sms-plan-layout", l); } catch { /* nic */ }
+    setLayout(l);
+    window.dispatchEvent(new Event(PLAN_LAYOUT_EVENT));
+    setView("plan");
+  };
+  const btn = (on: boolean, firstBtn = false) => ({
+    display: "inline-flex", alignItems: "center", gap: 8, minHeight: 40, padding: "0 16px", border: 0, borderLeft: firstBtn ? 0 : "1px solid #d5dce5", cursor: "pointer", font: "inherit",
+    background: on ? "#e8efff" : "#fff", color: on ? "#1a3a8a" : "#344054", fontWeight: on ? 700 : 600,
+  });
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 22, marginBottom: view === "plan" ? 0 : 16 }}>
+      <div role="group" aria-label="Zobrazení docházky" style={{ display: "flex", flexWrap: "wrap", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden", background: "#fff" }}>
+        <button style={btn(view === "plan" && layout === "cards", true)} aria-pressed={view === "plan" && layout === "cards"} onClick={() => pickLayout("cards")}>Karty</button>
+        <button style={btn(view === "plan" && layout === "rows")} aria-pressed={view === "plan" && layout === "rows"} onClick={() => pickLayout("rows")}>Tabulka</button>
+        <button style={btn(view === "line")} aria-pressed={view === "line"} onClick={() => setView("line")}>Časová osa</button>
+        <button style={btn(view === "fix")} aria-pressed={view === "fix"} onClick={() => setView("fix")}>
+          Korektury docházky
+          {openFixes > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{openFixes}</span>}
+        </button>
+      </div>
+      {view !== "plan" && <span style={{ fontSize: 12, color: "#667085" }}>Směny a lidi do nich přidáš v zobrazení Karty nebo Tabulka.</span>}
+    </div>
+  );
+}
+
 const navigation = [
   { icon: "▦", label: "Přehled" },
   { icon: "♙", label: "Zaměstnanci" },
-  { icon: "▤", label: "Plán směn" },
-  { icon: "◷", label: "Docházka" },
+  { icon: "◷", label: "Plán směn", text: "Docházka" },
   { icon: "☀", label: "Dovolené" },
   { icon: "⇄", label: "Výpomoc" },
   { icon: "◎", label: "Training", text: "Zaučení a trenéři" },
@@ -10317,6 +10391,8 @@ const INITIAL_EVENTS: GameEvent[] = [
 
 export default function Home() {
   const [activePage, setActivePage] = useState("Přehled");
+  // Stránka Docházka: plán směn (Karty / Tabulka), časová osa dne, nebo korektury čipování.
+  const [shiftView, setShiftView] = useState<"plan" | "line" | "fix">("plan");
   // Herní čas = skutečný čas (obnovuje se každých 5 s).
   const [nowMs, setNowMs] = useState<number | null>(null);
   useEffect(() => {
@@ -13313,7 +13389,7 @@ export default function Home() {
               {item.label === "WhatsApp" && bossUnread + chatUnread > 0 && <span className="nav-badge">{bossUnread + chatUnread}</span>}
               {item.label === "Výpomoc" && openHelp > 0 && <span className="nav-badge">{openHelp}</span>}
               {item.label === "Training" && trainingAlerts > 0 && <span className="nav-badge">{trainingAlerts}</span>}
-              {item.label === "Docházka" && openFixes > 0 && <span className="nav-badge">{openFixes}</span>}
+              {item.label === "Plán směn" && openFixes > 0 && <span className="nav-badge">{openFixes}</span>}
             </button>
           ))}
         </nav>
@@ -13655,9 +13731,7 @@ export default function Home() {
                 {activePage === "Zaměstnanci"
                   ? "Spravuj svůj tým, pracovní smlouvy, docházku a měsíční mzdové náklady."
                   : activePage === "Plán směn"
-                  ? "Naplánuj směny na dny dopředu. Šablona platí pro každý den, konkrétní den si můžeš upravit zvlášť."
-                  : activePage === "Docházka"
-                  ? "Kdo je kdy v práci: časová osa dne, kde posuneš časy lidí, a korektury čipování (chybějící příchody, odchody a pauzy)."
+                  ? "Plán směn na dny dopředu (Karty, Tabulka), časová osa dne, kde posuneš časy lidí, a korektury čipování. Šablona platí pro každý den, konkrétní den si můžeš upravit zvlášť."
                   : activePage === "Dovolené"
                   ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
                   : activePage === "Zásoby a zboží"
@@ -13686,16 +13760,18 @@ export default function Home() {
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
                   onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign} />
               ) : activePage === "Plán směn" ? (
-                <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
-                  employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
-              ) : activePage === "Docházka" ? (
-                <AttendancePage day={day} nowMin={nowMin} employees={employees} leaves={leaves} loans={loans} planOf={planOfDay}
-                  onSetTime={setMemberTime} fixes={attFixes} onResolveFix={resolveAttFix} dateOf={dateOf}
-                  onOpenPlan={(layout) => {
-                    if (layout) { try { localStorage.setItem("sms-plan-layout", layout); } catch { /* nic */ } }
-                    setActivePage("Plán směn");
-                  }}
-                  onOpenMails={() => setActivePage("Komunikace")} />
+                <>
+                  <ShiftViewBar view={shiftView} setView={setShiftView} openFixes={openFixes} />
+                  <div style={{ display: shiftView === "plan" ? "block" : "none" }}>
+                    <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
+                      employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
+                  </div>
+                  {shiftView !== "plan" && (
+                    <AttendancePage view={shiftView} day={day} nowMin={nowMin} employees={employees} leaves={leaves} loans={loans} planOf={planOfDay}
+                      onSetTime={setMemberTime} fixes={attFixes} onResolveFix={resolveAttFix} dateOf={dateOf}
+                      onOpenPlan={() => setShiftView("plan")} onOpenMails={() => setActivePage("Komunikace")} />
+                  )}
+                </>
               ) : activePage === "Dovolené" ? (
                 <LeavePage leaves={leaves} setLeaves={setLeaves} employees={employees} plan={safePlan} rules={leaveRules} setRules={setLeaveRules}
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
