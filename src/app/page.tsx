@@ -10882,7 +10882,6 @@ const navigation = [
   { icon: "⇄", label: "Výpomoc" },
   { icon: "◎", label: "Training", text: "Zaučení a trenéři" },
   { icon: "▣", label: "Zásoby a zboží" },
-  { icon: "▦", label: "Pracovní terminál" },
   { icon: "♧", label: "Statistiky" },
   { icon: "✉", label: "Komunikace" },
   { icon: "✆", label: "WhatsApp" },
@@ -10911,6 +10910,7 @@ const INITIAL_EVENTS: GameEvent[] = [
 
 export default function Home() {
   const [activePage, setActivePage] = useState("Přehled");
+  const [zebraOpen, setZebraOpen] = useState(false);
   // Stránka Docházka: plán směn (Karty / Tabulka), časová osa dne, nebo korektury čipování.
   const [shiftView, setShiftView] = useState<"plan" | "line" | "fix">("plan");
   // Herní čas = skutečný čas (obnovuje se každých 5 s).
@@ -14477,9 +14477,7 @@ export default function Home() {
                   : "Tato část se bude postupně měnit na plně funkční manažerský systém."}
               </p>
 
-              {activePage === "Pracovní terminál" ? (
-                <ZebraTerminalPage products={products} setProducts={setProducts} day={day} stockActions={stockActions} employees={employees} />
-              ) : activePage === "Zaměstnanci" ? (
+              {activePage === "Zaměstnanci" ? (
                 <EmployeesPage employees={employees.filter((e) => !e.guestOf)} former={former.filter((e) => !e.guestOf)} setEmployees={setEmployees} plan={safePlan} plannedIds={plannedIds} setNotice={setNotice}
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
@@ -14552,6 +14550,38 @@ export default function Home() {
           )}
         </div>
       </section>
+
+      <button
+        type="button"
+        onClick={() => setZebraOpen((open) => !open)}
+        aria-label={zebraOpen ? "Zavřít terminál Zebra" : "Otevřít terminál Zebra"}
+        title={zebraOpen ? "Zavřít terminál Zebra" : "Otevřít terminál Zebra"}
+        style={{
+          position: "fixed", right: 24, bottom: 24, zIndex: 1200,
+          width: 68, height: 68, borderRadius: "50%", border: "3px solid #f5c542",
+          background: "linear-gradient(145deg, #26332c, #101813)", color: "#fff",
+          boxShadow: "0 6px 22px #0005, inset 0 0 0 2px #ffffff18",
+          display: "grid", placeItems: "center", cursor: "pointer",
+          fontWeight: 1000, letterSpacing: 1, fontSize: 13,
+        }}
+      >
+        <span style={{ display: "grid", justifyItems: "center", gap: 1 }}>
+          <span style={{ fontSize: 9, color: "#f5c542", letterSpacing: 2 }}>TC56</span>
+          <span>ZEBRA</span>
+        </span>
+      </button>
+
+      {zebraOpen && (
+        <div
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setZebraOpen(false); }}
+          style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(8, 15, 11, .68)", backdropFilter: "blur(3px)", display: "flex", justifyContent: "center", alignItems: "center", padding: "18px 12px 96px", overflowY: "auto" }}
+        >
+          <div style={{ position: "relative", width: "min(100%, 620px)", maxHeight: "100%", overflowY: "auto", borderRadius: 18, background: "#f5f7f5", padding: "14px 14px 8px", boxShadow: "0 24px 80px #0008" }}>
+            <button type="button" onClick={() => setZebraOpen(false)} aria-label="Zavřít terminál" style={{ position: "sticky", top: 0, float: "right", zIndex: 5, border: 0, borderRadius: 999, width: 34, height: 34, background: "#26332c", color: "white", fontSize: 20, cursor: "pointer", marginBottom: -34 }}>×</button>
+            <ZebraTerminalPage products={products} setProducts={setProducts} day={day} stockActions={stockActions} employees={employees} />
+          </div>
+        </div>
+      )}
     </main>
   );
 }
