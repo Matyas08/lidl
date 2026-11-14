@@ -143,7 +143,7 @@ const normEmpPos = (p: string): Position => {
   return n === "Bez pozice" ? "Krabicování / doplňování" : n;
 };
 
-type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean };
+type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean; from?: string; to?: string }; // from/to = vlastní čas ve směně (Docházka)
 // custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
 type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory };
 // Inventura = zvláštní směna se seznamem úkolů, které se za ni musí stihnout.
@@ -320,6 +320,52 @@ const shiftCovers = (s: Shift, min: number) => {
 // Cena za kus na haléře (u slev na levné zboží, např. rohlíky).
 const money2 = (amount: number) =>
   new Intl.NumberFormat("cs-CZ", { style: "currency", currency: "CZK", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+/* ---------- Docházka: vlastní časy lidí ve směně + korektury čipování ---------- */
+// Člověk může mít ve směně vlastní čas (Member.from / Member.to) – nastavuje se v Docházka → Časová osa.
+const memberTimes = (s: { start: string; end: string }, x: Member) => ({ start: x.from ?? s.start, end: x.to ?? s.end });
+const hasOwnTime = (x: Member) => !!(x.from || x.to);
+const spanHours = (start: string, end: string) => ((toMin(end) - toMin(start) + 1440) % 1440) / 60;
+const memberHours = (s: Shift, x: Member) => { const t = memberTimes(s, x); return spanHours(t.start, t.end); };
+const timeCovers = (start: string, end: string, min: number) => {
+  const a = toMin(start), b = toMin(end);
+  return a <= b ? min >= a && min < b : min >= a || min < b;
+};
+const memberCovers = (s: Shift, x: Member, min: number) => {
+  if (!hasOwnTime(x)) return shiftCovers(s, min);
+  const t = memberTimes(s, x);
+  return timeCovers(t.start, t.end, min);
+};
+// Směny, ve kterých je v danou minutu někdo opravdu v práci (respektuje vlastní časy lidí).
+const shiftsAtMin = (plan: Shift[], min: number): Shift[] => plan
+  .map((s) => (s.members.some(hasOwnTime) ? { ...s, members: s.members.filter((x) => memberCovers(s, x, min)) } : s))
+  .filter((s) => shiftCovers(s, min) || (s.members.length > 0 && s.members.some(hasOwnTime)));
+const minToTime = (m: number) => { const v = ((Math.round(m) % 1440) + 1440) % 1440; return `${pad(Math.floor(v / 60))}:${pad(v % 60)}`; };
+
+type AttFixKind = "příchod" | "odchod" | "pauza";
+// Korektura docházky: někdo si zapomněl čipnout příchod, odchod nebo pauzu.
+type AttFix = {
+  id: string; employeeId: string; day: number; shift: string; kind: AttFixKind;
+  from: string; to: string; // plánovaný čas
+  clockIn?: string; clockOut?: string; // co je zapsáno čipem (chybí = nezapsáno)
+  state: "Čeká" | "Opraveno"; source: "Čip" | "E-mail HR"; mailId?: string; created: number;
+  fixedFrom?: string; fixedTo?: string; pause?: number; fixedDay?: number;
+};
+const isAttFixes = (x: unknown) => Array.isArray(x) && x.every((f) => f && typeof f.id === "string" && typeof f.employeeId === "string" && typeof f.day === "number" && typeof f.kind === "string");
+const ATT_FIX_TEXT: Record<AttFixKind, string> = { "příchod": "Chybí příchod", "odchod": "Chybí odchod", "pauza": "Nezapsaná pauza" };
+const HR_ATT_SUBJECT = "Docházka – chybějící záznamy";
+const makeAttFix = (day: number, s: Shift, x: Member, created: number): AttFix => {
+  const t = memberTimes(s, x);
+  const kinds: AttFixKind[] = ["příchod", "odchod", "pauza"];
+  const kind = kinds[Math.floor(Math.random() * kinds.length)];
+  const jitter = () => Math.floor(Math.random() * 7) - 3;
+  return {
+    id: crypto.randomUUID(), employeeId: x.employeeId, day, shift: s.name, kind, from: t.start, to: t.end,
+    clockIn: kind === "příchod" ? undefined : minToTime(toMin(t.start) + jitter()),
+    clockOut: kind === "odchod" ? undefined : minToTime(toMin(t.end) + jitter() + 3),
+    state: "Čeká", source: "Čip", created,
+  };
+};
+
 const money = (amount: number) =>
   new Intl.NumberFormat("cs-CZ", { style: "currency", currency: "CZK", maximumFractionDigits: 0 }).format(amount);
 
@@ -1385,7 +1431,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           if (!sh || !m) return { t: "", cls: "", h: 0 };
           if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
           const c = code(sh.name);
-          return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: shiftHours(sh) };
+          return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: memberHours(sh, m) };
         };
         const shiftNames: string[] = [];
         monthDays.forEach((d) => planOf(d).forEach((s) => { if (!shiftNames.includes(s.name)) shiftNames.push(s.name); }));
@@ -1542,7 +1588,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                         const st = staffOf(d).find((x) => x.id === e.id) ?? e;
                         if (sh && isPresent(st)) {
                           const m = sh.members.find((x) => x.employeeId === e.id) as Member;
-                          hours += shiftHours(sh);
+                          hours += memberHours(sh, m);
                           return (
                             <td key={d} className={d === day ? "today" : ""}>
                               <span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span> {sh.start}–{sh.end}
@@ -1638,12 +1684,11 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     const own = !!dayPlans[String(d)];
     const pl = d === selDay ? shown : planOfDayLocal(d);
     pl.forEach((sh) => {
-      const h = shiftHours(sh);
       sh.members.forEach((x) => {
         const e = byId.get(x.employeeId);
         // Ze šablony chodí brigádník jen ve své dny.
         if (!own && d !== selDay && e && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(d))) return;
-        if (!m!.has(x.employeeId)) m!.set(x.employeeId, h);
+        if (!m!.has(x.employeeId)) m!.set(x.employeeId, memberHours(sh, x));
       });
     });
     hoursCache.set(d, m);
@@ -2312,7 +2357,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     s.members.reduce((n, x) => {
       const e = byId.get(x.employeeId);
       if (!e) return n;
-      const hours = shiftHours(s);
+      const hours = memberHours(s, x);
       const over = Math.max(0, hours - SHIFT_NORM);
       const gross = e.contract === "HPP"
         ? e.salary / MONTH_DAYS + over * rateOf(e) * (1 + OVERTIME_BONUS)
@@ -3266,6 +3311,8 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
 
 type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[]; role?: LeadRole };
 
+const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+
 function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign }: {
   onDiscipline: (employeeId: string, kind: DiscKind, reason: string, amount?: number) => void;
   dateOf: (d: number) => string;
@@ -3301,18 +3348,35 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   const [showForm, setShowForm] = useState(false);
   const [tab, setTab] = useState<"list" | "train" | "hr">("list");
 
-  const visible = useMemo(() => {
+  type QuickFilter = "Vše" | "Na směně" | "Brigádníci" | "S postihem" | "Ve výpovědi" | "V zaučení" | "U limitu" | "Bez směny";
+  const [quick, setQuick] = useState<QuickFilter>("Vše");
+
+  // 0 odpracovaných hodin a žádná naplánovaná směna (dnes ani v příštích 7 dnech).
+  const idleOf = (e: Employee) => (stats[e.id] ?? EMPTY_STATS).hours === 0 && !plannedIds.has(e.id) && !isManagement(e.id);
+  const nearLimit = (e: Employee) => isBrigadnik(e) && !e.guestOf && brigLimit(e, att, day).pct >= LIMIT_WARN;
+  const quickTests: Record<QuickFilter, (e: Employee) => boolean> = {
+    "Vše": () => true,
+    "Na směně": (e) => onDuty.has(e.id),
+    "Brigádníci": (e) => isBrigadnik(e),
+    "S postihem": (e) => activePenalties(e, day).length > 0,
+    "Ve výpovědi": (e) => e.resign?.state === "Podaná",
+    "V zaučení": (e) => inOnboarding(e),
+    "U limitu": nearLimit,
+    "Bez směny": (e) => idleOf(e) && e.status !== "Dovolená" && e.status !== "Nemoc",
+  };
+  const quickCount = (f: QuickFilter) => employees.filter(quickTests[f]).length;
+  const visible = (() => {
     const q = query.trim().toLowerCase();
     return employees.filter((e) =>
       (statusFilter === "Vše" || e.status === statusFilter) &&
       (typeTab === "Vše" || (typeTab === "Brigádníci") === isBrigadnik(e)) &&
+      quickTests[quick](e) &&
       e.name.toLowerCase().includes(q));
-  }, [employees, query, statusFilter, typeTab]);
+  })();
   const core = employees.filter((e) => !isBrigadnik(e));
   const brig = employees.filter(isBrigadnik);
   const brigWarn = brig.filter((e) => !e.guestOf && brigLimit(e, att, day).pct >= LIMIT_WARN).length;
 
-  const active = employees.filter((e) => e.status === "Aktivní").length;
   const payroll = employees.filter((e) => e.contract === "HPP").reduce((sum, e) => sum + e.salary, 0);
   const hourly = employees.filter((e) => e.contract !== "HPP").length;
   const shiftOf = (id: string) => plan.find((s) => s.members.some((x) => x.employeeId === id))?.name ?? "—";
@@ -3352,47 +3416,49 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   const leadersG = visible.filter((e) => !!e.role || isManagement(e.id));
   const hppG = visible.filter((e) => !isBrigadnik(e) && !e.role && !isManagement(e.id));
   const brigG = visible.filter(isBrigadnik);
-  const onLeave = employees.filter((e) => e.status === "Dovolená").length;
-  const sick = employees.filter((e) => e.status === "Nemoc").length;
+  const ROSTER_COLS = "minmax(230px, 2.3fr) minmax(140px, 1.3fr) minmax(130px, 1.1fr) minmax(120px, 1fr) minmax(130px, 1.1fr)";
+  const perfTone = (p: number) => (p >= 85 ? { bg: "#e8f7ed", fg: "#16743a" } : p >= 60 ? { bg: "#fff3dc", fg: "#975a08" } : { bg: "#feeceb", fg: "#b42318" });
+  const tag = (text: string, bg: string, fg: string, title?: string) => (
+    <em key={text} title={title} style={{ fontStyle: "normal", fontSize: 11, fontWeight: 700, borderRadius: 20, padding: "1px 8px", marginLeft: 6, background: bg, color: fg, whiteSpace: "nowrap" }}>{text}</em>
+  );
 
   const row = (e: Employee, index: number) => {
     const myTrainings = trainings.filter((tr) => canTake(e, tr));
     const t = trainingSummary(e.id, myTrainings, results);
-    // 0 odpracovaných hodin a žádná naplánovaná směna (dnes ani v příštích 7 dnech).
-    const idle = (stats[e.id] ?? EMPTY_STATS).hours === 0 && !plannedIds.has(e.id) && !isManagement(e.id);
+    const idle = idleOf(e);
     const tone2 = e.status === "Dovolená" ? { bg: "#fff4e5", bar: "#f79009", fg: "#b54708" } : e.status === "Nemoc" ? { bg: "#fef3f2", bar: "#f04438", fg: "#b42318" } : null;
     const levels = TRAIN_SECTIONS.filter((x) => x.name !== "Obecné").map((x) => ({ x, l: trainLevel(e.id, x.name, trainings, results) })).filter((y) => y.l >= 0.6);
+    const pens = activePenalties(e, day);
+    const pt = perfTone(e.performance);
+    const working = onDuty.has(e.id);
     return (
-      <div className="employee-row" key={e.id}
-        style={tone2 ? { background: tone2.bg, boxShadow: `inset 4px 0 0 ${tone2.bar}` } : undefined}
-        title={e.status === "Dovolená" ? "Na dovolené" : e.status === "Nemoc" ? "Nemocný(á)" : idle ? "0 h a žádná naplánovaná směna – zařaď ho do plánu" : undefined}>
+      <div className="employee-row" key={e.id} role="button" tabIndex={0}
+        onClick={() => setProfileId(e.id)}
+        onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setProfileId(e.id); } }}
+        style={{ gridTemplateColumns: ROSTER_COLS, cursor: "pointer", ...(tone2 ? { background: tone2.bg, boxShadow: `inset 4px 0 0 ${tone2.bar}` } : {}) }}
+        title={idle && !tone2 ? "0 h a žádná naplánovaná směna – zařaď ho do plánu. Kliknutím otevřeš profil." : "Kliknutím otevřeš profil"}>
         <div className="employee-name">
           <div className={`employee-avatar avatar-${index % 5}`} style={tone2 ? { background: "#fff", color: tone2.fg } : undefined}>{initials(e.name)}</div>
           <div>
-            <strong style={tone2 ? { color: tone2.fg } : undefined}>{e.name}{e.status === "Dovolená" ? " · dovolená" : e.status === "Nemoc" ? " · nemoc" : ""}</strong>
+            <strong style={tone2 ? { color: tone2.fg } : undefined}>
+              {e.name}
+              {e.resign?.state === "Podaná" && tag("výpověď", "#feeceb", "#b42318", `Podal(a) výpověď – poslední den ${dateOf(e.resign.lastDay)}`)}
+              {pens.length > 0 && tag(pens.length === 1 ? pens[0].kind.toLowerCase() : `${pens.length}× postih`, "#feeceb", "#b42318", `Postihy za posledních 30 dní: ${pens.map((r) => r.kind.toLowerCase()).join(", ")}`)}
+              {inOnboarding(e) && tag(`zaučení ${Math.min(ONBOARDING_DAYS, day - (e.onboarding?.startDay ?? day) + 1)}/${ONBOARDING_DAYS}`, "#e8efff", "#2456b8")}
+            </strong>
             <span>
-              {e.role ? `${e.role} · ` : ""}
-              {inOnboarding(e) ? `V zaučení ${Math.min(ONBOARDING_DAYS, day - (e.onboarding?.startDay ?? day) + 1)}/${ONBOARDING_DAYS} · ` : ""}
-              {!e.role && isTrainer(e) ? "Trenér · " : ""}
-              {isBrigadnik(e) ? `chodí ${daysText(workDaysOf(e))} · ` : ""}
-              {t.total ? `Školení ${t.done}/${t.total}${t.avg !== null ? ` · ⌀ ${t.avg} %` : ""}` : "Bez školení"}
+              {e.role ? e.role : e.position ?? (isBrigadnik(e) ? "Brigádník" : "Zaměstnanec")}
+              {!e.role && isTrainer(e) ? " · trenér" : ""}
               {` · ${(stats[e.id] ?? EMPTY_STATS).hours} h`}
+              {isBrigadnik(e) ? ` · chodí ${daysText(workDaysOf(e))}` : ""}
             </span>
             {levels.length > 0 && (
-              <span style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 2 }}>
-                {levels.map(({ x, l }) => <em key={x.name} style={{ fontStyle: "normal", fontSize: 11, border: "1px solid #e4e7ec", borderRadius: 4, padding: "0 5px", color: "#475467", background: "#fff" }} title={x.effect}>{x.icon} {x.name} {"★".repeat(Math.max(1, Math.round(l)))}</em>)}
+              <span style={{ display: "flex", gap: 6, marginTop: 2, fontSize: 12, color: "#475467" }}>
+                {levels.map(({ x, l }) => <em key={x.name} style={{ fontStyle: "normal" }} title={`${x.name} ${"★".repeat(Math.max(1, Math.round(l)))} – ${x.effect}`}>{x.icon}{Math.max(1, Math.round(l)) > 1 ? "★" : ""}</em>)}
               </span>
             )}
             {idle && !tone2 && <span style={{ color: "#b42318", fontWeight: 700 }}>⚠ 0 h · nemá naplánovanou směnu</span>}
             {isBrigadnik(e) && !e.guestOf && (() => { const l = brigLimit(e, att, day); return <span style={{ display: "block", marginTop: 2 }}><LimitBar pct={l.pct} text={`${l.kind}: ${l.text}`} /></span>; })()}
-            {e.resign?.state === "Podaná" && (
-              <span style={{ color: "#b42318", fontWeight: 700, fontSize: 12 }}>✉ Podal(a) výpověď – poslední den {dateOf(e.resign.lastDay)}</span>
-            )}
-            {activePenalties(e, day).length > 0 && (
-              <span style={{ color: "#b42318", fontWeight: 600, fontSize: 12 }} title="Postihy za posledních 30 dní">
-                ⚠ {activePenalties(e, day).map((r) => r.kind.toLowerCase()).join(", ")}
-              </span>
-            )}
           </div>
         </div>
         <div className="employee-role">
@@ -3405,16 +3471,11 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
         </div>
         <div className="employee-pay"><strong>{e.contract}</strong><span>{wageLabel(e)}</span></div>
         <div>
-          <select className={`status-select ${tone(e.status)}`} value={e.status} onChange={(ev) => setStatus(e.id, ev.target.value as Status)}>
-            {STATUSES.map((st) => <option key={st}>{st}</option>)}
-          </select>
+          <span className={`employee-status ${working ? "working" : tone(e.status)}`}><i />{working ? "Na směně" : e.status}</span>
         </div>
-        <div className="performance">
-          <div className="performance-track"><span style={{ width: `${e.performance}%` }} /></div>
-          <small>{e.performance}%</small>
-        </div>
-        <div style={{ display: "flex", gap: 6 }}>
-          <button className="skip-button" onClick={() => setProfileId(e.id)}>Profil</button>
+        <div>
+          <span style={{ display: "inline-block", minWidth: 52, textAlign: "center", borderRadius: 20, padding: "2px 10px", fontSize: 12, fontWeight: 700, background: pt.bg, color: pt.fg }}>{e.performance} %</span>
+          <small style={{ display: "block", marginTop: 2, color: "#667085", fontSize: 11 }}>{t.total ? `školení ${t.done}/${t.total}${t.avg !== null ? ` · ⌀ ${t.avg} %` : ""}` : "bez školení"}</small>
         </div>
       </div>
     );
@@ -3423,7 +3484,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
     <div className="panel subpage-panel" key={title}>
       <div className="panel-heading"><div><h2>{title} <span style={{ color: "#98a2b3", fontWeight: 500 }}>({list.length})</span></h2><p>{sub}</p></div></div>
       <div className="employee-table roster">
-        <div className="table-header"><span>ZAMĚSTNANEC</span><span>SMĚNA</span><span>SMLOUVA A MZDA</span><span>DOCHÁZKA</span><span>VÝKON</span><span>AKCE</span></div>
+        <div className="table-header" style={{ gridTemplateColumns: ROSTER_COLS }}><span>ZAMĚSTNANEC</span><span>SMĚNA</span><span>SMLOUVA A MZDA</span><span>STAV</span><span>VÝKON</span></div>
         {list.length === 0 && <div className="empty-employees">Nikdo.</div>}
         {list.map((e, i) => row(e, i))}
       </div>
@@ -3451,41 +3512,97 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   };
   const hppAll = employees.filter((e) => !isBrigadnik(e) && !e.guestOf).sort((a, b) => ROLE_ORDER.indexOf(b.role ?? "") - ROLE_ORDER.indexOf(a.role ?? "") || a.name.localeCompare(b.name, "cs"));
 
+  // Řádek stavů: každý člověk je právě v jedné skupině, takže součet dá celkový počet.
+  const resignCount = employees.filter((e) => e.resign?.state === "Podaná").length;
+  const offDuty = (st: Status) => employees.filter((e) => !onDuty.has(e.id) && e.status === st).length;
+  const pickStatus = (st: Status) => () => { setQuick("Vše"); setStatusFilter(statusFilter === st ? "Vše" : st); };
+  const statusRow: { label: string; n: number; bg: string; fg: string; on: boolean; pick: () => void }[] = ([
+    { label: "na směně teď", n: employees.filter((e) => onDuty.has(e.id)).length, bg: "#e8f7ed", fg: "#16743a", on: quick === "Na směně", pick: () => { setStatusFilter("Vše"); setQuick(quick === "Na směně" ? "Vše" : "Na směně"); } },
+    { label: "mimo směnu", n: offDuty("Aktivní"), bg: "#fff", fg: "#344054", on: statusFilter === "Aktivní", pick: pickStatus("Aktivní") },
+    { label: "volno", n: offDuty("Volno"), bg: "#f2f4f7", fg: "#475467", on: statusFilter === "Volno", pick: pickStatus("Volno") },
+    { label: "dovolená", n: offDuty("Dovolená"), bg: "#fff4e5", fg: "#b54708", on: statusFilter === "Dovolená", pick: pickStatus("Dovolená") },
+    { label: "nemoc", n: offDuty("Nemoc"), bg: "#fef3f2", fg: "#b42318", on: statusFilter === "Nemoc", pick: pickStatus("Nemoc") },
+    { label: "výpomoc jinde", n: offDuty("Výpomoc"), bg: "#f2f4f7", fg: "#475467", on: statusFilter === "Výpomoc", pick: pickStatus("Výpomoc") },
+    { label: "školení", n: offDuty("Školení"), bg: "#e8efff", fg: "#2456b8", on: statusFilter === "Školení", pick: pickStatus("Školení") },
+  ]).filter((s) => s.n > 0 || s.label === "na směně teď");
+  const showQuick = (f: QuickFilter) => () => { setStatusFilter("Vše"); setQuick(f); };
+  const attention: { text: string; urgent: boolean; run: () => void }[] = [];
+  if (resignCount) attention.push({ text: `${resignCount} ${czPlural(resignCount, "výpověď", "výpovědi", "výpovědí")} – zkus přemluvit`, urgent: true, run: () => setTab("hr") });
+  if (brigWarn) attention.push({ text: `${brigWarn} ${czPlural(brigWarn, "brigádník se blíží", "brigádníci se blíží", "brigádníků se blíží")} limitu hodin`, urgent: false, run: showQuick("U limitu") });
+  if (quickCount("Bez směny")) attention.push({ text: `${quickCount("Bez směny")} bez naplánované směny`, urgent: false, run: showQuick("Bez směny") });
+  if (quickCount("S postihem")) attention.push({ text: `${quickCount("S postihem")} s postihem za 30 dní`, urgent: false, run: showQuick("S postihem") });
+  if (quickCount("V zaučení")) attention.push({ text: `${quickCount("V zaučení")} v zaučení`, urgent: false, run: showQuick("V zaučení") });
+  const quickList: QuickFilter[] = (["Vše", "Na směně", "Brigádníci", "S postihem", "Ve výpovědi", "V zaučení", "U limitu", "Bez směny"] as QuickFilter[])
+    .filter((f) => !["U limitu", "Bez směny"].includes(f) || quick === f || quickCount(f) > 0);
   return (
     <div style={{ marginTop: 22 }}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, marginBottom: 16 }}>
+      <div role="tablist" aria-label="Části stránky Zaměstnanci" style={{ display: "flex", flexWrap: "wrap", gap: 4, borderBottom: "1px solid #d5dce5", marginBottom: 16 }}>
         {([
-          ["list", "♙ Zaměstnanci", `${employees.length} lidí · ${onLeave} na dovolené · ${sick} nemocných`],
-          ["train", "✎ Školení", `${trainings.length} školení`],
-          ["hr", "▤ Personální oddělení", `${employees.filter((e) => e.resign?.state === "Podaná").length ? `⚠ ${employees.filter((e) => e.resign?.state === "Podaná").length} výpovědi · ` : ""}nábor (${candidates.length}) · povýšení · kázeň`],
-        ] as const).map(([k, t, sub]) => (
-          <button key={k} onClick={() => setTab(k)} style={{
-            textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer", font: "inherit",
-            border: `1px solid ${tab === k ? "#1d4ed8" : "#e4e7ec"}`, background: tab === k ? "#f5f8ff" : "#fff",
-            boxShadow: tab === k ? "0 0 0 2px rgba(29,78,216,.12)" : "none",
+          ["list", "Zaměstnanci", `${employees.length}`, 0],
+          ["train", "Školení", `${trainings.length}`, 0],
+          ["hr", "Personální oddělení", candidates.length ? `nábor ${candidates.length}` : "", resignCount],
+        ] as const).map(([k, t, sub, alert]) => (
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} style={{
+            display: "inline-flex", alignItems: "center", gap: 8, minHeight: 42, padding: "0 16px", cursor: "pointer", font: "inherit",
+            border: 0, borderBottom: `3px solid ${tab === k ? "#2463eb" : "transparent"}`, background: "transparent",
+            color: tab === k ? "#1a3a8a" : "#475467", fontWeight: tab === k ? 700 : 600,
           }}>
-            <strong style={{ display: "block", fontSize: 14, color: "#101828" }}>{t}</strong>
-            <small style={{ color: "#667085", fontSize: 12 }}>{sub}</small>
+            {t}
+            {sub && <span style={{ color: "#667085", fontWeight: 400, fontSize: 12 }}>· {sub}</span>}
+            {alert > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }} title="Podané výpovědi">{alert}</span>}
           </button>
         ))}
       </div>
 
       {tab === "list" && (
         <>
-          <div className="stats-grid">
-            <div className="stat-card"><div className="stat-top"><span>Celkem zaměstnanců</span><span className="stat-icon blue">♙</span></div><div className="stat-value">{employees.length}</div><div className="stat-foot muted">Cíl prodejny: 35–45 lidí</div></div>
-            <div className="stat-card"><div className="stat-top"><span>Aktivní</span><span className="stat-icon green">✓</span></div><div className="stat-value">{active}</div><div className="stat-foot muted">Mohou chodit na směny</div></div>
-            <div className="stat-card"><div className="stat-top"><span>Dovolená / nemoc</span><span className="stat-icon orange">!</span></div><div className="stat-value">{onLeave}<small> / {sick}</small></div><div className="stat-foot muted">{brigWarn ? `⚠ ${brigWarn} brigádníků se blíží limitu hodin` : "🟧 dovolená · 🟥 nemoc"}</div></div>
-            <div className="stat-card"><div className="stat-top"><span>Fixní mzdy HPP</span><span className="stat-icon gold">Kč</span></div><div className="stat-value">{money(payroll)}</div><div className="stat-foot muted">+ {hourly} lidí na DPP/DPČ podle hodin</div></div>
+          <div className="panel subpage-panel" style={{ padding: "12px 16px" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <strong style={{ fontSize: 15, marginRight: 4 }}>{employees.length} {czPlural(employees.length, "člověk", "lidé", "lidí")}</strong>
+              {statusRow.map((s) => (
+                <button key={s.label} onClick={s.pick} title="Zobrazit jen tyto lidi" style={{
+                  display: "inline-flex", alignItems: "center", gap: 6, minHeight: 34, padding: "0 12px", borderRadius: 20, cursor: "pointer", font: "inherit", fontSize: 13,
+                  border: `1px solid ${s.on ? "#2463eb" : "#e4e7ec"}`, background: s.on ? "#e8efff" : s.bg, color: s.fg,
+                }}>
+                  <strong>{s.n}</strong> {s.label}
+                </button>
+              ))}
+              <span style={{ marginLeft: "auto", fontSize: 12, color: "#667085" }}>Fixní mzdy HPP <strong style={{ color: "#344054" }}>{money(payroll)}</strong> · + {hourly} na DPP/DPČ podle hodin · cíl prodejny 35–45 lidí</span>
+            </div>
           </div>
+
+          {attention.length > 0 && (
+            <div className="panel subpage-panel" style={{ padding: "10px 16px", borderColor: "#fedf89", background: "#fffcf5" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                <strong style={{ fontSize: 13, color: "#93370d", marginRight: 4 }}>Vyžaduje pozornost</strong>
+                {attention.map((a) => (
+                  <button key={a.text} onClick={a.run} style={{ minHeight: 34, padding: "0 12px", borderRadius: 8, cursor: "pointer", font: "inherit", fontSize: 13, fontWeight: 600, border: "1px solid #fedf89", background: "#fff", color: a.urgent ? "#b42318" : "#93370d" }}>
+                    {a.text} →
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="toolbar" style={{ marginTop: 14 }}>
             <input placeholder="Hledat podle jména…" value={query} onChange={(e) => setQuery(e.target.value)} />
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option>Vše</option>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filtr podle stavu">
+              <option value="Vše">Všechny stavy</option>
               {STATUSES.map((st) => <option key={st}>{st}</option>)}
             </select>
           </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
+            {quickList.map((f) => (
+              <button key={f} className={`speed-button ${quick === f ? "selected" : ""}`} style={{ minHeight: 34, padding: "4px 12px", fontSize: 13 }} onClick={() => setQuick(f)}>
+                {f === "Na směně" ? "Na směně teď" : f}{f !== "Vše" && <span style={{ marginLeft: 6, color: "#667085", fontWeight: 400 }}>{quickCount(f)}</span>}
+              </button>
+            ))}
+            {(quick !== "Vše" || statusFilter !== "Vše" || query) && (
+              <button className="text-button" onClick={() => { setQuick("Vše"); setStatusFilter("Vše"); setQuery(""); }}>Zrušit filtry ({visible.length} z {employees.length})</button>
+            )}
+          </div>
           {employees.length === 0 && <div className="empty-employees">Zatím nemáš žádné zaměstnance. Přijmi je v záložce Personální oddělení.</div>}
+          {employees.length > 0 && visible.length === 0 && <div className="empty-employees">Tomuhle filtru nikdo neodpovídá.</div>}
           {group("Vedení směny", "Vedoucí, zástupci a vedení prodejny", leadersG)}
           {group("Kmenoví zaměstnanci – HPP", "Hlavní pracovní poměr", hppG)}
           {group("Brigádníci – DPP, DPČ", "Dohody – hlídej limity hodin", brigG)}
@@ -7774,6 +7891,8 @@ function LeaveIssues({ check }: { check: LeaveCheckResult }) {
 }
 
 // Skupiny lidí na stránce Dovolená: vedení / kmenoví HPP / brigádníci.
+const LV_NAME_W = 230; // šířka sloupce se jménem v kalendáři dovolených
+const LV_LIST_COLS = "2fr 1.3fr 1.5fr 2.2fr 130px";
 const LV_GROUPS = ["Vedení", "HPP", "DPP / DPČ"] as const;
 const lvGroupOf = (e: Employee): (typeof LV_GROUPS)[number] => (isManagement(e.id) || e.role ? "Vedení" : isBrigadnik(e) ? "DPP / DPČ" : "HPP");
 const LV_GROUP_COLOR: Record<(typeof LV_GROUPS)[number], string> = { "Vedení": "#1d4ed8", HPP: "#344054", "DPP / DPČ": "#7a5af8" };
@@ -7911,154 +8030,69 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
   const offCount = (d: number) => team.filter((e) => stateOn(e, d) === "D").length;
   const num = (v: string, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(v) || 0)));
 
+  // Nový kalendář: pruhy místo písmen, detail po kliknutí, sbalené panely.
+  const [showAuto, setShowAuto] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [showAllRows, setShowAllRows] = useState(false);
+  const [showAllUp, setShowAllUp] = useState(false);
+  const [selLeave, setSelLeave] = useState<string | null>(null);
+  const calLen = Math.max(1, cal.length);
+  const cal0 = cal[0] ?? day;
+  const calEnd = cal[cal.length - 1] ?? day;
+  const pctOf = (n: number) => `${(n / calLen) * 100}%`;
+  const colLeft = (i: number) => `calc(${LV_NAME_W}px + (100% - ${LV_NAME_W}px) * ${i} / ${calLen})`;
+  const colWidth = `calc((100% - ${LV_NAME_W}px) / ${calLen})`;
+  const barsOf = (e: Employee) => leaves
+    .filter((l) => l.employeeId === e.id && (l.state === "Schváleno" || l.state === "Čeká") && l.to >= cal0 && l.from <= calEnd)
+    .sort((a, b) => a.from - b.from);
+  const sickBar = (e: Employee) => {
+    if (e.status !== "Nemoc") return null;
+    const a = Math.max(day, cal0), b = Math.min(e.sickUntil ?? day, calEnd);
+    return b >= a ? { a, b } : null;
+  };
+  const workDaysText = (n: number) => (n === 0 ? "0 dní – mimo jeho pracovní dny" : `${n} ${czPlural(n, "pracovní den", "pracovní dny", "pracovních dní")}`);
+  const shortenLeave = (l: LeaveRequest) => {
+    if (l.to <= Math.max(l.from, day)) return;
+    setLeaves((list) => list.map((x) => (x.id === l.id ? { ...x, to: x.to - 1 } : x)));
+    setNotice(`Dovolená zkrácena – končí ${dateOf(l.to - 1)}.`);
+  };
+  const startAdd = (employeeId: string, d: number) => {
+    if (d <= day || d >= day + 120) return;
+    setWho(employeeId); setFrom(d); setTo(d); setShowAdd(true);
+    setNotice(`Zapisuješ dovolenou od ${dateOf(d)} – doplň konec a potvrď nahoře.`);
+  };
+  const shownRows = showAllRows ? team : calRows;
+  const overDays = cal.filter((d) => offCount(d) > rules.maxOff);
+  const selected = selLeave ? leaves.find((l) => l.id === selLeave && (l.state === "Schváleno" || l.state === "Čeká")) ?? null : null;
   return (
     <>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginTop: 22 }}>
-        {([
-          ["cal", "▦ Kalendář", `${upcoming.filter((l) => l.from <= day).length} právě čerpá`],
-          ["req", "✉ Žádosti", pending.length ? `${pending.length} čeká na schválení` : "nic nečeká"],
-          ["rules", "⚙ Pravidla a nárok", `HPP ${rules.yearDays} dní · max ${rules.maxOff} najednou`],
-          ["hist", "↺ Historie", `${history.length} záznamů`],
-        ] as const).map(([k, t, sub]) => (
-          <button key={k} onClick={() => setLvTab(k)} style={{
-            textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer", font: "inherit",
-            border: `1px solid ${lvTab === k ? "#1d4ed8" : "#e4e7ec"}`, background: lvTab === k ? "#f5f8ff" : "#fff",
-            boxShadow: lvTab === k ? "0 0 0 2px rgba(29,78,216,.12)" : "none",
-          }}>
-            <strong style={{ display: "block", fontSize: 14, color: "#101828" }}>{t}{k === "req" && pending.length > 0 && <span style={{ marginLeft: 6, background: "#f04438", color: "#fff", borderRadius: 999, padding: "0 7px", fontSize: 11 }}>{pending.length}</span>}</strong>
-            <small style={{ color: "#667085", fontSize: 12 }}>{sub}</small>
-          </button>
-        ))}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "flex-end", justifyContent: "space-between", borderBottom: "1px solid #d5dce5", marginTop: 22, marginBottom: 16 }}>
+        <div role="tablist" aria-label="Části stránky Dovolené" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+          {([
+            ["cal", "Kalendář", upcoming.filter((l) => l.from <= day).length ? `${upcoming.filter((l) => l.from <= day).length} právě čerpá` : ""],
+            ["req", "Žádosti", pending.length ? "" : "nic nečeká"],
+            ["rules", "Pravidla a nárok", `max ${rules.maxOff} najednou`],
+            ["hist", "Historie", `${history.length}`],
+          ] as const).map(([k, t, sub]) => (
+            <button key={k} role="tab" aria-selected={lvTab === k} onClick={() => setLvTab(k)} style={{
+              display: "inline-flex", alignItems: "center", gap: 8, minHeight: 42, padding: "0 16px", cursor: "pointer", font: "inherit",
+              border: 0, borderBottom: `3px solid ${lvTab === k ? "#2463eb" : "transparent"}`, background: "transparent",
+              color: lvTab === k ? "#1a3a8a" : "#475467", fontWeight: lvTab === k ? 700 : 600,
+            }}>
+              {t}
+              {sub && <span style={{ color: "#667085", fontWeight: 400, fontSize: 12 }}>· {sub}</span>}
+              {k === "req" && pending.length > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{pending.length}</span>}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingBottom: 8 }}>
+          <button className="skip-button" onClick={() => { setLvTab("cal"); setShowAuto((v) => !v); }}>{showAuto || autoPlan ? "Skrýt rozvržení" : "Rozvrhnout zbytek dovolené"}</button>
+          <button className="start-button" onClick={() => { setLvTab("cal"); setShowAdd((v) => !v); }}>{showAdd ? "Zavřít zapisování" : "+ Zapsat dovolenou"}</button>
+        </div>
       </div>
       {lvTab === "cal" && (
         <>
-      <section className="panel subpage-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Rozvrhnout zbytek dovolené do konce prosince</h2>
-            <p>Navrhne každému dovolenou tak, aby mu zbylo nejvýš zadaný počet dní. Hlídá limit {rules.maxOff} lidí najednou, {rules.maxPerPos} z jedné pozice, aby nebyli pryč dva vedoucí zároveň, a týden před Vánoci (18.–24. 12.) nechává volný, dokud to jde.</p>
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <label style={{ fontSize: 13, color: "#344054" }}>Nechat max.{" "}
-              <input type="number" min={0} max={20} value={keep} onChange={(e) => setKeep(Math.max(0, Math.min(20, Math.round(Number(e.target.value) || 0))))} style={{ ...LV_INPUT, width: 60 }} /> dní
-            </label>
-            <button className="start-button" onClick={buildAutoPlan}>Navrhnout</button>
-          </div>
-        </div>
-        {autoPlan && (
-          <div style={{ display: "grid", gap: 8 }}>
-            {autoPlan.items.length === 0 && <div className="empty-employees">Nikomu nezbývá víc než {autoPlan.keep} dní – není co rozvrhovat.</div>}
-            {autoPlan.items.length > 0 && (
-              <table className="sch-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                <thead><tr style={{ textAlign: "left", color: "#667085" }}><th style={{ padding: 6 }}>Zaměstnanec</th><th>Od</th><th>Do</th><th>Pracovních dní</th><th>Zbude</th></tr></thead>
-                <tbody>
-                  {LV_GROUPS.flatMap((g) => { const rows = autoPlan.items.filter((x) => { const e = byId.get(x.employeeId); return !!e && lvGroupOf(e) === g; }); return rows.length ? [
-                    <tr key={`g-${g}`}><td colSpan={5} style={{ padding: "10px 6px 3px", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: LV_GROUP_COLOR[g], borderBottom: `2px solid ${LV_GROUP_COLOR[g]}` }}>{g}</td></tr>,
-                    ...rows.map((x) => {
-                    const i = autoPlan.items.indexOf(x);
-                    const e = byId.get(x.employeeId);
-                    const b = e ? leaveBalance(e, leaves, rules, year, day) : null;
-                    const after = b ? b.left - b.pending - autoPlan.items.filter((y) => y.employeeId === x.employeeId).reduce((n, y) => n + y.days, 0) : 0;
-                    return (
-                      <tr key={i} style={{ borderTop: "1px solid #eaecf0" }}>
-                        <td style={{ padding: 6 }}><strong>{e?.name}</strong> <small style={{ color: "#667085" }}>{e?.contract}{posOf(x.employeeId) ? ` · ${posOf(x.employeeId)}` : ""}</small></td>
-                        <td>{dateOf(x.from)}</td><td>{dateOf(x.to)}</td><td>{x.days}</td><td>{after}</td>
-                      </tr>
-                    );
-                  })] : []; })}
-                </tbody>
-              </table>
-            )}
-            {autoPlan.notes.map((t) => <small key={t} style={{ color: "#b54708", fontWeight: 600 }}>⚠ {t}</small>)}
-            <div style={{ display: "flex", gap: 8 }}>
-              {autoPlan.items.length > 0 && <button className="start-button" onClick={confirmAutoPlan}>Zapsat vše jako schválené</button>}
-              <button className="dismiss-button" onClick={buildAutoPlan}>Navrhnout znovu</button>
-              <button className="dismiss-button" onClick={() => setAutoPlan(null)}>Zavřít</button>
-            </div>
-          </div>
-        )}
-      </section>
-      <section className="panel subpage-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Kalendář dovolených</h2>
-            <p>D = schválená dovolená · ? = čeká na schválení · N = nemoc. Dole je, kolik lidí je ten den pryč (červeně nad limit {rules.maxOff}).</p>
-          </div>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button className="speed-button" onClick={() => setOffset((o) => o - 4)}>‹ Dřív</button>
-            <button className={`speed-button ${offset === 0 ? "selected" : ""}`} onClick={() => setOffset(0)}>Teď</button>
-            <button className="speed-button" onClick={() => setOffset((o) => o + 4)}>Později ›</button>
-          </div>
-        </div>
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ borderCollapse: "collapse", fontSize: 12, minWidth: 900, width: "100%" }}>
-            <thead>
-              <tr>
-                <th style={{ textAlign: "left", padding: "4px 8px", color: "#667085", minWidth: 150 }}>Zaměstnanec</th>
-                {cal.map((d) => (
-                  <th key={d} style={{ padding: "2px 0", width: 26, textAlign: "center", color: d === day ? "#2563eb" : weekdayIndex(d) >= 5 ? "#98a2b3" : "#667085", fontWeight: d === day ? 800 : 600 }}>
-                    {DAY_SHORT[weekdayIndex(d)]}<br /><span style={{ fontWeight: 500 }}>{/\d+\./.test(dateOf(d)) ? dateOf(d).split(".")[0] : d}</span>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {calRows.length === 0 && (
-                <tr><td colSpan={cal.length + 1} style={{ padding: 12, color: "#667085" }}>V těchto 4 týdnech nemá nikdo dovolenou ani žádost.</td></tr>
-              )}
-              {LV_GROUPS.flatMap((g) => {
-                const rows = calRows.filter((e) => lvGroupOf(e) === g);
-                if (!rows.length) return [];
-                return [
-                  <tr key={`g-${g}`}><td colSpan={cal.length + 1} style={{ padding: "8px 8px 3px", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: LV_GROUP_COLOR[g], borderBottom: `2px solid ${LV_GROUP_COLOR[g]}` }}>{g} · {rows.length}</td></tr>,
-                  ...rows.map((e) => (
-                <tr key={e.id} style={{ borderTop: "1px solid #eef1f6" }}>
-                  <td style={{ padding: "4px 8px", whiteSpace: "nowrap" }}><strong>{e.name}</strong> <small style={{ color: "#98a2b3" }}>{e.contract}</small></td>
-                  {cal.map((d) => {
-                    const st = stateOn(e, d);
-                    const bg = st === "D" ? "#dbe7ff" : st === "?" ? "#fef0c7" : st === "N" ? "#fee4e2" : d === day ? "#f5f8ff" : "transparent";
-                    const fg = st === "D" ? "#2456b8" : st === "?" ? "#b54708" : "#b42318";
-                    return <td key={d} style={{ textAlign: "center", background: bg, color: fg, fontWeight: 700, height: 26, border: "1px solid #fff" }}>{st}</td>;
-                  })}
-                </tr>
-                  )),
-                ];
-              })}
-              <tr style={{ borderTop: "2px solid #e4e7ec" }}>
-                <td style={{ padding: "4px 8px", fontWeight: 700, color: "#344054" }}>Pryč celkem</td>
-                {cal.map((d) => {
-                  const n = offCount(d);
-                  return <td key={d} style={{ textAlign: "center", fontWeight: 800, color: n > rules.maxOff ? "#b42318" : n === rules.maxOff ? "#b54708" : "#98a2b3" }}>{n || ""}</td>;
-                })}
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="panel subpage-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Probíhající a naplánované dovolené ({upcoming.length})</h2>
-            <p>Schválené dovolené, které ještě neskončily. Zrušením se dny vrátí do nároku.</p>
-          </div>
-        </div>
-        {upcoming.length === 0 && <div className="empty-employees">Nikdo nemá naplánovanou dovolenou.</div>}
-        {upcoming.map((l) => {
-          const e = byId.get(l.employeeId) as Employee;
-          const running = l.from <= day;
-          return (
-            <div className="add-row" key={l.id} style={{ alignItems: "center" }}>
-              <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
-                <strong>{e.name}</strong> · {dateOf(l.from)} – {dateOf(l.to)} · {dnyText(leaveDaysOf(e, l.from, l.to))} · {l.reason}
-                {running && <small style={{ marginLeft: 6, color: "#2456b8", fontWeight: 700 }}>právě čerpá</small>}
-              </span>
-              <button className="dismiss-button" onClick={() => cancel(l)}>{running ? "Ukončit dřív" : "Zrušit"}</button>
-            </div>
-          );
-        })}
-      </section>
-
+      {showAdd && (
       <section className="panel subpage-panel">
         <div className="panel-heading">
           <div>
@@ -8106,7 +8140,212 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
           </div>
         )}
       </section>
+      )}
+      {(showAuto || autoPlan) && (
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Rozvrhnout zbytek dovolené do konce prosince</h2>
+            <p>Navrhne každému dovolenou tak, aby mu zbylo nejvýš zadaný počet dní. Hlídá limit {rules.maxOff} lidí najednou, {rules.maxPerPos} z jedné pozice, aby nebyli pryč dva vedoucí zároveň, a týden před Vánoci (18.–24. 12.) nechává volný, dokud to jde.</p>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <label style={{ fontSize: 13, color: "#344054" }}>Nechat max.{" "}
+              <input type="number" min={0} max={20} value={keep} onChange={(e) => setKeep(Math.max(0, Math.min(20, Math.round(Number(e.target.value) || 0))))} style={{ ...LV_INPUT, width: 60 }} /> dní
+            </label>
+            <button className="start-button" onClick={buildAutoPlan}>Navrhnout</button>
+          </div>
+        </div>
+        {autoPlan && (
+          <div style={{ display: "grid", gap: 8 }}>
+            {autoPlan.items.length === 0 && <div className="empty-employees">Nikomu nezbývá víc než {autoPlan.keep} dní – není co rozvrhovat.</div>}
+            {autoPlan.items.length > 0 && (
+              <table className="sch-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead><tr style={{ textAlign: "left", color: "#667085" }}><th style={{ padding: 6 }}>Zaměstnanec</th><th>Od</th><th>Do</th><th>Pracovních dní</th><th>Zbude</th></tr></thead>
+                <tbody>
+                  {LV_GROUPS.flatMap((g) => { const rows = autoPlan.items.filter((x) => { const e = byId.get(x.employeeId); return !!e && lvGroupOf(e) === g; }); return rows.length ? [
+                    <tr key={`g-${g}`}><td colSpan={5} style={{ padding: "10px 6px 3px", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: LV_GROUP_COLOR[g], borderBottom: `2px solid ${LV_GROUP_COLOR[g]}` }}>{g}</td></tr>,
+                    ...rows.map((x) => {
+                    const i = autoPlan.items.indexOf(x);
+                    const e = byId.get(x.employeeId);
+                    const b = e ? leaveBalance(e, leaves, rules, year, day) : null;
+                    const after = b ? b.left - b.pending - autoPlan.items.filter((y) => y.employeeId === x.employeeId).reduce((n, y) => n + y.days, 0) : 0;
+                    return (
+                      <tr key={i} style={{ borderTop: "1px solid #eaecf0" }}>
+                        <td style={{ padding: 6 }}><strong>{e?.name}</strong> <small style={{ color: "#667085" }}>{e?.contract}{posOf(x.employeeId) ? ` · ${posOf(x.employeeId)}` : ""}</small></td>
+                        <td>{dateOf(x.from)}</td><td>{dateOf(x.to)}</td><td>{x.days}</td><td>{after}</td>
+                      </tr>
+                    );
+                  })] : []; })}
+                </tbody>
+              </table>
+            )}
+            {autoPlan.notes.map((t) => <small key={t} style={{ color: "#b54708", fontWeight: 600 }}>⚠ {t}</small>)}
+            <div style={{ display: "flex", gap: 8 }}>
+              {autoPlan.items.length > 0 && <button className="start-button" onClick={confirmAutoPlan}>Zapsat vše jako schválené</button>}
+              <button className="dismiss-button" onClick={buildAutoPlan}>Navrhnout znovu</button>
+              <button className="dismiss-button" onClick={() => setAutoPlan(null)}>Zavřít</button>
+            </div>
+          </div>
+        )}
+      </section>
+      )}
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Kalendář dovolených <span style={{ color: "#667085", fontWeight: 400, fontSize: 14 }}>· {dateOf(cal0)} – {dateOf(calEnd)}</span></h2>
+            <p>Klikni na pruh pro detail, zkrácení nebo zrušení. Kliknutím do prázdného dne v řádku začneš zapisovat novou dovolenou. U jména je, kolik dní ještě zbývá.</p>
+          </div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button className={`speed-button ${showAllRows ? "selected" : ""}`} onClick={() => setShowAllRows((v) => !v)} title="Ukáže i lidi, kteří v těchto týdnech dovolenou nemají">{showAllRows ? "Jen s dovolenou" : `Všichni (${team.length})`}</button>
+            <button className="speed-button" onClick={() => setOffset((o) => o - 4)}>‹ Dřív</button>
+            <button className={`speed-button ${offset === 0 ? "selected" : ""}`} onClick={() => setOffset(0)}>Teď</button>
+            <button className="speed-button" onClick={() => setOffset((o) => o + 4)}>Později ›</button>
+          </div>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 12, color: "#475467", marginBottom: 10 }}>
+          {([["#dbe7ff", "1px solid #2463eb", "schválená"], ["#2463eb", "1px solid #1749bd", "právě čerpá"], ["#fff7ed", "1px dashed #c2410c", "čeká na schválení"], ["#fee4e2", "1px solid #f97066", "nemoc"], ["#fde4e1", "0", `den nad limit ${rules.maxOff}`]] as const).map(([bg, border, text]) => (
+            <span key={text} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 18, height: 12, borderRadius: 3, background: bg, border }} />{text}</span>
+          ))}
+        </div>
+        <div style={{ overflowX: "auto" }}>
+          <div style={{ minWidth: 980, position: "relative" }}>
+            {cal.includes(day) && <div aria-hidden="true" style={{ position: "absolute", top: 0, bottom: 0, left: colLeft(cal.indexOf(day)), width: colWidth, background: "#eef4ff" }} />}
+            {overDays.map((d) => <div key={d} aria-hidden="true" style={{ position: "absolute", top: 0, bottom: 0, left: colLeft(cal.indexOf(d)), width: colWidth, background: "#fde4e1" }} />)}
 
+            <div style={{ position: "relative", display: "grid", gridTemplateColumns: `${LV_NAME_W}px minmax(0, 1fr)`, alignItems: "end", borderBottom: "1px solid #d5dce5", paddingBottom: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".4px", color: "#5b6676", paddingLeft: 8 }}>ZAMĚSTNANEC · ZBÝVÁ</span>
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${calLen}, minmax(0, 1fr))`, textAlign: "center", fontSize: 11, lineHeight: 1.3 }}>
+                {cal.map((d) => (
+                  <span key={d} style={{ color: overDays.includes(d) ? "#9f1c12" : d === day ? "#1a3a8a" : weekdayIndex(d) >= 5 ? "#667085" : "#475467", fontWeight: d === day || overDays.includes(d) ? 800 : weekdayIndex(d) >= 5 ? 400 : 700 }}>
+                    {DAY_SHORT[weekdayIndex(d)]}<br />{/\d+\./.test(dateOf(d)) ? dateOf(d).split(".")[0] : d}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {shownRows.length === 0 && <div className="empty-employees" style={{ position: "relative" }}>V těchto 4 týdnech nemá nikdo dovolenou ani žádost.</div>}
+            {LV_GROUPS.flatMap((g) => {
+              const rows = shownRows.filter((e) => lvGroupOf(e) === g);
+              if (!rows.length) return [];
+              return [
+                <div key={`g-${g}`} style={{ position: "relative", padding: "9px 0 5px 8px", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: LV_GROUP_COLOR[g], borderBottom: `2px solid ${LV_GROUP_COLOR[g]}` }}>{g} · {rows.length}</div>,
+                ...rows.flatMap((e) => {
+                  const bal = hasEntitlement(e, rules) ? leaveBalance(e, leaves, rules, year, day) : null;
+                  const bars = barsOf(e);
+                  const sickSeg = sickBar(e);
+                  const mine = selected && selected.employeeId === e.id ? selected : null;
+                  const out = [
+                    <div key={e.id} style={{ position: "relative", display: "grid", gridTemplateColumns: `${LV_NAME_W}px minmax(0, 1fr)`, alignItems: "center", borderBottom: "1px solid #edf0f4", background: mine ? "#f1f6ff" : undefined }}>
+                      <div style={{ padding: "4px 8px", display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline", boxShadow: mine ? "inset 3px 0 0 #2463eb" : undefined }}>
+                        <strong style={{ fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</strong>
+                        <span style={{ fontSize: 12, color: bal && bal.left < 0 ? "#b42318" : "#5b6676", whiteSpace: "nowrap" }} title={bal ? `Nárok ${bal.ent} · vyčerpáno ${bal.used} · naplánováno ${bal.planned}${bal.pending ? ` · čeká ${bal.pending}` : ""}` : "Bez nároku na dovolenou"}>
+                          {e.contract}{bal ? ` · ${bal.left}` : ""}
+                        </span>
+                      </div>
+                      <div style={{ position: "relative", height: 38, cursor: "copy", backgroundImage: "linear-gradient(to right, #edf0f4 1px, transparent 1px)", backgroundSize: `calc(100% / ${calLen}) 100%` }}
+                        title="Kliknutím do volného dne začneš zapisovat dovolenou"
+                        onClick={(ev) => { const r = ev.currentTarget.getBoundingClientRect(); const i = Math.min(calLen - 1, Math.max(0, Math.floor(((ev.clientX - r.left) / r.width) * calLen))); startAdd(e.id, cal[i]); }}>
+                        {sickSeg && (
+                          <span title={`Nemoc do ${dateOf(e.sickUntil ?? day)}`} style={{ position: "absolute", left: pctOf(sickSeg.a - cal0), width: pctOf(sickSeg.b - sickSeg.a + 1), top: 6, height: 26, boxSizing: "border-box", borderRadius: 6, border: "1px solid #f97066", background: "#fee4e2", color: "#9f1c12", fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>N</span>
+                        )}
+                        {bars.map((l) => {
+                          const a = Math.max(l.from, cal0), b = Math.min(l.to, calEnd);
+                          const span = b - a + 1;
+                          const wait = l.state === "Čeká";
+                          const running = !wait && l.from <= day && l.to >= day;
+                          const on = selLeave === l.id;
+                          const days = leaveDaysOf(e, l.from, l.to);
+                          const full = `${e.name}, ${dateOf(l.from)} – ${dateOf(l.to)}, ${workDaysText(days)}, ${wait ? "čeká na schválení" : running ? "právě čerpá" : "schválená"}`;
+                          return (
+                            <button key={l.id} aria-pressed={on} aria-label={full} title={full}
+                              onClick={(ev) => { ev.stopPropagation(); if (wait) { setLvTab("req"); return; } setSelLeave(on ? null : l.id); }}
+                              style={{
+                                position: "absolute", left: pctOf(a - cal0), width: pctOf(span), top: on ? 4 : 6, height: on ? 30 : 26, boxSizing: "border-box", padding: "0 6px",
+                                borderRadius: `${l.from < cal0 ? 0 : 6}px ${l.to > calEnd ? 0 : 6}px ${l.to > calEnd ? 0 : 6}px ${l.from < cal0 ? 0 : 6}px`,
+                                border: wait ? "1px dashed #c2410c" : on ? "2px solid #1749bd" : running ? "1px solid #1749bd" : "1px solid #2463eb",
+                                background: wait ? "#fff7ed" : on || running ? "#2463eb" : "#dbe7ff", color: wait ? "#9a3412" : on || running ? "#fff" : "#1a3a8a",
+                                fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", font: "inherit",
+                              }}>
+                              <span style={{ fontSize: 12, fontWeight: 700 }}>{span >= 5 ? `${dateOf(l.from)} – ${dateOf(l.to)} · ${dnyText(days)}` : span >= 2 ? dnyText(days) : wait ? "?" : `${days}`}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>,
+                  ];
+                  if (mine) {
+                    const days = leaveDaysOf(e, mine.from, mine.to);
+                    const running = mine.from <= day;
+                    const clash = overDays.filter((d) => d >= mine.from && d <= mine.to);
+                    const res = check(mine);
+                    out.push(
+                      <div key={`${e.id}-detail`} style={{ position: "relative", zIndex: 2, display: "flex", flexWrap: "wrap", gap: "10px 18px", alignItems: "center", background: "#f1f6ff", borderTop: "1px solid #c7d7f7", borderBottom: "1px solid #c7d7f7", padding: "12px 14px" }}>
+                        <div style={{ minWidth: 220 }}>
+                          <strong style={{ display: "block", fontSize: 13, color: "#1a3a8a" }}>{e.name} · {dateOf(mine.from)} – {dateOf(mine.to)}</strong>
+                          <span style={{ fontSize: 12, color: "#475467" }}>{workDaysText(days)} · {mine.reason}{running ? " · právě čerpá" : ""}</span>
+                        </div>
+                        <div style={{ flex: "1 1 300px", fontSize: 12 }}>
+                          {clash.length > 0 && <strong style={{ display: "block", color: "#9f1c12" }}>Nad limit {rules.maxOff} lidí: {clash.map((d) => `${dateOf(d)} (pryč ${offCount(d)})`).join(", ")}</strong>}
+                          <LeaveIssues check={res} />
+                          {clash.length === 0 && res.issues.length === 0 && <span style={{ color: "#16743a", fontWeight: 600 }}>✓ Nárok i obsazenost v pořádku</span>}
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                          {mine.to > Math.max(mine.from, day) && <button className="skip-button" onClick={() => shortenLeave(mine)}>Zkrátit o den (do {dateOf(mine.to - 1)})</button>}
+                          <button className="dismiss-button" onClick={() => { cancel(mine); setSelLeave(null); }}>{running ? "Ukončit dřív" : "Zrušit dovolenou"}</button>
+                          <button className="skip-button" onClick={() => setSelLeave(null)}>Zavřít</button>
+                        </div>
+                      </div>,
+                    );
+                  }
+                  return out;
+                }),
+              ];
+            })}
+
+            <div style={{ position: "relative", display: "grid", gridTemplateColumns: `${LV_NAME_W}px minmax(0, 1fr)`, alignItems: "center", paddingTop: 8, borderTop: "1px solid #d5dce5" }}>
+              <div style={{ padding: "0 8px" }}><strong style={{ fontSize: 13 }}>Pryč celkem</strong> <span style={{ fontSize: 12, color: "#5b6676" }}>· limit {rules.maxOff}</span></div>
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${calLen}, minmax(0, 1fr))`, gap: 2, textAlign: "center", fontSize: 12, fontWeight: 700 }}>
+                {cal.map((d) => {
+                  const n = offCount(d);
+                  const over = n > rules.maxOff, at = n === rules.maxOff;
+                  return <span key={d} style={{ padding: "5px 0", borderRadius: 4, background: over ? "#9f1c12" : at ? "#ffedd5" : "transparent", color: over ? "#fff" : at ? "#7c2d12" : "#344054" }}>{n || ""}</span>;
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel subpage-panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Probíhající a naplánované <span style={{ color: "#667085", fontWeight: 400 }}>({upcoming.length})</span></h2>
+            <p>Schválené dovolené, které ještě neskončily. Zrušením se dny vrátí do nároku.</p>
+          </div>
+        </div>
+        {upcoming.length === 0 && <div className="empty-employees">Nikdo nemá naplánovanou dovolenou.</div>}
+        {upcoming.length > 0 && (
+          <div style={{ overflowX: "auto" }}>
+            <div style={{ minWidth: 720 }}>
+              <div style={{ display: "grid", gridTemplateColumns: LV_LIST_COLS, gap: 12, padding: "8px 10px", background: "#f8fafc", fontSize: 11, fontWeight: 700, letterSpacing: ".4px", color: "#5b6676" }}><span>KDO</span><span>OD – DO</span><span>ČERPÁ</span><span>DŮVOD</span><span /></div>
+              {(showAllUp ? upcoming : upcoming.slice(0, 5)).map((l) => {
+                const e = byId.get(l.employeeId) as Employee;
+                const running = l.from <= day;
+                return (
+                  <div key={l.id} style={{ display: "grid", gridTemplateColumns: LV_LIST_COLS, gap: 12, alignItems: "center", padding: "6px 10px", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+                    <strong>{e.name}{running && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: "#1a3a8a", background: "#e8efff", borderRadius: 20, padding: "2px 8px" }}>právě čerpá</span>}</strong>
+                    <span>{dateOf(l.from)} – {dateOf(l.to)}</span>
+                    <span>{workDaysText(leaveDaysOf(e, l.from, l.to))}</span>
+                    <span style={{ color: "#475467" }}>{l.reason}</span>
+                    <button className={running ? "dismiss-button" : "skip-button"} onClick={() => cancel(l)}>{running ? "Ukončit dřív" : "Zrušit"}</button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {upcoming.length > 5 && <button className="text-button" style={{ marginTop: 10 }} onClick={() => setShowAllUp((v) => !v)}>{showAllUp ? "Zobrazit méně" : `Zobrazit dalších ${upcoming.length - 5}`}</button>}
+      </section>
         </>
       )}
       {lvTab === "req" && (
@@ -9673,13 +9912,382 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   );
 }
 
+/* ---------- Docházka: časová osa dne a korektury ---------- */
+const TL_NAME_W = 230;
+const TL_STEP = 15; // časy se posouvají po 15 minutách
+const isTime = (v: string) => /^\d\d:\d\d$/.test(v);
+
+function AttendancePage({ day, nowMin, employees, leaves, loans, planOf, onSetTime, fixes, onResolveFix, dateOf, onOpenPlan, onOpenMails }: {
+  day: number;
+  nowMin: number;
+  employees: Employee[];
+  leaves: LeaveRequest[];
+  loans: Loan[];
+  planOf: (d: number) => Shift[];
+  onSetTime: (d: number, shiftId: string, employeeId: string, from: string | null, to: string | null, scope: "day" | "template") => void;
+  fixes: AttFix[];
+  onResolveFix: (id: string, from: string, to: string, pause: number) => void;
+  dateOf: (d: number) => string;
+  onOpenPlan: (layout?: "cards" | "rows") => void;
+  onOpenMails: () => void;
+}) {
+  const [tab, setTab] = useState<"line" | "fix">("line");
+  const [sel, setSel] = useState(day);
+  const [first, setFirst] = useState(day);
+  const [picked, setPicked] = useState<string | null>(null); // `${shiftId}|${employeeId}`
+  const [scope, setScope] = useState<"day" | "template">("day");
+  const [drag, setDrag] = useState<{ key: string; from: number; to: number } | null>(null);
+  const [edits, setEdits] = useState<Record<string, { from: string; to: string; pause: number }>>({});
+  const dragRef = useRef<{ key: string; mode: "move" | "start" | "end"; x: number; w: number; from: number; to: number; curFrom: number; curTo: number; shiftId: string; employeeId: string; moved: boolean } | null>(null);
+  const justDragged = useRef(false);
+
+  const selDay = Math.max(sel, day);
+  const firstDay = Math.max(first, day);
+  const staffOf = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
+  const shifts = planOf(selDay);
+  const staff = staffOf(selDay);
+  const byId = new Map(staff.map((e) => [e.id, e]));
+  const openFixes = fixes.filter((f) => f.state === "Čeká").sort((a, b) => a.day - b.day);
+  const doneFixes = fixes.filter((f) => f.state === "Opraveno").slice(0, 12);
+
+  // Osa: od nejdřívějšího začátku po nejpozdější konec (nejméně 5:00–22:00). Směna přes půlnoc se kreslí do 24:00.
+  const endMin = (start: string, end: string) => { const a = toMin(start), b = toMin(end); return b <= a ? 1440 : b; };
+  const allTimes = shifts.flatMap((s) => [{ start: s.start, end: s.end }, ...s.members.map((x) => memberTimes(s, x))]);
+  const axis0 = Math.floor(Math.min(5 * 60, ...allTimes.map((t) => toMin(t.start))) / 60) * 60;
+  const axis1 = Math.min(1440, Math.ceil(Math.max(22 * 60, ...allTimes.map((t) => endMin(t.start, t.end))) / 60) * 60);
+  const total = Math.max(60, axis1 - axis0);
+  const hours = Math.round(total / 60);
+  const pct = (m: number) => `${((Math.max(axis0, Math.min(axis1, m)) - axis0) / total) * 100}%`;
+  const wide = (a: number, b: number) => `${((Math.min(axis1, b) - Math.max(axis0, a)) / total) * 100}%`;
+  const grid = { backgroundImage: "linear-gradient(to right, #edf0f4 1px, transparent 1px)", backgroundSize: `calc(100% / ${hours}) 100%` };
+
+  const commit = (shiftId: string, employeeId: string, from: number, to: number) =>
+    onSetTime(selDay, shiftId, employeeId, minToTime(from), minToTime(to), scope);
+  const startDrag = (ev: React.PointerEvent, mode: "move" | "start" | "end", s: Shift, x: Member) => {
+    const el = ev.currentTarget as HTMLElement;
+    const track = el.closest("[data-track]") as HTMLElement | null;
+    if (!track) return;
+    if (mode !== "move") ev.stopPropagation();
+    const t = memberTimes(s, x);
+    const from = toMin(t.start), to = endMin(t.start, t.end);
+    dragRef.current = { key: `${s.id}|${x.employeeId}`, mode, x: ev.clientX, w: Math.max(1, track.getBoundingClientRect().width), from, to, curFrom: from, curTo: to, shiftId: s.id, employeeId: x.employeeId, moved: false };
+    try { el.setPointerCapture(ev.pointerId); } catch { /* starší prohlížeč */ }
+  };
+  const moveDrag = (ev: React.PointerEvent) => {
+    const g = dragRef.current;
+    if (!g) return;
+    const delta = Math.round((((ev.clientX - g.x) / g.w) * total) / TL_STEP) * TL_STEP;
+    if (!delta && !g.moved) return;
+    g.moved = true;
+    let from = g.from, to = g.to;
+    if (g.mode === "move") { const dd = Math.max(-g.from, Math.min(1440 - g.to, delta)); from += dd; to += dd; }
+    else if (g.mode === "start") from = Math.max(0, Math.min(g.to - 60, g.from + delta));
+    else to = Math.min(1440, Math.max(g.from + 60, g.to + delta));
+    g.curFrom = from; g.curTo = to;
+    setDrag({ key: g.key, from, to });
+  };
+  const endDrag = () => {
+    const g = dragRef.current;
+    dragRef.current = null;
+    setDrag(null);
+    if (!g || !g.moved) return;
+    justDragged.current = true;
+    window.setTimeout(() => { justDragged.current = false; }, 80);
+    if (g.curFrom !== g.from || g.curTo !== g.to) commit(g.shiftId, g.employeeId, g.curFrom, g.curTo);
+    setPicked(g.key);
+  };
+
+  const dayStrip = Array.from({ length: 8 }, (_, i) => firstDay + i).map((d) => {
+    const st = staffOf(d);
+    const miss = planOf(d).reduce((n, s) => n + coverageOf(s.members, st, needsOf(s)).missing.reduce((a, m) => a + m.count, 0), 0);
+    return { d, miss };
+  });
+  const hourCells = Array.from({ length: hours }, (_, i) => {
+    const min = axis0 + i * 60 + 30;
+    const on = shiftsAtMin(shifts, min);
+    const c = coverageOf(on.flatMap((s) => s.members), staff, sumNeeds(on.filter((s) => shiftCovers(s, min))));
+    return { h: (axis0 / 60 + i) % 24, n: c.present, short: c.missing.length > 0, need: c.totalNeed };
+  });
+  const tabBtn = (on: boolean, first_ = false) => ({
+    display: "inline-flex", alignItems: "center", gap: 8, minHeight: 40, padding: "0 16px", border: 0, borderLeft: first_ ? 0 : "1px solid #d5dce5", cursor: "pointer", font: "inherit",
+    background: on ? "#e8efff" : "#fff", color: on ? "#1a3a8a" : "#344054", fontWeight: on ? 700 : 600,
+  });
+
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+        <div role="group" aria-label="Zobrazení" style={{ display: "flex", flexWrap: "wrap", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden", background: "#fff" }}>
+          <button style={tabBtn(false, true)} onClick={() => onOpenPlan("cards")} title="Otevře Plán směn v zobrazení Karty">Karty</button>
+          <button style={tabBtn(false)} onClick={() => onOpenPlan("rows")} title="Otevře Plán směn v zobrazení Tabulka">Tabulka</button>
+          <button style={tabBtn(tab === "line")} aria-pressed={tab === "line"} onClick={() => setTab("line")}>Časová osa</button>
+          <button style={tabBtn(tab === "fix")} aria-pressed={tab === "fix"} onClick={() => setTab("fix")}>
+            Korektury docházky
+            {openFixes.length > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{openFixes.length}</span>}
+          </button>
+        </div>
+        <button className="start-button" onClick={() => onOpenPlan()} title="Potvrzení plánu je v Plánu směn">✓ Potvrdit plán</button>
+      </div>
+
+      {tab === "line" && (
+        <>
+          <div className="panel subpage-panel" style={{ padding: 12, display: "flex", gap: 8, alignItems: "stretch" }}>
+            <button className="speed-button" aria-label="Předchozí dny" disabled={firstDay <= day} onClick={() => setFirst(Math.max(day, firstDay - 7))}>‹</button>
+            <div style={{ flex: 1, minWidth: 0, overflowX: "auto" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(8, minmax(0, 1fr))", gap: 8, minWidth: 760 }}>
+                {dayStrip.map(({ d, miss }) => (
+                  <button key={d} aria-pressed={d === selDay} onClick={() => { setSel(d); setPicked(null); }} style={{
+                    textAlign: "left", padding: "8px 12px", borderRadius: 8, cursor: "pointer", font: "inherit",
+                    border: d === selDay ? "2px solid #2463eb" : "1px solid #e5e9ef", background: d === selDay ? "#f1f6ff" : "#fff",
+                  }}>
+                    <strong style={{ display: "block", fontSize: 13, color: d === selDay ? "#1a3a8a" : "#182230" }}>{d === day ? "Dnes · " : ""}{DAY_SHORT[weekdayIndex(d)].toLowerCase()} {dateOf(d)}</strong>
+                    <span style={{ fontSize: 12, fontWeight: miss ? 700 : 400, color: miss ? "#9a3412" : "#16743a" }}>{miss ? `chybí ${miss}` : "obsazeno"}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button className="speed-button" aria-label="Další dny" onClick={() => setFirst(firstDay + 7)}>›</button>
+          </div>
+
+          <section className="panel subpage-panel">
+            <div className="panel-heading">
+              <div>
+                <h2>{weekdayOf(selDay)} {dateOf(selDay)} <span style={{ color: "#667085", fontWeight: 400, fontSize: 14 }}>· {new Set(shifts.flatMap((s) => s.members.map((x) => x.employeeId))).size} lidí na směnách</span></h2>
+                <p>Pruh posuneš tažením, konce natáhneš. Čas se mění po {TL_STEP} minutách a počítá se do docházky, hodin i mezd. Čárkovaný obrys je původní čas směny.</p>
+              </div>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Změna platí pro
+                <select value={scope} onChange={(e) => setScope(e.target.value === "template" ? "template" : "day")} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", fontSize: 13 }}>
+                  <option value="day">jen {dateOf(selDay)}</option>
+                  <option value="template">šablonu a všechny další dny</option>
+                </select>
+              </label>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 12, color: "#475467", marginBottom: 10 }}>
+              {([["#dbe7ff", "1px solid #2463eb", "HPP"], ["#c9f0e4", "1px solid #0b7a66", "DPČ"], ["#e9e3ff", "1px solid #5b3fd1", "DPP"], ["transparent", "1px dashed #667085", "původní čas směny"], ["#f2f4f7", "1px solid #98a2b3", "nepřítomen"]] as const).map(([bg, border, text]) => (
+                <span key={text} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 18, height: 12, borderRadius: 3, background: bg, border }} />{text}</span>
+              ))}
+              {selDay === day && <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 2, height: 14, background: "#c2410c" }} />teď</span>}
+            </div>
+
+            {shifts.length === 0 && <div className="empty-employees">Na tento den není žádná směna. Nastav ji v Plánu směn.</div>}
+            {shifts.length > 0 && (
+              <div style={{ overflowX: "auto" }}>
+                <div style={{ minWidth: 980, position: "relative" }}>
+                  {selDay === day && nowMin >= axis0 && nowMin <= axis1 && (
+                    <div aria-hidden="true" style={{ position: "absolute", top: 0, bottom: 0, left: `calc(${TL_NAME_W}px + (100% - ${TL_NAME_W}px) * ${(nowMin - axis0) / total})`, width: 2, background: "#c2410c", zIndex: 3 }} />
+                  )}
+                  <div style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "end", borderBottom: "1px solid #d5dce5", paddingBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".4px", color: "#5b6676", paddingLeft: 8 }}>ZAMĚSTNANEC</span>
+                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${hours}, minmax(0, 1fr))`, fontSize: 11, fontWeight: 700, color: "#5b6676" }}>
+                      {hourCells.map((c, i) => <span key={i}>{c.h}{i === 0 ? ":00" : ""}</span>)}
+                    </div>
+                  </div>
+
+                  {shifts.flatMap((s) => {
+                    const cov = coverageOf(s.members, staff, needsOf(s));
+                    const out = [
+                      <div key={s.id} style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", background: "#f8fafc", borderBottom: "1px solid #edf0f4", padding: "8px 0 8px 8px" }}>
+                        <strong style={{ fontSize: 13 }}>{s.name} <span style={{ fontWeight: 400, color: "#5b6676" }}>{s.start}–{s.end}</span></strong>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: cov.missing.length ? "#9a3412" : "#16743a" }}>
+                          {cov.present}/{cov.totalNeed}{cov.missing.length ? ` · chybí ${missingText(cov)}` : " · obsazeno"}
+                        </span>
+                      </div>,
+                    ];
+                    if (s.members.length === 0) {
+                      out.push(
+                        <div key={`${s.id}-empty`} style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", borderBottom: "1px solid #edf0f4" }}>
+                          <div style={{ padding: "6px 8px" }}><strong style={{ display: "block", fontSize: 13, color: "#9a3412" }}>Neobsazeno</strong><span style={{ fontSize: 12, color: "#5b6676" }}>nikdo není ve směně</span></div>
+                          <div style={{ position: "relative", height: 44, ...grid }}>
+                            <button onClick={() => onOpenPlan()} style={{ position: "absolute", left: pct(toMin(s.start)), width: wide(toMin(s.start), endMin(s.start, s.end)), top: 7, height: 30, boxSizing: "border-box", border: "1px dashed #c2410c", borderRadius: 6, background: "#fff7ed", color: "#9a3412", fontSize: 12, fontWeight: 700, cursor: "pointer", font: "inherit" }}>
+                              <span style={{ fontSize: 12, fontWeight: 700 }}>+ Obsadit v Plánu směn</span>
+                            </button>
+                          </div>
+                        </div>,
+                      );
+                    }
+                    s.members.forEach((x) => {
+                      const e = byId.get(x.employeeId);
+                      if (!e) return;
+                      const key = `${s.id}|${x.employeeId}`;
+                      const t = memberTimes(s, x);
+                      const live = drag && drag.key === key ? drag : null;
+                      const from = live ? live.from : toMin(t.start);
+                      const to = live ? live.to : endMin(t.start, t.end);
+                      const own = hasOwnTime(x) || !!live;
+                      const here = isPresent(e) || e.status === "Školení";
+                      const on = picked === key;
+                      const col = e.contract === "DPČ" ? { bg: "#c9f0e4", bd: "#0b7a66", fg: "#07483c" } : e.contract === "DPP" ? { bg: "#e9e3ff", bd: "#5b3fd1", fg: "#3b2596" } : { bg: "#dbe7ff", bd: "#2463eb", fg: "#1a3a8a" };
+                      const hrs = Math.round(((to - from) / 60) * 100) / 100;
+                      const label = `${e.name}, ${minToTime(from)}–${minToTime(to)}, ${hrs} h${own ? ", upravený čas" : ""}`;
+                      out.push(
+                        <div key={key} style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", borderBottom: "1px solid #edf0f4", background: on ? "#f1f6ff" : undefined }}>
+                          <div style={{ padding: "6px 8px", boxShadow: on ? "inset 3px 0 0 #2463eb" : undefined, opacity: here ? 1 : 0.7 }}>
+                            <strong style={{ display: "block", fontSize: 13 }}>{e.name}</strong>
+                            <span style={{ fontSize: 12, color: "#5b6676" }}>{e.contract} · {x.position}{here ? "" : ` · ${e.status.toLowerCase()}`}</span>
+                          </div>
+                          <div data-track="1" style={{ position: "relative", height: 44, ...grid }}>
+                            {own && <div aria-hidden="true" style={{ position: "absolute", left: pct(toMin(s.start)), width: wide(toMin(s.start), endMin(s.start, s.end)), top: 7, height: 30, boxSizing: "border-box", border: "1px dashed #667085", borderRadius: 6 }} />}
+                            {here ? (
+                              <button aria-pressed={on} aria-label={label} title={`${label} – tažením posuneš, kliknutím upravíš přesně`}
+                                onPointerDown={(ev) => startDrag(ev, "move", s, x)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}
+                                onClick={() => { if (justDragged.current) { justDragged.current = false; return; } setPicked(on ? null : key); }}
+                                style={{
+                                  position: "absolute", left: pct(from), width: wide(from, to), top: on ? 5 : 7, height: on ? 34 : 30, boxSizing: "border-box", padding: 0, touchAction: "none",
+                                  border: on ? "2px solid #1749bd" : `1px solid ${col.bd}`, borderRadius: 6, background: on ? "#2463eb" : col.bg, color: on ? "#fff" : col.fg,
+                                  display: "flex", alignItems: "center", justifyContent: "space-between", cursor: live ? "grabbing" : "grab", overflow: "hidden", font: "inherit",
+                                  boxShadow: on ? "0 3px 10px rgba(23,73,189,.3)" : undefined,
+                                }}>
+                                <span onPointerDown={(ev) => startDrag(ev, "start", s, x)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} title="Natáhnout začátek"
+                                  style={{ alignSelf: "stretch", display: "flex", alignItems: "center", gap: 5, padding: "0 6px", cursor: "ew-resize", fontSize: 12, fontWeight: 700, touchAction: "none" }}>
+                                  <i aria-hidden="true" style={{ width: 4, height: 16, borderRadius: 2, background: "currentColor", opacity: 0.6 }} />{minToTime(from)}
+                                </span>
+                                <span style={{ fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>{hrs} h{own ? " · upraveno" : ""}</span>
+                                <span onPointerDown={(ev) => startDrag(ev, "end", s, x)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} title="Natáhnout konec"
+                                  style={{ alignSelf: "stretch", display: "flex", alignItems: "center", gap: 5, padding: "0 6px", cursor: "ew-resize", fontSize: 12, fontWeight: 700, touchAction: "none" }}>
+                                  {minToTime(to)}<i aria-hidden="true" style={{ width: 4, height: 16, borderRadius: 2, background: "currentColor", opacity: 0.6 }} />
+                                </span>
+                              </button>
+                            ) : (
+                              <div title={`${e.name} – ${e.status.toLowerCase()}`} style={{ position: "absolute", left: pct(from), width: wide(from, to), top: 7, height: 30, boxSizing: "border-box", border: "1px solid #98a2b3", borderRadius: 6, background: "#f2f4f7", color: "#475467", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700 }}>
+                                {e.status.toLowerCase()}
+                              </div>
+                            )}
+                          </div>
+                        </div>,
+                      );
+                      if (on && here) {
+                        const outside = from < toMin(s.start) || to > endMin(s.start, s.end);
+                        const nudge = (dd: number) => { const d2 = Math.max(-from, Math.min(1440 - to, dd)); if (d2) commit(s.id, x.employeeId, from + d2, to + d2); };
+                        out.push(
+                          <div key={`${key}-edit`} style={{ position: "relative", zIndex: 4, display: "flex", flexWrap: "wrap", gap: "12px 18px", alignItems: "flex-end", background: "#f1f6ff", borderTop: "1px solid #c7d7f7", borderBottom: "1px solid #c7d7f7", padding: "12px 14px 14px" }}>
+                            <div style={{ minWidth: 150 }}>
+                              <strong style={{ display: "block", fontSize: 13, color: "#1a3a8a" }}>{e.name}</strong>
+                              <span style={{ fontSize: 12, color: "#475467" }}>směna {s.name} je {s.start}–{s.end}</span>
+                            </div>
+                            <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 700, color: "#344054" }}>Od
+                              <input type="time" step={TL_STEP * 60} value={minToTime(from)} onChange={(ev) => { const v = ev.target.value; if (isTime(v) && toMin(v) < to) commit(s.id, x.employeeId, toMin(v), to); }} style={{ minHeight: 38, padding: "0 10px", border: "1px solid #b6c2d2", borderRadius: 8, font: "inherit" }} />
+                            </label>
+                            <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 700, color: "#344054" }}>Do
+                              <input type="time" step={TL_STEP * 60} value={minToTime(to)} onChange={(ev) => { const v = ev.target.value; if (isTime(v) && toMin(v) > from) commit(s.id, x.employeeId, from, toMin(v)); }} style={{ minHeight: 38, padding: "0 10px", border: "1px solid #b6c2d2", borderRadius: 8, font: "inherit" }} />
+                            </label>
+                            <div role="group" aria-label="Posunout celý čas" style={{ display: "flex", gap: 6 }}>
+                              <button className="skip-button" onClick={() => nudge(-30)}>− 30 min</button>
+                              <button className="skip-button" onClick={() => nudge(30)}>+ 30 min</button>
+                            </div>
+                            <div style={{ display: "flex", gap: 8, marginLeft: "auto" }}>
+                              {hasOwnTime(x) && <button className="skip-button" onClick={() => onSetTime(selDay, s.id, x.employeeId, null, null, scope)}>Vrátit na {s.start}–{s.end}</button>}
+                              <button className="start-button" onClick={() => setPicked(null)}>Hotovo</button>
+                            </div>
+                            {(hrs > SHIFT_NORM || outside) && (
+                              <p style={{ flexBasis: "100%", margin: 0, fontSize: 12, color: "#9a3412", fontWeight: 700 }}>
+                                {hrs > SHIFT_NORM ? `Pozor: ${hrs} h je přes ${SHIFT_NORM} h – přesčas. ` : ""}
+                                {outside ? `Část času je mimo směnu ${s.name} (${s.start}–${s.end}).` : ""}
+                              </p>
+                            )}
+                          </div>,
+                        );
+                      }
+                    });
+                    return out;
+                  })}
+
+                  <div style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", paddingTop: 10, borderTop: "1px solid #d5dce5" }}>
+                    <div style={{ padding: "0 8px" }}><strong style={{ display: "block", fontSize: 13 }}>Lidí v prodejně</strong><span style={{ fontSize: 12, color: "#5b6676" }}>po hodinách · oranžově, když někdo chybí</span></div>
+                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${hours}, minmax(0, 1fr))`, gap: 2, textAlign: "center", fontSize: 12, fontWeight: 700 }}>
+                      {hourCells.map((c, i) => (
+                        <span key={i} title={`${c.h}:00–${(c.h + 1) % 24}:00 · přítomno ${c.n}${c.need ? ` z ${c.need}` : ""}`} style={{ padding: "8px 0", borderRadius: 4, background: c.n === 0 ? "transparent" : c.short ? "#ffedd5" : "#d3f0dc", color: c.short ? "#7c2d12" : "#14532d" }}>{c.n || ""}</span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {tab === "fix" && (
+        <>
+          <section className="panel subpage-panel" style={openFixes.length ? { borderColor: "#fedf89" } : undefined}>
+            <div className="panel-heading">
+              <div>
+                <h2>Čeká na opravu <span style={{ color: openFixes.length ? "#b42318" : "#667085", fontWeight: 400 }}>({openFixes.length})</span></h2>
+                <p>Kdo si zapomněl čipnout příchod, odchod nebo pauzu. Doplň správný čas a potvrď – opraví se docházka i mzda. Když na to přijde e-mail z HR, jeho položky se objeví tady a po opravě všech se e-mail sám označí jako vyřešený.</p>
+              </div>
+              {openFixes.some((f) => f.mailId) && <button className="skip-button" onClick={onOpenMails}>Otevřít e-maily →</button>}
+            </div>
+            {openFixes.length === 0 && <div className="empty-employees">Všechno je zapsané správně. Nové chyby v čipování se tu objeví samy.</div>}
+            {openFixes.length > 0 && (
+              <div style={{ overflowX: "auto" }}>
+                <div style={{ minWidth: 980 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: FIX_COLS, gap: 12, padding: "8px 10px", background: "#f8fafc", fontSize: 11, fontWeight: 700, letterSpacing: ".4px", color: "#5b6676" }}>
+                    <span>KDO</span><span>DEN · SMĚNA</span><span>CO JE ŠPATNĚ</span><span>ZAPSÁNO ČIPEM</span><span>OPRAVA</span><span />
+                  </div>
+                  {openFixes.map((f) => {
+                    const e = employees.find((p) => p.id === f.employeeId);
+                    const v = edits[f.id] ?? { from: f.clockIn ?? f.from, to: f.clockOut ?? f.to, pause: 30 };
+                    const set = (patch: Partial<typeof v>) => setEdits((all) => ({ ...all, [f.id]: { ...v, ...patch } }));
+                    const ok = isTime(v.from) && isTime(v.to) && v.from !== v.to;
+                    const inp = { minHeight: 36, padding: "0 8px", border: "1px solid #b6c2d2", borderRadius: 8, font: "inherit", fontSize: 13 };
+                    return (
+                      <div key={f.id} style={{ display: "grid", gridTemplateColumns: FIX_COLS, gap: 12, alignItems: "center", padding: "8px 10px", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+                        <div><strong style={{ display: "block" }}>{e?.name ?? "Bývalý zaměstnanec"}</strong><small style={{ color: "#667085" }}>{f.source === "E-mail HR" ? "z e-mailu HR oddělení" : "zachyceno čipem"}</small></div>
+                        <div>{dateOf(f.day)}<small style={{ display: "block", color: "#667085" }}>{f.shift} · plán {f.from}–{f.to}</small></div>
+                        <strong style={{ color: "#9a3412" }}>{ATT_FIX_TEXT[f.kind]}</strong>
+                        <div style={{ color: "#475467" }}>
+                          příchod <strong style={{ color: f.clockIn ? "#182230" : "#b42318" }}>{f.clockIn ?? "—"}</strong> · odchod <strong style={{ color: f.clockOut ? "#182230" : "#b42318" }}>{f.clockOut ?? "—"}</strong>
+                          {f.kind === "pauza" && <small style={{ display: "block", color: "#b42318", fontWeight: 700 }}>pauza nezapsána</small>}
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                          <input type="time" aria-label="Příchod" value={v.from} onChange={(ev) => set({ from: ev.target.value })} style={inp} />
+                          <span>–</span>
+                          <input type="time" aria-label="Odchod" value={v.to} onChange={(ev) => set({ to: ev.target.value })} style={inp} />
+                          {f.kind === "pauza" && (
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>pauza
+                              <input type="number" min={0} max={120} step={5} value={v.pause} onChange={(ev) => set({ pause: Math.max(0, Math.min(120, Math.round(Number(ev.target.value) || 0))) })} style={{ ...inp, width: 64 }} /> min
+                            </label>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "flex-end" }}>
+                          <button className="start-button" disabled={!ok} onClick={() => onResolveFix(f.id, v.from, v.to, f.kind === "pauza" ? v.pause : 0)}>Potvrdit</button>
+                          <button className="skip-button" title={`Doplní plánovaný čas ${f.from}–${f.to}`} onClick={() => onResolveFix(f.id, f.from, f.to, f.kind === "pauza" ? 30 : 0)}>Podle plánu</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {doneFixes.length > 0 && (
+            <section className="panel subpage-panel">
+              <div className="panel-heading"><div><h2>Opravené</h2><p>Posledních {doneFixes.length} oprav</p></div></div>
+              {doneFixes.map((f) => (
+                <div key={f.id} className="add-row" style={{ alignItems: "center" }}>
+                  <span style={{ flex: 1, fontSize: 13, color: "#344054" }}>
+                    <strong>{employees.find((p) => p.id === f.employeeId)?.name ?? "Bývalý zaměstnanec"}</strong> · {dateOf(f.day)} · {f.shift} · {ATT_FIX_TEXT[f.kind].toLowerCase()} → {f.fixedFrom}–{f.fixedTo}{f.pause ? ` · pauza ${f.pause} min` : ""}
+                    {f.fixedDay != null && <small style={{ marginLeft: 6, color: "#667085" }}>opraveno {dateOf(f.fixedDay)}</small>}
+                  </span>
+                  <span style={{ color: "#16743a", fontWeight: 700, fontSize: 12 }}>✓ opraveno</span>
+                </div>
+              ))}
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+const FIX_COLS = "1.5fr 1.3fr 1.1fr 1.6fr 2.4fr 1.5fr";
+
 const navigation = [
   { icon: "▦", label: "Přehled" },
   { icon: "♙", label: "Zaměstnanci" },
   { icon: "▤", label: "Plán směn" },
+  { icon: "◷", label: "Docházka" },
   { icon: "☀", label: "Dovolené" },
   { icon: "⇄", label: "Výpomoc" },
-  { icon: "◎", label: "Training" },
+  { icon: "◎", label: "Training", text: "Zaučení a trenéři" },
   { icon: "▣", label: "Zásoby a zboží" },
   { icon: "♧", label: "Statistiky" },
   { icon: "✉", label: "Komunikace" },
@@ -9822,6 +10430,7 @@ export default function Home() {
   const [txs, setTxs] = usePersisted<Tx[]>("sms-transactions-v1", [], isTx);
   const [costs, setCosts] = usePersisted<CostItem[]>("sms-costs-v1", DEFAULT_COSTS, Array.isArray);
   const [att, setAtt] = usePersisted<AttMap>("sms-attendance-v1", {}, isRecord);
+  const [attFixes, setAttFixes] = usePersisted<AttFix[]>("sms-att-fixes-v1", [], isAttFixes);
   const [loans, setLoans] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
@@ -9955,10 +10564,15 @@ export default function Home() {
     // Označí se „@prev“, aby úpravy (přesuny, náhrady) šly do plánu včerejška, kam směna patří.
     ...prevPlan.filter((s) => isOvernight(s) && nowMin < toMin(s.end)).map((s) => ({ ...s, id: `${s.id}${PREV_SHIFT}` })),
   ];
+  // Kdo je teď opravdu v práci: u lidí s vlastním časem (Docházka → Časová osa) rozhoduje jejich čas, ne čas směny.
   const dutyIds = new Set(
-    activeShifts.flatMap((s) => s.members.map((x) => x.employeeId)).filter((id) => isPresent(employees.find((e) => e.id === id)))
+    [
+      ...activeShifts.flatMap((s) => s.members.filter((x) => !hasOwnTime(x) || memberCovers(s, x, nowMin)).map((x) => x.employeeId)),
+      ...shiftsAtMin(safePlan, nowMin).filter((s) => !shiftCovers(s, nowMin)).flatMap((s) => s.members.map((x) => x.employeeId)),
+    ].filter((id) => isPresent(employees.find((e) => e.id === id)))
   );
   const workingCount = dutyIds.size;
+  const openFixes = attFixes.filter((x) => x.state === "Čeká").length;
   const unread = mails.filter((x) => !x.sent && !x.archived && !x.read && !x.help).length;
   const bossUnread = bossMsgs.filter((m) => m.from === "boss" && m.ms > bossSeen).length;
   const chatUnread = Object.entries(chats).reduce((n, [id, list]) => n + list.filter((m) => m.from === "them" && m.ms > (chatSeen[id] ?? 0)).length, 0);
@@ -10436,6 +11050,44 @@ export default function Home() {
     } else {
       setStaff((list) => list.map((x) => (x.id === id && x.resign ? { ...x, resign: { ...x.resign, tries: 2 } } : x)));
       setNotice(`Výpověď přijata – ${e.name} bude chodit do ${dateOf(e.resign.lastDay)}.`);
+    }
+  };
+
+  /* --- Docházka: vlastní čas člověka ve směně a korektury čipování --- */
+  const setMemberTime = (d: number, shiftId: string, employeeId: string, from: string | null, to: string | null, scope: "day" | "template") => {
+    const fn = (list: Shift[]) => list.map((s) => (s.id !== shiftId ? s : {
+      ...s,
+      members: s.members.map((x) => {
+        if (x.employeeId !== employeeId) return x;
+        const base: Member = { employeeId: x.employeeId, position: x.position, coversCash: x.coversCash, ...(x.fresh !== undefined ? { fresh: x.fresh } : {}) };
+        return from && to && !(from === s.start && to === s.end) ? { ...base, from, to } : base;
+      }),
+    }));
+    if (scope === "template") setAllPlans(fn);
+    else setDayPlans((dp) => ({ ...dp, [String(d)]: fn(dp[String(d)] ?? plan) }));
+    const who = nameOf(employeeId);
+    setNotice(from && to ? `${who}: čas ${from}–${to}${scope === "template" ? " (šablona a další dny)" : ` · ${dateOf(d)}`}.` : `${who}: zpět na čas směny.`);
+  };
+  const resolveAttFix = (id: string, from: string, to: string, pause: number) => {
+    const f = attFixes.find((x) => x.id === id);
+    if (!f || f.state !== "Čeká") return;
+    const next = attFixes.map((x) => (x.id === id ? { ...x, state: "Opraveno" as const, fixedFrom: from, fixedTo: to, pause, fixedDay: day } : x));
+    setAttFixes(next);
+    if (f.kind !== "pauza") {
+      // Opravený čas přepíše odpracované hodiny toho dne (podle nich se počítá mzda).
+      const h = Math.max(0, Math.round(spanHours(from, to)));
+      setAtt((a) => {
+        const rec = a[String(f.day)]?.[f.employeeId];
+        return rec && rec.h !== h ? { ...a, [String(f.day)]: { ...a[String(f.day)], [f.employeeId]: { ...rec, h } } } : a;
+      });
+    }
+    logFor(f.employeeId, {}, `Opravena docházka za ${dateOf(f.day)} (${ATT_FIX_TEXT[f.kind].toLowerCase()}): ${from}–${to}${pause ? `, pauza ${pause} min` : ""}`);
+    if (f.mailId && !next.some((x) => x.mailId === f.mailId && x.state === "Čeká")) {
+      setMails((list) => list.map((m) => (m.id === f.mailId && m.status !== "Vyřešený"
+        ? { ...m, status: "Vyřešený" as MailStatus, archived: true, read: true, history: [...m.history, `${stamp} · Všechny záznamy docházky opraveny`] } : m)));
+      setNotice("Všechny záznamy z e-mailu HR jsou opravené – e-mail je vyřešený.");
+    } else {
+      setNotice(`Docházka opravena: ${nameOf(f.employeeId)} · ${dateOf(f.day)}.`);
     }
   };
 
@@ -11386,8 +12038,8 @@ export default function Home() {
   }, [day]);
 
   /* --- Simulace po každé herní hodině --- */
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks, equipment });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks, equipment };
+  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks, equipment, attFixes });
+  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, reportReqs, awayRestocks, equipment, attFixes };
   const lastTick = useRef<number | null>(null);
 
   useEffect(() => {
@@ -11430,6 +12082,7 @@ export default function Home() {
     let replyList = cur.pendingReplies;
     let appList = cur.trainerApps;
     let eqList = cur.equipment;
+    let fixList = cur.attFixes;
     const S = { ...DEFAULT_AUTO, ...cur.autoSettings };
     // Plán směn pro konkrétní den (vlastní plán dne, jinak šablona).
     const planFor = (dd: number) =>
@@ -11478,7 +12131,7 @@ export default function Home() {
       const byId = new Map(team.map((e) => [e.id, e]));
       // Směna přes půlnoc (např. noční 22–06): hodiny po půlnoci patří ke směně z předchozího dne.
       const shiftsNow = [
-        ...planFor(dh).filter((s) => shiftCovers(s, midMin) && !(isOvernight(s) && midMin < toMin(s.end))),
+        ...shiftsAtMin(planFor(dh), midMin).filter((s) => !(isOvernight(s) && midMin < toMin(s.end))),
         ...(dh > 1 ? planFor(dh - 1).filter((s) => isOvernight(s) && midMin < toMin(s.end)) : []),
       ];
       const duty = shiftsNow.flatMap((s) =>
@@ -11680,6 +12333,19 @@ export default function Home() {
 
       /* ----- Automatika ----- */
 
+      // Korektury docházky: o půlnoci se u pár lidí z uplynulého dne najde chybné čipnutí (příchod, odchod, pauza).
+      if (h === 0 && d > 1) {
+        const worked = attendance[d - 1] ?? {};
+        const pFix = [0, 0.02, 0.035, 0.055][k];
+        planFor(d - 1).forEach((s) => s.members.forEach((x) => {
+          if (worked[x.employeeId]?.s !== "Práce" || !chance(pFix)) return;
+          if (fixList.some((q) => q.employeeId === x.employeeId && q.day === d - 1)) return;
+          const fx = makeAttFix(d - 1, s, x, d);
+          fixList = [fx, ...fixList].slice(0, 200);
+          ev("◷", "gold", `Docházka: ${emps.find((e) => e.id === x.employeeId)?.name ?? "zaměstnanec"}`, `${ATT_FIX_TEXT[fx.kind]} · ${s.name} – oprav v Docházka → Korektury`, t);
+        }));
+      }
+
       // Výpovědi: kdo má poslední den za sebou, odchází; ráno v 8:00 může někdo nový podat výpověď.
       if (h === 0) {
         emps = emps.map((e) => {
@@ -11771,6 +12437,23 @@ export default function Home() {
           });
           if (m) {
             mailList = [m, ...mailList].slice(0, 300);
+            // E-mail z HR o chybějících záznamech: jeho položky se objeví v Docházka → Korektury docházky.
+            if (m.subject === HR_ATT_SUBJECT) {
+              if (!fixList.some((q) => q.state === "Čeká" && !q.mailId)) {
+                const cands: { s: Shift; x: Member; dd: number }[] = [];
+                for (let dd = Math.max(1, dh - 7); dd < dh; dd++) {
+                  planFor(dd).forEach((s) => s.members.forEach((x) => {
+                    if (attendance[dd]?.[x.employeeId]?.s === "Práce" && !fixList.some((q) => q.employeeId === x.employeeId && q.day === dd)) cands.push({ s, x, dd });
+                  }));
+                }
+                for (let i = 0; i < 3 && cands.length; i++) {
+                  const c = cands.splice(Math.floor(Math.random() * cands.length), 1)[0];
+                  fixList = [makeAttFix(c.dd, c.s, c.x, d), ...fixList].slice(0, 200);
+                }
+              }
+              const mailId = m.id;
+              fixList = fixList.map((q) => (q.state === "Čeká" && !q.mailId ? { ...q, mailId, source: "E-mail HR" as const } : q));
+            }
             ev(m.help ? "⇄" : "✉", m.priority === "Urgentní" ? "red" : "gold", m.help ? "Nová žádost o výpomoc" : `Nový e-mail: ${m.from}`, m.subject, t);
           }
         }
@@ -11793,6 +12476,23 @@ export default function Home() {
           });
           if (m) {
             mailList = [m, ...mailList].slice(0, 300);
+            // E-mail z HR o chybějících záznamech: jeho položky se objeví v Docházka → Korektury docházky.
+            if (m.subject === HR_ATT_SUBJECT) {
+              if (!fixList.some((q) => q.state === "Čeká" && !q.mailId)) {
+                const cands: { s: Shift; x: Member; dd: number }[] = [];
+                for (let dd = Math.max(1, dh - 7); dd < dh; dd++) {
+                  planFor(dd).forEach((s) => s.members.forEach((x) => {
+                    if (attendance[dd]?.[x.employeeId]?.s === "Práce" && !fixList.some((q) => q.employeeId === x.employeeId && q.day === dd)) cands.push({ s, x, dd });
+                  }));
+                }
+                for (let i = 0; i < 3 && cands.length; i++) {
+                  const c = cands.splice(Math.floor(Math.random() * cands.length), 1)[0];
+                  fixList = [makeAttFix(c.dd, c.s, c.x, d), ...fixList].slice(0, 200);
+                }
+              }
+              const mailId = m.id;
+              fixList = fixList.map((q) => (q.state === "Čeká" && !q.mailId ? { ...q, mailId, source: "E-mail HR" as const } : q));
+            }
             ev("⇄", "gold", "Nová žádost o výpomoc", m.subject, t);
           }
         }
@@ -12151,6 +12851,7 @@ export default function Home() {
     setPayrolls(pays);
     setTxs(txList);
     if (mailList !== cur.mails) setMails(mailList);
+    if (fixList !== cur.attFixes) setAttFixes(fixList);
     if (leaveList !== cur.leaves) setLeaves(leaveList);
     if (candList !== cur.candidates) setCandidates(candList);
     if (sessList !== cur.sessions) setSessions(sessList);
@@ -12607,11 +13308,12 @@ export default function Home() {
               onClick={() => setActivePage(item.label)}
             >
               <span className="nav-icon">{item.icon}</span>
-              <span>{item.label}</span>
+              <span>{item.text ?? item.label}</span>
               {item.label === "Komunikace" && unread > 0 && <span className="nav-badge">{unread}</span>}
               {item.label === "WhatsApp" && bossUnread + chatUnread > 0 && <span className="nav-badge">{bossUnread + chatUnread}</span>}
               {item.label === "Výpomoc" && openHelp > 0 && <span className="nav-badge">{openHelp}</span>}
               {item.label === "Training" && trainingAlerts > 0 && <span className="nav-badge">{trainingAlerts}</span>}
+              {item.label === "Docházka" && openFixes > 0 && <span className="nav-badge">{openFixes}</span>}
             </button>
           ))}
         </nav>
@@ -12948,12 +13650,14 @@ export default function Home() {
           ) : (
             <div className="subpage">
               <div className="eyebrow"><span className="eyebrow-line" /> SPRÁVA PRODEJNY</div>
-              <h1>{activePage}</h1>
+              <h1>{navigation.find((n) => n.label === activePage)?.text ?? activePage}</h1>
               <p className="page-description">
                 {activePage === "Zaměstnanci"
                   ? "Spravuj svůj tým, pracovní smlouvy, docházku a měsíční mzdové náklady."
                   : activePage === "Plán směn"
                   ? "Naplánuj směny na dny dopředu. Šablona platí pro každý den, konkrétní den si můžeš upravit zvlášť."
+                  : activePage === "Docházka"
+                  ? "Kdo je kdy v práci: časová osa dne, kde posuneš časy lidí, a korektury čipování (chybějící příchody, odchody a pauzy)."
                   : activePage === "Dovolené"
                   ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
                   : activePage === "Zásoby a zboží"
@@ -12984,6 +13688,14 @@ export default function Home() {
               ) : activePage === "Plán směn" ? (
                 <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
                   employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
+              ) : activePage === "Docházka" ? (
+                <AttendancePage day={day} nowMin={nowMin} employees={employees} leaves={leaves} loans={loans} planOf={planOfDay}
+                  onSetTime={setMemberTime} fixes={attFixes} onResolveFix={resolveAttFix} dateOf={dateOf}
+                  onOpenPlan={(layout) => {
+                    if (layout) { try { localStorage.setItem("sms-plan-layout", layout); } catch { /* nic */ } }
+                    setActivePage("Plán směn");
+                  }}
+                  onOpenMails={() => setActivePage("Komunikace")} />
               ) : activePage === "Dovolené" ? (
                 <LeavePage leaves={leaves} setLeaves={setLeaves} employees={employees} plan={safePlan} rules={leaveRules} setRules={setLeaveRules}
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
