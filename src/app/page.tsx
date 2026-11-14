@@ -15252,7 +15252,7 @@ export default function Home() {
       {zebraOpen && (
         <div
           onMouseDown={(e) => { if (e.target === e.currentTarget) setZebraOpen(false); }}
-          style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(8, 15, 11, .68)", backdropFilter: "blur(3px)", display: "flex", justifyContent: "center", alignItems: "center", padding: "18px 12px 96px", overflowY: "auto" }}
+          style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(8, 16, 11, .68)", backdropFilter: "blur(3px)", display: "flex", justifyContent: "center", alignItems: "center", padding: "18px 12px 96px", overflowY: "auto" }}
         >
           <div style={{ position: "relative", width: "min(100%, 860px)", maxHeight: "100%", overflowY: "auto", borderRadius: 18, background: "#eef1ef", padding: "14px 16px 8px", boxShadow: "0 24px 80px #0008" }}>
             <button type="button" onClick={() => setZebraOpen(false)} aria-label="Zavřít terminál" style={{ position: "sticky", top: 0, float: "right", zIndex: 5, border: 0, borderRadius: 999, width: 34, height: 34, background: "#26332c", color: "white", fontSize: 20, cursor: "pointer", marginBottom: -34 }}>×</button>
