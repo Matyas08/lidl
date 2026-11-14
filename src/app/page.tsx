@@ -5387,7 +5387,7 @@ function LevelBadge({ level, text }: { level: Level; text?: string }) {
 }
 
 // Doplnění regálu běží v reálném čase: startMs + durationMs (max. 5 minut, zkušení rychleji).
-type StockTask = { id: string; productId: string; employeeId: string; doneAt: number; startMs?: number; durationMs?: number };
+type StockTask = { id: string; productId: string; employeeId: string; doneAt: number; startMs?: number; durationMs?: number; qty?: number }; // qty = doplnit jen tolik kusů (jinak do plna)
 const RESTOCK_MAX_S = 300;
 const devOffset = () => {
   try { return Number(localStorage.getItem("sms-dev-offset") || 0) || 0; } catch { return 0; }
@@ -5455,7 +5455,7 @@ type StockActions = {
   placeOrder: (lines: { id: string; qty: number }[], express: boolean) => void;
   writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
   bakeBatch: (ids: string[], workerId: string) => void;
-  restock: (id: string, workerId?: string) => void;
+  restock: (id: string, workerId?: string, qty?: number) => string | void; // vrátí jméno toho, kdo šel doplňovat
   restockLow: () => void;
   discount: (id: string, pct?: number) => void; // pct 0 = zrušit slevu
   workersFor: (id: string) => WorkerOption[];
@@ -10873,7 +10873,7 @@ const ZEBRA_ROLES: ZebraRole[] = ["Zaměstnanec", "Pokladní", "Skladník", "Zá
 const ZEBRA_MODULES = [
   ["scan", "Zboží", "Vyhledat zboží"], ["prices", "Ceny", "Kontrola cenovky"], ["replenish", "Doplnit", "Doplnění regálu"],
   ["inventory", "Inventura", "Přepočet regálu"], ["expiry", "Expirace", "Kontrola čerstvosti"], ["writeoff", "Odpisy", "Odpis zboží"],
-  ["delivery", "Příjem", "Příjem dodávky"], ["bakery", "Pekárna", "Pečivo a pekárna"], ["clean", "Úklid", "Úklid a hygiena"],
+  ["delivery", "Příjem", "Dodávky a objednávky"], ["bakery", "Pekárna", "Pečivo a pekárna"], ["clean", "Úklid", "Úklid a hygiena"],
   ["store", "Kontrola", "Kontrola prodejny"], ["fault", "Závada", "Nahlásit závadu"], ["tasks", "Úkoly", "Moje úkoly"],
   ["messages", "Zprávy", "Zprávy vedení"], ["attendance", "Směna", "Moje směna"], ["results", "Výsledky", "Moje výsledky"],
 ] as const;
@@ -10941,12 +10941,18 @@ button.ztc-row.on { background: ${ZC.navySoft}; box-shadow: inset 3px 0 0 ${ZC.n
 @media (prefers-reduced-motion: reduce) { .ztc-beam { animation-duration: .01s; } .ztc-app-ic { transition: none; } }
 `;
 
-function ZebraTerminalPage({ products, setProducts, day, stockActions, employees }: {
+function ZebraTerminalPage({ products, setProducts, day, stockActions, employees, tasks, notice, shifts, dutyIds, equipment, onService }: {
   products: Product[];
   setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
   day: number;
   stockActions: StockActions;
   employees: Employee[];
+  tasks: StockTask[]; // co se na prodejně právě doplňuje nebo peče
+  notice: string; // hláška hry (např. proč nejde někoho poslat doplňovat)
+  shifts: Shift[]; // dnešní plán směn
+  dutyIds: Set<string>; // kdo je teď opravdu v práci
+  equipment: Equip[];
+  onService: (id: string) => void;
 }) {
   const [data, setData, ready] = usePersisted<ZebraState>("sms-zebra-terminal-v2", ZEBRA_INITIAL, (x) => !!x && typeof x === "object" && Array.isArray((x as ZebraState).logs) && Array.isArray((x as ZebraState).tasks));
   const [view, setView] = useState<ZebraView>("home");
@@ -10955,12 +10961,15 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
   const [quantity, setQuantity] = useState("1");
   const [note, setNote] = useState("");
   const [reason, setReason] = useState<WoReason>("Prošlé");
-  const [feedback, setFeedback] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
+  const [feedback, setFeedback] = useState<{ text: string; tone: "ok" | "warn" | "info" } | null>(null);
   const [photo, setPhoto] = useState("");
   const [message, setMessage] = useState("");
   const [deliveryRef, setDeliveryRef] = useState("");
   const [checked, setChecked] = useState<string[]>([]); // co už bylo při tomhle otevření terminálu odškrtnuto
   const [beam, setBeam] = useState(0);
+  const [workerPick, setWorkerPick] = useState(""); // koho poslat doplnit ("" = vybere se sám, kdo je volný)
+  const [, setTick] = useState(0); // překreslení odpočtu běžící práce
+  const seenNotice = useRef(notice);
 
   const canManage = data.role === "Vedoucí prodejny" || data.role === "Zástupce vedoucího";
   const canStock = canManage || data.role === "Skladník";
@@ -10968,14 +10977,18 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
   const q = query.trim().toLocaleLowerCase("cs");
   const visible = products.filter((p) => !q || p.name.toLocaleLowerCase("cs").includes(q) || p.category.toLocaleLowerCase("cs").includes(q));
   const count = Math.max(0, Math.floor(Number(quantity) || 0));
-  const say = (text: string, tone: "ok" | "warn" = "ok") => setFeedback({ text, tone });
+  const say = (text: string, tone: "ok" | "warn" | "info" = "ok") => setFeedback({ text, tone });
   const log = (action: string, detail: string, kind: "provedeno" | "potvrzeno" = "provedeno", text?: string) => {
     setData((d) => ({ ...d, logs: [{ id: crypto.randomUUID(), at: new Date().toLocaleString("cs-CZ"), employee: d.employee, action, detail, kind }, ...d.logs].slice(0, 300) }));
     say(text ?? (kind === "provedeno" ? "Uloženo do historie terminálu." : "Úkol potvrzen. Potvrzení samo není důkaz, že je práce hotová."), kind === "provedeno" ? "ok" : "warn");
   };
   const updateProduct = (id: string, patch: Partial<Product>) => setProducts((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-  const open = (v: ZebraView) => { setView(v); setFeedback(null); setQuery(""); setQuantity("1"); setNote(""); };
-  const choose = (id: string) => { setSelected(id); setFeedback(null); setQuantity("1"); };
+  const open = (v: ZebraView) => { setView(v); setFeedback(null); setQuery(""); setQuantity(startQty(cur, v)); setNote(""); setWorkerPick(""); };
+  const roomOf = (p: Product) => Math.max(0, Math.min(p.warehouse, p.max - (p.shelf > 0 && p.expires < day ? 0 : p.shelf)));
+  const startQty = (p: Product | undefined, v: ZebraView) => String(v === "replenish" && p ? Math.max(1, roomOf(p)) : 1);
+  const choose = (id: string) => { setSelected(id); setFeedback(null); setWorkerPick(""); setQuantity(startQty(products.find((p) => p.id === id), view)); };
+  const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? "Někdo";
+  const taskOf = (id: string) => tasks.find((t) => t.productId === id);
   const mark = (key: string) => setChecked((l) => (l.includes(key) ? l : [...l, key]));
 
   useEffect(() => {
@@ -10985,6 +10998,16 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
       setData((d) => ({ ...d, employeeId: first.id, employee: first.name }));
     }
   }, [employees, data.employeeId, setData]);
+  // Hlášky hry (kdo šel doplňovat, proč to nejde…) se ukážou přímo na displeji.
+  useEffect(() => {
+    if (notice && notice !== seenNotice.current) setFeedback({ text: notice, tone: "info" });
+    seenNotice.current = notice;
+  }, [notice]);
+  useEffect(() => {
+    if (!tasks.length) return;
+    const t = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [tasks.length]);
   useEffect(() => {
     if (!beam) return;
     const t = window.setTimeout(() => setBeam(0), 600);
@@ -11001,7 +11024,35 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
     .filter((p) => p.expires - day <= 2 || p.category === "Pečivo" || p.category === "MOPRO" || p.category === "MASO")
     .sort((a, b) => a.expires - b.expires).slice(0, 40);
   const openTasks = data.tasks.filter((t) => !t.done).length;
-  const badges: Partial<Record<ZebraModule, number>> = { expiry: expired.length, replenish: toFill.length, tasks: openTasks };
+  const broken = equipment.filter((e) => e.broken);
+  const storeTodo = (expired.length ? 1 : 0) + (toFill.length ? 1 : 0) + (broken.length ? 1 : 0);
+  const badges: Partial<Record<ZebraModule, number>> = { expiry: expired.length, replenish: toFill.length, tasks: openTasks + storeTodo, fault: broken.length, delivery: products.filter((p) => inboundOf(p).length).length };
+  const onDuty = shifts.flatMap((s) => s.members.map((m) => ({ m, s }))).filter(({ m }) => dutyIds.has(m.employeeId));
+  const bakeRunning = tasks.filter((t) => { const p = products.find((x) => x.id === t.productId); return !!p && isBake(p); }).length;
+  // Běžící práce: kdo, co a kolik zbývá.
+  const progress = (t: StockTask) => {
+    const dur = t.durationMs ?? RESTOCK_MAX_S * 1000;
+    const left = Math.max(0, (t.startMs ?? 0) + dur - (Date.now() + devOffset()));
+    return { left, pct: Math.max(4, Math.min(100, Math.round((1 - left / dur) * 100))) };
+  };
+  const running = (t: StockTask, withName = false) => {
+    const p = products.find((x) => x.id === t.productId);
+    const g = progress(t);
+    return (
+      <div key={t.id} style={{ display: "grid", gap: 5, padding: "9px 11px", background: ZC.navySoft, borderRadius: 10 }}>
+        <span style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13 }}>
+          <span style={{ minWidth: 0 }}><b>{nameOf(t.employeeId)}</b> {p && isBake(p) ? "peče" : "doplňuje"}{withName && p ? ` ${p.name}` : ""}{t.qty ? ` · ${t.qty} ks` : ""}</span>
+          <b style={{ whiteSpace: "nowrap" }}>{g.left > 0 ? mmss(g.left) : "hotovo"}</b>
+        </span>
+        <span style={{ height: 6, borderRadius: 3, background: "#c9d6df", overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: `${g.pct}%`, background: ZC.navy, borderRadius: 3 }} /></span>
+      </div>
+    );
+  };
+  // Pošle někoho ze směny doplnit (nebo upéct). Když to nejde, hra vrátí důvod a ten se ukáže na displeji.
+  const sendRestock = (p: Product, qty?: number, workerId?: string) => {
+    const who = stockActions.restock(p.id, workerId || undefined, qty);
+    if (who) log(isBake(p) ? "Pečení" : "Doplnění regálu", `${p.name}${qty ? ` · ${qty} ks` : ""} · ${isBake(p) ? "peče" : "doplňuje"} ${who}`);
+  };
   const myLogs = data.logs.filter((x) => x.employee === data.employee);
   const firstName = data.employee.split(" ")[0];
   const title = view === "home" ? "" : view === "profile" ? "Přihlášení" : ZEBRA_MODULES.find((x) => x[0] === view)?.[2] ?? "";
@@ -11014,7 +11065,7 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
     const next = pool.find((p) => p.id !== selected) ?? pool[0];
     if (!next) return say("Není co skenovat – katalog je prázdný.", "warn");
     if (!productViews.includes(view)) { setView("scan"); setNote(""); }
-    setQuery(""); setQuantity("1"); setSelected(next.id);
+    setQuery(""); setQuantity(startQty(next, productViews.includes(view) ? view : "scan")); setWorkerPick(""); setSelected(next.id);
     say(`Načteno: ${next.name}`);
   };
 
@@ -11090,14 +11141,33 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
     </> : pickFirst}</>,
     replenish: <>
       {toFill.length > 0 && !cur && <p style={{ ...hint, color: ZC.warn, background: ZC.warnSoft, borderRadius: 8, padding: "8px 10px" }}>Dochází {toFill.length} druhů, které jsou ve skladu. Skenovat ti je načte postupně.</p>}
-      {picker}{cur ? <>
-        {prodCard(cur)}
-        {stepper("Kolik kusů ze skladu do regálu", cur.warehouse)}
-        <button type="button" className="ztc-btn" disabled={!canStock || count < 1 || count > cur.warehouse} onClick={() => { updateProduct(cur.id, { shelf: cur.shelf + count, warehouse: cur.warehouse - count }); log("Doplnění regálu", `${cur.name} · ${count} ks ze skladu`, "provedeno", `Doplněno ${count} ks: ${cur.name}.`); }}>Doplnit {count} ks do regálu</button>
-        {count > cur.warehouse && <p style={{ ...hint, color: ZC.red }}>Ve skladu je jen {cur.warehouse} ks.</p>}
-        <button type="button" className="ztc-btn2" onClick={() => log("Chybějící zboží", cur.name, "provedeno", "Chybějící zboží nahlášeno vedení.")}>Nahlásit, že zboží chybí</button>
-        {lock(canStock, "skladník nebo vedení")}
-      </> : pickFirst}
+      {picker}{cur ? (() => {
+        const task = taskOf(cur.id);
+        const room = roomOf(cur);
+        const workers = stockActions.workersFor(cur.id);
+        const bake = isBake(cur);
+        return <>
+          {prodCard(cur)}
+          {task ? <>{running(task)}<p style={hint}>Až bude hotovo, stav regálu se sám upraví a objeví se to i v událostech prodejny.</p></> : cur.warehouse === 0 ? (
+            <p style={{ ...hint, color: ZC.red, background: ZC.redSoft, borderRadius: 8, padding: "8px 10px" }}>{bake ? "Došel polotovar" : "Ve skladu nic není"} – nejdřív je potřeba objednat (aplikace Příjem).</p>
+          ) : room === 0 ? (
+            <p style={{ ...hint, color: ZC.green, background: ZC.greenSoft, borderRadius: 8, padding: "8px 10px" }}>Regál je plný, není co doplňovat.</p>
+          ) : <>
+            {bake ? <p style={hint}>Pečivo se peče z polotovaru vždy na plný regál ({room} ks).</p> : stepper(`Kolik kusů doplnit (vejde se ${room})`, room)}
+            <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Kdo to udělá
+              <select className="ztc-field" value={workerPick} onChange={(e) => setWorkerPick(e.target.value)}>
+                <option value="">Kdo je zrovna volný (vybere se sám)</option>
+                {workers.map((w) => <option key={w.id} value={w.id} disabled={w.disabled}>{w.label}{w.disabled ? ` – ${w.reason}` : ` · ${mmss(w.seconds * 1000)}`}</option>)}
+              </select>
+            </label>
+            <button type="button" className="ztc-btn" disabled={!bake && (count < 1 || count > room)} onClick={() => sendRestock(cur, bake ? undefined : count, workerPick)}>{bake ? "Poslat upéct" : `Poslat doplnit ${count} ks`}</button>
+            {!bake && count > room && <p style={{ ...hint, color: ZC.red }}>Do regálu se vejde jen {room} ks.</p>}
+            {!workers.some((w) => !w.disabled) && <p style={{ ...hint, color: ZC.warn }}>Teď není na směně nikdo volný. Zkus to za chvíli, nebo uprav plán směn.</p>}
+            {cur.shelf > 0 && cur.expires < day && <p style={hint}>V regálu je prošlé zboží – při doplnění se vyřadí a odepíše.</p>}
+          </>}
+          <button type="button" className="ztc-btn2" onClick={() => log("Chybějící zboží", cur.name, "provedeno", "Chybějící zboží nahlášeno vedení.")}>Nahlásit, že zboží chybí</button>
+        </>;
+      })() : pickFirst}
     </>,
     inventory: <>{picker}{cur ? <>
       {prodCard(cur)}
@@ -11106,13 +11176,18 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
       {lock(canStock, "skladník nebo vedení")}
     </> : pickFirst}</>,
     expiry: <div style={card}>
-      {freshList.map((p) => { const done = checked.includes(`exp-${p.id}`); const left = p.expires - day; return (
-        <div key={p.id} className="ztc-row">
-          <span style={{ minWidth: 0 }}>
+      {freshList.map((p) => { const done = checked.includes(`exp-${p.id}`); const left = p.expires - day; const bad = left < 0 && p.shelf > 0; const task = taskOf(p.id); return (
+        <div key={p.id} className="ztc-row" style={{ flexWrap: "wrap" }}>
+          <span style={{ minWidth: 0, flex: "1 1 130px" }}>
             <b style={{ display: "block" }}>{p.name}</b>
-            <span style={{ fontSize: 12.5, fontWeight: left <= 0 ? 700 : 400, color: left < 0 ? ZC.red : left === 0 ? ZC.warn : ZC.mute }}>{left < 0 ? "Prošlé – stáhnout z regálu" : left === 0 ? "Spotřebovat dnes" : `Zbývá ${left} ${left === 1 ? "den" : left < 5 ? "dny" : "dní"}`}</span>
+            <span style={{ fontSize: 12.5, fontWeight: left <= 0 ? 700 : 400, color: left < 0 ? ZC.red : left === 0 ? ZC.warn : ZC.mute }}>{bad ? `Prošlé – ${p.shelf} ks v regálu` : left < 0 ? "Prošlé, regál je prázdný" : left === 0 ? "Spotřebovat dnes" : `Zbývá ${left} ${left === 1 ? "den" : left < 5 ? "dny" : "dní"}`}</span>
           </span>
-          <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`exp-${p.id}`); log("Kontrola expirace", p.name, "provedeno", `Zkontrolováno: ${p.name}.`); }}>{done ? "✓ Hotovo" : "Zkontrolováno"}</button>
+          {task ? <span style={{ fontSize: 12.5, fontWeight: 700, color: ZC.navy }}>{nameOf(task.employeeId).split(" ")[0]} mění · {mmss(progress(task).left)}</span> : bad ? (
+            <span style={{ display: "flex", gap: 6 }}>
+              {p.warehouse > 0 && <button type="button" className="ztc-mini" onClick={() => sendRestock(p)}>Vyměnit</button>}
+              <button type="button" className="ztc-mini" disabled={!canManage} title={canManage ? "" : "Odpis smí jen vedení"} onClick={() => { stockActions.writeOff(p.id); log("Odpis prošlého", `${p.name} · ${p.shelf} ks`); }}>Odepsat</button>
+            </span>
+          ) : <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`exp-${p.id}`); log("Kontrola expirace", p.name, "provedeno", `Zkontrolováno: ${p.name}.`); }}>{done ? "✓ Hotovo" : "Zkontrolováno"}</button>}
         </div>
       ); })}
       {!freshList.length && <div style={{ padding: 14, color: ZC.mute }}>Žádné čerstvé zboží ke kontrole.</div>}
@@ -11127,25 +11202,43 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
       <button type="button" className="ztc-btn" style={{ background: ZC.red }} disabled={!canManage || count < 1 || count > cur.shelf + cur.warehouse} onClick={() => { stockActions.writeOffCustom(cur.id, count, reason, note); log("Odpis zboží", `${cur.name} · ${count} ks · ${reason}${note ? ` · ${note}` : ""}`, "provedeno", `Odepsáno ${count} ks: ${cur.name}.`); setNote(""); }}>Odepsat {count} ks</button>
       {lock(canManage, "vedení prodejny")}
     </> : pickFirst}</>,
-    delivery: <>{picker}{cur ? <>
-      {prodCard(cur)}
-      {stepper(`Přijato kusů (na cestě: ${cur.ordered} ks)`)}
-      <input className="ztc-field" value={deliveryRef} onChange={(e) => setDeliveryRef(e.target.value)} placeholder="Číslo dodacího listu (nepovinné)" aria-label="Číslo dodacího listu" />
-      <button type="button" className="ztc-btn" disabled={!canStock || count < 1} onClick={() => { updateProduct(cur.id, { warehouse: cur.warehouse + count, ordered: Math.max(0, cur.ordered - count) }); log("Příjem zboží", `${cur.name} · přijato ${count} ks${deliveryRef ? ` · DL ${deliveryRef}` : ""}`, "provedeno", `Přijato ${count} ks na sklad: ${cur.name}.`); setDeliveryRef(""); }}>Přijmout {count} ks na sklad</button>
-      {lock(canStock, "skladník nebo vedení")}
-    </> : pickFirst}</>,
-    bakery: <div style={card}>
-      {products.filter((p) => p.category === "Pečivo").map((p) => { const done = checked.includes(`bak-${p.id}`); return (
-        <div key={p.id} className="ztc-row">
-          <span style={{ minWidth: 0 }}>
-            <b style={{ display: "block" }}>{p.name}</b>
-            <span style={{ fontSize: 12.5, color: p.shelf === 0 ? ZC.red : ZC.mute }}>Regál {p.shelf} ks · polotovar {p.warehouse} ks</span>
-          </span>
-          <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`bak-${p.id}`); log("Kontrola pečiva", `${p.name} · zkontrolováno`, "provedeno", `Zkontrolováno: ${p.name}.`); }}>{done ? "✓ Hotovo" : "Zkontrolováno"}</button>
-        </div>
-      ); })}
-      {!products.some((p) => p.category === "Pečivo") && <div style={{ padding: 14, color: ZC.mute }}>V katalogu teď není žádné pečivo.</div>}
-    </div>,
+    delivery: <>
+      <div style={card}>
+        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Na cestě</div>
+        {products.flatMap((p) => inboundOf(p).map((x, i) => ({ p, x, i }))).sort((a2, b2) => a2.x.at - b2.x.at).slice(0, 40).map(({ p, x, i }) => (
+          <div key={`${p.id}-${i}`} className="ztc-row">
+            <span style={{ minWidth: 0 }}><b style={{ display: "block" }}>{p.name}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{x.qty} ks · dorazí {hourLabel(x.at, day)}</span></span>
+            {x.express ? chip("Expres", ZC.warnSoft, ZC.warn) : chip("Závoz", ZC.navySoft, ZC.navy)}
+          </div>
+        ))}
+        {!products.some((p) => inboundOf(p).length) && <div style={{ padding: 14, color: ZC.mute }}>Nic není objednané. Zboží se po příjezdu naskladní samo.</div>}
+      </div>
+      <b style={{ marginTop: 4 }}>Objednat zboží</b>
+      {picker}{cur ? <>
+        {prodCard(cur)}
+        <p style={hint}>Na cestě je {cur.ordered} ks. Objedná se doporučené množství na běžný závoz a zaplatí se hned z účtu prodejny.</p>
+        <button type="button" className="ztc-btn" disabled={!canManage || !!cur.promo} onClick={() => { stockActions.order(cur.id); log("Objednávka zboží", `${cur.name} · doporučené množství`); }}>Objednat {cur.name}</button>
+        {cur.promo ? <p style={{ ...hint, color: ZC.warn }}>Akční zboží posílá jen centrála, doobjednat nejde.</p> : lock(canManage, "vedení prodejny")}
+      </> : pickFirst}
+    </>,
+    bakery: <>
+      {ovenBroken(equipment)
+        ? <p style={{ ...hint, color: ZC.red, background: ZC.redSoft, borderRadius: 8, padding: "8px 10px", fontWeight: 600 }}>Pec je porouchaná, péct nejde. Servis zavoláš v aplikaci Závada.</p>
+        : <p style={hint}>V peci je {bakeRunning} z {OVEN_SLOTS} míst. Peče jen člověk se zaměřením Pekárna.</p>}
+      <div style={card}>
+        {products.filter((p) => isBake(p)).map((p) => { const task = taskOf(p.id); return (
+          <div key={p.id} className="ztc-row">
+            <span style={{ minWidth: 0 }}>
+              <b style={{ display: "block" }}>{p.name}</b>
+              <span style={{ fontSize: 12.5, color: p.shelf === 0 ? ZC.red : ZC.mute }}>Regál {p.shelf} / {p.max} · polotovar {p.warehouse} ks</span>
+            </span>
+            {task ? <span style={{ fontSize: 12.5, fontWeight: 700, color: ZC.navy, whiteSpace: "nowrap" }}>{nameOf(task.employeeId).split(" ")[0]} peče · {mmss(progress(task).left)}</span>
+              : <button type="button" className="ztc-mini" disabled={p.warehouse === 0 || roomOf(p) === 0 || ovenBroken(equipment) || bakeRunning >= OVEN_SLOTS} title={p.warehouse === 0 ? "Došel polotovar" : roomOf(p) === 0 ? "Regál je plný" : ""} onClick={() => sendRestock(p)}>{p.warehouse === 0 ? "Bez polotovaru" : roomOf(p) === 0 ? "Plný regál" : "Upéct"}</button>}
+          </div>
+        ); })}
+        {!products.some((p) => isBake(p)) && <div style={{ padding: 14, color: ZC.mute }}>V katalogu teď není žádné pečivo.</div>}
+      </div>
+    </>,
     clean: <div style={card}>
       {ZEBRA_CLEAN.map((x) => { const done = checked.includes(`cl-${x}`); return (
         <div key={x} className="ztc-row">
@@ -11163,11 +11256,37 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
       <button type="button" className="ztc-btn" onClick={() => { log("Kontrola prodejny", `${note || "Kontrola provedena, bez závad"}${photo ? ` · foto ${photo}` : ""}`, "provedeno", "Kontrola prodejny uložena."); setNote(""); setPhoto(""); }}>Uložit kontrolu</button>
     </>,
     fault: <>
+      <div style={card}>
+        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Porouchané vybavení</div>
+        {broken.map((e) => (
+          <div key={e.id} className="ztc-row" style={{ flexWrap: "wrap" }}>
+            <span style={{ minWidth: 0, flex: "1 1 130px" }}>
+              <b style={{ display: "block" }}>{e.name}</b>
+              <span style={{ fontSize: 12.5, color: e.fixBy ? ZC.mute : ZC.red }}>{e.fault ?? "Porucha"} · {e.fixBy ? `opravuje ${e.fixBy}${e.fixAt != null ? `, hotovo ${hourLabel(e.fixAt, day)}` : ""}` : "nikdo to neřeší"}</span>
+            </span>
+            {!e.fixBy && <button type="button" className="ztc-mini" disabled={!canManage} title={canManage ? "" : "Servis smí zavolat jen vedení"} onClick={() => { onService(e.id); log("Objednán servis", e.name); }}>Zavolat servis</button>}
+          </div>
+        ))}
+        {!broken.length && <div style={{ padding: 14, color: ZC.mute }}>Všechno vybavení funguje.</div>}
+      </div>
+      <b style={{ marginTop: 4 }}>Nahlásit něco jiného</b>
       <textarea className="ztc-field" rows={5} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Co nefunguje a kde? Např. mrazák č. 2 u pokladen netěsní." aria-label="Popis závady" />
       <button type="button" className="ztc-btn" disabled={!note.trim()} onClick={() => { log("Hlášení technické závady", note, "provedeno", "Závada nahlášena vedení."); setNote(""); }}>Nahlásit závadu</button>
       {!note.trim() && <p style={hint}>Nejdřív popiš závadu, pak ji půjde odeslat.</p>}
     </>,
     tasks: <>
+      <div style={card}>
+        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Z prodejny právě teď</div>
+        {([
+          [expired.length, `Prošlé zboží v regálu: ${expired.length}`, "expiry"],
+          [toFill.length, `Dochází a je ve skladu: ${toFill.length}`, "replenish"],
+          [broken.length, `Porouchané vybavení: ${broken.length}`, "fault"],
+        ] as const).filter(([n]) => n > 0).map(([, text, target]) => (
+          <div key={target} className="ztc-row"><span style={{ fontWeight: 600 }}>{text}</span><button type="button" className="ztc-mini" onClick={() => open(target)}>Řešit</button></div>
+        ))}
+        {storeTodo === 0 && <div style={{ padding: 14, color: ZC.mute }}>Prodejna teď nic nepotřebuje.</div>}
+      </div>
+      <b style={{ marginTop: 4 }}>Zadané úkoly</b>
       <div style={card}>
         {data.tasks.map((t) => (
           <div key={t.id} className="ztc-row">
@@ -11192,16 +11311,35 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
       </div>
     </>,
     attendance: <>
-      <div style={pad}>
-        <span style={{ fontSize: 12.5, color: ZC.mute }}>Přihlášen(a)</span>
-        <b style={{ fontSize: 17 }}>{data.employee}</b>
-        <span style={{ fontSize: 13 }}>{(() => { const last = myLogs.find((l) => l.action.startsWith("Docházka")); return last ? `Poslední záznam: ${last.detail.toLowerCase()}, ${last.at}` : "Dnes zatím bez záznamu docházky."; })()}</span>
+      {(() => {
+        const mine = shifts.flatMap((sh) => sh.members.map((m) => ({ m, sh }))).find(({ m }) => m.employeeId === data.employeeId);
+        const t = mine ? memberTimes(mine.sh, mine.m) : null;
+        const here = dutyIds.has(data.employeeId);
+        return (
+          <div style={pad}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <b style={{ fontSize: 17 }}>{data.employee}</b>
+              {here ? chip("V práci", ZC.greenSoft, ZC.green) : chip(mine ? "Mimo směnu" : "Dnes volno", "#e9ecea", ZC.mute)}
+            </div>
+            {mine && t ? <span>Dnes {mine.sh.name.toLowerCase()} směna, {t.start}–{t.end}. Pozice: {mine.m.position}{mine.m.coversCash ? ", odbíhá na pokladnu" : ""}.</span> : <span style={{ color: ZC.mute }}>V dnešním plánu směn není.</span>}
+            {(() => { const job = tasks.find((k) => k.employeeId === data.employeeId); return job ? running(job, true) : null; })()}
+          </div>
+        );
+      })()}
+      <div style={card}>
+        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Teď na prodejně ({onDuty.length})</div>
+        {onDuty.map(({ m, s: sh }) => { const job = tasks.find((k) => k.employeeId === m.employeeId); const jp = job ? products.find((p) => p.id === job.productId) : undefined; return (
+          <div key={`${sh.id}-${m.employeeId}`} className="ztc-row">
+            <span style={{ minWidth: 0 }}><b style={{ display: "block" }}>{nameOf(m.employeeId)}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{m.position} · {sh.name}</span></span>
+            {job ? chip(`${jp && isBake(jp) ? "Peče" : "Doplňuje"} ${mmss(progress(job).left)}`, ZC.navySoft, ZC.navy) : <span style={{ fontSize: 12.5, color: ZC.mute }}>volný</span>}
+          </div>
+        ); })}
+        {!onDuty.length && <div style={{ padding: 14, color: ZC.mute }}>Teď neběží žádná směna.</div>}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
         <button type="button" className="ztc-btn" style={{ background: ZC.green }} onClick={() => log("Docházka – příchod", "Příchod na směnu", "provedeno", "Příchod zapsán.")}>Příchod</button>
         <button type="button" className="ztc-btn2" onClick={() => log("Docházka – odchod", "Odchod ze směny", "provedeno", "Odchod zapsán.")}>Odchod</button>
       </div>
-      <p style={hint}>Záznam se ukládá do historie terminálu.</p>
     </>,
     results: <>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
@@ -11302,9 +11440,9 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
             {view === "home" ? home : view === "profile" ? profile : screens[view]}
           </div>
           {feedback && (
-            <div role="status" style={{ margin: "0 10px 8px", padding: "9px 12px", borderRadius: 10, fontSize: 13, fontWeight: 600, flexShrink: 0, background: feedback.tone === "ok" ? ZC.green : ZC.warnSoft, color: feedback.tone === "ok" ? "#fff" : ZC.warn, display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+            <div role="status" style={{ margin: "0 10px 8px", padding: "9px 12px", borderRadius: 10, fontSize: 13, fontWeight: 600, flexShrink: 0, background: feedback.tone === "ok" ? ZC.green : feedback.tone === "info" ? ZC.navy : ZC.warnSoft, color: feedback.tone === "warn" ? ZC.warn : "#fff", display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
               <span>{feedback.text}</span>
-              <button type="button" onClick={() => setFeedback(null)} aria-label="Zavřít hlášku" style={{ border: 0, background: "transparent", fontSize: 18, lineHeight: 1, padding: "0 2px" }}>×</button>
+              <button type="button" onClick={() => setFeedback(null)} aria-label="Zavřít hlášku" style={{ border: 0, background: "transparent", color: "inherit", fontSize: 18, lineHeight: 1, padding: "0 2px" }}>×</button>
             </div>
           )}
           {beam > 0 && <span key={beam} className="ztc-beam" aria-hidden="true" />}
@@ -11325,7 +11463,12 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
       <div style={{ flex: "1 1 270px", maxWidth: 400, minWidth: 0, display: "grid", gap: 10, alignContent: "start" }}>
         <div>
           <h2 style={{ margin: "4px 40px 4px 0", fontSize: 21 }}>Terminál Zebra TC56</h2>
-          <p style={{ ...hint, fontSize: 13 }}>Pracuje se stejným zbožím a zásobami jako zbytek hry. Co tu doplníš, přijmeš nebo odepíšeš, uvidíš hned i v Zásobách.</p>
+          <p style={{ ...hint, fontSize: 13 }}>Je napojený na chod prodejny. Doplnění a pečení dostane člověk ze směny a chvíli mu to trvá, odpisy, slevy a objednávky platí hned.</p>
+        </div>
+        <div style={{ ...card, padding: 12, display: "grid", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}><b>Právě se dělá</b><span style={{ fontSize: 12.5, color: ZC.mute }}>na směně {onDuty.length} lidí</span></div>
+          {tasks.map((t) => running(t, true))}
+          {!tasks.length && <span style={{ fontSize: 13, color: ZC.mute }}>Nikdo teď nedoplňuje ani nepeče. Pošli někoho z aplikace Doplnit.</span>}
         </div>
         <div style={card}>
           <div style={{ padding: "10px 12px", borderBottom: `1px solid ${ZC.line}`, display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
@@ -11730,12 +11873,15 @@ export default function Home() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMin, day, clockReady]);
+  const invAllDone = (s: Shift) => !!s.inventory && s.inventory.tasks.length > 0 && s.inventory.tasks.every((t) => t.done);
+  const invDoneKey = [...safePlan, ...prevPlan].filter((s) => !s.inventory?.result && invAllDone(s)).map((s) => s.id).join(",");
   useEffect(() => {
     if (!clockReady) return;
-    // 2) Skončená inventura (dnešní bez přesahu přes půlnoc, nebo včerejší) – vyhodnocení.
+    // 2) Skončená inventura – vyhodnocení. Končí buď časem směny, nebo hned, jak jsou splněné všechny úkoly
+    // (dřív se na protokol čekalo až do konce směny, i když bylo dávno hotovo).
     const ended: { s: Shift; id: string }[] = [
-      ...safePlan.filter((s) => s.inventory && !s.inventory.result && !isOvernight(s) && nowMin >= toMin(s.end)).map((s) => ({ s, id: s.id })),
-      ...prevPlan.filter((s) => s.inventory && !s.inventory.result && (!isOvernight(s) || nowMin >= toMin(s.end))).map((s) => ({ s, id: `${s.id}${PREV_SHIFT}` })),
+      ...safePlan.filter((s) => s.inventory && !s.inventory.result && (invAllDone(s) || (!isOvernight(s) && nowMin >= toMin(s.end)))).map((s) => ({ s, id: s.id })),
+      ...prevPlan.filter((s) => s.inventory && !s.inventory.result && (invAllDone(s) || !isOvernight(s) || nowMin >= toMin(s.end))).map((s) => ({ s, id: `${s.id}${PREV_SHIFT}` })),
     ];
     ended.forEach(({ s, id }) => {
       if (invDoneRef.current.has(id)) return;
@@ -11778,12 +11924,13 @@ export default function Home() {
         people: s.members.map((m) => nameOf(m.employeeId)).filter(Boolean), lines,
         tasksDone: tasks.filter((t) => t.done).length, tasksTotal: tasks.length,
       };
-      const result = `✓ Inventura dokončena · rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} · výsledek ${money(plus - manko)}`;
+      const early = isOvernight(s) ? (s.id === id ? true : nowMin < toMin(s.end)) : nowMin < toMin(s.end);
+      const result = `✓ Inventura dokončena${early ? ` v ${clock}, před koncem směny` : ""} · rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} · výsledek ${money(plus - manko)}`;
       editShift(id, (x) => (x.inventory ? { ...x, inventory: { ...x.inventory, result, ok: true, report } } : x));
       addEvent("📋", manko - plus > 2000 ? "red" : "green", "Inventura dokončena", `Rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} – protokol je v Přehledu i v plánu směn`);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [absHour, clockReady]);
+  }, [absHour, clockReady, invDoneKey]);
   const setShiftMembers = (id: string, members: Member[]) => {
     const old = findShift(id);
     old?.members.forEach((o) => {
@@ -13003,7 +13150,7 @@ export default function Home() {
     },
     placeOrder: (lines, express) => placeOrder(lines, express),
     workersFor,
-    restock: (id, workerId) => {
+    restock: (id, workerId, qty) => {
       const p = productOf(id);
       if (!p) return;
       if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
@@ -13017,18 +13164,22 @@ export default function Home() {
       const worker = chosen ?? pickWorker(p.category);
       if (!worker) return setNotice(isBake(p) ? "Na směně není nikdo volný se zaměřením Pekárna, kdo by mohl péct." : "Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
       const bake = isBake(p);
-      const secs = restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake);
+      // Jen část regálu (zadaný počet kusů, např. ze Zebry) zabere úměrně míň času.
+      const full = Math.max(1, Math.min(p.warehouse, p.max - (p.shelf > 0 && p.expires < day ? 0 : p.shelf)));
+      const part = !bake && qty != null && qty > 0 ? Math.min(Math.round(qty), full) : undefined;
+      const secs = Math.max(15, Math.round(restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake) * (part ? Math.max(0.35, part / full) : 1)));
       setStockTasks((list) => [...list, {
         id: crypto.randomUUID(), productId: id, employeeId: worker.employeeId, doneAt: absHour + 1,
-        startMs: Date.now() + devOffset(), durationMs: secs * 1000,
+        startMs: Date.now() + devOffset(), durationMs: secs * 1000, qty: part,
       }]);
       if (bake) {
         addEvent("◐", "gold", `Pečení: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) peče z polotovaru · ${mmss(secs * 1000)}`);
         setNotice(`${nameOf(worker.employeeId)} jde péct ${p.name} z polotovaru – v troubě to bude ${mmss(secs * 1000)} min.`);
       } else {
-        addEvent("▣", "gold", `Doplňování: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) jde doplnit regál · ${mmss(secs * 1000)}`);
-        setNotice(`${nameOf(worker.employeeId)} jde doplnit ${p.name} – zabere to ${mmss(secs * 1000)} min.`);
+        addEvent("▣", "gold", `Doplňování: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) jde doplnit ${part ? `${part} ks` : "regál"} · ${mmss(secs * 1000)}`);
+        setNotice(`${nameOf(worker.employeeId)} jde doplnit ${part ? `${part} ks ` : ""}${p.name} – zabere to ${mmss(secs * 1000)} min.`);
       }
+      return nameOf(worker.employeeId);
     },
     // Jedním kliknutím pošle doplnit všechno, co skoro dochází (každého člověka max. na jednu věc, pekař až 4 druhy).
     restockLow: () => {
@@ -14203,7 +14354,7 @@ export default function Home() {
       if (!p) return;
       const expired = p.shelf > 0 && p.expires < day;
       const base = expired ? 0 : p.shelf;
-      const qty = Math.min(p.warehouse, p.max - base);
+      const qty = Math.min(p.warehouse, p.max - base, k.qty ?? Infinity);
       const name = nameOf(k.employeeId);
       if (expired) {
         const loss = Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
@@ -14214,7 +14365,7 @@ export default function Home() {
         if (x.id !== p.id) return x;
         const xExpired = x.shelf > 0 && x.expires < day;
         const xBase = xExpired ? 0 : x.shelf;
-        const xQty = Math.min(x.warehouse, x.max - xBase);
+        const xQty = Math.min(x.warehouse, x.max - xBase, k.qty ?? Infinity);
         return {
           ...x, shelf: xBase + xQty, warehouse: x.warehouse - xQty,
           expires: xBase === 0 ? day + x.shelfLife : x.expires, discount: xBase === 0 ? false : x.discount, discountPct: xBase === 0 ? undefined : x.discountPct,
@@ -15105,7 +15256,8 @@ export default function Home() {
         >
           <div style={{ position: "relative", width: "min(100%, 860px)", maxHeight: "100%", overflowY: "auto", borderRadius: 18, background: "#eef1ef", padding: "14px 16px 8px", boxShadow: "0 24px 80px #0008" }}>
             <button type="button" onClick={() => setZebraOpen(false)} aria-label="Zavřít terminál" style={{ position: "sticky", top: 0, float: "right", zIndex: 5, border: 0, borderRadius: 999, width: 34, height: 34, background: "#26332c", color: "white", fontSize: 20, cursor: "pointer", marginBottom: -34 }}>×</button>
-            <ZebraTerminalPage products={products} setProducts={setProducts} day={day} stockActions={stockActions} employees={employees} />
+            <ZebraTerminalPage products={products} setProducts={setProducts} day={day} stockActions={stockActions} employees={employees}
+              tasks={stockTasks} notice={notice} shifts={safePlan} dutyIds={dutyIds} equipment={equipment} onService={callService} />
           </div>
         </div>
       )}
