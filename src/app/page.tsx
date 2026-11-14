@@ -189,7 +189,7 @@ const isOvernight = (s: { start: string; end: string }) => toMin(s.end) <= toMin
 // Přípona id u noční směny, která po půlnoci ještě běží ze včerejšího plánu.
 const PREV_SHIFT = "@prev";
 // Jak daleko dopředu jde plánovat směny (dny).
-const PLAN_HORIZON = 35;
+const PLAN_HORIZON = 55;
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
 const sumNeeds = (list: Shift[]): Needs => ({
