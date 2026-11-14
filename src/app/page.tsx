@@ -10868,13 +10868,79 @@ const ZEBRA_INITIAL: ZebraState = {
   ],
   messages: ["Vítejte v pracovním terminálu prodejny 014."],
 };
+const ZEBRA_ROLES: ZebraRole[] = ["Zaměstnanec", "Pokladní", "Skladník", "Zástupce vedoucího", "Vedoucí prodejny"];
+// Aplikace na ploše terminálu: [klíč, název na ploše, nadpis obrazovky].
 const ZEBRA_MODULES = [
-  ["scan", "Zboží", "▦"], ["prices", "Ceny", "▤"], ["replenish", "Doplnit", "＋"], ["inventory", "Inventura", "▥"],
-  ["expiry", "Expirace", "◷"], ["writeoff", "Odpisy", "⌫"], ["delivery", "Příjem", "⇩"], ["bakery", "Pekárna", "♨"],
-  ["clean", "Úklid", "✓"], ["store", "Kontrola", "⌕"], ["fault", "Závada", "⚠"], ["tasks", "Úkoly", "☷"],
-  ["messages", "Zprávy", "✉"], ["attendance", "Směna", "◴"], ["results", "Výsledky", "▥"],
+  ["scan", "Zboží", "Vyhledat zboží"], ["prices", "Ceny", "Kontrola cenovky"], ["replenish", "Doplnit", "Doplnění regálu"],
+  ["inventory", "Inventura", "Přepočet regálu"], ["expiry", "Expirace", "Kontrola čerstvosti"], ["writeoff", "Odpisy", "Odpis zboží"],
+  ["delivery", "Příjem", "Příjem dodávky"], ["bakery", "Pekárna", "Pečivo a pekárna"], ["clean", "Úklid", "Úklid a hygiena"],
+  ["store", "Kontrola", "Kontrola prodejny"], ["fault", "Závada", "Nahlásit závadu"], ["tasks", "Úkoly", "Moje úkoly"],
+  ["messages", "Zprávy", "Zprávy vedení"], ["attendance", "Směna", "Moje směna"], ["results", "Výsledky", "Moje výsledky"],
 ] as const;
 type ZebraModule = typeof ZEBRA_MODULES[number][0];
+type ZebraView = ZebraModule | "home" | "profile";
+const ZEBRA_CLEAN = ["Úklid prodejní plochy", "Úklid zázemí", "Dezinfekce kontaktních ploch", "Kontrola hygienických pomůcek", "Kontrola čistoty chladicích zařízení"];
+// Barvy terminálu: grafitové tělo, světlý displej, žluté skenovací tlačítko jako na skutečném zařízení.
+const ZC = {
+  body: "#24282d", bodyEdge: "#14171a", screen: "#f1f3f0", card: "#ffffff", ink: "#14212b", mute: "#5d6975", line: "#dbe0dd",
+  navy: "#143a52", navySoft: "#e3ecf2", amber: "#f4b400", green: "#17734a", greenSoft: "#e4f3ea", red: "#b42318", redSoft: "#fdecea", warn: "#8a5a00", warnSoft: "#fff3cf",
+};
+const ZEBRA_ICONS: Record<ZebraModule | "back" | "user", string> = {
+  scan: "M4 6v12M7 6v12M10 6v12M13 6v12M16 6v12M20 6v12",
+  prices: "M3 12V4h8l10 10-8 8L3 12zM7.5 8.5h.01",
+  replenish: "M4 8l8-4 8 4v8l-8 4-8-4V8zM12 12v8M4 8l8 4 8-4",
+  inventory: "M9 4h6v3H9zM7 5H5v15h14V5h-2M8 11h8M8 15h5",
+  expiry: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2",
+  writeoff: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
+  delivery: "M3 6h11v10H3zM14 10h4l3 3v3h-7M7 19a2 2 0 100-4 2 2 0 000 4zM17 19a2 2 0 100-4 2 2 0 000 4z",
+  bakery: "M4 11a4 4 0 014-4h8a4 4 0 014 4c0 1.2-.8 2-2 2v6H6v-6c-1.2 0-2-.8-2-2zM9 7v3M12 7v3M15 7v3",
+  clean: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18",
+  store: "M11 18a7 7 0 100-14 7 7 0 000 14zM20 20l-4-4",
+  fault: "M12 4l9 16H3L12 4zM12 10v4M12 17h.01",
+  tasks: "M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9",
+  messages: "M4 5h16v11H9l-5 4V5z",
+  attendance: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5h4",
+  results: "M5 20V10M12 20V4M19 20v-7",
+  back: "M15 5l-7 7 7 7",
+  user: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 20c0-3.3 3.6-6 8-6s8 2.7 8 6",
+};
+function ZebraIcon({ name, size = 22 }: { name: keyof typeof ZEBRA_ICONS; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={ZEBRA_ICONS[name]} />
+    </svg>
+  );
+}
+const ZEBRA_CSS = `
+.ztc { font-family: Roboto, "Segoe UI", system-ui, -apple-system, Arial, sans-serif; color: ${ZC.ink}; font-size: 14px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.ztc *, .ztc *::before, .ztc *::after { box-sizing: border-box; }
+.ztc button { font: inherit; color: inherit; cursor: pointer; }
+.ztc button:disabled { cursor: not-allowed; opacity: .45; }
+.ztc :focus-visible { outline: 3px solid ${ZC.amber}; outline-offset: 2px; }
+.ztc-field { width: 100%; border: 1px solid #c3cbc7; border-radius: 10px; padding: 11px 12px; font: inherit; background: #fff; color: ${ZC.ink}; }
+.ztc-field::placeholder { color: #8a949c; }
+.ztc-btn { width: 100%; border: 0; border-radius: 10px; padding: 13px 12px; background: ${ZC.navy}; color: #fff !important; font-weight: 700 !important; }
+.ztc-btn:not(:disabled):active { transform: translateY(1px); }
+.ztc-btn2 { width: 100%; border: 1px solid #c3cbc7; border-radius: 10px; padding: 12px; background: #fff; font-weight: 600 !important; }
+.ztc-btn2:not(:disabled):hover { background: #f5f7f5; }
+.ztc-mini { border: 1px solid #c3cbc7; border-radius: 8px; padding: 7px 11px; background: #fff; font-weight: 600 !important; font-size: 13px !important; white-space: nowrap; }
+.ztc-mini.done { background: ${ZC.greenSoft}; border-color: #b5dcc4; color: ${ZC.green} !important; }
+.ztc-app { border: 0; background: transparent; padding: 8px 2px; border-radius: 12px; display: grid; justify-items: center; gap: 6px; font-size: 12.5px !important; font-weight: 600 !important; min-width: 0; }
+.ztc-app:hover .ztc-app-ic { background: ${ZC.navy}; color: #fff; }
+.ztc-app-ic { position: relative; width: 50px; height: 50px; border-radius: 15px; background: #fff; border: 1px solid ${ZC.line}; display: grid; place-items: center; color: ${ZC.navy}; transition: background .12s, color .12s; }
+.ztc-badge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: ${ZC.red}; color: #fff; font-size: 11.5px; font-weight: 700; display: grid; place-items: center; border: 2px solid ${ZC.screen}; }
+.ztc-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 0; border-bottom: 1px solid #edf0ee; background: #fff; text-align: left; }
+.ztc-row:last-child { border-bottom: 0; }
+button.ztc-row:hover { background: #f6f8f6; }
+button.ztc-row.on { background: ${ZC.navySoft}; box-shadow: inset 3px 0 0 ${ZC.navy}; }
+.ztc-scroll { scrollbar-width: thin; }
+.ztc-scanbtn { border: 0; height: 30px; width: 46%; border-radius: 9px; background: ${ZC.amber}; color: #3a2b00 !important; font-weight: 800 !important; font-size: 12.5px !important; letter-spacing: .4px; box-shadow: inset 0 -3px 0 #c48f00, 0 1px 0 #0006; }
+.ztc-scanbtn:active { transform: translateY(2px); box-shadow: inset 0 -1px 0 #c48f00; }
+.ztc-beam { position: absolute; left: 6%; right: 6%; top: 46%; height: 3px; border-radius: 3px; background: #ff3b30; box-shadow: 0 0 14px 3px #ff3b3088; pointer-events: none; animation: ztc-beam .55s ease-out forwards; }
+@keyframes ztc-beam { 0% { opacity: 0; transform: scaleX(.2); } 25% { opacity: 1; transform: scaleX(1); } 100% { opacity: 0; transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { .ztc-beam { animation-duration: .01s; } .ztc-app-ic { transition: none; } }
+`;
+
 function ZebraTerminalPage({ products, setProducts, day, stockActions, employees }: {
   products: Product[];
   setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
@@ -10883,28 +10949,35 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
   employees: Employee[];
 }) {
   const [data, setData, ready] = usePersisted<ZebraState>("sms-zebra-terminal-v2", ZEBRA_INITIAL, (x) => !!x && typeof x === "object" && Array.isArray((x as ZebraState).logs) && Array.isArray((x as ZebraState).tasks));
-  const [module, setModule] = useState<ZebraModule>("scan");
+  const [view, setView] = useState<ZebraView>("home");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [note, setNote] = useState("");
   const [reason, setReason] = useState<WoReason>("Prošlé");
-  const [feedback, setFeedback] = useState("");
+  const [feedback, setFeedback] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   const [photo, setPhoto] = useState("");
   const [message, setMessage] = useState("");
   const [deliveryRef, setDeliveryRef] = useState("");
+  const [checked, setChecked] = useState<string[]>([]); // co už bylo při tomhle otevření terminálu odškrtnuto
+  const [beam, setBeam] = useState(0);
+
   const canManage = data.role === "Vedoucí prodejny" || data.role === "Zástupce vedoucího";
   const canStock = canManage || data.role === "Skladník";
-  const selectedProduct = products.find((p) => p.id === selected) ?? products[0];
-  const visibleProducts = products.filter((p) => !query.trim() || p.name.toLocaleLowerCase("cs").includes(query.trim().toLocaleLowerCase("cs")) || p.category.toLocaleLowerCase("cs").includes(query.trim().toLocaleLowerCase("cs")));
-  const choose = (id: string) => { setSelected(id); setFeedback(""); };
-  const log = (action: string, detail: string, kind: "provedeno" | "potvrzeno" = "provedeno") => {
-    setData((d) => ({ ...d, logs: [{ id: crypto.randomUUID(), at: new Date().toLocaleString("cs-CZ"), employee: d.employee, action, detail, kind }, ...d.logs].slice(0, 300) }));
-    setFeedback(kind === "provedeno" ? "Provedená činnost byla uložena." : "Úkol byl potvrzen. Samotné potvrzení není důkazem provedení práce.");
-  };
-  const updateProduct = (id: string, patch: Partial<Product>) => setProducts((list) => list.map((p) => p.id === id ? { ...p, ...patch } : p));
+  const cur = products.find((p) => p.id === selected);
+  const q = query.trim().toLocaleLowerCase("cs");
+  const visible = products.filter((p) => !q || p.name.toLocaleLowerCase("cs").includes(q) || p.category.toLocaleLowerCase("cs").includes(q));
   const count = Math.max(0, Math.floor(Number(quantity) || 0));
-  const chooseModule = (id: ZebraModule) => { setModule(id); setFeedback(""); setQuery(""); };
+  const say = (text: string, tone: "ok" | "warn" = "ok") => setFeedback({ text, tone });
+  const log = (action: string, detail: string, kind: "provedeno" | "potvrzeno" = "provedeno", text?: string) => {
+    setData((d) => ({ ...d, logs: [{ id: crypto.randomUUID(), at: new Date().toLocaleString("cs-CZ"), employee: d.employee, action, detail, kind }, ...d.logs].slice(0, 300) }));
+    say(text ?? (kind === "provedeno" ? "Uloženo do historie terminálu." : "Úkol potvrzen. Potvrzení samo není důkaz, že je práce hotová."), kind === "provedeno" ? "ok" : "warn");
+  };
+  const updateProduct = (id: string, patch: Partial<Product>) => setProducts((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  const open = (v: ZebraView) => { setView(v); setFeedback(null); setQuery(""); setQuantity("1"); setNote(""); };
+  const choose = (id: string) => { setSelected(id); setFeedback(null); setQuantity("1"); };
+  const mark = (key: string) => setChecked((l) => (l.includes(key) ? l : [...l, key]));
+
   useEffect(() => {
     if (!employees.length) return;
     if (!data.employeeId || !employees.some((e) => e.id === data.employeeId)) {
@@ -10912,58 +10985,370 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
       setData((d) => ({ ...d, employeeId: first.id, employee: first.name }));
     }
   }, [employees, data.employeeId, setData]);
+  useEffect(() => {
+    if (!beam) return;
+    const t = window.setTimeout(() => setBeam(0), 600);
+    return () => window.clearTimeout(t);
+  }, [beam]);
+
   if (!ready) return <div style={{ padding: 20 }}>Načítám terminál…</div>;
-  const screenCard: React.CSSProperties = { background: "#fff", border: "1px solid #d8e0da", borderRadius: 9, padding: 8, display: "grid", gap: 7 };
-  const field: React.CSSProperties = { width: "100%", boxSizing: "border-box", border: "1px solid #cbd5ce", borderRadius: 7, padding: "9px 8px", fontSize: 12, background: "#fff", color: "#17251d" };
-  const action: React.CSSProperties = { border: 0, borderRadius: 7, padding: "10px 8px", background: "#236b47", color: "white", fontWeight: 800, fontSize: 12, cursor: "pointer" };
-  const soft: React.CSSProperties = { border: "1px solid #cbd5ce", borderRadius: 7, padding: "9px 8px", background: "#f5f8f5", color: "#244432", fontWeight: 700, fontSize: 11, cursor: "pointer" };
-  const itemRow: React.CSSProperties = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, padding: "7px 0", borderBottom: "1px solid #edf0ed", fontSize: 11 };
-  const productPicker = <>
-    <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Hledat podle názvu zboží…" style={field} />
-    <div style={{ maxHeight: 155, overflowY: "auto", border: "1px solid #e2e8e3", borderRadius: 7, padding: "0 7px" }}>
-      {visibleProducts.slice(0, 60).map((p) => <button key={p.id} onClick={() => choose(p.id)} style={{ ...itemRow, width: "100%", border: 0, borderBottom: "1px solid #edf0ed", background: selected === p.id ? "#eaf4ed" : "white", textAlign: "left", cursor: "pointer", color: "#17251d" }}><span style={{ minWidth: 0 }}><b>{p.name}</b><br /><span style={{ color: "#66756b" }}>{p.category}</span></span><b>{p.price.toFixed(2).replace(".", ",")} Kč</b></button>)}
-      {!visibleProducts.length && <div style={{ padding: 10, fontSize: 11, color: "#66756b" }}>Žádné zboží nenalezeno.</div>}
-    </div>
-  </>;
-  const currentProduct = selectedProduct;
-  return <div style={{ display: "grid", justifyItems: "center", gap: 12, padding: "6px 0 20px" }}>
-    <div style={{ textAlign: "center", maxWidth: 480 }}><div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 2, color: "#66756b" }}>PRACOVNÍ ZAŘÍZENÍ · PRODEJNA 014</div><h2 style={{ margin: "4px 0", fontSize: 22 }}>Zebra TC56</h2><p style={{ margin: 0, fontSize: 12, color: "#66756b" }}>Ovládání terminálu je přímo na displeji zařízení.</p></div>
-    <div style={{ position: "relative", width: "min(100%, 520px)", aspectRatio: "2 / 3", filter: "drop-shadow(0 14px 22px #10182835)" }}>
-      <img src="/zebra-tc56.png" alt="Zebra TC56 – pracovní terminál" style={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }} />
-      <div style={{ position: "absolute", left: "21.7%", top: "12.6%", width: "56.5%", height: "67.3%", overflow: "hidden", background: "#f4f7f4", color: "#17251d", display: "flex", flexDirection: "column", borderRadius: 2, fontFamily: "Arial, sans-serif" }}>
-        <div style={{ background: "#174d32", color: "white", padding: "5px 6px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 8, flexShrink: 0 }}><b>SMS · PRODEJNA 014</b><span>● Wi-Fi&nbsp;  🔋</span></div>
-        <div style={{ background: "#e8f0e9", padding: "5px 6px", fontSize: 8, borderBottom: "1px solid #d5dfd7", flexShrink: 0 }}>
-          <b style={{ display: "block", fontSize: 10 }}>Dobrý den, {data.employee.split(" ")[0]}!</b>
-          <div style={{ display: "flex", gap: 4, alignItems: "center", marginTop: 3 }}><select aria-label="Přihlášený zaměstnanec" value={data.employeeId} onChange={(e) => { const e1 = employees.find((x) => x.id === e.target.value); if (e1) setData((d) => ({ ...d, employeeId: e1.id, employee: e1.name })); }} style={{ ...field, padding: 3, fontSize: 8, flex: 1, minWidth: 0 }}>{employees.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select><select aria-label="Oprávnění" value={data.role} onChange={(e) => setData((d) => ({ ...d, role: e.target.value as ZebraRole }))} style={{ ...field, width: 86, padding: 3, fontSize: 8 }}>{(["Zaměstnanec", "Pokladní", "Skladník", "Zástupce vedoucího", "Vedoucí prodejny"] as ZebraRole[]).map((r) => <option key={r}>{r}</option>)}</select></div>
+
+  // Co na prodejně právě hoří – ukazuje se na ploše a jako odznaky u aplikací.
+  const lv = (p: Product) => levelOf(p, day);
+  const expired = products.filter((p) => lv(p) === "expired");
+  const toFill = products.filter((p) => (lv(p) === "out" || lv(p) === "low") && p.warehouse > 0);
+  const freshList = products
+    .filter((p) => p.expires - day <= 2 || p.category === "Pečivo" || p.category === "MOPRO" || p.category === "MASO")
+    .sort((a, b) => a.expires - b.expires).slice(0, 40);
+  const openTasks = data.tasks.filter((t) => !t.done).length;
+  const badges: Partial<Record<ZebraModule, number>> = { expiry: expired.length, replenish: toFill.length, tasks: openTasks };
+  const myLogs = data.logs.filter((x) => x.employee === data.employee);
+  const firstName = data.employee.split(" ")[0];
+  const title = view === "home" ? "" : view === "profile" ? "Přihlášení" : ZEBRA_MODULES.find((x) => x[0] === view)?.[2] ?? "";
+  const productViews: ZebraView[] = ["scan", "prices", "replenish", "inventory", "writeoff", "delivery"];
+
+  // Žluté tlačítko na těle terminálu: načte zboží, které nejvíc potřebuje pozornost.
+  const scan = () => {
+    setBeam(Date.now());
+    const pool = (view === "replenish" ? toFill : []).concat([...products].sort((a, b) => LEVELS[lv(b)].rank - LEVELS[lv(a)].rank));
+    const next = pool.find((p) => p.id !== selected) ?? pool[0];
+    if (!next) return say("Není co skenovat – katalog je prázdný.", "warn");
+    if (!productViews.includes(view)) { setView("scan"); setNote(""); }
+    setQuery(""); setQuantity("1"); setSelected(next.id);
+    say(`Načteno: ${next.name}`);
+  };
+
+  const chip = (text: string, bg: string, fg: string) => (
+    <span style={{ background: bg, color: fg, borderRadius: 999, padding: "3px 9px", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>{text}</span>
+  );
+  const levelChip = (p: Product) => { const l = LEVELS[lv(p)]; return chip(l.label, l.bg, l.fg); };
+  const card: React.CSSProperties = { background: ZC.card, border: `1px solid ${ZC.line}`, borderRadius: 14, overflow: "hidden" };
+  const pad: React.CSSProperties = { ...card, padding: 12, display: "grid", gap: 10 };
+  const hint: React.CSSProperties = { margin: 0, fontSize: 12.5, color: ZC.mute };
+  const lock = (ok: boolean, who: string) => (ok ? null : <p style={{ ...hint, color: ZC.warn, background: ZC.warnSoft, borderRadius: 8, padding: "8px 10px" }}>Tohle smí jen {who}. Přihlášená role: {data.role}.</p>);
+
+  const picker = (
+    <>
+      <input className="ztc-field" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Hledej název nebo úsek, nebo zmáčkni Skenovat" aria-label="Hledat zboží" />
+      <div className="ztc-scroll" style={{ ...card, maxHeight: cur ? 132 : 300, overflowY: "auto" }}>
+        {visible.slice(0, 60).map((p) => (
+          <button key={p.id} type="button" className={`ztc-row${selected === p.id ? " on" : ""}`} onClick={() => choose(p.id)}>
+            <span style={{ minWidth: 0 }}>
+              <b style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</b>
+              <span style={{ fontSize: 12.5, color: ZC.mute }}>{p.category} · regál {p.shelf} ks</span>
+            </span>
+            {lv(p) === "ok" ? <b style={{ whiteSpace: "nowrap" }}>{czk2(p.price)}</b> : levelChip(p)}
+          </button>
+        ))}
+        {!visible.length && <div style={{ padding: 14, color: ZC.mute }}>Nic takového v katalogu není. Zkus jiný název.</div>}
+      </div>
+    </>
+  );
+  const prodCard = (p: Product) => (
+    <div style={{ ...card, padding: 12, borderColor: ZC.navy, boxShadow: `inset 0 3px 0 ${ZC.navy}` }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+        <div style={{ minWidth: 0 }}>
+          <b style={{ fontSize: 16, display: "block" }}>{p.name}</b>
+          <span style={{ fontSize: 12.5, color: ZC.mute }}>{p.category}</span>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 3, padding: 4, background: "#f4f7f4", flexShrink: 0 }}>
-          {ZEBRA_MODULES.map(([id, label, icon]) => <button key={id} onClick={() => chooseModule(id)} style={{ border: module === id ? "1px solid #24734a" : "1px solid #dbe4dc", background: module === id ? "#dcefe1" : "white", borderRadius: 5, padding: "5px 1px", display: "grid", justifyItems: "center", gap: 1, color: "#174d32", fontSize: 7, fontWeight: 800, cursor: "pointer", minWidth: 0 }}><span style={{ fontSize: 14 }}>{icon}</span>{label}</button>)}
-        </div>
-        <div style={{ padding: 5, overflowY: "auto", minHeight: 0, flex: 1, display: "grid", alignContent: "start", gap: 6, fontSize: 10 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}><b style={{ fontSize: 11 }}>{ZEBRA_MODULES.find((x) => x[0] === module)?.[1]}</b><span style={{ color: "#738078", fontSize: 7 }}>TC56 · {day}. den</span></div>
-          {module === "scan" && <div style={screenCard}><b>Vyhledat zboží</b>{productPicker}{currentProduct && <div style={{ background: "#edf6ef", borderRadius: 7, padding: 8 }}><b>{currentProduct.name}</b><div style={{ marginTop: 4 }}>Cena: <b>{czk2(currentProduct.price * (1 - discPct(currentProduct) / 100))}</b></div><div>Regál: {currentProduct.shelf} ks · Sklad: {currentProduct.warehouse} ks</div><div>Úsek: {currentProduct.category}</div></div>}</div>}
-          {module === "prices" && <div style={screenCard}><b>Kontrola cenovky</b>{productPicker}{currentProduct && <><div style={{ background: "#edf6ef", padding: 8, borderRadius: 7 }}><b>{currentProduct.name}</b><div>Běžná cena: {czk2(currentProduct.price)}</div><div>Akční cena: {czk2(currentProduct.price * (1 - discPct(currentProduct) / 100))}</div><div>{currentProduct.discount ? `Aktivní sleva ${discPct(currentProduct)} %` : "Bez slevy"}</div></div><button style={soft} onClick={() => log("Kontrola cenovky", `${currentProduct.name} · cena zkontrolována`)}>Cenovka souhlasí</button><button style={soft} disabled={!canManage} onClick={() => { stockActions.discount(currentProduct.id, currentProduct.discount ? 0 : 30); log("Změna slevy", `${currentProduct.name} · ${currentProduct.discount ? "sleva zrušena" : "sleva 30 %"}`); }}> {currentProduct.discount ? "Zrušit slevu" : "Nastavit slevu 30 %"}</button></>}</div>}
-          {module === "replenish" && <div style={screenCard}><b>Doplnění regálu</b>{productPicker}{currentProduct && <><div>Regál: {currentProduct.shelf} ks · sklad: {currentProduct.warehouse} ks</div><input style={field} type="number" min="1" max={currentProduct.warehouse} value={quantity} onChange={(e) => setQuantity(e.target.value)} /><button style={action} disabled={!canStock || count < 1 || count > currentProduct.warehouse} onClick={() => { updateProduct(currentProduct.id, { shelf: currentProduct.shelf + count, warehouse: currentProduct.warehouse - count }); log("Doplnění regálu", `${currentProduct.name} · ${count} ks ze skladu`); }}>Potvrdit doplnění</button><button style={soft} onClick={() => { log("Chybějící zboží", currentProduct.name); setFeedback("Chybějící zboží bylo nahlášeno vedení."); }}>Nahlásit chybějící zboží</button>{!canStock && <small>Pro změnu zásob je potřeba oprávnění skladníka nebo vedení.</small>}</>}</div>}
-          {module === "inventory" && <div style={screenCard}><b>Inventurní přepočet regálu</b>{productPicker}{currentProduct && <><div>Aktuální systémový stav regálu: <b>{currentProduct.shelf} ks</b></div><input style={field} type="number" min="0" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="Skutečně napočítáno"/><button style={action} disabled={!canStock || !Number.isFinite(Number(quantity)) || Number(quantity) < 0} onClick={() => { updateProduct(currentProduct.id, { shelf: Math.floor(Number(quantity)) }); log("Inventura", `${currentProduct.name} · regál ${quantity} ks (původně ${currentProduct.shelf} ks)`); }}>Uložit stav inventury</button></>}</div>}
-          {module === "expiry" && <div style={screenCard}><b>Kontrola čerstvosti</b>{products.filter((p) => p.expires - day <= 2 || p.category === "Pečivo" || p.category === "MOPRO" || p.category === "MASO").slice(0, 30).map((p) => <div key={p.id} style={itemRow}><span style={{ flex: 1 }}><b>{p.name}</b><br/><span style={{ color: p.expires < day ? "#b42318" : "#66756b" }}>{p.expires < day ? "Prošlé" : p.expires === day ? "Spotřebovat dnes" : `Zbývá ${p.expires - day} dní`}</span></span><button style={soft} onClick={() => log("Kontrola expirace", p.name)}>Zkontrolováno</button></div>)}</div>}
-          {module === "writeoff" && <div style={screenCard}><b>Odpis zboží</b>{productPicker}{currentProduct && <><div>Regál {currentProduct.shelf} ks · sklad {currentProduct.warehouse} ks</div><input style={field} type="number" min="1" max={currentProduct.shelf + currentProduct.warehouse} value={quantity} onChange={(e) => setQuantity(e.target.value)} /><select style={field} value={reason} onChange={(e) => setReason(e.target.value as WoReason)}>{WO_REASONS.map((r) => <option key={r}>{r}</option>)}</select><input style={field} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Poznámka (nepovinná)"/><button style={action} disabled={!canManage || count < 1 || count > currentProduct.shelf + currentProduct.warehouse} onClick={() => { stockActions.writeOffCustom(currentProduct.id, count, reason, note); log("Odpis zboží", `${currentProduct.name} · ${count} ks · ${reason}${note ? ` · ${note}` : ""}`); setNote(""); }}>Zaevidovat odpis</button></>}</div>}
-          {module === "delivery" && <div style={screenCard}><b>Příjem dodávky na sklad</b>{productPicker}{currentProduct && <><div>Objednáno na cestě: {currentProduct.ordered} ks</div><input style={field} type="number" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} /><input style={field} value={deliveryRef} onChange={(e) => setDeliveryRef(e.target.value)} placeholder="Číslo dodacího listu (volitelné)"/><button style={action} disabled={!canStock || count < 1} onClick={() => { updateProduct(currentProduct.id, { warehouse: currentProduct.warehouse + count, ordered: Math.max(0, currentProduct.ordered - count) }); log("Příjem zboží", `${currentProduct.name} · přijato ${count} ks${deliveryRef ? ` · DL ${deliveryRef}` : ""}`); setDeliveryRef(""); }}>Potvrdit příjem</button></>}</div>}
-          {module === "bakery" && <div style={screenCard}><b>Pečivo a pekárna</b>{products.filter((p) => p.category === "Pečivo").map((p) => <div key={p.id} style={itemRow}><span style={{ flex: 1 }}><b>{p.name}</b><br/>Regál {p.shelf} ks · sklad {p.warehouse} ks</span><button style={soft} onClick={() => { log("Kontrola pečiva", `${p.name} · zkontrolováno`); }}>Kontrola</button></div>)}<p style={{ margin: 0, color: "#66756b", fontSize: 9 }}>Pečivo se vybírá přímo z produktového katalogu hry.</p></div>}
-          {module === "clean" && <div style={screenCard}><b>Úklid a hygiena</b>{["Úklid prodejní plochy", "Úklid zázemí", "Dezinfekce kontaktních ploch", "Kontrola hygienických pomůcek", "Kontrola čistoty chladicích zařízení"].map((x) => <button key={x} style={soft} onClick={() => log("Úklid a hygiena", x)}>{x} · Provedeno</button>)}</div>}
-          {module === "store" && <div style={screenCard}><b>Kontrola prodejny</b><input style={field} type="file" accept="image/*" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0]?.name ?? "")}/>{photo && <small>{photo}</small>}<textarea style={field} rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Zjištěné závady / poznámka"/><button style={action} onClick={() => { log("Kontrola prodejny", `${note || "Kontrola provedena"}${photo ? ` · foto ${photo}` : ""}`); setNote(""); }}>Uložit kontrolu</button></div>}
-          {module === "fault" && <div style={screenCard}><b>Nahlásit technickou závadu</b><textarea style={field} rows={4} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Popiš závadu a místo…"/><button style={action} disabled={!note.trim()} onClick={() => { log("Hlášení technické závady", note); setNote(""); }}>Odeslat hlášení</button></div>}
-          {module === "tasks" && <div style={screenCard}><b>Moje pracovní úkoly</b>{data.tasks.map((t) => <div key={t.id} style={itemRow}><span style={{ flex: 1, textDecoration: t.done ? "line-through" : "none" }}>{t.title}</span><button style={soft} onClick={() => { setData((d) => ({ ...d, tasks: d.tasks.map((x) => x.id === t.id ? { ...x, done: !x.done } : x) })); log("Potvrzení úkolu", t.title, "potvrzeno"); }}>{t.done ? "Vrátit" : "Hotovo"}</button></div>)}<small style={{ color: "#66756b" }}>Potvrzení úkolu není automaticky důkazem provedené práce.</small></div>}
-          {module === "messages" && <div style={screenCard}><b>Zprávy vedení</b><textarea style={field} rows={3} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Napiš vedoucímu…"/><button style={action} disabled={!message.trim()} onClick={() => { setData((d) => ({ ...d, messages: [`${new Date().toLocaleString("cs-CZ")} · ${d.employee}: ${message}`, ...d.messages] })); log("Zpráva vedení", message); setMessage(""); }}>Odeslat zprávu</button>{data.messages.slice(0, 8).map((m, i) => <div key={i} style={itemRow}>{m}</div>)}</div>}
-          {module === "attendance" && <div style={screenCard}><b>Moje směna</b><div>{data.employee}</div><div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}><button style={action} onClick={() => log("Docházka – příchod", "Příchod na směnu")}>Příchod</button><button style={soft} onClick={() => log("Docházka – odchod", "Odchod ze směny")}>Odchod</button></div><small style={{ color: "#66756b" }}>Záznam terminálu se ukládá do historie terminálu.</small></div>}
-          {module === "results" && <div style={screenCard}><b>Moje výsledky</b><div style={{ fontSize: 22, fontWeight: 900 }}>{data.logs.filter((x) => x.employee === data.employee && x.kind === "provedeno").length}</div><div>zaznamenaných činností</div><div style={{ fontSize: 22, fontWeight: 900 }}>{data.logs.filter((x) => x.employee === data.employee && x.kind === "potvrzeno").length}</div><div>potvrzených úkolů</div><b>Poslední činnosti</b>{data.logs.slice(0, 6).map((l) => <div key={l.id} style={itemRow}><span>{l.action}<br/><small>{l.at}</small></span><b>{l.kind === "provedeno" ? "OK" : "ÚKOL"}</b></div>)}</div>}
-          {feedback && <div style={{ background: "#eaf4ed", color: "#174d32", padding: 7, borderRadius: 7, fontSize: 9 }}>{feedback}</div>}
-        </div>
-        <div style={{ background: "#e8f0e9", padding: "3px 5px", fontSize: 7, color: "#64746a", display: "flex", justifyContent: "space-between", flexShrink: 0 }}><span>Pracovní terminál</span><span>{products.length} druhů zboží · online</span></div>
+        {levelChip(p)}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 10 }}>
+        {([["Regál", `${p.shelf} / ${p.max}`], ["Sklad", `${p.warehouse} ks`], ["Cena", czk2(p.price * (1 - discPct(p) / 100))]] as const).map(([k, v]) => (
+          <div key={k} style={{ background: ZC.screen, borderRadius: 9, padding: "7px 9px" }}>
+            <span style={{ display: "block", fontSize: 12, color: ZC.mute }}>{k}</span>
+            <b style={{ fontSize: 14 }}>{v}</b>
+          </div>
+        ))}
       </div>
     </div>
-    <div style={{ maxWidth: 520, fontSize: 11, color: "#66756b", textAlign: "center" }}>Terminál používá stejný katalog, ceny a skladové zásoby jako hlavní hra. Změny doplnění, inventury, příjmu a odpisů se proto projeví i v části Zásoby a zboží.</div>
-    <div style={{ width: "min(100%, 520px)", background: "#fff", border: "1px solid #e4e7ec", borderRadius: 12, padding: 12 }}><b style={{ fontSize: 13 }}>Historie terminálu</b>{data.logs.slice(0, 8).map((l) => <div key={l.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "7px 0", borderBottom: "1px solid #edf0ed", fontSize: 11 }}><span><b>{l.action}</b><br/><span style={{ color: "#66756b" }}>{l.employee} · {l.at} · {l.detail}</span></span><b style={{ color: l.kind === "provedeno" ? "#187044" : "#9a6700", whiteSpace: "nowrap" }}>{l.kind === "provedeno" ? "PROVEDENO" : "POTVRZENO"}</b></div>)}{!data.logs.length && <p style={{ fontSize: 11, color: "#66756b" }}>Zatím nejsou zaznamenané žádné činnosti.</p>}</div>
-  </div>;
+  );
+  const stepper = (label: string, max?: number, min = 1) => (
+    <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>
+      {label}
+      <span style={{ display: "grid", gridTemplateColumns: "48px 1fr 48px", gap: 6 }}>
+        <button type="button" className="ztc-btn2" style={{ padding: 0, fontSize: 20 }} aria-label="Ubrat" onClick={() => setQuantity(String(Math.max(min, count - 1)))}>−</button>
+        <input className="ztc-field" style={{ textAlign: "center", fontSize: 18, fontWeight: 700 }} type="number" inputMode="numeric" min={min} max={max} value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+        <button type="button" className="ztc-btn2" style={{ padding: 0, fontSize: 20 }} aria-label="Přidat" onClick={() => setQuantity(String(max != null ? Math.min(max, count + 1) : count + 1))}>+</button>
+      </span>
+    </label>
+  );
+  const pickFirst = <p style={hint}>Vyber zboží ze seznamu, nebo ho načti žlutým tlačítkem Skenovat.</p>;
+
+  const screens: Record<ZebraModule, React.ReactNode> = {
+    scan: <>{picker}{cur ? <>{prodCard(cur)}<p style={hint}>Doplňuje se pod {cur.min} ks. Na cestě je {cur.ordered} ks.{cur.discount ? ` Sleva ${discPct(cur)} %, běžná cena ${czk2(cur.price)}.` : ""}</p></> : pickFirst}</>,
+    prices: <>{picker}{cur ? <>
+      {prodCard(cur)}
+      <div style={pad}>
+        <div style={{ display: "flex", justifyContent: "space-between" }}><span>Běžná cena</span><b>{czk2(cur.price)}</b></div>
+        <div style={{ display: "flex", justifyContent: "space-between" }}><span>Cena na cenovce</span><b>{czk2(cur.price * (1 - discPct(cur) / 100))}</b></div>
+        <div style={{ display: "flex", justifyContent: "space-between" }}><span>Sleva</span>{cur.discount ? chip(`−${discPct(cur)} %`, ZC.warnSoft, ZC.warn) : <span style={{ color: ZC.mute }}>žádná</span>}</div>
+      </div>
+      <button type="button" className="ztc-btn" onClick={() => log("Kontrola cenovky", `${cur.name} · cena zkontrolována`, "provedeno", `Cenovka u ${cur.name} sedí – uloženo.`)}>Cenovka souhlasí</button>
+      <button type="button" className="ztc-btn2" disabled={!canManage} onClick={() => { stockActions.discount(cur.id, cur.discount ? 0 : 30); log("Změna slevy", `${cur.name} · ${cur.discount ? "sleva zrušena" : "sleva 30 %"}`, "provedeno", cur.discount ? "Sleva zrušena." : "Sleva 30 % nastavena."); }}>{cur.discount ? "Zrušit slevu" : "Nastavit slevu 30 %"}</button>
+      {lock(canManage, "vedení prodejny")}
+    </> : pickFirst}</>,
+    replenish: <>
+      {toFill.length > 0 && !cur && <p style={{ ...hint, color: ZC.warn, background: ZC.warnSoft, borderRadius: 8, padding: "8px 10px" }}>Dochází {toFill.length} druhů, které jsou ve skladu. Skenovat ti je načte postupně.</p>}
+      {picker}{cur ? <>
+        {prodCard(cur)}
+        {stepper("Kolik kusů ze skladu do regálu", cur.warehouse)}
+        <button type="button" className="ztc-btn" disabled={!canStock || count < 1 || count > cur.warehouse} onClick={() => { updateProduct(cur.id, { shelf: cur.shelf + count, warehouse: cur.warehouse - count }); log("Doplnění regálu", `${cur.name} · ${count} ks ze skladu`, "provedeno", `Doplněno ${count} ks: ${cur.name}.`); }}>Doplnit {count} ks do regálu</button>
+        {count > cur.warehouse && <p style={{ ...hint, color: ZC.red }}>Ve skladu je jen {cur.warehouse} ks.</p>}
+        <button type="button" className="ztc-btn2" onClick={() => log("Chybějící zboží", cur.name, "provedeno", "Chybějící zboží nahlášeno vedení.")}>Nahlásit, že zboží chybí</button>
+        {lock(canStock, "skladník nebo vedení")}
+      </> : pickFirst}
+    </>,
+    inventory: <>{picker}{cur ? <>
+      {prodCard(cur)}
+      {stepper(`Skutečně napočítáno v regálu (systém: ${cur.shelf} ks)`, undefined, 0)}
+      <button type="button" className="ztc-btn" disabled={!canStock || quantity.trim() === "" || !Number.isFinite(Number(quantity)) || Number(quantity) < 0} onClick={() => { updateProduct(cur.id, { shelf: count }); log("Inventura", `${cur.name} · regál ${count} ks (původně ${cur.shelf} ks)`, "provedeno", count === cur.shelf ? "Stav sedí – uloženo." : `Stav regálu opraven z ${cur.shelf} na ${count} ks.`); }}>Uložit napočítaný stav</button>
+      {lock(canStock, "skladník nebo vedení")}
+    </> : pickFirst}</>,
+    expiry: <div style={card}>
+      {freshList.map((p) => { const done = checked.includes(`exp-${p.id}`); const left = p.expires - day; return (
+        <div key={p.id} className="ztc-row">
+          <span style={{ minWidth: 0 }}>
+            <b style={{ display: "block" }}>{p.name}</b>
+            <span style={{ fontSize: 12.5, fontWeight: left <= 0 ? 700 : 400, color: left < 0 ? ZC.red : left === 0 ? ZC.warn : ZC.mute }}>{left < 0 ? "Prošlé – stáhnout z regálu" : left === 0 ? "Spotřebovat dnes" : `Zbývá ${left} ${left === 1 ? "den" : left < 5 ? "dny" : "dní"}`}</span>
+          </span>
+          <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`exp-${p.id}`); log("Kontrola expirace", p.name, "provedeno", `Zkontrolováno: ${p.name}.`); }}>{done ? "✓ Hotovo" : "Zkontrolováno"}</button>
+        </div>
+      ); })}
+      {!freshList.length && <div style={{ padding: 14, color: ZC.mute }}>Žádné čerstvé zboží ke kontrole.</div>}
+    </div>,
+    writeoff: <>{picker}{cur ? <>
+      {prodCard(cur)}
+      {stepper("Kolik kusů odepsat", cur.shelf + cur.warehouse)}
+      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Důvod
+        <select className="ztc-field" value={reason} onChange={(e) => setReason(e.target.value as WoReason)}>{WO_REASONS.map((r) => <option key={r}>{r}</option>)}</select>
+      </label>
+      <input className="ztc-field" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Poznámka (nepovinná)" aria-label="Poznámka k odpisu" />
+      <button type="button" className="ztc-btn" style={{ background: ZC.red }} disabled={!canManage || count < 1 || count > cur.shelf + cur.warehouse} onClick={() => { stockActions.writeOffCustom(cur.id, count, reason, note); log("Odpis zboží", `${cur.name} · ${count} ks · ${reason}${note ? ` · ${note}` : ""}`, "provedeno", `Odepsáno ${count} ks: ${cur.name}.`); setNote(""); }}>Odepsat {count} ks</button>
+      {lock(canManage, "vedení prodejny")}
+    </> : pickFirst}</>,
+    delivery: <>{picker}{cur ? <>
+      {prodCard(cur)}
+      {stepper(`Přijato kusů (na cestě: ${cur.ordered} ks)`)}
+      <input className="ztc-field" value={deliveryRef} onChange={(e) => setDeliveryRef(e.target.value)} placeholder="Číslo dodacího listu (nepovinné)" aria-label="Číslo dodacího listu" />
+      <button type="button" className="ztc-btn" disabled={!canStock || count < 1} onClick={() => { updateProduct(cur.id, { warehouse: cur.warehouse + count, ordered: Math.max(0, cur.ordered - count) }); log("Příjem zboží", `${cur.name} · přijato ${count} ks${deliveryRef ? ` · DL ${deliveryRef}` : ""}`, "provedeno", `Přijato ${count} ks na sklad: ${cur.name}.`); setDeliveryRef(""); }}>Přijmout {count} ks na sklad</button>
+      {lock(canStock, "skladník nebo vedení")}
+    </> : pickFirst}</>,
+    bakery: <div style={card}>
+      {products.filter((p) => p.category === "Pečivo").map((p) => { const done = checked.includes(`bak-${p.id}`); return (
+        <div key={p.id} className="ztc-row">
+          <span style={{ minWidth: 0 }}>
+            <b style={{ display: "block" }}>{p.name}</b>
+            <span style={{ fontSize: 12.5, color: p.shelf === 0 ? ZC.red : ZC.mute }}>Regál {p.shelf} ks · polotovar {p.warehouse} ks</span>
+          </span>
+          <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`bak-${p.id}`); log("Kontrola pečiva", `${p.name} · zkontrolováno`, "provedeno", `Zkontrolováno: ${p.name}.`); }}>{done ? "✓ Hotovo" : "Zkontrolováno"}</button>
+        </div>
+      ); })}
+      {!products.some((p) => p.category === "Pečivo") && <div style={{ padding: 14, color: ZC.mute }}>V katalogu teď není žádné pečivo.</div>}
+    </div>,
+    clean: <div style={card}>
+      {ZEBRA_CLEAN.map((x) => { const done = checked.includes(`cl-${x}`); return (
+        <div key={x} className="ztc-row">
+          <span style={{ fontWeight: 600 }}>{x}</span>
+          <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`cl-${x}`); log("Úklid a hygiena", x, "provedeno", `Zapsáno: ${x}.`); }}>{done ? "✓ Hotovo" : "Provedeno"}</button>
+        </div>
+      ); })}
+    </div>,
+    store: <>
+      <textarea className="ztc-field" rows={4} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Co jsi na prodejně našel? Když je vše v pořádku, nech prázdné." aria-label="Zjištění z kontroly" />
+      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Fotka (nepovinná)
+        <input className="ztc-field" type="file" accept="image/*" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0]?.name ?? "")} />
+      </label>
+      {photo && <p style={hint}>Přiloženo: {photo}</p>}
+      <button type="button" className="ztc-btn" onClick={() => { log("Kontrola prodejny", `${note || "Kontrola provedena, bez závad"}${photo ? ` · foto ${photo}` : ""}`, "provedeno", "Kontrola prodejny uložena."); setNote(""); setPhoto(""); }}>Uložit kontrolu</button>
+    </>,
+    fault: <>
+      <textarea className="ztc-field" rows={5} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Co nefunguje a kde? Např. mrazák č. 2 u pokladen netěsní." aria-label="Popis závady" />
+      <button type="button" className="ztc-btn" disabled={!note.trim()} onClick={() => { log("Hlášení technické závady", note, "provedeno", "Závada nahlášena vedení."); setNote(""); }}>Nahlásit závadu</button>
+      {!note.trim() && <p style={hint}>Nejdřív popiš závadu, pak ji půjde odeslat.</p>}
+    </>,
+    tasks: <>
+      <div style={card}>
+        {data.tasks.map((t) => (
+          <div key={t.id} className="ztc-row">
+            <span style={{ fontWeight: 600, textDecoration: t.done ? "line-through" : "none", color: t.done ? ZC.mute : ZC.ink }}>{t.title}</span>
+            <button type="button" className={`ztc-mini${t.done ? " done" : ""}`} onClick={() => { setData((d) => ({ ...d, tasks: d.tasks.map((x) => (x.id === t.id ? { ...x, done: !x.done } : x)) })); if (t.done) say("Úkol vrácen mezi otevřené.", "warn"); else log("Potvrzení úkolu", t.title, "potvrzeno"); }}>{t.done ? "✓ Vrátit" : "Hotovo"}</button>
+          </div>
+        ))}
+        {!data.tasks.length && <div style={{ padding: 14, color: ZC.mute }}>Žádné úkoly. Až ti vedení nějaký zadá, objeví se tady.</div>}
+      </div>
+      <p style={hint}>Potvrzení úkolu se zapíše do historie, ale samo není důkaz, že je práce hotová.</p>
+    </>,
+    messages: <>
+      <textarea className="ztc-field" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Napiš vedoucímu…" aria-label="Zpráva vedoucímu" />
+      <button type="button" className="ztc-btn" disabled={!message.trim()} onClick={() => { setData((d) => ({ ...d, messages: [`${new Date().toLocaleString("cs-CZ")} · ${d.employee}: ${message}`, ...d.messages] })); log("Zpráva vedení", message, "provedeno", "Zpráva odeslána."); setMessage(""); }}>Odeslat zprávu</button>
+      <div style={{ display: "grid", gap: 6 }}>
+        {data.messages.slice(0, 10).map((m, i) => { const [head, ...rest] = m.split(": "); const mine = rest.length > 0; return (
+          <div key={i} style={{ justifySelf: mine ? "end" : "start", maxWidth: "88%", background: mine ? ZC.navy : ZC.card, color: mine ? "#fff" : ZC.ink, border: mine ? "0" : `1px solid ${ZC.line}`, borderRadius: 12, padding: "8px 11px" }}>
+            {mine && <span style={{ display: "block", fontSize: 11.5, opacity: 0.75 }}>{head}</span>}
+            {mine ? rest.join(": ") : m}
+          </div>
+        ); })}
+      </div>
+    </>,
+    attendance: <>
+      <div style={pad}>
+        <span style={{ fontSize: 12.5, color: ZC.mute }}>Přihlášen(a)</span>
+        <b style={{ fontSize: 17 }}>{data.employee}</b>
+        <span style={{ fontSize: 13 }}>{(() => { const last = myLogs.find((l) => l.action.startsWith("Docházka")); return last ? `Poslední záznam: ${last.detail.toLowerCase()}, ${last.at}` : "Dnes zatím bez záznamu docházky."; })()}</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <button type="button" className="ztc-btn" style={{ background: ZC.green }} onClick={() => log("Docházka – příchod", "Příchod na směnu", "provedeno", "Příchod zapsán.")}>Příchod</button>
+        <button type="button" className="ztc-btn2" onClick={() => log("Docházka – odchod", "Odchod ze směny", "provedeno", "Odchod zapsán.")}>Odchod</button>
+      </div>
+      <p style={hint}>Záznam se ukládá do historie terminálu.</p>
+    </>,
+    results: <>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        {([[myLogs.filter((x) => x.kind === "provedeno").length, "zapsaných činností"], [myLogs.filter((x) => x.kind === "potvrzeno").length, "potvrzených úkolů"]] as const).map(([n, t]) => (
+          <div key={t} style={{ ...card, padding: 12 }}><b style={{ fontSize: 28, display: "block", lineHeight: 1.1 }}>{n}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{t}</span></div>
+        ))}
+      </div>
+      <div style={card}>
+        {myLogs.slice(0, 8).map((l) => (
+          <div key={l.id} className="ztc-row">
+            <span style={{ minWidth: 0 }}><b style={{ display: "block" }}>{l.action}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{l.at}</span></span>
+            {l.kind === "provedeno" ? chip("Provedeno", ZC.greenSoft, ZC.green) : chip("Potvrzeno", ZC.warnSoft, ZC.warn)}
+          </div>
+        ))}
+        {!myLogs.length && <div style={{ padding: 14, color: ZC.mute }}>Zatím tu nic není. Záznamy přibudou, jakmile na terminálu něco uděláš.</div>}
+      </div>
+    </>,
+  };
+
+  const home = (
+    <>
+      <button type="button" onClick={() => open("profile")} style={{ ...card, display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", textAlign: "left", width: "100%" }}>
+        <span style={{ width: 40, height: 40, borderRadius: "50%", background: ZC.navy, color: "#fff", display: "grid", placeItems: "center", fontWeight: 700, flexShrink: 0 }}>{data.employee.split(" ").map((x) => x[0]).slice(0, 2).join("")}</span>
+        <span style={{ minWidth: 0, flex: 1 }}>
+          <b style={{ display: "block", fontSize: 16 }}>Ahoj, {firstName}</b>
+          <span style={{ fontSize: 12.5, color: ZC.mute }}>{data.role} · změnit přihlášení</span>
+        </span>
+      </button>
+      {(expired.length > 0 || toFill.length > 0 || openTasks > 0) ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+          {([["expiry", expired.length, "prošlé", ZC.redSoft, ZC.red], ["replenish", toFill.length, "doplnit", ZC.warnSoft, ZC.warn], ["tasks", openTasks, "úkoly", ZC.navySoft, ZC.navy]] as const).map(([m, n, t, bg, fg]) => (
+            <button key={m} type="button" onClick={() => open(m)} style={{ border: 0, borderRadius: 12, padding: "9px 6px", background: n ? bg : "#e9ecea", color: n ? fg : ZC.mute, textAlign: "center" }}>
+              <b style={{ display: "block", fontSize: 22, lineHeight: 1.1 }}>{n}</b>
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t}</span>
+            </button>
+          ))}
+        </div>
+      ) : <p style={{ ...hint, background: ZC.greenSoft, color: ZC.green, borderRadius: 10, padding: "9px 11px", fontWeight: 600 }}>Nic nehoří: regály plné, nic prošlého, úkoly hotové.</p>}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 4 }}>
+        {ZEBRA_MODULES.map(([id, label]) => (
+          <button key={id} type="button" className="ztc-app" onClick={() => open(id)}>
+            <span className="ztc-app-ic"><ZebraIcon name={id} />{!!badges[id] && <span className="ztc-badge">{badges[id]}</span>}</span>
+            {label}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+  const profile = (
+    <>
+      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Kdo terminál používá
+        <select className="ztc-field" value={data.employeeId} onChange={(e) => { const e1 = employees.find((x) => x.id === e.target.value); if (e1) { setData((d) => ({ ...d, employeeId: e1.id, employee: e1.name })); say(`Přihlášen(a): ${e1.name}.`); } }}>
+          {employees.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+        </select>
+      </label>
+      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Oprávnění
+        <select className="ztc-field" value={data.role} onChange={(e) => { setData((d) => ({ ...d, role: e.target.value as ZebraRole })); say(`Role změněna na ${e.target.value}.`); }}>
+          {ZEBRA_ROLES.map((r) => <option key={r}>{r}</option>)}
+        </select>
+      </label>
+      <div style={pad}>
+        <b>Co která role smí</b>
+        <span style={{ fontSize: 13 }}>Každý: hledat zboží, kontrolovat cenovky a expirace, hlásit závady, psát vedení.</span>
+        <span style={{ fontSize: 13 }}>Skladník a vedení: doplňovat regály, přijímat dodávky, ukládat inventuru.</span>
+        <span style={{ fontSize: 13 }}>Jen vedení: odpisy a slevy.</span>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="ztc" style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", alignItems: "flex-start", gap: 22, padding: "8px 0 18px" }}>
+      <style>{ZEBRA_CSS}</style>
+
+      {/* Tělo terminálu */}
+      <div style={{ width: "min(100%, 388px)", flexShrink: 0, background: `linear-gradient(160deg, #30353b, ${ZC.body} 45%, ${ZC.bodyEdge})`, borderRadius: 34, padding: "14px 12px 16px", boxShadow: "0 18px 40px #0c111755, inset 0 1px 0 #ffffff26, inset 0 -2px 0 #0008" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 12px 9px", color: "#aab2ba", fontSize: 11.5, fontWeight: 700, letterSpacing: 1.5 }}>
+          <span>ZEBRA</span>
+          <span aria-hidden="true" style={{ width: 46, height: 5, borderRadius: 3, background: "#0b0d0f" }} />
+          <span style={{ letterSpacing: 0.5, fontWeight: 500 }}>TC56</span>
+        </div>
+        <div style={{ position: "relative", background: ZC.screen, borderRadius: 12, height: 628, maxHeight: "calc(100vh - 250px)", minHeight: 440, display: "flex", flexDirection: "column", overflow: "hidden", border: "3px solid #0b0d0f" }}>
+          {/* Stavový řádek */}
+          <div style={{ background: ZC.ink, color: "#dfe6ea", padding: "5px 12px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, flexShrink: 0 }}>
+            <span>Prodejna 014 · den {day}</span>
+            <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+              <svg width="15" height="12" viewBox="0 0 15 12" aria-label="Wi-Fi připojeno"><path d="M1 4.2a9.4 9.4 0 0113 0M3.3 6.6a6 6 0 018.4 0M5.6 9a2.7 2.7 0 013.8 0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
+              <svg width="22" height="11" viewBox="0 0 22 11" aria-label="Baterie 80 %"><rect x=".7" y=".7" width="18" height="9.6" rx="2" fill="none" stroke="currentColor" strokeWidth="1.2" /><rect x="2.4" y="2.4" width="11.5" height="6.2" rx="1" fill="currentColor" /><rect x="19.6" y="3.4" width="1.8" height="4.2" rx=".8" fill="currentColor" /></svg>
+            </span>
+          </div>
+          {/* Záhlaví obrazovky */}
+          {view !== "home" && (
+            <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 8px 6px 4px", background: ZC.card, borderBottom: `1px solid ${ZC.line}`, flexShrink: 0 }}>
+              <button type="button" onClick={() => open("home")} aria-label="Zpět na plochu" style={{ border: 0, background: "transparent", width: 40, height: 40, borderRadius: 10, display: "grid", placeItems: "center" }}><ZebraIcon name="back" /></button>
+              <b style={{ fontSize: 17 }}>{title}</b>
+            </div>
+          )}
+          <div className="ztc-scroll" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12, display: "grid", alignContent: "start", gridAutoRows: "max-content", gridTemplateColumns: "minmax(0, 1fr)", gap: 10 }}>
+            {view === "home" ? home : view === "profile" ? profile : screens[view]}
+          </div>
+          {feedback && (
+            <div role="status" style={{ margin: "0 10px 8px", padding: "9px 12px", borderRadius: 10, fontSize: 13, fontWeight: 600, flexShrink: 0, background: feedback.tone === "ok" ? ZC.green : ZC.warnSoft, color: feedback.tone === "ok" ? "#fff" : ZC.warn, display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+              <span>{feedback.text}</span>
+              <button type="button" onClick={() => setFeedback(null)} aria-label="Zavřít hlášku" style={{ border: 0, background: "transparent", fontSize: 18, lineHeight: 1, padding: "0 2px" }}>×</button>
+            </div>
+          )}
+          {beam > 0 && <span key={beam} className="ztc-beam" aria-hidden="true" />}
+        </div>
+        {/* Hardwarová tlačítka */}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 10px 0" }}>
+          <button type="button" onClick={() => open("home")} aria-label="Plocha" title="Plocha" style={{ width: 44, height: 30, borderRadius: 9, border: "1px solid #3d444b", background: "#1a1d21", display: "grid", placeItems: "center" }}>
+            <span aria-hidden="true" style={{ width: 13, height: 13, borderRadius: "50%", border: "2px solid #aab2ba" }} />
+          </button>
+          <button type="button" className="ztc-scanbtn" onClick={scan} title="Načte zboží, které nejvíc potřebuje pozornost">SKENOVAT</button>
+          <button type="button" onClick={() => open("profile")} aria-label="Přihlášení" title="Přihlášení" style={{ width: 44, height: 30, borderRadius: 9, border: "1px solid #3d444b", background: "#1a1d21", color: "#aab2ba", display: "grid", placeItems: "center" }}>
+            <ZebraIcon name="user" size={17} />
+          </button>
+        </div>
+      </div>
+
+      {/* Historie vedle terminálu */}
+      <div style={{ flex: "1 1 270px", maxWidth: 400, minWidth: 0, display: "grid", gap: 10, alignContent: "start" }}>
+        <div>
+          <h2 style={{ margin: "4px 40px 4px 0", fontSize: 21 }}>Terminál Zebra TC56</h2>
+          <p style={{ ...hint, fontSize: 13 }}>Pracuje se stejným zbožím a zásobami jako zbytek hry. Co tu doplníš, přijmeš nebo odepíšeš, uvidíš hned i v Zásobách.</p>
+        </div>
+        <div style={card}>
+          <div style={{ padding: "10px 12px", borderBottom: `1px solid ${ZC.line}`, display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+            <b>Historie terminálu</b>
+            <span style={{ fontSize: 12.5, color: ZC.mute }}>{data.logs.length ? `${data.logs.length} záznamů` : ""}</span>
+          </div>
+          <div className="ztc-scroll" style={{ maxHeight: 520, overflowY: "auto" }}>
+            {data.logs.slice(0, 30).map((l) => (
+              <div key={l.id} className="ztc-row" style={{ alignItems: "flex-start" }}>
+                <span style={{ minWidth: 0 }}>
+                  <b style={{ display: "block" }}>{l.action}</b>
+                  <span style={{ display: "block", fontSize: 12.5, overflowWrap: "anywhere" }}>{l.detail}</span>
+                  <span style={{ fontSize: 12, color: ZC.mute }}>{l.employee}, {l.at}</span>
+                </span>
+                {l.kind === "provedeno" ? chip("Provedeno", ZC.greenSoft, ZC.green) : chip("Potvrzeno", ZC.warnSoft, ZC.warn)}
+              </div>
+            ))}
+            {!data.logs.length && <div style={{ padding: 14, color: ZC.mute, fontSize: 13 }}>Zatím prázdno. Zkus na terminálu zmáčknout Skenovat a zkontrolovat první cenovku.</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 const navigation = [
@@ -14718,7 +15103,7 @@ export default function Home() {
           onMouseDown={(e) => { if (e.target === e.currentTarget) setZebraOpen(false); }}
           style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(8, 15, 11, .68)", backdropFilter: "blur(3px)", display: "flex", justifyContent: "center", alignItems: "center", padding: "18px 12px 96px", overflowY: "auto" }}
         >
-          <div style={{ position: "relative", width: "min(100%, 620px)", maxHeight: "100%", overflowY: "auto", borderRadius: 18, background: "#f5f7f5", padding: "14px 14px 8px", boxShadow: "0 24px 80px #0008" }}>
+          <div style={{ position: "relative", width: "min(100%, 860px)", maxHeight: "100%", overflowY: "auto", borderRadius: 18, background: "#eef1ef", padding: "14px 16px 8px", boxShadow: "0 24px 80px #0008" }}>
             <button type="button" onClick={() => setZebraOpen(false)} aria-label="Zavřít terminál" style={{ position: "sticky", top: 0, float: "right", zIndex: 5, border: 0, borderRadius: 999, width: 34, height: 34, background: "#26332c", color: "white", fontSize: 20, cursor: "pointer", marginBottom: -34 }}>×</button>
             <ZebraTerminalPage products={products} setProducts={setProducts} day={day} stockActions={stockActions} employees={employees} />
           </div>
