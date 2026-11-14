@@ -1692,7 +1692,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   };
   const ids = new Set(employees.map((e) => e.id));
   const own = selDay !== null ? dayPlans[String(selDay)] : undefined;
-  const shown = cleanPlan(selDay === null ? template : own ?? template, ids);
+  const shown = cleanPlan(selDay === null ? template : lateClose(own ?? template, selDay), ids);
   const staff = selDay === null || selDay === day ? employees : expectedForDay(employees, leaves, selDay, loans);
 
   const setShown: React.Dispatch<React.SetStateAction<Shift[]>> = (update) => {
@@ -1708,7 +1708,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   const planCache = new Map<number, Shift[]>();
   const planOfDayLocal = (d: number) => {
     let pl = planCache.get(d);
-    if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? template, ids); planCache.set(d, pl); }
+    if (!pl) { pl = cleanPlan(lateClose(dayPlans[String(d)] ?? template, d), ids); planCache.set(d, pl); }
     return pl;
   };
   const [faces, setFaces] = useState(false); // v týdenní tabulce ukázat lidi (kolečka s iniciálami)
@@ -4837,7 +4837,7 @@ type Product = {
   inbound?: Inbound[]; // jednotlivé objednávky na cestě
   discount: boolean; // je zlevněno
   discountPct?: number; // o kolik % (když chybí, platí původních 30 %)
-  promo?: { key: string; name: string; from: number; until: number }; // akční zboží: ke které akci patří a od kdy do kdy se prodává
+  promo?: { key: string; name: string; from: number; until: number; weekly?: boolean }; // akční zboží: ke které akci patří a od kdy do kdy se prodává (weekly = týdenní nabídka ze středy / neděle)
 };
 // Sleva: efektivní procento a o kolik víc lidí zboží kupuje (čím větší sleva, tím víc, ale s klesajícím účinkem).
 const discPct = (p: { discount: boolean; discountPct?: number }) => (p.discount ? Math.max(0, Math.min(90, p.discountPct ?? 30)) : 0);
@@ -4897,7 +4897,7 @@ const seasonOpenAt = (s: Season | null, h: number) => !s || (!s.closed && (s.clo
 const seasonCat = (s: Season | null, c: Category) => (s ? s.demand * (s.cats?.[c] ?? 1) : 1);
 // Jak moc objednat navíc: průměr dvou dalších dnů (zavřený den = 0, Štědrý den jen dopoledne).
 const seasonOrderFactor = (day: number, c: Category) => {
-  const f = (d: number) => { const s = seasonOf(d); return !s ? 1 : s.closed ? 0 : seasonCat(s, c) * (s.closeAt != null ? 0.45 : 1); };
+  const f = (d: number) => { const s = seasonOf(d); return (!s ? 1 : s.closed ? 0 : seasonCat(s, c) * (s.closeAt != null ? 0.45 : 1)) * offerBoost(d); };
   return Math.max(0.3, (f(day + 1) + f(day + 2)) / 2);
 };
 const pctText = (f: number) => (f === 1 ? "běžný provoz" : `${f > 1 ? "+" : "−"}${Math.abs(Math.round((f - 1) * 100))} % zákazníků`);
@@ -4968,8 +4968,84 @@ const promoId = (run: CampaignRun, i: number) => `akce-${run.c.key}-${run.year}-
 // Kdy která položka dorazí: závozy jsou rozložené do týdne před začátkem akce.
 const promoArrive = (run: CampaignRun, i: number) => run.from - run.c.lead + Math.floor((i * run.c.lead) / run.c.items.length);
 // Zájem o akční zboží: před akcí slabší, po akci už jen doprodej.
-const promoFactor = (p: Product, d: number) => (!p.promo ? 1 : d < p.promo.from ? 0.45 : d <= p.promo.until ? 1 : 0.3);
+const promoFactor = (p: Product, d: number) => {
+  if (!p.promo) return 1;
+  // Týdenní nabídka: první den je nápor, pak zájem rychle slábne.
+  if (p.promo.weekly) return d < p.promo.from ? 0 : d > p.promo.until ? 0.3 : OFFER_CURVE[Math.min(d - p.promo.from, OFFER_CURVE.length - 1)];
+  return d < p.promo.from ? 0.45 : d <= p.promo.until ? 1 : 0.3;
+};
 const dm = (d: number) => { const dt = gameDate(d); return dt ? `${dt.getDate()}. ${dt.getMonth() + 1}.` : `den ${d}`; };
+
+/* ---------- Týdenní akční nabídka: středa a neděle ---------- */
+// Ve středu a v neděli přiveze centrála speciální zboží (elektro, oblečení, dětské, dárky…). Do regálů smí až po
+// zavření ve 21:00, proto se ten den pracuje do 22:00. Prodává se od dalšího dne (čtvrtek, pondělí) – ty dny jsou silnější.
+const OFFER_WEEKDAYS = [2, 6]; // středa, neděle (0 = pondělí)
+const OFFER_CLOSE = "22:00"; // do kdy se v den závozu pracuje
+const OFFER_SELL_DAYS = 6; // kolik dní se nabídka prodává, pak běží doprodej jako u ostatního akčního zboží
+const OFFER_CURVE = [1.8, 1.2, 0.8]; // zájem o zboží 1., 2. a další dny
+const OFFER_DAY_BOOST = 1.15; // o kolik víc zákazníků přijde první den nabídky (čtvrtek, pondělí)
+const OFFER_PER_WORKER = 2; // kolik položek stihne jeden člověk vystavit mezi 21:00 a 22:00
+const OFFER_INFO_ID = "tyden-info";
+type OfferTheme = { name: string; icon: string; items: PromoItem[] };
+const OFFER_THEMES: OfferTheme[] = [
+  { name: "Elektro", icon: "🔌", items: [
+    ["Rychlovarná konvice", 399, 0.5, 12], ["Bezdrátová sluchátka", 499, 0.5, 12], ["Aku šroubovák", 699, 0.35, 8],
+    ["LED stolní lampička", 249, 0.6, 14], ["Tyčový mixér", 449, 0.4, 10], ["Prodlužovací kabel 5 m", 149, 0.8, 16] ] },
+  { name: "Oblečení", icon: "👕", items: [
+    ["Dámská mikina", 299, 0.6, 16], ["Pánské džíny", 399, 0.5, 14], ["Sportovní legíny", 199, 0.7, 18],
+    ["Pánská košile", 249, 0.5, 14], ["Pyžamo", 279, 0.5, 14], ["Ponožky 5 párů", 99, 1.0, 24] ] },
+  { name: "Dětské zboží", icon: "🧸", items: [
+    ["Stavebnice 250 dílků", 349, 0.5, 12], ["Plyšový pejsek", 199, 0.6, 14], ["Dětské pyžamo", 179, 0.6, 16],
+    ["Omalovánky a fixy", 79, 1.0, 24], ["Dětská bunda", 449, 0.35, 10], ["Společenská hra", 299, 0.5, 12] ] },
+  { name: "Domácnost a kuchyně", icon: "🍳", items: [
+    ["Pánev 28 cm", 299, 0.5, 12], ["Sada ručníků 4 ks", 199, 0.6, 14], ["Ložní povlečení", 399, 0.4, 10],
+    ["Úložné boxy 3 ks", 149, 0.7, 16], ["Sada skleniček 6 ks", 129, 0.7, 16], ["Kuchyňská váha", 199, 0.5, 12] ] },
+  { name: "Dílna a zahrada", icon: "🔧", items: [
+    ["Sada nářadí 40 dílů", 499, 0.4, 10], ["Pracovní rukavice", 59, 1.0, 24], ["LED čelovka", 149, 0.7, 16],
+    ["Zahradní hadice 20 m", 349, 0.35, 10], ["Sada vrtáků", 199, 0.5, 12], ["Skládací schůdky", 599, 0.25, 6] ] },
+  { name: "Sport a volný čas", icon: "🏃", items: [
+    ["Podložka na cvičení", 249, 0.5, 12], ["Činky 2× 2 kg", 199, 0.5, 12], ["Sportovní láhev", 99, 0.9, 20],
+    ["Turistický batoh 30 l", 349, 0.4, 10], ["Posilovací gumy", 79, 0.8, 20], ["Funkční tričko", 179, 0.6, 16] ] },
+];
+// V prosinci do Vánoc jezdí místo běžných témat dárky pod stromeček.
+const OFFER_GIFTS: OfferTheme[] = [
+  { name: "Dárky pod stromeček", icon: "🎁", items: [
+    ["Bezdrátový reproduktor", 449, 0.6, 12], ["Velká stavebnice", 599, 0.5, 10], ["Deka s rukávy", 299, 0.7, 14],
+    ["Dárkový koš čajů", 199, 0.8, 16], ["Chytrý náramek", 699, 0.4, 8], ["Panenka s doplňky", 349, 0.6, 12] ] },
+  { name: "Dárky pod stromeček – hračky a elektro", icon: "🎁", items: [
+    ["Auto na dálkové ovládání", 499, 0.6, 12], ["Dětský tablet na kreslení", 249, 0.7, 14], ["Holicí strojek", 599, 0.4, 8],
+    ["Fén na vlasy", 399, 0.5, 10], ["Puzzle 1000 dílků", 179, 0.8, 16], ["Pánská dárková sada", 249, 0.7, 14] ] },
+];
+// Den závozu nabídky (ne o svátcích).
+const isOfferDay = (d: number) => {
+  if (!OFFER_WEEKDAYS.includes(weekdayIndex(d))) return false;
+  // Nejezdí se ani tehdy, když je druhý den zavřeno nebo se zavírá dřív (např. před Štědrým dnem).
+  return [d, d + 1].every((x) => { const s = seasonOf(x); return !s || (!s.closed && s.closeAt == null); });
+};
+// První den prodeje = nejbližší otevřený den po závozu.
+const offerSaleDay = (d: number) => { let x = d + 1; while (seasonOf(x)?.closed && x < d + 4) x++; return x; };
+const isOfferSaleDay = (d: number) => [1, 2, 3, 4].some((k) => d - k >= 1 && isOfferDay(d - k) && offerSaleDay(d - k) === d);
+const offerBoost = (d: number) => (isOfferSaleDay(d) ? OFFER_DAY_BOOST : 1);
+const offerThemeOf = (d: number): OfferTheme => {
+  const dt = gameDate(d);
+  const n = Math.floor(d / 7) * 2 + (weekdayIndex(d) === OFFER_WEEKDAYS[0] ? 0 : 1);
+  const gifts = !!dt && dt.getMonth() === 11 && dt.getDate() <= 23;
+  const list = gifts ? OFFER_GIFTS : OFFER_THEMES;
+  return list[n % list.length];
+};
+const offerKey = (d: number) => `tyden-${d}`;
+const offerItemId = (d: number, i: number) => `akce-tyden-${d}-${i}`;
+const offerQty = (perHour: number, shelfCap: number) => {
+  const days = OFFER_CURVE.slice(0, OFFER_SELL_DAYS).reduce((n, x) => n + x, 0) + Math.max(0, OFFER_SELL_DAYS - OFFER_CURVE.length) * OFFER_CURVE[OFFER_CURVE.length - 1];
+  return Math.max(shelfCap, Math.ceil(perHour * 0.6 * (OPEN_TO - OPEN_FROM + 1) * days * 0.95));
+};
+// V den závozu se končí až ve 22:00: směna, která má končit mezi 21:00 a 22:00, se prodlouží.
+const lateClose = (list: Shift[], d: number): Shift[] => {
+  if (!isOfferDay(d)) return list;
+  const lim = toMin(OFFER_CLOSE);
+  const fix = (s: Shift) => !s.inventory && !isOvernight(s) && toMin(s.end) >= 21 * 60 && toMin(s.end) < lim;
+  return list.some(fix) ? list.map((s) => (fix(s) ? { ...s, end: OFFER_CLOSE } : s)) : list;
+};
 
 // Kdy lidé nejvíc chtějí volno.
 const leaveSeasonOf = (d: number): { boost: number; reasons: string[] } | null => {
@@ -11011,7 +11087,7 @@ export default function Home() {
   const [mails, setMails] = usePersisted<Mail[]>(MAIL_KEY, initialMails, (x) => Array.isArray(x) && x.every(isMail));
   // Plán, který se vykresluje, je vždy čistý (bez duplicitních směn a lidí).
   const safePlan = useMemo(
-    () => cleanPlan(dayPlans[String(day)] ?? plan, new Set(employees.map((e) => e.id))),
+    () => cleanPlan(lateClose(dayPlans[String(day)] ?? plan, day), new Set(employees.map((e) => e.id))),
     [plan, dayPlans, day, employees]
   );
   // Kdo má naplánovanou směnu dnes nebo v příštích 7 dnech (pro označení lidí bez hodin).
@@ -11020,7 +11096,7 @@ export default function Home() {
     const ids = new Map<string, { d: number; name: string }>();
     const valid = new Set(employees.map((e) => e.id));
     for (let d = day; d <= day + 7; d++) {
-      cleanPlan(dayPlans[String(d)] ?? plan, valid).forEach((s) => s.members.forEach((m) => { if (!ids.has(m.employeeId)) ids.set(m.employeeId, { d, name: s.name }); }));
+      cleanPlan(lateClose(dayPlans[String(d)] ?? plan, d), valid).forEach((s) => s.members.forEach((m) => { if (!ids.has(m.employeeId)) ids.set(m.employeeId, { d, name: s.name }); }));
     }
     return ids;
   }, [plan, dayPlans, day, employees]);
@@ -11173,7 +11249,7 @@ export default function Home() {
   const nowMin = hour * 60 + minute;
   // Po půlnoci ještě běží noční (přespůlnoční) směna z předchozího dne.
   const prevPlan = useMemo(
-    () => (day > 1 ? cleanPlan(dayPlans[String(day - 1)] ?? plan, new Set(employees.map((e) => e.id))) : []),
+    () => (day > 1 ? cleanPlan(lateClose(dayPlans[String(day - 1)] ?? plan, day - 1), new Set(employees.map((e) => e.id))) : []),
     [plan, dayPlans, day, employees]
   );
   const activeShifts = [
@@ -11542,7 +11618,7 @@ export default function Home() {
   const validIds = useMemo(() => new Set(employees.map((e) => e.id)), [employees]);
   const planOfDay = (d: number) => {
     let pl = planDayCache.get(d);
-    if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? plan, validIds); planDayCache.set(d, pl); }
+    if (!pl) { pl = cleanPlan(lateClose(dayPlans[String(d)] ?? plan, d), validIds); planDayCache.set(d, pl); }
     return pl;
   };
   const helpEmployees = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
@@ -12709,7 +12785,7 @@ export default function Home() {
     const S = { ...DEFAULT_AUTO, ...cur.autoSettings };
     // Plán směn pro konkrétní den (vlastní plán dne, jinak šablona).
     const planFor = (dd: number) =>
-      cleanPlan(cur.dayPlans[String(dd)] ?? cur.plan, new Set(emps.filter((e) => e.terminatedDay == null).map((e) => e.id)));
+      cleanPlan(lateClose(cur.dayPlans[String(dd)] ?? cur.plan, dd), new Set(emps.filter((e) => e.terminatedDay == null).map((e) => e.id)));
     const k = S.intensity;
     const news: GameEvent[] = [];
     const woNew: WriteOffRec[] = [];
@@ -12818,7 +12894,7 @@ export default function Home() {
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * rushCap) * promoFactor(p, dh);
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * offerBoost(dh) * rushCap) * promoFactor(p, dh);
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -13134,6 +13210,55 @@ export default function Home() {
         });
       }
 
+      // Týdenní akční nabídka (středa, neděle): ráno závoz, ve 21:00 po zavření jde zboží do regálů, do 22:00 se vystavuje.
+      if (isOfferDay(d)) {
+        const theme = offerThemeOf(d);
+        const sale = offerSaleDay(d);
+        const key = offerKey(d);
+        if (h === 6) {
+          ev("🚚", "gold", `Závoz akční nabídky: ${theme.name}`, `${theme.items.length} položek na ${DAY_SHORT[weekdayIndex(sale)]} ${dm(sale)}. Do regálů smí až po zavření ve 21:00 – dnes se pracuje do ${OFFER_CLOSE}.`, t);
+          if (S.mails && !promoSeen.includes(OFFER_INFO_ID)) {
+            promoSeen = [...promoSeen, OFFER_INFO_ID];
+            mailList = [{
+              ...newMail(crypto.randomUUID(), "Centrála", "Týdenní akční nabídka – středa a neděle", "Provozní problém", autoStamp, "Normální", "Nový",
+                `Dobrý den, každou středu a neděli vám přivezeme speciální zboží na akční nabídku (elektro, oblečení, dětské zboží, domácnost, před Vánoci dárky pod stromeček). Prodávat se začíná vždy další den – ve čtvrtek a v pondělí, kdy čekejte asi o ${Math.round((OFFER_DAY_BOOST - 1) * 100)} % víc zákazníků. Zboží se smí vystavit až po zavření ve 21:00, proto se ve středu a v neděli pracuje do ${OFFER_CLOSE}. Jeden člověk stihne za tu hodinu vystavit asi ${OFFER_PER_WORKER} položky, vedení, pokladní a pekař jednu. Co se večer nestihne, bude ráno chybět v regálu. Zboží je na komisi, nedá se doobjednat, po ${OFFER_SELL_DAYS} dnech běží doprodej −50 % a zbytek jde do odpisu.`),
+              auto: true, needsAction: false,
+            }, ...mailList];
+          }
+        }
+        if (h === 21) {
+          let added = 0;
+          theme.items.forEach(([name, price, perHour, shelfCap], i) => {
+            const id = offerItemId(d, i);
+            if (promoSeen.includes(id)) return;
+            promoSeen = [...promoSeen, id];
+            const qty = offerQty(perHour, shelfCap);
+            prods = [...prods, {
+              id, name, category: "Akční zboží" as Category, price, shelf: 0, min: Math.max(1, Math.round(shelfCap * 0.2)), max: shelfCap,
+              warehouse: qty, perHour, shelfLife: 365, expires: d + 365, ordered: 0, orderAt: null, discount: false,
+              promo: { key, name: `${theme.name} (od ${dm(sale)})`, from: sale, until: sale + OFFER_SELL_DAYS - 1, weekly: true },
+            }];
+            added++;
+          });
+          if (added) ev(theme.icon, "gold", `Zavřeno – vystavit akční nabídku: ${theme.name}`, `${added} položek čeká ve skladu. Kdo je na směně do ${OFFER_CLOSE}, dává je do regálů.`, t);
+        }
+        if (h === 22) {
+          const waiting = prods.filter((p) => p.promo?.key === key && p.shelf === 0 && p.warehouse > 0);
+          if (waiting.length) {
+            const helpers = ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant"];
+            const cap = duty.reduce((n, { x }) => n + (helpers.includes(x.position) ? OFFER_PER_WORKER : 1), 0);
+            const done = new Set(waiting.slice(0, cap).map((p) => p.id));
+            prods = prods.map((p) => { if (!done.has(p.id)) return p; const n = Math.min(p.max, p.warehouse); return { ...p, shelf: n, warehouse: p.warehouse - n }; });
+            const left = waiting.filter((p) => !done.has(p.id));
+            if (!left.length) ev("✓", "green", `Akční nabídka je v regálech: ${theme.name}`, `${done.size} položek vystavilo ${duty.length} lidí po zavření. Zítra se začíná prodávat.`, t);
+            else ev("!", "red", `Nestihlo se vystavit: ${left.length} z ${waiting.length} položek`, `${duty.length ? `Po zavření zůstalo ${duty.length} lidí, stihli ${done.size}.` : "Po zavření nezůstal nikdo na směně."} Ráno chybí v regálu: ${left.map((p) => p.name).join(", ")}.`, t);
+          }
+        }
+      }
+      if (h === 7 && isOfferSaleDay(d) && !seasonOf(d)?.closed) {
+        ev("🏷", "gold", "Akční den – nová nabídka v prodeji", `${pctText(OFFER_DAY_BOOST)}. Hlídej doplňování akčního zboží, první den jde nejvíc.`, t);
+      }
+
       // Ráno v 7:00: sezóny a svátky – co začíná dnes a na co centrála upozorňuje předem.
       if (h === 7) {
         const todayS = seasonOf(d);
@@ -13402,6 +13527,7 @@ export default function Home() {
         const todo = prods
           .filter((p) => !tasks.some((x) => x.productId === p.id))
           .filter((p) => !(isBake(p) && ovenBroken(eqList)))
+          .filter((p) => !(p.promo?.weekly && d < p.promo.from))
           .filter((p) => {
             const l = levelOf(p, d);
             return l === "expired" || ((l === "out" || l === "low") && p.warehouse > 0);
