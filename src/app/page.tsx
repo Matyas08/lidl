@@ -10763,6 +10763,99 @@ function ShiftViewBar({ view, setView, openFixes }: {
   );
 }
 
+
+type ZebraRole = "Zaměstnanec" | "Pokladní" | "Skladník" | "Zástupce vedoucího" | "Vedoucí prodejny";
+type ZebraLog = { id: string; at: string; employee: string; action: string; detail: string; kind: "provedeno" | "potvrzeno" };
+type ZebraProduct = { ean: string; name: string; price: number; stock: number; expiry?: string };
+type ZebraState = { employee: string; role: ZebraRole; products: ZebraProduct[]; logs: ZebraLog[]; tasks: {id:string;title:string;done:boolean}[]; messages: string[] };
+const ZEBRA_INITIAL: ZebraState = {
+  employee: "Zaměstnanec", role: "Zaměstnanec",
+  products: [
+    {ean:"8594001234567",name:"Mléko polotučné 1 l",price:22.90,stock:24,expiry:"2026-11-18"},
+    {ean:"8594007654321",name:"Máslo 250 g",price:49.90,stock:8,expiry:"2026-11-20"},
+    {ean:"2000000000015",name:"Rohlík",price:2.90,stock:120,expiry:"2026-11-14"},
+  ],
+  logs: [], tasks: [{id:"zt1",title:"Zkontrolovat cenovky v úseku",done:false},{id:"zt2",title:"Doplnit chybějící zboží",done:false},{id:"zt3",title:"Provést kontrolu expirací",done:false}],
+  messages: ["Vítejte v pracovním terminálu prodejny 014."]
+};
+const ZEBRA_MODULES = [
+  ["scan","Skenovat zboží","▦"],["prices","Kontrola cen","▤"],["replenish","Doplňování","＋"],["inventory","Inventura","▥"],
+  ["expiry","Expirace","◷"],["writeoff","Odpisy","⌫"],["delivery","Příjem zboží","⇩"],["bakery","Pekárna","♨"],
+  ["clean","Úklid a hygiena","✓"],["store","Kontrola prodejny","⌕"],["fault","Nahlásit závadu","⚠"],["tasks","Moje úkoly","☷"],
+  ["messages","Komunikace","✉"],["attendance","Docházka a směny","◴"],["results","Výsledky","▥"]
+] as const;
+type ZebraModule = typeof ZEBRA_MODULES[number][0];
+function ZebraTerminalPage() {
+  const [data,setData,ready] = usePersisted<ZebraState>("sms-zebra-terminal-v1", ZEBRA_INITIAL, (x) => !!x && typeof x === "object" && Array.isArray((x as ZebraState).products) && Array.isArray((x as ZebraState).logs));
+  const [module,setModule] = useState<ZebraModule>("scan");
+  const [code,setCode] = useState("");
+  const [query,setQuery] = useState("");
+  const [note,setNote] = useState("");
+  const [quantity,setQuantity] = useState("1");
+  const [selected,setSelected] = useState("8594001234567");
+  const [feedback,setFeedback] = useState("");
+  const [photo,setPhoto] = useState("");
+  const canManage = data.role === "Vedoucí prodejny" || data.role === "Zástupce vedoucího";
+  const canStock = canManage || data.role === "Skladník";
+  const log = (action:string,detail:string,kind:"provedeno"|"potvrzeno"="provedeno") => {
+    setData(d=>({...d,logs:[{id:crypto.randomUUID(),at:new Date().toLocaleString("cs-CZ"),employee:d.employee,action,detail,kind},...d.logs].slice(0,300)}));
+    setFeedback(kind === "provedeno" ? "Úkon byl zaznamenán jako provedený." : "Úkol byl pouze potvrzen jako splněný.");
+  };
+  const product = data.products.find(p=>p.ean===selected);
+  const found = data.products.find(p=>p.ean===code.trim()) || data.products.find(p=>p.name.toLowerCase().includes(query.toLowerCase()));
+  const setStock = (ean:string,delta:number) => setData(d=>({...d,products:d.products.map(p=>p.ean===ean?{...p,stock:Math.max(0,p.stock+delta)}:p)}));
+  const actionForm = (title:string, action:string, detail?:string) => <div style={{display:"grid",gap:10}}>
+    <h3 style={{margin:0}}>{title}</h3><textarea value={note} onChange={e=>setNote(e.target.value)} placeholder="Poznámka / popis (nepovinné)" rows={3} style={zInput}/>
+    <button style={zPrimary} onClick={()=>{log(action,detail || note || "Bez dalšího popisu");setNote("");}}>Zaznamenat provedený úkon</button>
+  </div>;
+  const card = (children:React.ReactNode) => <div style={{background:"#fff",border:"1px solid #e5e7eb",borderRadius:14,padding:14,boxShadow:"0 2px 8px #1018280a"}}>{children}</div>;
+  if (!ready) return <div style={{padding:24}}>Načítám pracovní terminál…</div>;
+  return <div style={{maxWidth:1050,margin:"0 auto",display:"grid",gridTemplateColumns:"minmax(0,1fr)",gap:16}}>
+    <div style={{background:"#172b24",color:"#fff",borderRadius:18,padding:18,display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
+      <div><div style={{fontSize:11,letterSpacing:2,opacity:.75,fontWeight:800}}>PRODEJNA 014 · PRACOVNÍ ZAŘÍZENÍ</div><h2 style={{margin:"5px 0",fontSize:23}}>ZEBRA TC56</h2><div style={{fontSize:13,opacity:.8}}>Pracovní terminál zaměstnance</div></div>
+      <div style={{textAlign:"right",fontSize:12}}>● Přihlášeno<br/><strong>{data.employee}</strong><br/>{data.role}</div>
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:10}}>
+      {card(<><label style={zLabel}>Přihlášený zaměstnanec</label><input value={data.employee} onChange={e=>setData(d=>({...d,employee:e.target.value}))} style={zInput}/></>)}
+      {card(<><label style={zLabel}>Pracovní oprávnění</label><select value={data.role} onChange={e=>setData(d=>({...d,role:e.target.value as ZebraRole}))} style={zInput}>{(["Zaměstnanec","Pokladní","Skladník","Zástupce vedoucího","Vedoucí prodejny"] as ZebraRole[]).map(r=><option key={r}>{r}</option>)}</select></>)}
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(125px,1fr))",gap:8}}>
+      {ZEBRA_MODULES.map(([id,label,ico])=><button key={id} onClick={()=>{setModule(id);setFeedback("");}} style={{...zTile,background:module===id?"#e7f3ec":"#fff",borderColor:module===id?"#28734c":"#e4e7ec"}}><span style={{fontSize:21,color:"#28734c"}}>{ico}</span><strong>{label}</strong></button>)}
+    </div>
+    {card(<div style={{display:"grid",gap:14}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}><h2 style={{margin:0,fontSize:19}}>{ZEBRA_MODULES.find(x=>x[0]===module)?.[1]}</h2><span style={{fontSize:11,color:"#667085"}}>TC56 · Android 7.1.2</span></div>
+      {module==="scan" && <><p style={zHint}>Skenuj čárový kód fyzickou čtečkou. Čtečka obvykle vloží EAN do pole a odešle Enter.</p><input autoFocus value={code} onChange={e=>setCode(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){const p=data.products.find(x=>x.ean===code.trim());setSelected(p?.ean||"");setQuery("");setFeedback(p?`Nalezeno: ${p.name}`:"Kód nebyl v evidenci nalezen.");if(p)log("Skenování výrobku",`${p.name} · EAN ${p.ean}`);}}} placeholder="Načíst EAN / QR kód…" style={{...zInput,fontSize:18,padding:14}}/><button style={zPrimary} onClick={()=>{const p=data.products.find(x=>x.ean===code.trim());setSelected(p?.ean||"");setFeedback(p?`Nalezeno: ${p.name}`:"Kód nebyl v evidenci nalezen.");if(p)log("Skenování výrobku",`${p.name} · EAN ${p.ean}`);}}>Vyhledat načtený kód</button>{product&&<div style={zResult}><strong>{product.name}</strong><div>{product.price.toFixed(2)} Kč · sklad {product.stock} ks · EAN {product.ean}</div></div>}</>}
+      {module==="prices" && <><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Hledat výrobek…" style={zInput}/>{data.products.filter(p=>p.name.toLowerCase().includes(query.toLowerCase())||p.ean.includes(query)).map(p=><div key={p.ean} style={zRow}><div><strong>{p.name}</strong><div style={zHint}>{p.ean} · {p.price.toFixed(2)} Kč</div></div><button style={zSmall} onClick={()=>log("Kontrola cenovky",p.name)}>Cenovka souhlasí</button></div>)}</>}
+      {module==="replenish" && <><p style={zHint}>Evidence doplnění regálu a chybějícího zboží.</p><select value={selected} onChange={e=>setSelected(e.target.value)} style={zInput}>{data.products.map(p=><option key={p.ean} value={p.ean}>{p.name} · sklad {p.stock} ks</option>)}</select><input value={quantity} onChange={e=>setQuantity(e.target.value)} type="number" min="1" style={zInput} placeholder="Počet kusů"/><button style={zPrimary} disabled={!canStock} onClick={()=>{if(product){setStock(product.ean,-Number(quantity));log("Doplnění zboží",`${product.name} · ${quantity} ks`);}}}>Potvrdit doplnění</button><button style={zSecondary} onClick={()=>log("Chybějící zboží",product?.name||"Neurčeno")}>Nahlásit chybějící výrobek</button>{!canStock&&<small>Pro změnu skladového stavu je potřeba oprávnění skladníka nebo vedení.</small>}</>}
+      {module==="inventory" && <><select value={selected} onChange={e=>setSelected(e.target.value)} style={zInput}>{data.products.map(p=><option key={p.ean} value={p.ean}>{p.name}</option>)}</select><div style={zHint}>Systémový stav: {product?.stock ?? 0} ks</div><input type="number" min="0" value={quantity} onChange={e=>setQuantity(e.target.value)} style={zInput} placeholder="Skutečně napočítaný počet"/><button style={zPrimary} onClick={()=>{if(product){const n=Number(quantity);setData(d=>({...d,products:d.products.map(p=>p.ean===selected?{...p,stock:n}:p)}));log("Inventura",`${product.name} · napočítáno ${quantity} ks`);}}}>Uložit skutečný stav</button></>}
+      {module==="expiry" && <><p style={zHint}>Kontrola data spotřeby a čerstvosti.</p>{data.products.map(p=><div key={p.ean} style={zRow}><div><strong>{p.name}</strong><div style={zHint}>Expirace: {p.expiry||"neuvedeno"}</div></div><button style={zSmall} onClick={()=>log("Kontrola expirace",p.name)}>Zkontrolováno</button></div>)}</>}
+      {module==="writeoff" && <><select value={selected} onChange={e=>setSelected(e.target.value)} style={zInput}>{data.products.map(p=><option key={p.ean} value={p.ean}>{p.name}</option>)}</select><input type="number" min="1" value={quantity} onChange={e=>setQuantity(e.target.value)} style={zInput}/><select value={note} onChange={e=>setNote(e.target.value)} style={zInput}><option value="">Vyber důvod odpisu</option>{["Prošlé zboží","Poškozený obal","Znehodnocené zboží","Kvalita / čerstvost","Jiné"].map(x=><option>{x}</option>)}</select><button style={zPrimary} onClick={()=>{if(product){setStock(product.ean,-Number(quantity));log("Odpis zboží",`${product.name} · ${quantity} ks · ${note||"důvod neuveden"}`);setNote("");}}}>Zaevidovat odpis</button></>}
+      {module==="delivery" && actionForm("Příjem / výdej zboží","Pohyb zboží",note||"Příjem nebo výdej zboží")}
+      {module==="bakery" && actionForm("Evidence pekárny","Pekárna – provedená činnost")}
+      {module==="clean" && <>{["Úklid prodejní plochy","Úklid zázemí","Dezinfekce kontaktních ploch","Kontrola hygienických pomůcek","Kontrola čistoty chladicích zařízení"].map(x=><div style={zRow} key={x}><strong>{x}</strong><button style={zSmall} onClick={()=>log("Hygiena a úklid",x)}>Provedeno</button></div>)}</>}
+      {module==="store" && <><input type="file" accept="image/*" capture="environment" onChange={e=>setPhoto(e.target.files?.[0]?.name||"")} style={zInput}/>{photo&&<div style={zHint}>Vybraná fotografie: {photo}</div>}{actionForm("Kontrola prodejny","Kontrola prodejny",photo?`Fotografie: ${photo}`:undefined)}</>}
+      {module==="fault" && <><input value={note} onChange={e=>setNote(e.target.value)} placeholder="Popiš závadu (např. chladicí box)" style={zInput}/><button style={zPrimary} onClick={()=>{log("Hlášení technické závady",note||"Bez popisu");setNote("");}}>Odeslat hlášení</button></>}
+      {module==="tasks" && <>{data.tasks.map(t=><div key={t.id} style={zRow}><span style={{flex:1}}>{t.title}</span><button style={zSmall} onClick={()=>{setData(d=>({...d,tasks:d.tasks.map(x=>x.id===t.id?{...x,done:!x.done}:x)}));log("Potvrzení úkolu",t.title,"potvrzeno");}}>{t.done?"Znovu otevřít":"Potvrdit úkol"}</button></div>)}<p style={zHint}>Potvrzení úkolu není důkazem provedení práce. Skutečné provedení se eviduje samostatným úkonem v příslušném modulu.</p></>}
+      {module==="messages" && <><textarea value={note} onChange={e=>setNote(e.target.value)} placeholder="Zpráva vedoucímu…" rows={3} style={zInput}/><button style={zPrimary} onClick={()=>{setData(d=>({...d,messages:[`${new Date().toLocaleString("cs-CZ")} · ${d.employee}: ${note}`,...d.messages]}));log("Zpráva vedení",note);setNote("");}}>Odeslat zprávu</button>{data.messages.map((m,i)=><div key={i} style={zRow}>{m}</div>)}</>}
+      {module==="attendance" && <>{card(<><strong>Evidence směny</strong><p style={zHint}>Příchod a odchod lze zaznamenat podle přihlášeného zaměstnance.</p><div style={{display:"flex",gap:8}}><button style={zPrimary} onClick={()=>log("Docházka – příchod","Příchod na směnu")}>Příchod</button><button style={zSecondary} onClick={()=>log("Docházka – odchod","Odchod ze směny")}>Odchod</button></div></>)}</>}
+      {module==="results" && <><div style={zResult}><strong>{data.logs.filter(x=>x.employee===data.employee&&x.kind==="provedeno").length}</strong><div>zaznamenaných provedených činností</div><strong>{data.logs.filter(x=>x.employee===data.employee&&x.kind==="potvrzeno").length}</strong><div>potvrzených úkolů</div></div></>}
+      {feedback&&<div style={{background:"#edf7f0",color:"#17663d",padding:10,borderRadius:9,fontSize:13}}>{feedback}</div>}
+    </div>)}
+    {card(<><h3 style={{marginTop:0}}>Historie činností</h3><p style={zHint}>Vedení může kontrolovat kdo, kdy a co zaznamenal. Provedený úkon a pouhé potvrzení úkolu jsou oddělené.</p>{data.logs.slice(0,12).map(l=><div key={l.id} style={zRow}><div style={{flex:1}}><strong>{l.action}</strong><div style={zHint}>{l.employee} · {l.at} · {l.detail}</div></div><span style={{fontSize:11,fontWeight:800,color:l.kind==="provedeno"?"#187044":"#9a6700"}}>{l.kind==="provedeno"?"PROVEDENO":"POTVRZENO"}</span></div>)}{!data.logs.length&&<p style={zHint}>Zatím nejsou zaznamenané žádné činnosti.</p>}</>)}
+    <div style={{fontSize:11,color:"#667085",textAlign:"center"}}>Pracovní terminál · Prodejna 014 · Data se ukládají stejně jako ostatní stav aplikace.</div>
+  </div>;
+}
+const zInput: React.CSSProperties = {width:"100%",boxSizing:"border-box",padding:"11px 12px",border:"1px solid #d0d5dd",borderRadius:9,font:"inherit",background:"#fff",color:"#101828"};
+const zLabel: React.CSSProperties = {display:"block",fontSize:11,fontWeight:800,color:"#667085",marginBottom:6};
+const zHint: React.CSSProperties = {fontSize:12,color:"#667085",margin:"4px 0 10px"};
+const zPrimary: React.CSSProperties = {border:0,borderRadius:9,padding:"12px 14px",background:"#236b47",color:"#fff",fontWeight:800,cursor:"pointer"};
+const zSecondary: React.CSSProperties = {border:"1px solid #d0d5dd",borderRadius:9,padding:"11px 14px",background:"#fff",color:"#344054",fontWeight:700,cursor:"pointer"};
+const zSmall: React.CSSProperties = {border:"1px solid #b7d5c3",borderRadius:8,padding:"8px 10px",background:"#f1f8f3",color:"#17663d",fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"};
+const zTile: React.CSSProperties = {minHeight:82,border:"1px solid #e4e7ec",borderRadius:12,padding:10,display:"grid",gap:5,justifyItems:"center",alignContent:"center",fontSize:12,cursor:"pointer",color:"#344054"};
+const zRow: React.CSSProperties = {display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,padding:"10px 0",borderBottom:"1px solid #eaecf0",fontSize:13};
+const zResult: React.CSSProperties = {background:"#f0f7f2",border:"1px solid #cce5d4",borderRadius:10,padding:12,display:"grid",gap:5,color:"#174d32"};
+
+
 const navigation = [
   { icon: "▦", label: "Přehled" },
   { icon: "♙", label: "Zaměstnanci" },
@@ -10771,6 +10864,7 @@ const navigation = [
   { icon: "⇄", label: "Výpomoc" },
   { icon: "◎", label: "Training", text: "Zaučení a trenéři" },
   { icon: "▣", label: "Zásoby a zboží" },
+  { icon: "▦", label: "Pracovní terminál" },
   { icon: "♧", label: "Statistiky" },
   { icon: "✉", label: "Komunikace" },
   { icon: "✆", label: "WhatsApp" },
@@ -14365,7 +14459,9 @@ export default function Home() {
                   : "Tato část se bude postupně měnit na plně funkční manažerský systém."}
               </p>
 
-              {activePage === "Zaměstnanci" ? (
+              {activePage === "Pracovní terminál" ? (
+                <ZebraTerminalPage />
+              ) : activePage === "Zaměstnanci" ? (
                 <EmployeesPage employees={employees.filter((e) => !e.guestOf)} former={former.filter((e) => !e.guestOf)} setEmployees={setEmployees} plan={safePlan} plannedIds={plannedIds} setNotice={setNotice}
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
