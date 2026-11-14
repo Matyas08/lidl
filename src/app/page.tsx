@@ -2178,6 +2178,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
 
 // Tolerance (norma přirozených úbytků) – rozdíl do 0,3 % hodnoty zásob je v pořádku.
 const INV_TOLERANCE = 0.003;
+const INV_MANKO = 0.46; // kolik zásob při inventuře průměrně chybí (podíl kusů u položky)
 function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => void; dateOf?: (d: number) => string }) {
   const kc = (n: number) => `${Math.round(n).toLocaleString("cs-CZ")} Kč`;
   const sg = (n: number) => (n > 0 ? `+${n}` : String(n));
@@ -11913,14 +11914,12 @@ export default function Home() {
         const book = p.shelf + p.warehouse;
         const expired = p.shelf > 0 && p.expires < day ? p.shelf : 0;
         let real = book - expired;
-        // Skutečná inventura bolí: rozdíl má většina položek. Nejvíc mizí drogerie, nápoje, sladké, maso a akční zboží,
-        // občas chybí celé balení (krádež, chyba při příjmu, neodepsaná škoda). Přebytků je málo a jsou malé.
+        // Inventura dopadá katastrofálně: chybí zhruba INV_MANKO (46 %) hodnoty zásob, přebytek skoro žádný.
+        // Skoro každé položce chybí 32–63 % kusů (drogerie, nápoje, sladké, maso a akční zboží spíš víc), jen výjimečně kus přebývá.
         const risky = ["Drogerie", "Nápoje", "Sladké a slané", "MASO", "Akční zboží"].includes(p.category);
         const roll = Math.random();
-        if (real > 0 && roll < 0.15) real = Math.max(0, real - Math.max(3, Math.round(real * (0.25 + Math.random() * 0.3)))); // velká díra
-        else if (real > 0 && roll < 0.78) real = Math.max(0, real - Math.max(1, Math.round(real * (risky ? 0.1 + Math.random() * 0.12 : 0.06 + Math.random() * 0.08))));
-        else if (real > 0 && roll < 0.83) real += Math.max(1, Math.round(real * (0.01 + Math.random() * 0.02))); // přebytek
-        else if (real === 0 && Math.random() < 0.05) real = 1 + Math.floor(Math.random() * 3);
+        if (real > 0 && roll < 0.97) real = Math.max(0, real - Math.max(1, Math.round(real * Math.min(0.9, INV_MANKO + (risky ? 0.04 : -0.01) + (Math.random() - 0.5) * 0.31))));
+        else if (real > 0 && roll < 0.98) real += 1; // přebytek
         return { id: p.id, name: p.name, category: p.category, price: p.price, book, real, expired };
       });
       const byLine = new Map(lines.map((l) => [l.id, l]));
