@@ -173,13 +173,27 @@ const MID_NEEDS: Needs = { pos: {}, cash: 0, total: 1, fresh: 0 };
 // Na mezisměně se pekárna, krabicování ani odbíhání na pokladnu neplánuje.
 const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování"];
 const isMidShift = (s: { name: string; needs?: Needs }) => !s.needs && s.name.trim().toLowerCase().startsWith("mezi");
-const needsOf = (s: Shift): Needs => {
+// Akční dny a nápor (Black Friday, Vánoce, Velikonoce…): na ranní i odpolední je potřeba víc lidí.
+const RUSH_DEMAND = 1.25; // od tohoto násobku zákazníků se směna posiluje
+const RUSH_EXTRA: Partial<Record<Position, number>> = { "Vedení směny": 1, "Krabicování / doplňování": 2 };
+const RUSH_NEEDS: Needs = {
+  ...FULL_NEEDS,
+  pos: Object.fromEntries(POSITIONS.map((p) => [p.name, p.need + (RUSH_EXTRA[p.name] ?? 0)])) as Partial<Record<Position, number>>,
+};
+const isRushDay = (day?: number | null) => {
+  if (day == null) return false;
+  const s = seasonOf(day);
+  return !!s && !s.closed && s.closeAt == null && s.demand >= RUSH_DEMAND;
+};
+const rushExtraText = Object.entries(RUSH_EXTRA).map(([p, n]) => `+${n}× ${posMeta(p as Position).short.toLowerCase()}`).join(", ");
+// day = den, na který se směna plánuje (bez něj běžná potřeba – např. šablona týdne).
+const needsOf = (s: Shift, day?: number | null): Needs => {
   // Inventura: 1× vedení inventury, zbytek počítá (i starší inventury uložené bez rozpisu pozic).
   if (s.inventory && s.needs && !INV_POS.some((p) => (s.needs!.pos[p] ?? 0) > 0)) {
     const t = Math.max(1, s.needs.total);
     return { pos: { "Inventura vedení": 1, Inventura: Math.max(0, t - 1) }, cash: 0, total: t, fresh: 0 };
   }
-  return s.needs ?? (isMidShift(s) ? MID_NEEDS : FULL_NEEDS);
+  return s.needs ?? (isMidShift(s) ? MID_NEEDS : isRushDay(day) ? RUSH_NEEDS : FULL_NEEDS);
 };
 // „Volná“ směna: jen počet lidí, pozici každému vybereš (mezisměna nebo vlastní směna bez rozpisu pozic).
 const hasPosNeeds = (n: Needs) => Object.values(n.pos).some((x) => (x ?? 0) > 0);
@@ -192,13 +206,13 @@ const PREV_SHIFT = "@prev";
 const PLAN_HORIZON = 55;
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
-const sumNeeds = (list: Shift[]): Needs => ({
+const sumNeeds = (list: Shift[], day?: number | null): Needs => ({
   pos: Object.fromEntries(
-    POSITIONS.map((p) => [p.name, list.reduce((n, s) => n + needOf(needsOf(s), p.name), 0)])
+    POSITIONS.map((p) => [p.name, list.reduce((n, s) => n + needOf(needsOf(s, day), p.name), 0)])
   ) as Partial<Record<Position, number>>,
-  cash: list.reduce((n, s) => n + needsOf(s).cash, 0),
-  total: list.reduce((n, s) => n + needsOf(s).total, 0),
-  fresh: list.reduce((n, s) => n + needsOf(s).fresh, 0),
+  cash: list.reduce((n, s) => n + needsOf(s, day).cash, 0),
+  total: list.reduce((n, s) => n + needsOf(s, day).total, 0),
+  fresh: list.reduce((n, s) => n + needsOf(s, day).fresh, 0),
 });
 
 type Coverage = {
@@ -879,7 +893,8 @@ function pairingInfo(e: Employee, shift: Shift, plan: Shift[], byId: Map<string,
   return { text: `◎ Zaučuje: ${parts.join(", ")}`, ok: mine.every((t) => shiftOf(t.id)?.id === shift.id) };
 }
 
-function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTrainer }: {
+function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTrainer, day }: {
+  day?: number;
   shift: Shift;
   employees: Employee[];
   onChange: (members: Member[]) => void;
@@ -888,7 +903,7 @@ function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTra
   onBringTrainer?: (trainerId: string) => void;
 }) {
   const byId = new Map(employees.map((e) => [e.id, e]));
-  const cov = coverageOf(shift.members, employees, needsOf(shift));
+  const cov = coverageOf(shift.members, employees, needsOf(shift, day));
   const update = (id: string, patch: Partial<Member>) =>
     onChange(shift.members.map((x) => (x.employeeId === id ? { ...x, ...patch } : x)));
   // Řazení podle úseku, ať jsou stejné pozice pohromadě.
@@ -1495,7 +1510,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                     {monthDays.map((d) => {
                       const sh = planOf(d).find((s) => s.name === name);
                       if (!sh) return <td key={d} className="off">–</td>;
-                      const cov = coverageOf(sh.members, staffOf(d), needsOf(sh));
+                      const cov = coverageOf(sh.members, staffOf(d), needsOf(sh, d));
                       const need = needTotal(cov);
                       const ok = !cov.missing.length;
                       return <td key={d} style={{ fontSize: 8, fontWeight: 700, color: ok ? "#374151" : "#b91c1c" }}>{filledTotal(cov)}/{need}</td>;
@@ -1533,7 +1548,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
               const midLabel = isMidShift(sample) ? "Na mezisměně" : "Na směně";
               const posList = POSITIONS.filter((p) => days.some((d) => {
                 const sh = planOf(d).find((x) => x.name === name);
-                return sh && (needOf(needsOf(sh), p.name) > 0 || sh.members.some((m) => m.position === p.name));
+                return sh && (needOf(needsOf(sh, d), p.name) > 0 || sh.members.some((m) => m.position === p.name));
               }));
               const rows = mid ? [null] : posList;
               return [
@@ -1547,7 +1562,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const st = new Map(staffOf(d).map((e) => [e.id, e]));
                       const list = sh.members.filter((m) => (p ? m.position === p.name : true))
                         .sort((a, b) => positionOrder(a.position) - positionOrder(b.position));
-                      const need = p ? needOf(needsOf(sh), p.name) : needsOf(sh).total;
+                      const need = p ? needOf(needsOf(sh, d), p.name) : needsOf(sh, d).total;
                       const present = list.filter((m) => isPresent(st.get(m.employeeId))).length;
                       return (
                         <td key={d} className={d === day ? "today" : ""}>
@@ -1830,7 +1845,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   const off = (d: number) => staffOf(d).filter((e) => e.status !== "Aktivní").length;
   const dayState = (d: number) => {
     const st = staffOf(d);
-    const states = planOfDayLocal(d).map((sh) => fillState(coverageOf(sh.members, st, needsOf(sh))));
+    const states = planOfDayLocal(d).map((sh) => fillState(coverageOf(sh.members, st, needsOf(sh, d))));
     return states.includes("bad") ? "bad" : states.includes("warn") ? "warn" : states.every((x) => x === "none") ? "none" : "ok";
   };
   // Řádky týdenního přehledu = směny podle názvu (ze šablony + vlastních plánů).
@@ -1932,7 +1947,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                       {dayPlans[String(d)] && <span className="own" title="Vlastní plán dne">✎</span>}
                     </span>
                     {pl.map((sh) => {
-                      const cov = coverageOf(sh.members, st, needsOf(sh));
+                      const cov = coverageOf(sh.members, st, needsOf(sh, d));
                       const need = needTotal(cov);
                       const filled = filledTotal(cov);
                       const bad = cov.missing.length > 0;
@@ -1975,7 +1990,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                     const dayPlan = planOfDayLocal(d);
                     const sh = dayPlan.find((s) => s.name === name);
                     if (!sh) return <td key={d} className="pln-cell" onClick={() => setSel(d)}><span style={{ color: "#98a2b3", fontSize: 12 }}>—</span></td>;
-                    const cov = coverageOf(sh.members, dayStaff, needsOf(sh));
+                    const cov = coverageOf(sh.members, dayStaff, needsOf(sh, d));
                     const need = needTotal(cov);
                     const filled = filledTotal(cov);
                     const state = fillState(cov);
@@ -2377,7 +2392,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     .sort((a, b) => Number(!!a.guestOf) - Number(!!b.guestOf) || a.name.localeCompare(b.name));
   const patch = (id: string, change: Partial<Shift>) =>
     setPlan((list) => list.map((s) => (s.id === id ? { ...s, ...change } : s)));
-  const covOf = (s: Shift) => coverageOf(s.members, employees, needsOf(s));
+  const covOf = (s: Shift) => coverageOf(s.members, employees, needsOf(s, planDay));
   // Mzdový náklad směny za den: HPP podílem z měsíční mzdy, DPP/DPČ podle hodin směny (+ odvody).
   const shiftCost = (s: Shift) =>
     s.members.reduce((n, x) => {
@@ -2819,7 +2834,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                 {issues > 0 && <span className="pe-stat warn">{issues} upozornění</span>}
                 <span className="pe-meta">
                   {s.members.length} lidí · ≈ {money(shiftCost(s))}
-                  {!mid && (needsOf(s).fresh > 0 || freshName) && <> · ❦ {freshName ? byId.get(freshName.employeeId)?.name.split(" ")[0] ?? "?" : <b style={{ color: "#b54708" }}>čerstvost nevybrána</b>}</>}
+                  {!mid && (needsOf(s, planDay).fresh > 0 || freshName) && <> · ❦ {freshName ? byId.get(freshName.employeeId)?.name.split(" ")[0] ?? "?" : <b style={{ color: "#b54708" }}>čerstvost nevybrána</b>}</>}
                   {!mid && cov.cash > 0 && <> · ₭ {cov.cash}</>}
                   {shiftHours(s) > SHIFT_NORM && <> · ⚠ {shiftHours(s)} h</>}
                 </span>
@@ -4862,18 +4877,18 @@ const seasonOfDate = (dt: Date): Season | null => {
   const m = dt.getMonth() + 1, d = dt.getDate(), y = dt.getFullYear();
   if (isClosedDate(dt)) return { key: `closed-${m}-${d}`, name: "Státní svátek – zavřeno", icon: "🔒", demand: 0, closed: true, note: "Prodejna má ze zákona zavřeno, nic se neprodá. Směny dnes nepotřebuješ." };
   if (m === 12 && d === 24) return { key: "stedry-den", name: "Štědrý den", icon: "🎄", demand: 1.5, closeAt: 12, cats: { MASO: 1.6, Pečivo: 1.5, "Nápoje": 1.4, "Sladké a slané": 1.4 }, note: "Otevřeno jen do 12:00, dopoledne nápor na poslední chvíli." };
-  if (m === 12 && d >= 17 && d <= 23) return { key: "vanoce", name: "Vánoční nápor", icon: "🎄", demand: 1.6, announce: true, cats: { "Sladké a slané": 1.5, MASO: 1.35, "Trvanlivé a koření": 1.4, MOPRO: 1.25, "Nápoje": 1.3 }, note: "Nejsilnější týden roku: cukroví, maso, máslo, mouka a nápoje mizí z regálů. Posil pokladny a objednej s předstihem." };
-  if (m === 12 && d === 31) return { key: "silvestr", name: "Silvestr", icon: "🎆", demand: 1.45, announce: true, cats: { "Nápoje": 1.7, "Sladké a slané": 1.6, Pečivo: 1.4, MASO: 1.3 }, note: "Nápoje, slané a pečivo na chlebíčky. Zítra je zavřeno." };
+  if (m === 12 && d >= 17 && d <= 23) return { key: "vanoce", name: "Vánoční nápor", icon: "🎄", demand: 1.85, announce: true, cats: { "Sladké a slané": 1.5, MASO: 1.35, "Trvanlivé a koření": 1.4, MOPRO: 1.25, "Nápoje": 1.3 }, note: "Nejsilnější týden roku: cukroví, maso, máslo, mouka a nápoje mizí z regálů. Posil pokladny a objednej s předstihem." };
+  if (m === 12 && d === 31) return { key: "silvestr", name: "Silvestr", icon: "🎆", demand: 1.7, announce: true, cats: { "Nápoje": 1.7, "Sladké a slané": 1.6, Pečivo: 1.4, MASO: 1.3 }, note: "Nápoje, slané a pečivo na chlebíčky. Zítra je zavřeno." };
   if (m === 12 && d >= 27 && d <= 30) return { key: "mezi-svatky", name: "Mezi svátky", icon: "🥂", demand: 1.15, cats: { "Nápoje": 1.4, "Sladké a slané": 1.3 }, note: "Lidé doplňují zásoby na Silvestra, půlka týmu chce volno." };
   if (m === 1 && d >= 2 && d <= 10) return { key: "po-svatcich", name: "Povánoční útlum", icon: "❄", demand: 0.8, note: "Po svátcích chodí míň lidí – pozor na přezásobení a odpisy." };
   const bf = daysBetween(dt, blackFriday(y));
-  if (bf === 0) return { key: "black-friday", name: "Black Friday", icon: "🏷", demand: 1.7, announce: true, cats: { Drogerie: 1.5, "Sladké a slané": 1.3, "Nápoje": 1.3 }, note: "Největší akční den roku: fronty od rána, drogerie a trvanlivé jdou po paletách." };
-  if (bf >= -4 && bf <= 2) return { key: "black-week", name: "Black Friday týden", icon: "🏷", demand: 1.25, announce: true, cats: { Drogerie: 1.35, "Sladké a slané": 1.2 }, note: "Akční týden – víc zákazníků každý den, vrchol v pátek." };
+  if (bf === 0) return { key: "black-friday", name: "Black Friday", icon: "🏷", demand: 2, announce: true, cats: { Drogerie: 1.5, "Sladké a slané": 1.3, "Nápoje": 1.3 }, note: "Největší akční den roku: fronty od rána, drogerie a trvanlivé jdou po paletách." };
+  if (bf >= -4 && bf <= 2) return { key: "black-week", name: "Black Friday týden", icon: "🏷", demand: 1.45, announce: true, cats: { Drogerie: 1.35, "Sladké a slané": 1.2 }, note: "Akční týden – víc zákazníků každý den, vrchol v pátek." };
   if (m === 12 && d <= 16) return { key: "advent", name: "Advent", icon: "🕯", demand: 1.2, cats: { "Sladké a slané": 1.35, "Trvanlivé a koření": 1.3 }, note: "Peče se cukroví a nakupují se dárky – poptávka roste každý týden." };
   const es = daysBetween(dt, easterSunday(y));
-  if (es >= -4 && es <= -1) return { key: "velikonoce", name: "Velikonoce", icon: "🐣", demand: 1.4, announce: true, cats: { MASO: 1.4, MOPRO: 1.35, "Sladké a slané": 1.4, Pečivo: 1.25 }, note: "Před Velikonocemi jdou vejce, maso, mazance a čokoláda. V pondělí je zavřeno." };
+  if (es >= -4 && es <= -1) return { key: "velikonoce", name: "Velikonoce", icon: "🐣", demand: 1.6, announce: true, cats: { MASO: 1.4, MOPRO: 1.35, "Sladké a slané": 1.4, Pečivo: 1.25 }, note: "Před Velikonocemi jdou vejce, maso, mazance a čokoláda. V pondělí je zavřeno." };
   const next = new Date(y, dt.getMonth(), d + 1, 12);
-  if (isClosedDate(next)) return { key: `pred-svatkem-${m}-${d}`, name: "Den před svátkem", icon: "🛒", demand: 1.35, cats: { Pečivo: 1.3, MASO: 1.2 }, note: "Zítra je zavřeno, lidé nakupují do zásoby." };
+  if (isClosedDate(next)) return { key: `pred-svatkem-${m}-${d}`, name: "Den před svátkem", icon: "🛒", demand: 1.5, cats: { Pečivo: 1.3, MASO: 1.2 }, note: "Zítra je zavřeno, lidé nakupují do zásoby." };
   if (m === 7 || m === 8) return { key: "leto", name: "Letní sezóna", icon: "☀", demand: 1, cats: { "Nápoje": 1.4, TIKO: 1.35, "Ovoce a zelenina": 1.2, MASO: 1.15 }, note: "Vedra a grilování: nápoje, zmrzlina, ovoce a maso. Lidé chtějí dovolené." };
   return null;
 };
@@ -6282,7 +6297,7 @@ function buildReport(l: Leader, emps: Employee[], prods: Product[], wos: WriteOf
   const lenka = emps.find((e) => e.id === LENKA_ID && e.terminatedDay == null);
   const away = !me || me.status !== "Aktivní";
   const author = away && lenka ? lenka : me;
-  const cov = coverageOf(shiftsNow.flatMap((s) => s.members), emps, sumNeeds(shiftsNow));
+  const cov = coverageOf(shiftsNow.flatMap((s) => s.members), emps, sumNeeds(shiftsNow, day));
   const techMails = mails.filter((m) => !m.sent && m.status !== "Vyřešený" && !m.archived && /porucha|nefunkční|pec v pekárně|chlad/i.test(m.subject)).map((m) => m.subject);
   const coverage = shiftsNow.length ? `Obsazení směny ${shiftsNow.map((s) => s.name).join(" + ")}: přítomno ${cov.present}${cov.missing.length ? `, chybí ${missingText(cov)}` : ", plně obsazeno"}.` : "Mimo provozní dobu.";
   const r = makeReport(l, author, away && lenka ? l.name : undefined, prods, wos, day, abs, kind, note, { techMails, coverage, tasksOpen });
@@ -7233,9 +7248,9 @@ const dayWages = (staff: Employee[], day: number, att: AttMap) => {
 
 // Vliv personálního obsazení na tržby: bez hlavního pokladníka polovina zákazníků odejde,
 // každé další chybějící místo ubere 7 %.
-const staffFactor = (shifts: Shift[], employees: Employee[]) => {
+const staffFactor = (shifts: Shift[], employees: Employee[], day?: number | null) => {
   if (shifts.length === 0) return 0;
-  const cov = coverageOf(shifts.flatMap((s) => s.members), employees, sumNeeds(shifts));
+  const cov = coverageOf(shifts.flatMap((s) => s.members), employees, sumNeeds(shifts, day));
   if (cov.present === 0) return 0;
   let f = 1;
   cov.missing.forEach((m) => { f *= Math.pow(m.position === "Hlavní pokladní" ? 0.5 : 0.93, m.count); });
@@ -7535,7 +7550,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
   const todayRec: DayRecord = {
     day, revenue: today.revenue, customers: today.customers, income: today.income, costs: dailyCosts(costs),
     wages: dayWages(staff, day, att), purchases: today.purchases, extra: today.extra, writeOffs: today.writeOffs,
-    hours: todayHours, staffFactor: today.factorHours ? today.factorSum / today.factorHours : staffFactor(activeShifts, employees),
+    hours: todayHours, staffFactor: today.factorHours ? today.factorSum / today.factorHours : staffFactor(activeShifts, employees, day),
   };
   const allDays = [...days.filter((r) => r.day !== day), todayRec].sort((a, b) => a.day - b.day);
   const yesterday = allDays.find((r) => r.day === day - 1);
@@ -7543,7 +7558,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
   const months = Array.from(new Set(allDays.map((r) => monthOf(r.day)))).sort((a, b) => a - b)
     .map((m) => ({ month: m, rec: sumRecords(allDays.filter((r) => monthOf(r.day) === m)), count: allDays.filter((r) => monthOf(r.day) === m).length }));
   const thisMonth = months.find((m) => m.month === month);
-  const factorNow = staffFactor(activeShifts, employees);
+  const factorNow = staffFactor(activeShifts, employees, day);
   const presentNow = activeShifts.flatMap((s) => s.members).filter((x) => isPresent(employees.find((e) => e.id === x.employeeId))).length;
   const chart = allDays.slice(-14);
   const maxRevenue = Math.max(1, ...chart.map((r) => r.revenue));
@@ -7925,7 +7940,8 @@ function TaskPanel({ title, subtitle, onClose, children }: { title: string; subt
 const rowText = { flex: 1, minWidth: 200, fontSize: 13, color: "#344054" } as const;
 const okText = { margin: "4px 0 8px", fontSize: 13, fontWeight: 600, color: "#16743a" } as const;
 
-function ShiftCheck({ shifts, plan, employees, checks, setChecks, onMove, onCash, onReplace, onSend, onFinish, onClose, onOpenPlan }: {
+function ShiftCheck({ shifts, plan, employees, checks, setChecks, onMove, onCash, onReplace, onSend, onFinish, onClose, onOpenPlan, day }: {
+  day?: number;
   shifts: Shift[];
   plan: Shift[];
   employees: Employee[];
@@ -7946,7 +7962,7 @@ function ShiftCheck({ shifts, plan, employees, checks, setChecks, onMove, onCash
   const absent = members.filter(({ x }) => !isPresent(byId.get(x.employeeId)));
   const taken = new Set(plan.flatMap((s) => s.members.map((x) => x.employeeId)));
   const free = employees.filter((e) => e.status === "Aktivní" && !taken.has(e.id) && !isManagement(e.id));
-  const cov = coverageOf(members.map((m) => m.x), employees, sumNeeds(shifts));
+  const cov = coverageOf(members.map((m) => m.x), employees, sumNeeds(shifts, day));
   const surplus = (p: Position) => {
     const r = cov.rows.find((x) => x.name === p);
     return !!r && r.count > r.need;
@@ -10394,13 +10410,13 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
 
   const dayStrip = Array.from({ length: 8 }, (_, i) => firstDay + i).map((d) => {
     const st = staffOf(d);
-    const miss = planOf(d).reduce((n, s) => n + coverageOf(s.members, st, needsOf(s)).missing.reduce((a, m) => a + m.count, 0), 0);
+    const miss = planOf(d).reduce((n, s) => n + coverageOf(s.members, st, needsOf(s, d)).missing.reduce((a, m) => a + m.count, 0), 0);
     return { d, miss };
   });
   const hourCells = Array.from({ length: hours }, (_, i) => {
     const min = axis0 + i * 60 + 30;
     const on = shiftsAtMin(shifts, min);
-    const c = coverageOf(on.flatMap((s) => s.members), staff, sumNeeds(on.filter((s) => shiftCovers(s, min))));
+    const c = coverageOf(on.flatMap((s) => s.members), staff, sumNeeds(on.filter((s) => shiftCovers(s, min)), selDay));
     return { h: (axis0 / 60 + i) % 24, n: c.present, short: c.missing.length > 0, need: c.totalNeed };
   });
 
@@ -10492,7 +10508,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                   </div>
 
                   {shifts.flatMap((s) => {
-                    const cov = coverageOf(s.members, staff, needsOf(s));
+                    const cov = coverageOf(s.members, staff, needsOf(s, selDay));
                     const out = [
                       <div key={s.id} style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", background: "#f8fafc", borderBottom: "1px solid #edf0f4", padding: "8px 0 8px 8px" }}>
                         <strong style={{ fontSize: 13 }}>{s.name} <span style={{ fontWeight: 400, color: "#5b6676" }}>{s.start}–{s.end}</span></strong>
@@ -11376,7 +11392,7 @@ export default function Home() {
       history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` }],
     };
     setStaff((list) => [...list, employee]);
-    const target = safePlan.find((s) => coverageOf(s.members, employees, needsOf(s)).missing.some((m) => m.position === position));
+    const target = safePlan.find((s) => coverageOf(s.members, employees, needsOf(s, day)).missing.some((m) => m.position === position));
     if (target) {
       setAllPlans((list) => list.map((s) => (s.id === target.id && !s.members.some((m) => m.employeeId === id) ? { ...s, members: [...s.members, { employeeId: id, position, coversCash: false }] } : s)));
     }
@@ -11711,7 +11727,7 @@ export default function Home() {
   const storeContext = () => {
     const names = (l: Product[]) => l.slice(0, 8).map((p) => p.name).join(", ") || "nic";
     const nm = (id: string) => employees.find((e) => e.id === id)?.name ?? "?";
-    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts, day));
     // Rozpis směny: kdo je na jaké pozici, kdo odbíhá na pokladnu, kdo dělá čerstvost, kdo chybí.
     const crew = (sh: Shift, staffList: Employee[]) => {
       const byIdL = new Map(staffList.map((e) => [e.id, e]));
@@ -11724,7 +11740,7 @@ export default function Home() {
           .filter(Boolean).join(", ");
         byPos.set(m.position, [...(byPos.get(m.position) ?? []), `${e.name}${tags ? ` (${tags})` : ""}`]);
       });
-      const c = coverageOf(sh.members, staffList, needsOf(sh));
+      const c = coverageOf(sh.members, staffList, needsOf(sh, day));
       return `${sh.name} ${sh.start}–${sh.end}: ${[...byPos.entries()].map(([pos, l]) => `${pos}: ${l.join(", ")}`).join("; ") || "nikdo"}${c.missing.length ? ` → CHYBÍ ${missingText(c)}` : " → obsazeno"}.`;
     };
     const tmr = day + 1;
@@ -11859,7 +11875,7 @@ export default function Home() {
         if (/na smene|je v praci|jsou v praci|kdo je tady|kdo tu je|kdo dela|kdo pracuje/.test(tn)) facts.push(`na směně je: ${activeShifts.map((sh) => `${sh.name} – ${sh.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).map((m) => `${nameOf(m.employeeId)} (${m.position})`).join(", ") || "nikdo"}`).join("; ")}`);
         if (/chybi|nemoc|nemocn|dovolen|neni tu|nikdo neprisel|kdo neni/.test(tn) && !/zbozi|regal|sklad/.test(tn)) {
           const away = employees.filter((e) => !e.guestOf && ["Nemoc", "Dovolená"].includes(e.status));
-          const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+          const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts, day));
           facts.push(`nepřítomní: ${away.map((e) => `${e.name} (${e.status.toLowerCase()})`).join(", ") || "nikdo"}${cov.missing.length ? `; na směně chybí ${missingText(cov)}` : "; směna je obsazená"}`);
         }
         // Otázka na konkrétního člověka: „Má Jakub čerstvost?“, „Kde je Eva?“
@@ -12138,7 +12154,7 @@ export default function Home() {
     // 5) Lenka: na běžící směně chybí lidi.
     if (chatOnDuty(LENKA_ID)) {
       activeShifts.forEach((sh) => {
-        const cov = coverageOf(sh.members, employees, needsOf(sh));
+        const cov = coverageOf(sh.members, employees, needsOf(sh, day));
         if (cov.missing.length) add(LENKA_ID, `miss-${sh.id}-${day}`, `Na ${sh.name.toLowerCase()} nám chybí ${missingText(cov)}. Nemáš někoho, koho bych tam mohla dát? Případně si půjčíme z Výpomoci.`);
       });
       // Shrnutí po ranní směně (ve 14:00).
@@ -12787,10 +12803,10 @@ export default function Home() {
       const sea = seasonOf(dh);
       if (h >= 8 && h <= 21 && seasonOpenAt(sea, h)) {
         const tb = trainSalesBoost(duty.map(({ x }) => x), cur.trainings, res);
-        const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqList) * tb.all;
+        const factor = staffFactor(shiftsNow, team, dh) * equipSalesFactor(eqList) * tb.all;
         // Nápor: víc zákazníků obslouží jen víc lidí. Bez posily se část poptávky ztratí ve frontách.
         const seaDemand = sea?.demand ?? 1;
-        const rushCov = coverageOf(shiftsNow.flatMap((s) => s.members), team, sumNeeds(shiftsNow));
+        const rushCov = coverageOf(shiftsNow.flatMap((s) => s.members), team, sumNeeds(shiftsNow, dh));
         const rushNeed = rushCov.totalNeed * (1 + Math.max(0, seaDemand - 1) * 0.5);
         const rushCap = seaDemand > 1.15 && rushNeed > 0 && rushCov.present < rushNeed ? Math.max(0.6, rushCov.present / rushNeed) : 1;
         if (rushCap < 1 && (h === 11 || h === 17)) ev("!", "gold", `Fronty u pokladen – ${sea?.name}`, `Na nápor je potřeba asi ${Math.ceil(rushNeed)} lidí, v prodejně je ${rushCov.present}. Přichází se o ${Math.round((1 - rushCap) * 100)} % tržeb navíc.`, t);
@@ -13122,7 +13138,7 @@ export default function Home() {
       if (h === 7) {
         const todayS = seasonOf(d);
         if (todayS && todayS.key !== seasonOf(d - 1)?.key) {
-          ev(todayS.icon, todayS.closed ? "red" : "gold", todayS.closed ? "Dnes je zavřeno – státní svátek" : `Začíná: ${todayS.name}`, todayS.closed ? todayS.note : `${pctText(todayS.demand)} · ${todayS.note}`, t);
+          ev(todayS.icon, todayS.closed ? "red" : "gold", todayS.closed ? "Dnes je zavřeno – státní svátek" : `Začíná: ${todayS.name}`, todayS.closed ? todayS.note : `${pctText(todayS.demand)} · ${todayS.note}${isRushDay(d) ? ` Posílené směny: ${rushExtraText} na ranní i odpolední.` : ""}`, t);
         }
         if (S.mails) {
           [14, 3].forEach((lead) => {
@@ -13133,7 +13149,7 @@ export default function Home() {
             const top = Object.entries(s.cats ?? {}).sort((a, b) => (b[1] as number) - (a[1] as number)).slice(0, 3).map(([c]) => c).join(", ");
             mailList = [{
               ...newMail(crypto.randomUUID(), "Centrála", `${s.name} za ${lead} ${lead === 3 ? "dny" : "dní"} – příprava prodejny`, "Provozní problém", autoStamp, lead === 3 ? "Vysoká" : "Normální", "Nový",
-                `Dobrý den, za ${lead} ${lead === 3 ? "dny" : "dní"} začíná ${s.name}. Počítejte s tím, že přijde zhruba o ${Math.round((Math.max(s.demand, s.key === "black-week" ? 1.7 : 0) - 1) * 100)} % víc zákazníků než obvykle${top ? `, nejvíc půjde: ${top}` : ""}. ${lead === 14 ? "Naplánujte posílené směny (hlavně pokladny), rozhodněte žádosti o volno na ty dny a domluvte si výpomoc." : "Zkontrolujte obsazení směn a objednejte zboží, ať regály nezůstanou prázdné."} Bez posily směn se v náporu tvoří fronty a část tržeb uteče.`),
+                `Dobrý den, za ${lead} ${lead === 3 ? "dny" : "dní"} začíná ${s.name}. Počítejte s tím, že přijde zhruba o ${Math.round((Math.max(s.demand, s.key === "black-week" ? 2 : 0) - 1) * 100)} % víc zákazníků než obvykle${top ? `, nejvíc půjde: ${top}` : ""}. ${lead === 14 ? `Naplánujte posílené směny – na ranní i odpolední je v ty dny potřeba víc lidí (${rushExtraText}). Rozhodněte žádosti o volno na ty dny a domluvte si výpomoc.` : "Zkontrolujte obsazení směn a objednejte zboží, ať regály nezůstanou prázdné."} Bez posily směn se v náporu tvoří fronty a část tržeb uteče.`),
               auto: true, needsAction: false,
             }, ...mailList];
             ev("✉", "gold", `Centrála: ${s.name} za ${lead} ${lead === 3 ? "dny" : "dní"}`, "Připrav směny, volna a objednávky", t);
@@ -13166,7 +13182,7 @@ export default function Home() {
           const m = makeAutoMail({
             t, d, h, products: prods, employees: team, plan: planFor(dh),
             yesterday: dayList.find((r) => r.day === d - 1),
-            factor: staffFactor(shiftsNow, team), trainings: cur.trainings, results: res,
+            factor: staffFactor(shiftsNow, team, dh), trainings: cur.trainings, results: res,
           });
           if (m) {
             mailList = [m, ...mailList].slice(0, 300);
@@ -13204,7 +13220,7 @@ export default function Home() {
         if (openHelp < 6) {
           const team = emps.filter((e) => e.terminatedDay == null);
           const m = makeAutoMail({
-            t, d, h, products: prods, employees: team, plan: planFor(dh), factor: staffFactor(shiftsNow, team),
+            t, d, h, products: prods, employees: team, plan: planFor(dh), factor: staffFactor(shiftsNow, team, dh),
             trainings: cur.trainings, results: res, onlyHelp: true,
           });
           if (m) {
@@ -13719,7 +13735,7 @@ export default function Home() {
       openHelp: mails.filter((m) => m.help && !m.help.sent).length,
     };
     // Kontext prodejny pro AI – jen skutečná data ze hry.
-    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts, day));
     const names = (l: Product[]) => l.slice(0, 8).map((p) => p.name).join(", ") || "nic";
     const context = [
       `Den ${day} (${WEEKDAYS[weekdayIndex(day)]}), ${clock}. Peníze na účtu: ${money(cash)}.`,
@@ -13772,7 +13788,7 @@ export default function Home() {
   };
 
   /* --- Priority dne --- */
-  const shiftCov = coverageOf(activeShifts.flatMap((s) => s.members), employees, sumNeeds(activeShifts));
+  const shiftCov = coverageOf(activeShifts.flatMap((s) => s.members), employees, sumNeeds(activeShifts, day));
   const shiftIssues = shiftCov.absent + missingCount(shiftCov);
   const stockIssues = products.filter((p) => levelOf(p, day) !== "ok").length;
   const pendingLeaves = leaves.filter((l) => l.state === "Čeká" && employees.some((e) => e.id === l.employeeId)).length;
@@ -13849,7 +13865,7 @@ export default function Home() {
     const st = expectedForDay(employees, leaves, t, loans);
     const pl = planOfDay(t);
     const shifts = pl.map((sh) => {
-      const cov = coverageOf(sh.members, st, needsOf(sh));
+      const cov = coverageOf(sh.members, st, needsOf(sh, t));
       return { id: sh.id, name: sh.name, time: `${sh.start}–${sh.end}`, filled: filledTotal(cov), need: needTotal(cov), missing: missingCount(cov), missingText: cov.missing.length ? `Chybí ${missingText(cov)}` : "Obsazeno" };
     });
     const away = st.filter((e) => !e.guestOf && (e.status === "Dovolená" || e.status === "Nemoc")).map((e) => `${e.name.split(" ")[0]} ${e.name.split(" ")[1]?.[0] ?? ""}. (${e.status === "Dovolená" ? "dovolená" : "nemoc"})`);
@@ -13949,7 +13965,7 @@ export default function Home() {
       }
       const taken = new Set(safePlan.flatMap((s) => s.members.map((m) => m.employeeId)));
       const free = employees.find((e) => isPresent(e) && !taken.has(e.id) && !isManagement(e.id) && !e.guestOf && (pos !== "Vedení směny" || canLead(e)) && (pos !== "Pekař" || hasFocus(e, "Pekárna")));
-      const target = activeShifts.find((s) => needOf(needsOf(s), pos) > 0) ?? activeShifts[0];
+      const target = activeShifts.find((s) => needOf(needsOf(s, day), pos) > 0) ?? activeShifts[0];
       if (free && target) {
         editShift(target.id, (s) => ({ ...s, members: [...s.members, { employeeId: free.id, position: pos, coversCash: false }] }));
         return lenkaSay(`Povolala ${free.name} na ${pos} (${target.name} směna)`);
@@ -14261,7 +14277,7 @@ export default function Home() {
                           ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const, progress: !t.done ? 100 : 0 } : t)) },
                         } : x))} />
                       )}
-                      <ShiftCrew shift={s} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
+                      <ShiftCrew shift={s} day={day} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
                         restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf)}
                         pairInfo={(id) => {
                           const e = employees.find((x) => x.id === id);
@@ -14348,7 +14364,7 @@ export default function Home() {
               <LenkaPanel lenka={lenka} items={todoItems} queue={lenkaQueue} setQueue={setLenkaQueue} hour={hour} />
 
               {openTask === "shift" && (
-                <ShiftCheck
+                <ShiftCheck day={day}
                   shifts={activeShifts}
                   plan={safePlan}
                   employees={employees}
