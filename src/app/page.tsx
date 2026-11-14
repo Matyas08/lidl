@@ -5456,6 +5456,7 @@ type StockActions = {
   writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
   bakeBatch: (ids: string[], workerId: string) => void;
   restock: (id: string, workerId?: string, qty?: number) => string | void; // vrátí jméno toho, kdo šel doplňovat
+  cancelOrder: (id: string, at: number, qty: number) => void; // zruší objednané zboží na cestě (jen ze Zebry)
   restockLow: () => void;
   discount: (id: string, pct?: number) => void; // pct 0 = zrušit slevu
   workersFor: (id: string) => WorkerOption[];
@@ -10967,6 +10968,7 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
   const [deliveryRef, setDeliveryRef] = useState("");
   const [checked, setChecked] = useState<string[]>([]); // co už bylo při tomhle otevření terminálu odškrtnuto
   const [beam, setBeam] = useState(0);
+  const [cancelKey, setCancelKey] = useState(""); // dodávka, u které se čeká na potvrzení zrušení
   const [workerPick, setWorkerPick] = useState(""); // koho poslat doplnit ("" = vybere se sám, kdo je volný)
   const [, setTick] = useState(0); // překreslení odpočtu běžící práce
   const seenNotice = useRef(notice);
@@ -11205,13 +11207,22 @@ function ZebraTerminalPage({ products, setProducts, day, stockActions, employees
     delivery: <>
       <div style={card}>
         <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Na cestě</div>
-        {products.flatMap((p) => inboundOf(p).map((x, i) => ({ p, x, i }))).sort((a2, b2) => a2.x.at - b2.x.at).slice(0, 40).map(({ p, x, i }) => (
-          <div key={`${p.id}-${i}`} className="ztc-row">
-            <span style={{ minWidth: 0 }}><b style={{ display: "block" }}>{p.name}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{x.qty} ks · dorazí {hourLabel(x.at, day)}</span></span>
-            {x.express ? chip("Expres", ZC.warnSoft, ZC.warn) : chip("Závoz", ZC.navySoft, ZC.navy)}
+        {products.flatMap((p) => inboundOf(p).map((x, i) => ({ p, x, i }))).sort((a2, b2) => a2.x.at - b2.x.at).slice(0, 40).map(({ p, x, i }) => { const key = `${p.id}|${x.at}|${x.qty}|${i}`; const asking = cancelKey === key; return (
+          <div key={key} className="ztc-row" style={asking ? { background: ZC.redSoft, flexWrap: "wrap" } : undefined}>
+            <span style={{ minWidth: 0, flex: "1 1 120px" }}><b style={{ display: "block" }}>{p.name}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{x.qty} ks · dorazí {hourLabel(x.at, day)}{x.express ? " · expres" : ""}</span></span>
+            {asking ? (
+              <span style={{ display: "flex", gap: 6 }}>
+                <button type="button" className="ztc-mini" style={{ background: ZC.red, borderColor: ZC.red, color: "#fff" }} onClick={() => { stockActions.cancelOrder(p.id, x.at, x.qty); log("Zrušená objednávka", `${p.name} · ${x.qty} ks · měla dorazit ${hourLabel(x.at, day)}`); setCancelKey(""); }}>Zrušit objednávku</button>
+                <button type="button" className="ztc-mini" onClick={() => setCancelKey("")}>Nechat</button>
+              </span>
+            ) : (
+              <button type="button" disabled={!canManage} onClick={() => setCancelKey(key)} aria-label={`Zrušit objednávku: ${p.name}`} title={canManage ? "Zrušit tuhle objednávku" : "Objednávku smí zrušit jen vedení"}
+                style={{ width: 36, height: 36, flexShrink: 0, borderRadius: 10, border: `1px solid ${ZC.line}`, background: "#fff", color: ZC.red, fontSize: 20, lineHeight: 1, display: "grid", placeItems: "center" }}>×</button>
+            )}
           </div>
-        ))}
+        ); })}
         {!products.some((p) => inboundOf(p).length) && <div style={{ padding: 14, color: ZC.mute }}>Nic není objednané. Zboží se po příjezdu naskladní samo.</div>}
+        {products.some((p) => inboundOf(p).length) && <div style={{ padding: "8px 12px", fontSize: 12.5, color: ZC.mute, borderTop: `1px solid ${ZC.line}` }}>Křížkem objednávku zrušíš. Cena zboží se vrátí na účet, příplatek za expres ne.{canManage ? "" : " Smí to jen vedení."}</div>}
       </div>
       <b style={{ marginTop: 4 }}>Objednat zboží</b>
       {picker}{cur ? <>
@@ -13149,6 +13160,24 @@ export default function Home() {
       placeOrder([{ id, qty }], false);
     },
     placeOrder: (lines, express) => placeOrder(lines, express),
+    // Zrušení objednaného zboží, které ještě nedorazilo: cena zboží se vrátí na účet, příplatek za expres ne.
+    cancelOrder: (id, at, qty) => {
+      const p = productOf(id);
+      if (!p) return;
+      const line = inboundOf(p).find((x) => x.at === at && x.qty === qty);
+      if (!line || at <= absHour) return setNotice(`${p.name}: tahle dodávka už dorazila nebo je zrušená.`);
+      const refund = Math.round(orderCost(p, qty));
+      setProducts((list) => list.map((x) => {
+        if (x.id !== id) return x;
+        const inb = inboundOf(x);
+        const i = inb.findIndex((y) => y.at === at && y.qty === qty);
+        return i < 0 ? x : withInbound(x, inb.filter((_, j) => j !== i));
+      }));
+      setCash((c) => c + refund);
+      pushTx("Příjem", "Zrušená objednávka", refund, `${p.name} · ${qty} ks · měla dorazit ${hourLabel(at, day)}`);
+      addEvent("✕", "gold", `Objednávka zrušena: ${p.name}`, `${qty} ks · vráceno ${money(refund)}${line.express ? " · příplatek za expres se nevrací" : ""}`);
+      setNotice(`Zrušeno: ${qty} ks ${p.name}. Na účet se vrátilo ${money(refund)}.${line.express ? " Příplatek za expres se nevrací." : ""}`);
+    },
     workersFor,
     restock: (id, workerId, qty) => {
       const p = productOf(id);
@@ -15252,7 +15281,7 @@ export default function Home() {
       {zebraOpen && (
         <div
           onMouseDown={(e) => { if (e.target === e.currentTarget) setZebraOpen(false); }}
-          style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(8, 16, 11, .68)", backdropFilter: "blur(3px)", display: "flex", justifyContent: "center", alignItems: "center", padding: "18px 12px 96px", overflowY: "auto" }}
+          style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(8, 15, 11, .68)", backdropFilter: "blur(3px)", display: "flex", justifyContent: "center", alignItems: "center", padding: "18px 12px 96px", overflowY: "auto" }}
         >
           <div style={{ position: "relative", width: "min(100%, 860px)", maxHeight: "100%", overflowY: "auto", borderRadius: 18, background: "#eef1ef", padding: "14px 16px 8px", boxShadow: "0 24px 80px #0008" }}>
             <button type="button" onClick={() => setZebraOpen(false)} aria-label="Zavřít terminál" style={{ position: "sticky", top: 0, float: "right", zIndex: 5, border: 0, borderRadius: 999, width: 34, height: 34, background: "#26332c", color: "white", fontSize: 20, cursor: "pointer", marginBottom: -34 }}>×</button>
