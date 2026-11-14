@@ -189,7 +189,7 @@ const isOvernight = (s: { start: string; end: string }) => toMin(s.end) <= toMin
 // Přípona id u noční směny, která po půlnoci ještě běží ze včerejšího plánu.
 const PREV_SHIFT = "@prev";
 // Jak daleko dopředu jde plánovat směny (dny).
-const PLAN_HORIZON = 55;
+const PLAN_HORIZON = 35;
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
 const sumNeeds = (list: Shift[]): Needs => ({
@@ -1455,7 +1455,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           if (!sh || !m) return { t: "", cls: "", h: 0 };
           if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
           const c = code(sh.name);
-          return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: memberHours(sh, m) };
+          return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: memberHours(sh, m), own: hasOwnTime(m) ? `${memberTimes(sh, m).start}–${memberTimes(sh, m).end}` : "" };
         };
         const shiftNames: string[] = [];
         monthDays.forEach((d) => planOf(d).forEach((s) => { if (!shiftNames.includes(s.name)) shiftNames.push(s.name); }));
@@ -1480,7 +1480,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       return (
                         <tr key={e.id}>
                           <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}</small></td>
-                          {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls}>{c.t}</span> : c.t}</td>)}
+                          {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{"own" in c && c.own ? "*" : ""}</span> : c.t}</td>)}
                           <td className="sum">{cells.filter((c) => c.h > 0).length}</td>
                           <td className="sum">{Math.round(cells.reduce((n, c) => n + c.h, 0))}</td>
                         </tr>
@@ -1559,7 +1559,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                             const mk = marks(e, m, d);
                             return (
                               <span key={m.employeeId} className={`nm ${out ? "out" : ""}`} title={e.name}>
-                                {short(e.name)}{isBrigadnik(e) && !e.guestOf ? " (B)" : ""}{mid ? ` – ${posMeta(m.position).short}` : ""}
+                                {short(e.name)}{isBrigadnik(e) && !e.guestOf ? " (B)" : ""}{mid ? ` – ${posMeta(m.position).short}` : ""}{hasOwnTime(m) ? ` ${m.from ?? ""}–${m.to ?? ""}` : ""}
                                 {mk && <i> {mk}</i>}{out ? ` – ${e.status.toLowerCase()}` : ""}
                               </span>
                             );
@@ -1615,7 +1615,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                           hours += memberHours(sh, m);
                           return (
                             <td key={d} className={d === day ? "today" : ""}>
-                              <span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span> {sh.start}–{sh.end}
+                              <span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span> {hasOwnTime(m) ? <b>{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</b> : `${sh.start}–${sh.end}`}
                               <div style={{ fontSize: 8.5, color: "#4b5563" }}>{posMeta(m.position).short}{marks(e, m, d) ? ` · ${marks(e, m, d)}` : ""}</div>
                             </td>
                           );
@@ -2425,12 +2425,14 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     if (isBrigadnik(e)) return "Brigádník";
     return e.position && positionsFor(e, undefined, s).some((p) => p.name === e.position) ? e.position : "Attendant";
   };
-  // late = čas pozdějšího příchodu, kterým se dodrží 11 h odpočinku (jinak by člověk na směnu nesměl).
+  // Krátký odpočinek přidání nebrání: člověka lze dát do směny a čas mu upravit (late = rovnou s pozdějším příchodem).
+  // Napevno brání jen limit hodin DPP / DPČ.
   const add = (s: Shift, employeeId: string, pos: Position | null, late?: string) => {
     const e = byId.get(employeeId);
     if (!e) return;
-    const issue = late ? brigCheck?.(e, s).issue ?? null : blocked(e, s);
-    if (issue) return setNotice(`${e.name} na tuto směnu nemůže: ${issue}.`);
+    const limit = brigCheck?.(e, s).issue ?? null;
+    if (limit) return setNotice(`${e.name} na tuto směnu nemůže: ${limit}.`);
+    const rest = late ? null : restIssue?.(e.id, s) ?? null;
     const position = pos ?? defaultPosFor(s, e);
     const from = shiftOfMember(employeeId);
     setPlan((list) => list.map((x) => {
@@ -2439,6 +2441,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       return x;
     }));
     if (late) return setNotice(`${e.name} přidán(a) na ${s.name} s pozdějším příchodem v ${late} – odpočinek ${MIN_REST_H} h je dodržen.`);
+    if (rest) return setNotice(`${e.name} přidán(a) na ${s.name} i přes krátký odpočinek (${rest}). Uprav mu čas v zobrazení Časová osa, aby měl ${MIN_REST_H} h pauzu.`);
     if (from && from.id !== s.id) setNotice(`${e.name} přesunut(a) ze směny ${from.name} na ${s.name} (${position}).`);
   };
   const update = (s: Shift, id: string, change: Partial<Member>) =>
@@ -2517,13 +2520,16 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             </>
           )}
           {no.length > 0 && (
-            <optgroup label={`Odpočinek ${MIN_REST_H} h nebo limit DPP / DPČ – jen s pozdějším příchodem, nebo vůbec`}>
-              {no.map((e) => {
-                // Když jde odpočinek dodržet pozdějším příchodem, člověka lze přidat – přijde později.
-                const late = restIssue?.(e.id, s) && !brigCheck?.(e, s).issue ? lateStart?.(e.id, s) ?? null : null;
-                return late
-                  ? <option key={e.id} value={`${e.id}@${late}`}>{e.name} – přijde později, od {late} (odpočinek {MIN_REST_H} h)</option>
-                  : <option key={e.id} value={e.id} disabled>{e.name} – {blocked(e, s)}</option>;
+            <optgroup label={`Krátký odpočinek (${MIN_REST_H} h) – přidat jde, čas pak uprav · limit DPP / DPČ přidat nejde`}>
+              {no.flatMap((e) => {
+                const limit = brigCheck?.(e, s).issue ?? null;
+                if (limit) return [<option key={e.id} value={e.id} disabled>{e.name} – {limit}</option>];
+                // Když jde odpočinek dodržet pozdějším příchodem, nabídne se rovnou i ten.
+                const late = lateStart?.(e.id, s) ?? null;
+                return [
+                  ...(late ? [<option key={`${e.id}-late`} value={`${e.id}@${late}`}>{e.name} – přijde později, od {late} (odpočinek dodržen)</option>] : []),
+                  <option key={e.id} value={e.id}>{e.name} – přidat i přes krátký odpočinek (čas upravím sám)</option>,
+                ];
               })}
             </optgroup>
           )}
@@ -2610,8 +2616,9 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const bad: string[] = [];
     const warn: string[] = [];
     const ok: string[] = [];
+    if (hasOwnTime(x)) ok.push(`vlastní čas ${memberTimes(s, x).start}–${memberTimes(s, x).end}`);
     const rest = restIssue?.(x.employeeId, s) ?? null;
-    if (rest) bad.push(`Nesmí: ${rest}`);
+    if (rest) bad.push(`Krátký odpočinek: ${rest} – uprav čas`);
     if (!isPresent(e)) bad.push(e.status);
     if (x.position === "Vedení směny" && !canLead(e)) bad.push(`nemůže vést směnu`);
     if (x.position === "Pekař" && !hasFocus(e, "Pekárna")) bad.push("nemá zaměření pekárna");
