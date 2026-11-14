@@ -11917,9 +11917,9 @@ export default function Home() {
         // občas chybí celé balení (krádež, chyba při příjmu, neodepsaná škoda). Přebytků je málo a jsou malé.
         const risky = ["Drogerie", "Nápoje", "Sladké a slané", "MASO", "Akční zboží"].includes(p.category);
         const roll = Math.random();
-        if (real > 0 && roll < 0.07) real = Math.max(0, real - Math.max(2, Math.round(real * (0.15 + Math.random() * 0.2)))); // velká díra
-        else if (real > 0 && roll < 0.52) real = Math.max(0, real - Math.max(1, Math.round(real * (risky ? 0.04 + Math.random() * 0.08 : 0.02 + Math.random() * 0.04))));
-        else if (real > 0 && roll < 0.64) real += Math.max(1, Math.round(real * (0.01 + Math.random() * 0.02))); // přebytek
+        if (real > 0 && roll < 0.15) real = Math.max(0, real - Math.max(3, Math.round(real * (0.25 + Math.random() * 0.3)))); // velká díra
+        else if (real > 0 && roll < 0.78) real = Math.max(0, real - Math.max(1, Math.round(real * (risky ? 0.1 + Math.random() * 0.12 : 0.06 + Math.random() * 0.08))));
+        else if (real > 0 && roll < 0.83) real += Math.max(1, Math.round(real * (0.01 + Math.random() * 0.02))); // přebytek
         else if (real === 0 && Math.random() < 0.05) real = 1 + Math.floor(Math.random() * 3);
         return { id: p.id, name: p.name, category: p.category, price: p.price, book, real, expired };
       });
