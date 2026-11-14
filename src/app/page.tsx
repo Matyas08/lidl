@@ -189,7 +189,7 @@ const isOvernight = (s: { start: string; end: string }) => toMin(s.end) <= toMin
 // Přípona id u noční směny, která po půlnoci ještě běží ze včerejšího plánu.
 const PREV_SHIFT = "@prev";
 // Jak daleko dopředu jde plánovat směny (dny).
-const PLAN_HORIZON = 35;
+const PLAN_HORIZON = 55;
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
 const sumNeeds = (list: Shift[]): Needs => ({
@@ -10261,6 +10261,37 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
     return { h: (axis0 / 60 + i) % 24, n: c.present, short: c.missing.length > 0, need: c.totalNeed };
   });
 
+  // Přesahy: kdo má vlastní čas mimo svou směnu, ukáže se po tu dobu i u směny, do které zasahuje.
+  type Spill = { x: Member; e: Employee; home: Shift; a: number; b: number; after: boolean };
+  const spills: Record<string, Spill[]> = {};
+  shifts.forEach((home) => home.members.forEach((x) => {
+    const e = byId.get(x.employeeId);
+    if (!e || !(isPresent(e) || e.status === "Školení")) return;
+    const live = drag && drag.key === `${home.id}|${x.employeeId}` ? drag : null;
+    if (!hasOwnTime(x) && !live) return;
+    const t = memberTimes(home, x);
+    const from = live ? live.from : toMin(t.start);
+    const to = live ? live.to : endMin(t.start, t.end);
+    const hs = toMin(home.start), he = endMin(home.start, home.end);
+    const segs: { a: number; b: number; after: boolean }[] = [];
+    if (from < hs) segs.push({ a: from, b: Math.min(to, hs), after: false });
+    if (to > he) segs.push({ a: Math.max(from, he), b: to, after: true });
+    segs.forEach((g) => {
+      // Cílová směna = ta, do které přesah zasahuje nejvíc; při shodě ta, která na domovskou směnu navazuje nejtěsněji.
+      let best: { s: Shift; o: number; dist: number; a: number; b: number } | null = null;
+      shifts.forEach((tg) => {
+        if (tg.id === home.id || tg.members.some((m) => m.employeeId === x.employeeId)) return;
+        const ts = toMin(tg.start), te = endMin(tg.start, tg.end);
+        const a = Math.max(g.a, ts), b = Math.min(g.b, te);
+        if (b - a <= 0) return;
+        const dist = g.after ? Math.abs(ts - he) : Math.abs(te - hs);
+        if (!best || b - a > best.o || (b - a === best.o && dist < best.dist)) best = { s: tg, o: b - a, dist, a, b };
+      });
+      const hit = best as { s: Shift; o: number; dist: number; a: number; b: number } | null;
+      if (hit) (spills[hit.s.id] ??= []).push({ x, e, home, a: hit.a, b: hit.b, after: g.after });
+    });
+  }));
+
   return (
     <div>
       {tab === "line" && (
@@ -10287,7 +10318,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
             <div className="panel-heading">
               <div>
                 <h2>{weekdayOf(selDay)} {dateOf(selDay)} <span style={{ color: "#667085", fontWeight: 400, fontSize: 14 }}>· {new Set(shifts.flatMap((s) => s.members.map((x) => x.employeeId))).size} lidí na směnách</span></h2>
-                <p>Pruh posuneš tažením, konce natáhneš. Čas se mění po {TL_STEP} minutách a počítá se do docházky, hodin i mezd. Čárkovaný obrys je původní čas směny.</p>
+                <p>Pruh posuneš tažením, konce natáhneš. Čas se mění po {TL_STEP} minutách a počítá se do docházky, hodin i mezd. Čárkovaný obrys je původní čas směny. Kdo přesahuje do jiné směny, ukáže se po tu dobu i u ní (šrafovaně).</p>
               </div>
               <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Změna platí pro
                 <select value={scope} onChange={(e) => setScope(e.target.value === "template" ? "template" : "day")} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd", fontSize: 13 }}>
@@ -10297,7 +10328,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
               </label>
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 12, color: "#475467", marginBottom: 10 }}>
-              {([["#dbe7ff", "1px solid #2463eb", "HPP"], ["#c9f0e4", "1px solid #0b7a66", "DPČ"], ["#e9e3ff", "1px solid #5b3fd1", "DPP"], ["transparent", "1px dashed #667085", "původní čas směny"], ["#f2f4f7", "1px solid #98a2b3", "nepřítomen"]] as const).map(([bg, border, text]) => (
+              {([["#dbe7ff", "1px solid #2463eb", "HPP"], ["#c9f0e4", "1px solid #0b7a66", "DPČ"], ["#e9e3ff", "1px solid #5b3fd1", "DPP"], ["transparent", "1px dashed #667085", "původní čas směny"], ["repeating-linear-gradient(135deg, #dbe7ff, #dbe7ff 4px, #fff 4px, #fff 7px)", "1px dashed #2463eb", "přesah z jiné směny"], ["#f2f4f7", "1px solid #98a2b3", "nepřítomen"]] as const).map(([bg, border, text]) => (
                 <span key={text} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 18, height: 12, borderRadius: 3, background: bg, border }} />{text}</span>
               ))}
               {selDay === day && <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 2, height: 14, background: "#c2410c" }} />teď</span>}
@@ -10324,6 +10355,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                         <strong style={{ fontSize: 13 }}>{s.name} <span style={{ fontWeight: 400, color: "#5b6676" }}>{s.start}–{s.end}</span></strong>
                         <span style={{ fontSize: 12, fontWeight: 700, color: cov.missing.length ? "#9a3412" : "#16743a" }}>
                           {cov.present}/{cov.totalNeed}{cov.missing.length ? ` · chybí ${missingText(cov)}` : " · obsazeno"}
+                          {(spills[s.id]?.length ?? 0) > 0 && <span style={{ fontWeight: 600, color: "#475467" }}> · +{spills[s.id].length} přesah z jiné směny</span>}
                         </span>
                       </div>,
                     ];
@@ -10430,6 +10462,31 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                           </div>,
                         );
                       }
+                    });
+                    (spills[s.id] ?? []).forEach((g) => {
+                      const homeKey = `${g.home.id}|${g.x.employeeId}`;
+                      const col = g.e.contract === "DPČ" ? { bg: "#c9f0e4", bd: "#0b7a66", fg: "#07483c" } : g.e.contract === "DPP" ? { bg: "#e9e3ff", bd: "#5b3fd1", fg: "#3b2596" } : { bg: "#dbe7ff", bd: "#2463eb", fg: "#1a3a8a" };
+                      const when = g.after ? `do ${minToTime(g.b)}` : `od ${minToTime(g.a)}`;
+                      const label = `${g.e.name} – přesah ze směny ${g.home.name}, ${minToTime(g.a)}–${minToTime(g.b)}`;
+                      out.push(
+                        <div key={`${s.id}-spill-${homeKey}-${g.after ? "b" : "a"}`} style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", borderBottom: "1px solid #edf0f4", background: "#fcfcfd" }}>
+                          <div style={{ padding: "6px 8px" }}>
+                            <strong style={{ display: "block", fontSize: 13, color: "#344054" }}>{g.e.name}</strong>
+                            <span style={{ fontSize: 12, color: "#5b6676" }}>{g.e.contract} · {g.x.position} · <b style={{ color: "#9a3412" }}>z {g.home.name} {when}</b></span>
+                          </div>
+                          <div style={{ position: "relative", height: 44, ...grid }}>
+                            <button aria-label={label} title={`${label} – čas upravíš u směny ${g.home.name}`} onClick={() => setPicked(homeKey)}
+                              style={{
+                                position: "absolute", left: pct(g.a), width: wide(g.a, g.b), top: 7, height: 30, boxSizing: "border-box", padding: "0 6px",
+                                border: `1px dashed ${col.bd}`, borderRadius: 6, color: col.fg, cursor: "pointer", overflow: "hidden", font: "inherit",
+                                background: `repeating-linear-gradient(135deg, ${col.bg}, ${col.bg} 6px, #fff 6px, #fff 10px)`,
+                                display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap",
+                              }}>
+                              {minToTime(g.a)}–{minToTime(g.b)}
+                            </button>
+                          </div>
+                        </div>,
+                      );
                     });
                     return out;
                   })}
@@ -12742,9 +12799,9 @@ export default function Home() {
 
       // Ráno v 7:00: zaměstnanci posílají žádosti o volno.
       if (h === 7 && S.leaves) {
-        let room = Math.max(0, 6 - leaveList.filter((l) => l.state === "Čeká").length);
+        let room = Math.max(0, 10 - leaveList.filter((l) => l.state === "Čeká").length);
         emps.filter((e) => e.terminatedDay == null && e.status === "Aktivní" && !isManagement(e.id) && !e.guestOf).forEach((e) => {
-          if (room <= 0 || !chance(0.012 * k)) return;
+          if (room <= 0 || !chance(0.035 * k)) return;
           if (leaveList.some((l) => l.employeeId === e.id && (l.state === "Čeká" || l.state === "Schváleno") && l.to >= d)) return;
           const from = d + 2 + Math.floor(Math.random() * 4);
           const to = from + Math.floor(Math.random() * 3);
