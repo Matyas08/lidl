@@ -161,7 +161,7 @@ type InvPerson = { id: string; name: string; present: boolean; speed: number; le
 type Inventory = { tasks: InvTask[]; result?: string; ok?: boolean; report?: InvReport };
 // Inventurní protokol: účetní (systémový) vs. skutečný stav každé položky.
 type InvLine = { id: string; name: string; category: string; price: number; book: number; real: number; expired: number };
-type InvReport = { day: number; date: string; start: string; end: string; people: string[]; lines: InvLine[]; tasksDone: number; tasksTotal: number };
+type InvReport = { day: number; date: string; start: string; end: string; people: string[]; lines: InvLine[]; tasksDone: number; tasksTotal: number; factor?: number }; // factor = přepočet hodnot na celý sortiment
 
 // Potřeba lidí se liší podle směny. Ranní a odpolední podle tabulky výše, mezisměna = 1 člověk.
 type Needs = { pos: Partial<Record<Position, number>>; cash: number; total: number; fresh: number };
@@ -2181,14 +2181,15 @@ const INV_TOLERANCE = 0.003;
 function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => void; dateOf?: (d: number) => string }) {
   const kc = (n: number) => `${Math.round(n).toLocaleString("cs-CZ")} Kč`;
   const sg = (n: number) => (n > 0 ? `+${n}` : String(n));
+  const K = r.factor ?? 1; // novější protokoly počítají hodnoty za celý sortiment (stejně jako tržby a odpisy)
   const rows = r.lines.map((l) => {
     const counted = l.book - l.expired;
     const diff = l.real - counted;
-    return { ...l, counted, diff, diffKc: diff * l.price };
+    return { ...l, counted, diff, diffKc: diff * l.price * K };
   });
-  const bookKc = rows.reduce((n, l) => n + l.book * l.price, 0);
-  const realKc = rows.reduce((n, l) => n + l.real * l.price, 0);
-  const expKc = rows.reduce((n, l) => n + l.expired * l.price, 0);
+  const bookKc = rows.reduce((n, l) => n + l.book * l.price * K, 0);
+  const realKc = rows.reduce((n, l) => n + l.real * l.price * K, 0);
+  const expKc = rows.reduce((n, l) => n + l.expired * l.price * K, 0);
   const manko = rows.reduce((n, l) => n + (l.diffKc < 0 ? -l.diffKc : 0), 0);
   const plus = rows.reduce((n, l) => n + (l.diffKc > 0 ? l.diffKc : 0), 0);
   const net = plus - manko;
@@ -2201,7 +2202,7 @@ function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => vo
     const list = rows.filter((l) => l.category === c);
     const m = list.reduce((n, l) => n + (l.diffKc < 0 ? -l.diffKc : 0), 0);
     const p = list.reduce((n, l) => n + (l.diffKc > 0 ? l.diffKc : 0), 0);
-    return { c, items: list.length, bad: list.filter((l) => l.diff !== 0).length, book: list.reduce((n, l) => n + l.book * l.price, 0), real: list.reduce((n, l) => n + l.real * l.price, 0), m, p, exp: list.reduce((n, l) => n + l.expired * l.price, 0) };
+    return { c, items: list.length, bad: list.filter((l) => l.diff !== 0).length, book: list.reduce((n, l) => n + l.book * l.price * K, 0), real: list.reduce((n, l) => n + l.real * l.price * K, 0), m, p, exp: list.reduce((n, l) => n + l.expired * l.price * K, 0) };
   }).sort((a, b) => (b.m - b.p) - (a.m - a.p));
   const worst = cats[0];
   const box = (label: string, value: string, color = "#111827") => (
@@ -2232,6 +2233,7 @@ function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => vo
           {box("Celková ztráta", kc(Math.max(0, loss)), loss > 0 ? "#b91c1c" : "#15803d")}
         </div>
         <div style={{ fontSize: 10, marginBottom: 8, lineHeight: 1.5 }}>
+          {K > 1 && <>Kusy jsou za položky katalogu, hodnoty v Kč jsou přepočtené na celý sortiment prodejny (×{K}), stejně jako tržby a odpisy.{" "}</>}
           <b>Shrnutí:</b> přepočteno {rows.length} položek, rozdíl zjištěn u {diffs.length} ({rows.length ? Math.round((diffs.length / rows.length) * 100) : 0} %), prošlé zboží odepsáno u {expired.length} položek.
           {" "}{ok ? "Inventurní rozdíl je v toleranci přirozených úbytků." : `Manko přesahuje normu přirozených úbytků o ${kc(-net - bookKc * INV_TOLERANCE)} – doporučeno prošetřit příčiny (krádeže, chyby při příjmu, neodepsané škody).`}
           {worst && worst.m - worst.p > 0 ? ` Nejvyšší manko: ${worst.c} (${kc(worst.m - worst.p)}).` : ""}
@@ -2272,7 +2274,7 @@ function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => vo
             <h3 style={{ fontSize: 12, margin: "10px 0 4px" }}>Odpis prošlého zboží při inventuře</h3>
             <table>
               <thead><tr><th style={{ width: "40%" }}>Položka</th><th>Oddělení</th><th>Ks</th><th>Cena / ks</th><th>Hodnota odpisu</th></tr></thead>
-              <tbody>{expired.map((l) => <tr key={l.id}><td>{l.name}</td><td>{l.category}</td><td style={{ textAlign: "right" }}>{l.expired}</td><td style={{ textAlign: "right" }}>{kc(l.price)}</td><td style={{ textAlign: "right", color: "#b45309", fontWeight: 700 }}>{kc(l.expired * l.price)}</td></tr>)}</tbody>
+              <tbody>{expired.map((l) => <tr key={l.id}><td>{l.name}</td><td>{l.category}</td><td style={{ textAlign: "right" }}>{l.expired}</td><td style={{ textAlign: "right" }}>{kc(l.price)}</td><td style={{ textAlign: "right", color: "#b45309", fontWeight: 700 }}>{kc(l.expired * l.price * K)}</td></tr>)}</tbody>
             </table>
           </>
         )}
@@ -11911,8 +11913,14 @@ export default function Home() {
         const book = p.shelf + p.warehouse;
         const expired = p.shelf > 0 && p.expires < day ? p.shelf : 0;
         let real = book - expired;
-        if (real > 0 && Math.random() < 0.18) real = Math.max(0, real + (Math.random() < 0.7 ? -1 : 1) * (1 + Math.floor(Math.random() * 3)));
-        else if (real === 0 && Math.random() < 0.03) real = 1 + Math.floor(Math.random() * 2);
+        // Skutečná inventura bolí: rozdíl má většina položek. Nejvíc mizí drogerie, nápoje, sladké, maso a akční zboží,
+        // občas chybí celé balení (krádež, chyba při příjmu, neodepsaná škoda). Přebytků je málo a jsou malé.
+        const risky = ["Drogerie", "Nápoje", "Sladké a slané", "MASO", "Akční zboží"].includes(p.category);
+        const roll = Math.random();
+        if (real > 0 && roll < 0.07) real = Math.max(0, real - Math.max(2, Math.round(real * (0.15 + Math.random() * 0.2)))); // velká díra
+        else if (real > 0 && roll < 0.52) real = Math.max(0, real - Math.max(1, Math.round(real * (risky ? 0.04 + Math.random() * 0.08 : 0.02 + Math.random() * 0.04))));
+        else if (real > 0 && roll < 0.64) real += Math.max(1, Math.round(real * (0.01 + Math.random() * 0.02))); // přebytek
+        else if (real === 0 && Math.random() < 0.05) real = 1 + Math.floor(Math.random() * 3);
         return { id: p.id, name: p.name, category: p.category, price: p.price, book, real, expired };
       });
       const byLine = new Map(lines.map((l) => [l.id, l]));
@@ -11928,17 +11936,25 @@ export default function Home() {
         return { ...p, shelf, warehouse: wh, ...(l.expired && shelf === 0 ? { discount: false, discountPct: undefined } : {}) };
       }));
       let manko = 0, plus = 0;
-      lines.forEach((l) => { const d = (l.real - (l.book - l.expired)) * l.price; if (d < 0) manko -= d; else plus += d; });
+      lines.forEach((l) => { const d = (l.real - (l.book - l.expired)) * l.price * SORTIMENT_FACTOR; if (d < 0) manko -= d; else plus += d; });
+      // Manko je skutečná ztráta: jde do hospodaření dne (v nákupních cenách) a do přehledu odpisů.
+      const invLoss = Math.max(0, Math.round((manko - plus) * PURCHASE_RATIO));
+      if (invLoss > 0) setToday((a) => ({ ...a, writeOffs: a.writeOffs + invLoss }));
+      lines.forEach((l) => {
+        const miss = (l.book - l.expired) - l.real;
+        const pr = products.find((x) => x.id === l.id);
+        if (miss > 0 && pr) logWriteOff(woRecord(pr, miss, "Manko / krádež", "Inventura", day, clock, "zjištěno při inventuře"));
+      });
       const fixed = lines.filter((l) => l.real !== l.book - l.expired).length;
       const report: InvReport = {
         day: s.id === id ? day : day - 1, date: dateOf(s.id === id ? day : day - 1), start: s.start, end: s.end,
         people: s.members.map((m) => nameOf(m.employeeId)).filter(Boolean), lines,
-        tasksDone: tasks.filter((t) => t.done).length, tasksTotal: tasks.length,
+        tasksDone: tasks.filter((t) => t.done).length, tasksTotal: tasks.length, factor: SORTIMENT_FACTOR,
       };
       const early = isOvernight(s) ? (s.id === id ? true : nowMin < toMin(s.end)) : nowMin < toMin(s.end);
       const result = `✓ Inventura dokončena${early ? ` v ${clock}, před koncem směny` : ""} · rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} · výsledek ${money(plus - manko)}`;
       editShift(id, (x) => (x.inventory ? { ...x, inventory: { ...x.inventory, result, ok: true, report } } : x));
-      addEvent("📋", manko - plus > 2000 ? "red" : "green", "Inventura dokončena", `Rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} – protokol je v Přehledu i v plánu směn`);
+      addEvent("📋", invLoss > 0 ? "red" : "green", "Inventura dokončena", `Rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)}${invLoss > 0 ? ` · ztráta ${money(invLoss)} jde do dnešních odpisů` : ""} – protokol je v Přehledu i v plánu směn`);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady, invDoneKey]);
