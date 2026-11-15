@@ -8896,6 +8896,49 @@ const LEAVE_REASONS = [
   "Zkouška ve škole", "Prodloužený víkend", "Návštěva rodičů", "Úřední záležitosti",
 ];
 
+/* ---------- Nepřítomnosti: nemoc, ošetřovačka, úraz a žádosti o volno ---------- */
+// Když je hra otevřená, přicházejí průběžně během dne (kontrola každých 5 minut, čas na minutu).
+// Když je zavřená, dožene se to po hodinách při dalším otevření.
+const ABS_SLOT_MS = 5 * 60000;
+const SICK_FROM = 4, SICK_TO = 14; // omluvenky chodí od 4:00 do 14:00
+const LEAVE_FROM = 7, LEAVE_TO = 21; // žádosti o volno od 7:00 do 21:00
+// Denní šance, že člověk naplánovaný na směnu vypadne. Kmenoví častěji než brigádníci – díry se lepí brigádníky.
+const sickDayP = (e: Employee, k: number) => (isBrigadnik(e) ? 0.012 : 0.022) * k;
+const LEAVE_DAY_P = 0.055; // denní šance na žádost o volno (× intenzita, × sezóna)
+const LEAVE_MAX_WAITING = 14;
+function makeSickness(e: Employee, d: number, shift: Shift | undefined, stampText: string, t: number) {
+  const roll = Math.random();
+  const kind = roll < 0.55 ? { title: "Nemoc", days: 2 + Math.floor(Math.random() * 5), text: "je mi špatně, byl(a) jsem u lékaře a mám neschopenku" }
+    : roll < 0.75 ? { title: "Ošetřování dítěte", days: 2 + Math.floor(Math.random() * 3), text: "onemocnělo mi dítě a musím s ním zůstat doma, mám ošetřovačku" }
+    : roll < 0.85 ? { title: "Úraz", days: 5 + Math.floor(Math.random() * 6), text: "stal se mi úraz, jsem po ošetření a mám neschopenku" }
+    : { title: "Náhlá nevolnost", days: 1, text: "udělalo se mi špatně a dnes nemůžu pracovat, zítra už budu v pořádku" };
+  const until = d + kind.days - 1;
+  const due = t + 3;
+  const mail: Mail = {
+    ...newMail(crypto.randomUUID(), "Zaměstnanec", `Omluvenka – ${e.name}`, "Personální požadavek", stampText, "Vysoká", "Nový",
+      `Dobrý den, ${kind.text}${kind.days === 1 ? "" : ` do dne ${until}`}. ${shift ? `Na směnu ${shift.name.toLowerCase()} ${shift.start}–${shift.end} nepřijdu. ` : ""}Omlouvám se.`),
+    from: e.name, auto: true, dueAt: due, deadline: `Den ${Math.floor(due / 24) + 1} do ${pad(due % 24)}:00 najít náhradu`,
+  };
+  return {
+    emp: { ...e, status: "Nemoc" as Status, sickUntil: until },
+    title: `${kind.title}: ${e.name}`,
+    text: `${kind.days === 1 ? "Jen dnes" : `Mimo do dne ${until} (${kind.days} dní)`}${shift ? ` · chybí na směně ${shift.name}` : ""}`,
+    log: `${stampText} · ${kind.title} do dne ${until}`,
+    mail,
+  };
+}
+// Nová žádost o volno (nebo null, když už člověk nějakou má). Před svátky a v létě míří na ty dny.
+function makeLeaveRequest(e: Employee, d: number, leaves: LeaveRequest[]): LeaveRequest | null {
+  if (leaves.some((l) => l.employeeId === e.id && (l.state === "Čeká" || l.state === "Schváleno") && l.to >= d)) return null;
+  const hotDays = Array.from({ length: 19 }, (_, i) => d + 2 + i).filter((x) => leaveSeasonOf(x));
+  const hot = hotDays.length ? leaveSeasonOf(hotDays[0]) : null;
+  const seasonal = !!hot && chance(0.75);
+  const from = seasonal ? pick(hotDays) : d + 2 + Math.floor(Math.random() * 4);
+  const to = from + Math.floor(Math.random() * 5); // 1–5 dní
+  return { id: crypto.randomUUID(), employeeId: e.id, from, to, reason: seasonal && hot ? pick(hot.reasons) : pick(LEAVE_REASONS), state: "Čeká" };
+}
+const leaveBoostNow = (d: number) => Math.max(1, ...Array.from({ length: 19 }, (_, i) => leaveSeasonOf(d + 2 + i)?.boost ?? 1));
+
 type AutoContext = {
   t: number; // absolutní herní hodina
   d: number;
@@ -12699,6 +12742,50 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [termActions, termApplied, termReady, productsReady, clockReady]);
 
+  /* --- Nepřítomnosti průběžně: každých 5 minut se losuje, kdo se omluví nebo požádá o volno --- */
+  const absSlot = useRef<number | null>(null);
+  useEffect(() => {
+    if (!clockReady || nowMs === null) return;
+    const slot = Math.floor(nowMs / ABS_SLOT_MS);
+    if (absSlot.current === null) { absSlot.current = slot; return; }
+    const n = Math.min(12, slot - absSlot.current); // po pauze (uspaná karta) se dožene nejvýš hodina
+    if (n <= 0) { if (n < 0) absSlot.current = slot; return; }
+    absSlot.current = slot;
+    const cur = live.current;
+    const S = { ...DEFAULT_AUTO, ...cur.autoSettings };
+    const k = S.intensity;
+    // Šance za n pětiminutovek, když denní šance p je rozložená do daného počtu hodin.
+    const pSlots = (p: number, hours: number) => 1 - Math.pow(1 - Math.min(0.9, p) / (hours * (3600000 / ABS_SLOT_MS)), n);
+    if (S.sickness && hour >= SICK_FROM && hour < SICK_TO) {
+      const planned = new Set(cur.safePlan.flatMap((s) => s.members.map((m) => m.employeeId)));
+      const made = cur.staff
+        .filter((e) => e.terminatedDay == null && !e.guestOf && e.status === "Aktivní" && planned.has(e.id) && chance(pSlots(sickDayP(e, k), SICK_TO - SICK_FROM)))
+        .map((e) => makeSickness(e, day, cur.safePlan.find((s) => s.members.some((m) => m.employeeId === e.id)), stamp, absHour));
+      if (made.length) {
+        setStaff((list) => list.map((e) => (e.status === "Aktivní" ? made.find((m) => m.emp.id === e.id)?.emp ?? e : e)));
+        setMails((list) => [...made.map((m) => m.mail), ...list]);
+        made.forEach((m) => { addEvent("!", "red", m.title, m.text); logFor(m.emp.id, {}, m.log); });
+      }
+    }
+    if (S.leaves && hour >= LEAVE_FROM && hour < LEAVE_TO) {
+      let list = cur.leaves;
+      let room = Math.max(0, LEAVE_MAX_WAITING - list.filter((l) => l.state === "Čeká").length);
+      const p = pSlots(LEAVE_DAY_P * k * leaveBoostNow(day), LEAVE_TO - LEAVE_FROM);
+      const added: LeaveRequest[] = [];
+      cur.staff.filter((e) => e.terminatedDay == null && e.status === "Aktivní" && !isManagement(e.id) && !e.guestOf).forEach((e) => {
+        if (room <= 0 || !chance(p)) return;
+        const req = makeLeaveRequest(e, day, list);
+        if (!req) return;
+        list = [...list, req];
+        added.push(req);
+        room--;
+        addEvent("✉", "gold", `Žádost o volno: ${e.name}`, `Den ${req.from}–${req.to} · vyřiď v Prioritách dne`);
+      });
+      if (added.length) setLeaves((l) => [...l, ...added]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, clockReady]);
+
   const lastTick = useRef<number | null>(null);
 
   useEffect(() => {
@@ -13109,29 +13196,18 @@ export default function Home() {
           }
           return e;
         });
-        if (S.sickness) {
-          const planned = new Set(planFor(d).flatMap((s) => s.members.map((m) => m.employeeId)));
-          emps = emps.map((e) => {
-            // Kmenoví vypadávají častěji než brigádníci – díry ve směnách se pak lepí právě brigádníky.
-            if (e.terminatedDay != null || e.guestOf || e.status !== "Aktivní" || !planned.has(e.id) || !chance((isBrigadnik(e) ? 0.012 : 0.022) * k)) return e;
-            // Proč člověk vypadne: běžná neschopenka, ošetřování dítěte, úraz, nebo jen dnešní nevolnost.
-            const roll = Math.random();
-            const kind = roll < 0.55 ? { title: "Nemoc", days: 2 + Math.floor(Math.random() * 5), text: "je mi špatně, byl(a) jsem u lékaře a mám neschopenku" }
-              : roll < 0.75 ? { title: "Ošetřování dítěte", days: 2 + Math.floor(Math.random() * 3), text: "onemocnělo mi dítě a musím s ním zůstat doma, mám ošetřovačku" }
-              : roll < 0.85 ? { title: "Úraz", days: 5 + Math.floor(Math.random() * 6), text: "stal se mi úraz, jsem po ošetření a mám neschopenku" }
-              : { title: "Náhlá nevolnost", days: 1, text: "ráno se mi udělalo špatně a dnes nemůžu přijít, zítra už budu v pořádku" };
-            const until = d + kind.days - 1;
-            const shift = planFor(d).find((s) => s.members.some((m) => m.employeeId === e.id));
-            ev("!", "red", `${kind.title}: ${e.name}`, `${kind.days === 1 ? "Jen dnes" : `Mimo do dne ${until} (${kind.days} dní)`}${shift ? ` · chybí na směně ${shift.name}` : ""}`, t);
-            st = addStats(st, e.id, {}, `${autoStamp} · ${kind.title} do dne ${until}`);
-            mailList = [{
-              ...newMail(crypto.randomUUID(), "Zaměstnanec", `Omluvenka – ${e.name}`, "Personální požadavek", autoStamp, "Vysoká", "Nový",
-                `Dobrý den, ${kind.text}${kind.days === 1 ? "" : ` do dne ${until}`}. ${shift ? `Na směnu ${shift.name.toLowerCase()} ${shift.start}–${shift.end} nepřijdu. ` : ""}Omlouvám se.`),
-              from: e.name, auto: true, dueAt: t + 3, deadline: `${dueLabel(t + 3)} najít náhradu`,
-            }, ...mailList];
-            return { ...e, status: "Nemoc" as Status, sickUntil: until };
-          });
-        }
+      }
+      // Omluvenky (nemoc, ošetřovačka, úraz): při otevřené hře chodí průběžně (viz níže mimo tik), tady se jen dohání doba mimo hru.
+      if (S.sickness && away && h > SICK_FROM && h <= SICK_TO) {
+        const planned = new Set(planFor(d).flatMap((s) => s.members.map((m) => m.employeeId)));
+        emps = emps.map((e) => {
+          if (e.terminatedDay != null || e.guestOf || e.status !== "Aktivní" || !planned.has(e.id) || !chance(sickDayP(e, k) / (SICK_TO - SICK_FROM))) return e;
+          const m = makeSickness(e, d, planFor(d).find((s) => s.members.some((x) => x.employeeId === e.id)), autoStamp, t);
+          ev("!", "red", m.title, m.text, t);
+          st = addStats(st, e.id, {}, m.log);
+          mailList = [m.mail, ...mailList];
+          return m.emp;
+        });
       }
 
       // Ráno v 6:00: akční zboží – centrála ho rozváží v týdnu před akcí, po akci se doprodává a zbytek jde do odpisu.
@@ -13202,20 +13278,17 @@ export default function Home() {
         }
       }
 
-      // Ráno v 7:00: zaměstnanci posílají žádosti o volno. Před svátky a v létě jich chodí víc a míří na ty dny.
-      if (h === 7 && S.leaves) {
-        let room = Math.max(0, 14 - leaveList.filter((l) => l.state === "Čeká").length);
-        const hotDays = Array.from({ length: 19 }, (_, i) => d + 2 + i).filter((x) => leaveSeasonOf(x));
-        const hot = hotDays.length ? leaveSeasonOf(hotDays[0]) : null;
+      // Žádosti o volno: při otevřené hře chodí průběžně (mimo tik), tady se jen dohání doba mimo hru.
+      if (S.leaves && away && h > LEAVE_FROM && h <= LEAVE_TO) {
+        let room = Math.max(0, LEAVE_MAX_WAITING - leaveList.filter((l) => l.state === "Čeká").length);
+        const pHour = (LEAVE_DAY_P * k * leaveBoostNow(d)) / (LEAVE_TO - LEAVE_FROM);
         emps.filter((e) => e.terminatedDay == null && e.status === "Aktivní" && !isManagement(e.id) && !e.guestOf).forEach((e) => {
-          if (room <= 0 || !chance(0.055 * k * (hot?.boost ?? 1))) return;
-          if (leaveList.some((l) => l.employeeId === e.id && (l.state === "Čeká" || l.state === "Schváleno") && l.to >= d)) return;
-          const seasonal = !!hot && chance(0.75);
-          const from = seasonal ? pick(hotDays) : d + 2 + Math.floor(Math.random() * 4);
-          const to = from + Math.floor(Math.random() * 5); // 1–5 dní
-          leaveList = [...leaveList, { id: crypto.randomUUID(), employeeId: e.id, from, to, reason: seasonal && hot ? pick(hot.reasons) : pick(LEAVE_REASONS), state: "Čeká" }];
+          if (room <= 0 || !chance(pHour)) return;
+          const req = makeLeaveRequest(e, d, leaveList);
+          if (!req) return;
+          leaveList = [...leaveList, req];
           room--;
-          ev("✉", "gold", `Žádost o volno: ${e.name}`, `Den ${from}–${to} · vyřiď v Prioritách dne`, t);
+          ev("✉", "gold", `Žádost o volno: ${e.name}`, `Den ${req.from}–${req.to} · vyřiď v Prioritách dne`, t);
         });
       }
 
