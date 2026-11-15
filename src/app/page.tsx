@@ -161,7 +161,7 @@ type InvPerson = { id: string; name: string; present: boolean; speed: number; le
 type Inventory = { tasks: InvTask[]; result?: string; ok?: boolean; report?: InvReport };
 // Inventurní protokol: účetní (systémový) vs. skutečný stav každé položky.
 type InvLine = { id: string; name: string; category: string; price: number; book: number; real: number; expired: number };
-type InvReport = { day: number; date: string; start: string; end: string; people: string[]; lines: InvLine[]; tasksDone: number; tasksTotal: number; factor?: number }; // factor = přepočet hodnot na celý sortiment
+type InvReport = { day: number; date: string; start: string; end: string; people: string[]; lines: InvLine[]; tasksDone: number; tasksTotal: number };
 
 // Potřeba lidí se liší podle směny. Ranní a odpolední podle tabulky výše, mezisměna = 1 člověk.
 type Needs = { pos: Partial<Record<Position, number>>; cash: number; total: number; fresh: number };
@@ -173,27 +173,13 @@ const MID_NEEDS: Needs = { pos: {}, cash: 0, total: 1, fresh: 0 };
 // Na mezisměně se pekárna, krabicování ani odbíhání na pokladnu neplánuje.
 const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování"];
 const isMidShift = (s: { name: string; needs?: Needs }) => !s.needs && s.name.trim().toLowerCase().startsWith("mezi");
-// Akční dny a nápor (Black Friday, Vánoce, Velikonoce…): na ranní i odpolední je potřeba víc lidí.
-const RUSH_DEMAND = 1.25; // od tohoto násobku zákazníků se směna posiluje
-const RUSH_EXTRA: Partial<Record<Position, number>> = { "Vedení směny": 1, "Krabicování / doplňování": 2 };
-const RUSH_NEEDS: Needs = {
-  ...FULL_NEEDS,
-  pos: Object.fromEntries(POSITIONS.map((p) => [p.name, p.need + (RUSH_EXTRA[p.name] ?? 0)])) as Partial<Record<Position, number>>,
-};
-const isRushDay = (day?: number | null) => {
-  if (day == null) return false;
-  const s = seasonOf(day);
-  return !!s && !s.closed && s.closeAt == null && s.demand >= RUSH_DEMAND;
-};
-const rushExtraText = Object.entries(RUSH_EXTRA).map(([p, n]) => `+${n}× ${posMeta(p as Position).short.toLowerCase()}`).join(", ");
-// day = den, na který se směna plánuje (bez něj běžná potřeba – např. šablona týdne).
-const needsOf = (s: Shift, day?: number | null): Needs => {
+const needsOf = (s: Shift): Needs => {
   // Inventura: 1× vedení inventury, zbytek počítá (i starší inventury uložené bez rozpisu pozic).
   if (s.inventory && s.needs && !INV_POS.some((p) => (s.needs!.pos[p] ?? 0) > 0)) {
     const t = Math.max(1, s.needs.total);
     return { pos: { "Inventura vedení": 1, Inventura: Math.max(0, t - 1) }, cash: 0, total: t, fresh: 0 };
   }
-  return s.needs ?? (isMidShift(s) ? MID_NEEDS : isRushDay(day) ? RUSH_NEEDS : FULL_NEEDS);
+  return s.needs ?? (isMidShift(s) ? MID_NEEDS : FULL_NEEDS);
 };
 // „Volná“ směna: jen počet lidí, pozici každému vybereš (mezisměna nebo vlastní směna bez rozpisu pozic).
 const hasPosNeeds = (n: Needs) => Object.values(n.pos).some((x) => (x ?? 0) > 0);
@@ -206,13 +192,13 @@ const PREV_SHIFT = "@prev";
 const PLAN_HORIZON = 55;
 const needOf = (n: Needs, p: Position) => n.pos[p] ?? 0;
 // Když běží víc směn najednou (např. ranní + mezisměna), potřeby se sčítají.
-const sumNeeds = (list: Shift[], day?: number | null): Needs => ({
+const sumNeeds = (list: Shift[]): Needs => ({
   pos: Object.fromEntries(
-    POSITIONS.map((p) => [p.name, list.reduce((n, s) => n + needOf(needsOf(s, day), p.name), 0)])
+    POSITIONS.map((p) => [p.name, list.reduce((n, s) => n + needOf(needsOf(s), p.name), 0)])
   ) as Partial<Record<Position, number>>,
-  cash: list.reduce((n, s) => n + needsOf(s, day).cash, 0),
-  total: list.reduce((n, s) => n + needsOf(s, day).total, 0),
-  fresh: list.reduce((n, s) => n + needsOf(s, day).fresh, 0),
+  cash: list.reduce((n, s) => n + needsOf(s).cash, 0),
+  total: list.reduce((n, s) => n + needsOf(s).total, 0),
+  fresh: list.reduce((n, s) => n + needsOf(s).fresh, 0),
 });
 
 type Coverage = {
@@ -893,8 +879,7 @@ function pairingInfo(e: Employee, shift: Shift, plan: Shift[], byId: Map<string,
   return { text: `◎ Zaučuje: ${parts.join(", ")}`, ok: mine.every((t) => shiftOf(t.id)?.id === shift.id) };
 }
 
-function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTrainer, day }: {
-  day?: number;
+function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTrainer }: {
   shift: Shift;
   employees: Employee[];
   onChange: (members: Member[]) => void;
@@ -903,7 +888,7 @@ function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTra
   onBringTrainer?: (trainerId: string) => void;
 }) {
   const byId = new Map(employees.map((e) => [e.id, e]));
-  const cov = coverageOf(shift.members, employees, needsOf(shift, day));
+  const cov = coverageOf(shift.members, employees, needsOf(shift));
   const update = (id: string, patch: Partial<Member>) =>
     onChange(shift.members.map((x) => (x.employeeId === id ? { ...x, ...patch } : x)));
   // Řazení podle úseku, ať jsou stejné pozice pohromadě.
@@ -1510,7 +1495,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                     {monthDays.map((d) => {
                       const sh = planOf(d).find((s) => s.name === name);
                       if (!sh) return <td key={d} className="off">–</td>;
-                      const cov = coverageOf(sh.members, staffOf(d), needsOf(sh, d));
+                      const cov = coverageOf(sh.members, staffOf(d), needsOf(sh));
                       const need = needTotal(cov);
                       const ok = !cov.missing.length;
                       return <td key={d} style={{ fontSize: 8, fontWeight: 700, color: ok ? "#374151" : "#b91c1c" }}>{filledTotal(cov)}/{need}</td>;
@@ -1548,7 +1533,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
               const midLabel = isMidShift(sample) ? "Na mezisměně" : "Na směně";
               const posList = POSITIONS.filter((p) => days.some((d) => {
                 const sh = planOf(d).find((x) => x.name === name);
-                return sh && (needOf(needsOf(sh, d), p.name) > 0 || sh.members.some((m) => m.position === p.name));
+                return sh && (needOf(needsOf(sh), p.name) > 0 || sh.members.some((m) => m.position === p.name));
               }));
               const rows = mid ? [null] : posList;
               return [
@@ -1562,7 +1547,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const st = new Map(staffOf(d).map((e) => [e.id, e]));
                       const list = sh.members.filter((m) => (p ? m.position === p.name : true))
                         .sort((a, b) => positionOrder(a.position) - positionOrder(b.position));
-                      const need = p ? needOf(needsOf(sh, d), p.name) : needsOf(sh, d).total;
+                      const need = p ? needOf(needsOf(sh), p.name) : needsOf(sh).total;
                       const present = list.filter((m) => isPresent(st.get(m.employeeId))).length;
                       return (
                         <td key={d} className={d === day ? "today" : ""}>
@@ -1692,7 +1677,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   };
   const ids = new Set(employees.map((e) => e.id));
   const own = selDay !== null ? dayPlans[String(selDay)] : undefined;
-  const shown = cleanPlan(selDay === null ? template : lateClose(own ?? template, selDay), ids);
+  const shown = cleanPlan(selDay === null ? template : own ?? template, ids);
   const staff = selDay === null || selDay === day ? employees : expectedForDay(employees, leaves, selDay, loans);
 
   const setShown: React.Dispatch<React.SetStateAction<Shift[]>> = (update) => {
@@ -1708,7 +1693,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   const planCache = new Map<number, Shift[]>();
   const planOfDayLocal = (d: number) => {
     let pl = planCache.get(d);
-    if (!pl) { pl = cleanPlan(lateClose(dayPlans[String(d)] ?? template, d), ids); planCache.set(d, pl); }
+    if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? template, ids); planCache.set(d, pl); }
     return pl;
   };
   const [faces, setFaces] = useState(false); // v týdenní tabulce ukázat lidi (kolečka s iniciálami)
@@ -1845,7 +1830,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   const off = (d: number) => staffOf(d).filter((e) => e.status !== "Aktivní").length;
   const dayState = (d: number) => {
     const st = staffOf(d);
-    const states = planOfDayLocal(d).map((sh) => fillState(coverageOf(sh.members, st, needsOf(sh, d))));
+    const states = planOfDayLocal(d).map((sh) => fillState(coverageOf(sh.members, st, needsOf(sh))));
     return states.includes("bad") ? "bad" : states.includes("warn") ? "warn" : states.every((x) => x === "none") ? "none" : "ok";
   };
   // Řádky týdenního přehledu = směny podle názvu (ze šablony + vlastních plánů).
@@ -1947,7 +1932,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                       {dayPlans[String(d)] && <span className="own" title="Vlastní plán dne">✎</span>}
                     </span>
                     {pl.map((sh) => {
-                      const cov = coverageOf(sh.members, st, needsOf(sh, d));
+                      const cov = coverageOf(sh.members, st, needsOf(sh));
                       const need = needTotal(cov);
                       const filled = filledTotal(cov);
                       const bad = cov.missing.length > 0;
@@ -1990,7 +1975,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                     const dayPlan = planOfDayLocal(d);
                     const sh = dayPlan.find((s) => s.name === name);
                     if (!sh) return <td key={d} className="pln-cell" onClick={() => setSel(d)}><span style={{ color: "#98a2b3", fontSize: 12 }}>—</span></td>;
-                    const cov = coverageOf(sh.members, dayStaff, needsOf(sh, d));
+                    const cov = coverageOf(sh.members, dayStaff, needsOf(sh));
                     const need = needTotal(cov);
                     const filled = filledTotal(cov);
                     const state = fillState(cov);
@@ -2178,19 +2163,17 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
 
 // Tolerance (norma přirozených úbytků) – rozdíl do 0,3 % hodnoty zásob je v pořádku.
 const INV_TOLERANCE = 0.003;
-const INV_MANKO = 0.46; // kolik zásob při inventuře průměrně chybí (podíl kusů u položky)
 function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => void; dateOf?: (d: number) => string }) {
   const kc = (n: number) => `${Math.round(n).toLocaleString("cs-CZ")} Kč`;
   const sg = (n: number) => (n > 0 ? `+${n}` : String(n));
-  const K = r.factor ?? 1; // novější protokoly počítají hodnoty za celý sortiment (stejně jako tržby a odpisy)
   const rows = r.lines.map((l) => {
     const counted = l.book - l.expired;
     const diff = l.real - counted;
-    return { ...l, counted, diff, diffKc: diff * l.price * K };
+    return { ...l, counted, diff, diffKc: diff * l.price };
   });
-  const bookKc = rows.reduce((n, l) => n + l.book * l.price * K, 0);
-  const realKc = rows.reduce((n, l) => n + l.real * l.price * K, 0);
-  const expKc = rows.reduce((n, l) => n + l.expired * l.price * K, 0);
+  const bookKc = rows.reduce((n, l) => n + l.book * l.price, 0);
+  const realKc = rows.reduce((n, l) => n + l.real * l.price, 0);
+  const expKc = rows.reduce((n, l) => n + l.expired * l.price, 0);
   const manko = rows.reduce((n, l) => n + (l.diffKc < 0 ? -l.diffKc : 0), 0);
   const plus = rows.reduce((n, l) => n + (l.diffKc > 0 ? l.diffKc : 0), 0);
   const net = plus - manko;
@@ -2203,7 +2186,7 @@ function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => vo
     const list = rows.filter((l) => l.category === c);
     const m = list.reduce((n, l) => n + (l.diffKc < 0 ? -l.diffKc : 0), 0);
     const p = list.reduce((n, l) => n + (l.diffKc > 0 ? l.diffKc : 0), 0);
-    return { c, items: list.length, bad: list.filter((l) => l.diff !== 0).length, book: list.reduce((n, l) => n + l.book * l.price * K, 0), real: list.reduce((n, l) => n + l.real * l.price * K, 0), m, p, exp: list.reduce((n, l) => n + l.expired * l.price * K, 0) };
+    return { c, items: list.length, bad: list.filter((l) => l.diff !== 0).length, book: list.reduce((n, l) => n + l.book * l.price, 0), real: list.reduce((n, l) => n + l.real * l.price, 0), m, p, exp: list.reduce((n, l) => n + l.expired * l.price, 0) };
   }).sort((a, b) => (b.m - b.p) - (a.m - a.p));
   const worst = cats[0];
   const box = (label: string, value: string, color = "#111827") => (
@@ -2234,7 +2217,6 @@ function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => vo
           {box("Celková ztráta", kc(Math.max(0, loss)), loss > 0 ? "#b91c1c" : "#15803d")}
         </div>
         <div style={{ fontSize: 10, marginBottom: 8, lineHeight: 1.5 }}>
-          {K > 1 && <>Kusy jsou za položky katalogu, hodnoty v Kč jsou přepočtené na celý sortiment prodejny (×{K}), stejně jako tržby a odpisy.{" "}</>}
           <b>Shrnutí:</b> přepočteno {rows.length} položek, rozdíl zjištěn u {diffs.length} ({rows.length ? Math.round((diffs.length / rows.length) * 100) : 0} %), prošlé zboží odepsáno u {expired.length} položek.
           {" "}{ok ? "Inventurní rozdíl je v toleranci přirozených úbytků." : `Manko přesahuje normu přirozených úbytků o ${kc(-net - bookKc * INV_TOLERANCE)} – doporučeno prošetřit příčiny (krádeže, chyby při příjmu, neodepsané škody).`}
           {worst && worst.m - worst.p > 0 ? ` Nejvyšší manko: ${worst.c} (${kc(worst.m - worst.p)}).` : ""}
@@ -2275,7 +2257,7 @@ function InvReportView({ r, onClose, dateOf }: { r: InvReport; onClose: () => vo
             <h3 style={{ fontSize: 12, margin: "10px 0 4px" }}>Odpis prošlého zboží při inventuře</h3>
             <table>
               <thead><tr><th style={{ width: "40%" }}>Položka</th><th>Oddělení</th><th>Ks</th><th>Cena / ks</th><th>Hodnota odpisu</th></tr></thead>
-              <tbody>{expired.map((l) => <tr key={l.id}><td>{l.name}</td><td>{l.category}</td><td style={{ textAlign: "right" }}>{l.expired}</td><td style={{ textAlign: "right" }}>{kc(l.price)}</td><td style={{ textAlign: "right", color: "#b45309", fontWeight: 700 }}>{kc(l.expired * l.price * K)}</td></tr>)}</tbody>
+              <tbody>{expired.map((l) => <tr key={l.id}><td>{l.name}</td><td>{l.category}</td><td style={{ textAlign: "right" }}>{l.expired}</td><td style={{ textAlign: "right" }}>{kc(l.price)}</td><td style={{ textAlign: "right", color: "#b45309", fontWeight: 700 }}>{kc(l.expired * l.price)}</td></tr>)}</tbody>
             </table>
           </>
         )}
@@ -2395,7 +2377,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     .sort((a, b) => Number(!!a.guestOf) - Number(!!b.guestOf) || a.name.localeCompare(b.name));
   const patch = (id: string, change: Partial<Shift>) =>
     setPlan((list) => list.map((s) => (s.id === id ? { ...s, ...change } : s)));
-  const covOf = (s: Shift) => coverageOf(s.members, employees, needsOf(s, planDay));
+  const covOf = (s: Shift) => coverageOf(s.members, employees, needsOf(s));
   // Mzdový náklad směny za den: HPP podílem z měsíční mzdy, DPP/DPČ podle hodin směny (+ odvody).
   const shiftCost = (s: Shift) =>
     s.members.reduce((n, x) => {
@@ -2837,7 +2819,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                 {issues > 0 && <span className="pe-stat warn">{issues} upozornění</span>}
                 <span className="pe-meta">
                   {s.members.length} lidí · ≈ {money(shiftCost(s))}
-                  {!mid && (needsOf(s, planDay).fresh > 0 || freshName) && <> · ❦ {freshName ? byId.get(freshName.employeeId)?.name.split(" ")[0] ?? "?" : <b style={{ color: "#b54708" }}>čerstvost nevybrána</b>}</>}
+                  {!mid && (needsOf(s).fresh > 0 || freshName) && <> · ❦ {freshName ? byId.get(freshName.employeeId)?.name.split(" ")[0] ?? "?" : <b style={{ color: "#b54708" }}>čerstvost nevybrána</b>}</>}
                   {!mid && cov.cash > 0 && <> · ₭ {cov.cash}</>}
                   {shiftHours(s) > SHIFT_NORM && <> · ⚠ {shiftHours(s)} h</>}
                 </span>
@@ -4840,7 +4822,7 @@ type Product = {
   inbound?: Inbound[]; // jednotlivé objednávky na cestě
   discount: boolean; // je zlevněno
   discountPct?: number; // o kolik % (když chybí, platí původních 30 %)
-  promo?: { key: string; name: string; from: number; until: number; weekly?: boolean }; // akční zboží: ke které akci patří a od kdy do kdy se prodává (weekly = týdenní nabídka ze středy / neděle)
+  promo?: { key: string; name: string; from: number; until: number }; // akční zboží: ke které akci patří a od kdy do kdy se prodává
 };
 // Sleva: efektivní procento a o kolik víc lidí zboží kupuje (čím větší sleva, tím víc, ale s klesajícím účinkem).
 const discPct = (p: { discount: boolean; discountPct?: number }) => (p.discount ? Math.max(0, Math.min(90, p.discountPct ?? 30)) : 0);
@@ -4880,18 +4862,18 @@ const seasonOfDate = (dt: Date): Season | null => {
   const m = dt.getMonth() + 1, d = dt.getDate(), y = dt.getFullYear();
   if (isClosedDate(dt)) return { key: `closed-${m}-${d}`, name: "Státní svátek – zavřeno", icon: "🔒", demand: 0, closed: true, note: "Prodejna má ze zákona zavřeno, nic se neprodá. Směny dnes nepotřebuješ." };
   if (m === 12 && d === 24) return { key: "stedry-den", name: "Štědrý den", icon: "🎄", demand: 1.5, closeAt: 12, cats: { MASO: 1.6, Pečivo: 1.5, "Nápoje": 1.4, "Sladké a slané": 1.4 }, note: "Otevřeno jen do 12:00, dopoledne nápor na poslední chvíli." };
-  if (m === 12 && d >= 17 && d <= 23) return { key: "vanoce", name: "Vánoční nápor", icon: "🎄", demand: 1.85, announce: true, cats: { "Sladké a slané": 1.5, MASO: 1.35, "Trvanlivé a koření": 1.4, MOPRO: 1.25, "Nápoje": 1.3 }, note: "Nejsilnější týden roku: cukroví, maso, máslo, mouka a nápoje mizí z regálů. Posil pokladny a objednej s předstihem." };
-  if (m === 12 && d === 31) return { key: "silvestr", name: "Silvestr", icon: "🎆", demand: 1.7, announce: true, cats: { "Nápoje": 1.7, "Sladké a slané": 1.6, Pečivo: 1.4, MASO: 1.3 }, note: "Nápoje, slané a pečivo na chlebíčky. Zítra je zavřeno." };
+  if (m === 12 && d >= 17 && d <= 23) return { key: "vanoce", name: "Vánoční nápor", icon: "🎄", demand: 1.6, announce: true, cats: { "Sladké a slané": 1.5, MASO: 1.35, "Trvanlivé a koření": 1.4, MOPRO: 1.25, "Nápoje": 1.3 }, note: "Nejsilnější týden roku: cukroví, maso, máslo, mouka a nápoje mizí z regálů. Posil pokladny a objednej s předstihem." };
+  if (m === 12 && d === 31) return { key: "silvestr", name: "Silvestr", icon: "🎆", demand: 1.45, announce: true, cats: { "Nápoje": 1.7, "Sladké a slané": 1.6, Pečivo: 1.4, MASO: 1.3 }, note: "Nápoje, slané a pečivo na chlebíčky. Zítra je zavřeno." };
   if (m === 12 && d >= 27 && d <= 30) return { key: "mezi-svatky", name: "Mezi svátky", icon: "🥂", demand: 1.15, cats: { "Nápoje": 1.4, "Sladké a slané": 1.3 }, note: "Lidé doplňují zásoby na Silvestra, půlka týmu chce volno." };
   if (m === 1 && d >= 2 && d <= 10) return { key: "po-svatcich", name: "Povánoční útlum", icon: "❄", demand: 0.8, note: "Po svátcích chodí míň lidí – pozor na přezásobení a odpisy." };
   const bf = daysBetween(dt, blackFriday(y));
-  if (bf === 0) return { key: "black-friday", name: "Black Friday", icon: "🏷", demand: 2, announce: true, cats: { Drogerie: 1.5, "Sladké a slané": 1.3, "Nápoje": 1.3 }, note: "Největší akční den roku: fronty od rána, drogerie a trvanlivé jdou po paletách." };
-  if (bf >= -4 && bf <= 2) return { key: "black-week", name: "Black Friday týden", icon: "🏷", demand: 1.45, announce: true, cats: { Drogerie: 1.35, "Sladké a slané": 1.2 }, note: "Akční týden – víc zákazníků každý den, vrchol v pátek." };
+  if (bf === 0) return { key: "black-friday", name: "Black Friday", icon: "🏷", demand: 1.7, announce: true, cats: { Drogerie: 1.5, "Sladké a slané": 1.3, "Nápoje": 1.3 }, note: "Největší akční den roku: fronty od rána, drogerie a trvanlivé jdou po paletách." };
+  if (bf >= -4 && bf <= 2) return { key: "black-week", name: "Black Friday týden", icon: "🏷", demand: 1.25, announce: true, cats: { Drogerie: 1.35, "Sladké a slané": 1.2 }, note: "Akční týden – víc zákazníků každý den, vrchol v pátek." };
   if (m === 12 && d <= 16) return { key: "advent", name: "Advent", icon: "🕯", demand: 1.2, cats: { "Sladké a slané": 1.35, "Trvanlivé a koření": 1.3 }, note: "Peče se cukroví a nakupují se dárky – poptávka roste každý týden." };
   const es = daysBetween(dt, easterSunday(y));
-  if (es >= -4 && es <= -1) return { key: "velikonoce", name: "Velikonoce", icon: "🐣", demand: 1.6, announce: true, cats: { MASO: 1.4, MOPRO: 1.35, "Sladké a slané": 1.4, Pečivo: 1.25 }, note: "Před Velikonocemi jdou vejce, maso, mazance a čokoláda. V pondělí je zavřeno." };
+  if (es >= -4 && es <= -1) return { key: "velikonoce", name: "Velikonoce", icon: "🐣", demand: 1.4, announce: true, cats: { MASO: 1.4, MOPRO: 1.35, "Sladké a slané": 1.4, Pečivo: 1.25 }, note: "Před Velikonocemi jdou vejce, maso, mazance a čokoláda. V pondělí je zavřeno." };
   const next = new Date(y, dt.getMonth(), d + 1, 12);
-  if (isClosedDate(next)) return { key: `pred-svatkem-${m}-${d}`, name: "Den před svátkem", icon: "🛒", demand: 1.5, cats: { Pečivo: 1.3, MASO: 1.2 }, note: "Zítra je zavřeno, lidé nakupují do zásoby." };
+  if (isClosedDate(next)) return { key: `pred-svatkem-${m}-${d}`, name: "Den před svátkem", icon: "🛒", demand: 1.35, cats: { Pečivo: 1.3, MASO: 1.2 }, note: "Zítra je zavřeno, lidé nakupují do zásoby." };
   if (m === 7 || m === 8) return { key: "leto", name: "Letní sezóna", icon: "☀", demand: 1, cats: { "Nápoje": 1.4, TIKO: 1.35, "Ovoce a zelenina": 1.2, MASO: 1.15 }, note: "Vedra a grilování: nápoje, zmrzlina, ovoce a maso. Lidé chtějí dovolené." };
   return null;
 };
@@ -4900,7 +4882,7 @@ const seasonOpenAt = (s: Season | null, h: number) => !s || (!s.closed && (s.clo
 const seasonCat = (s: Season | null, c: Category) => (s ? s.demand * (s.cats?.[c] ?? 1) : 1);
 // Jak moc objednat navíc: průměr dvou dalších dnů (zavřený den = 0, Štědrý den jen dopoledne).
 const seasonOrderFactor = (day: number, c: Category) => {
-  const f = (d: number) => { const s = seasonOf(d); return (!s ? 1 : s.closed ? 0 : seasonCat(s, c) * (s.closeAt != null ? 0.45 : 1)) * offerBoost(d); };
+  const f = (d: number) => { const s = seasonOf(d); return !s ? 1 : s.closed ? 0 : seasonCat(s, c) * (s.closeAt != null ? 0.45 : 1); };
   return Math.max(0.3, (f(day + 1) + f(day + 2)) / 2);
 };
 const pctText = (f: number) => (f === 1 ? "běžný provoz" : `${f > 1 ? "+" : "−"}${Math.abs(Math.round((f - 1) * 100))} % zákazníků`);
@@ -4971,84 +4953,8 @@ const promoId = (run: CampaignRun, i: number) => `akce-${run.c.key}-${run.year}-
 // Kdy která položka dorazí: závozy jsou rozložené do týdne před začátkem akce.
 const promoArrive = (run: CampaignRun, i: number) => run.from - run.c.lead + Math.floor((i * run.c.lead) / run.c.items.length);
 // Zájem o akční zboží: před akcí slabší, po akci už jen doprodej.
-const promoFactor = (p: Product, d: number) => {
-  if (!p.promo) return 1;
-  // Týdenní nabídka: první den je nápor, pak zájem rychle slábne.
-  if (p.promo.weekly) return d < p.promo.from ? 0 : d > p.promo.until ? 0.3 : OFFER_CURVE[Math.min(d - p.promo.from, OFFER_CURVE.length - 1)];
-  return d < p.promo.from ? 0.45 : d <= p.promo.until ? 1 : 0.3;
-};
+const promoFactor = (p: Product, d: number) => (!p.promo ? 1 : d < p.promo.from ? 0.45 : d <= p.promo.until ? 1 : 0.3);
 const dm = (d: number) => { const dt = gameDate(d); return dt ? `${dt.getDate()}. ${dt.getMonth() + 1}.` : `den ${d}`; };
-
-/* ---------- Týdenní akční nabídka: středa a neděle ---------- */
-// Ve středu a v neděli přiveze centrála speciální zboží (elektro, oblečení, dětské, dárky…). Do regálů smí až po
-// zavření ve 21:00, proto se ten den pracuje do 22:00. Prodává se od dalšího dne (čtvrtek, pondělí) – ty dny jsou silnější.
-const OFFER_WEEKDAYS = [2, 6]; // středa, neděle (0 = pondělí)
-const OFFER_CLOSE = "22:00"; // do kdy se v den závozu pracuje
-const OFFER_SELL_DAYS = 6; // kolik dní se nabídka prodává, pak běží doprodej jako u ostatního akčního zboží
-const OFFER_CURVE = [1.8, 1.2, 0.8]; // zájem o zboží 1., 2. a další dny
-const OFFER_DAY_BOOST = 1.15; // o kolik víc zákazníků přijde první den nabídky (čtvrtek, pondělí)
-const OFFER_PER_WORKER = 2; // kolik položek stihne jeden člověk vystavit mezi 21:00 a 22:00
-const OFFER_INFO_ID = "tyden-info";
-type OfferTheme = { name: string; icon: string; items: PromoItem[] };
-const OFFER_THEMES: OfferTheme[] = [
-  { name: "Elektro", icon: "🔌", items: [
-    ["Rychlovarná konvice", 399, 0.5, 12], ["Bezdrátová sluchátka", 499, 0.5, 12], ["Aku šroubovák", 699, 0.35, 8],
-    ["LED stolní lampička", 249, 0.6, 14], ["Tyčový mixér", 449, 0.4, 10], ["Prodlužovací kabel 5 m", 149, 0.8, 16] ] },
-  { name: "Oblečení", icon: "👕", items: [
-    ["Dámská mikina", 299, 0.6, 16], ["Pánské džíny", 399, 0.5, 14], ["Sportovní legíny", 199, 0.7, 18],
-    ["Pánská košile", 249, 0.5, 14], ["Pyžamo", 279, 0.5, 14], ["Ponožky 5 párů", 99, 1.0, 24] ] },
-  { name: "Dětské zboží", icon: "🧸", items: [
-    ["Stavebnice 250 dílků", 349, 0.5, 12], ["Plyšový pejsek", 199, 0.6, 14], ["Dětské pyžamo", 179, 0.6, 16],
-    ["Omalovánky a fixy", 79, 1.0, 24], ["Dětská bunda", 449, 0.35, 10], ["Společenská hra", 299, 0.5, 12] ] },
-  { name: "Domácnost a kuchyně", icon: "🍳", items: [
-    ["Pánev 28 cm", 299, 0.5, 12], ["Sada ručníků 4 ks", 199, 0.6, 14], ["Ložní povlečení", 399, 0.4, 10],
-    ["Úložné boxy 3 ks", 149, 0.7, 16], ["Sada skleniček 6 ks", 129, 0.7, 16], ["Kuchyňská váha", 199, 0.5, 12] ] },
-  { name: "Dílna a zahrada", icon: "🔧", items: [
-    ["Sada nářadí 40 dílů", 499, 0.4, 10], ["Pracovní rukavice", 59, 1.0, 24], ["LED čelovka", 149, 0.7, 16],
-    ["Zahradní hadice 20 m", 349, 0.35, 10], ["Sada vrtáků", 199, 0.5, 12], ["Skládací schůdky", 599, 0.25, 6] ] },
-  { name: "Sport a volný čas", icon: "🏃", items: [
-    ["Podložka na cvičení", 249, 0.5, 12], ["Činky 2× 2 kg", 199, 0.5, 12], ["Sportovní láhev", 99, 0.9, 20],
-    ["Turistický batoh 30 l", 349, 0.4, 10], ["Posilovací gumy", 79, 0.8, 20], ["Funkční tričko", 179, 0.6, 16] ] },
-];
-// V prosinci do Vánoc jezdí místo běžných témat dárky pod stromeček.
-const OFFER_GIFTS: OfferTheme[] = [
-  { name: "Dárky pod stromeček", icon: "🎁", items: [
-    ["Bezdrátový reproduktor", 449, 0.6, 12], ["Velká stavebnice", 599, 0.5, 10], ["Deka s rukávy", 299, 0.7, 14],
-    ["Dárkový koš čajů", 199, 0.8, 16], ["Chytrý náramek", 699, 0.4, 8], ["Panenka s doplňky", 349, 0.6, 12] ] },
-  { name: "Dárky pod stromeček – hračky a elektro", icon: "🎁", items: [
-    ["Auto na dálkové ovládání", 499, 0.6, 12], ["Dětský tablet na kreslení", 249, 0.7, 14], ["Holicí strojek", 599, 0.4, 8],
-    ["Fén na vlasy", 399, 0.5, 10], ["Puzzle 1000 dílků", 179, 0.8, 16], ["Pánská dárková sada", 249, 0.7, 14] ] },
-];
-// Den závozu nabídky (ne o svátcích).
-const isOfferDay = (d: number) => {
-  if (!OFFER_WEEKDAYS.includes(weekdayIndex(d))) return false;
-  // Nejezdí se ani tehdy, když je druhý den zavřeno nebo se zavírá dřív (např. před Štědrým dnem).
-  return [d, d + 1].every((x) => { const s = seasonOf(x); return !s || (!s.closed && s.closeAt == null); });
-};
-// První den prodeje = nejbližší otevřený den po závozu.
-const offerSaleDay = (d: number) => { let x = d + 1; while (seasonOf(x)?.closed && x < d + 4) x++; return x; };
-const isOfferSaleDay = (d: number) => [1, 2, 3, 4].some((k) => d - k >= 1 && isOfferDay(d - k) && offerSaleDay(d - k) === d);
-const offerBoost = (d: number) => (isOfferSaleDay(d) ? OFFER_DAY_BOOST : 1);
-const offerThemeOf = (d: number): OfferTheme => {
-  const dt = gameDate(d);
-  const n = Math.floor(d / 7) * 2 + (weekdayIndex(d) === OFFER_WEEKDAYS[0] ? 0 : 1);
-  const gifts = !!dt && dt.getMonth() === 11 && dt.getDate() <= 23;
-  const list = gifts ? OFFER_GIFTS : OFFER_THEMES;
-  return list[n % list.length];
-};
-const offerKey = (d: number) => `tyden-${d}`;
-const offerItemId = (d: number, i: number) => `akce-tyden-${d}-${i}`;
-const offerQty = (perHour: number, shelfCap: number) => {
-  const days = OFFER_CURVE.slice(0, OFFER_SELL_DAYS).reduce((n, x) => n + x, 0) + Math.max(0, OFFER_SELL_DAYS - OFFER_CURVE.length) * OFFER_CURVE[OFFER_CURVE.length - 1];
-  return Math.max(shelfCap, Math.ceil(perHour * 0.6 * (OPEN_TO - OPEN_FROM + 1) * days * 0.95));
-};
-// V den závozu se končí až ve 22:00: směna, která má končit mezi 21:00 a 22:00, se prodlouží.
-const lateClose = (list: Shift[], d: number): Shift[] => {
-  if (!isOfferDay(d)) return list;
-  const lim = toMin(OFFER_CLOSE);
-  const fix = (s: Shift) => !s.inventory && !isOvernight(s) && toMin(s.end) >= 21 * 60 && toMin(s.end) < lim;
-  return list.some(fix) ? list.map((s) => (fix(s) ? { ...s, end: OFFER_CLOSE } : s)) : list;
-};
 
 // Kdy lidé nejvíc chtějí volno.
 const leaveSeasonOf = (d: number): { boost: number; reasons: string[] } | null => {
@@ -5390,7 +5296,7 @@ function LevelBadge({ level, text }: { level: Level; text?: string }) {
 }
 
 // Doplnění regálu běží v reálném čase: startMs + durationMs (max. 5 minut, zkušení rychleji).
-type StockTask = { id: string; productId: string; employeeId: string; doneAt: number; startMs?: number; durationMs?: number; qty?: number }; // qty = doplnit jen tolik kusů (jinak do plna)
+type StockTask = { id: string; productId: string; employeeId: string; doneAt: number; startMs?: number; durationMs?: number };
 const RESTOCK_MAX_S = 300;
 const devOffset = () => {
   try { return Number(localStorage.getItem("sms-dev-offset") || 0) || 0; } catch { return 0; }
@@ -5458,8 +5364,7 @@ type StockActions = {
   placeOrder: (lines: { id: string; qty: number }[], express: boolean) => void;
   writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
   bakeBatch: (ids: string[], workerId: string) => void;
-  restock: (id: string, workerId?: string, qty?: number) => string | void; // vrátí jméno toho, kdo šel doplňovat
-  cancelOrder: (id: string, at: number, qty: number) => void; // zruší objednané zboží na cestě (jen ze Zebry)
+  restock: (id: string, workerId?: string) => void;
   restockLow: () => void;
   discount: (id: string, pct?: number) => void; // pct 0 = zrušit slevu
   workersFor: (id: string) => WorkerOption[];
@@ -6377,7 +6282,7 @@ function buildReport(l: Leader, emps: Employee[], prods: Product[], wos: WriteOf
   const lenka = emps.find((e) => e.id === LENKA_ID && e.terminatedDay == null);
   const away = !me || me.status !== "Aktivní";
   const author = away && lenka ? lenka : me;
-  const cov = coverageOf(shiftsNow.flatMap((s) => s.members), emps, sumNeeds(shiftsNow, day));
+  const cov = coverageOf(shiftsNow.flatMap((s) => s.members), emps, sumNeeds(shiftsNow));
   const techMails = mails.filter((m) => !m.sent && m.status !== "Vyřešený" && !m.archived && /porucha|nefunkční|pec v pekárně|chlad/i.test(m.subject)).map((m) => m.subject);
   const coverage = shiftsNow.length ? `Obsazení směny ${shiftsNow.map((s) => s.name).join(" + ")}: přítomno ${cov.present}${cov.missing.length ? `, chybí ${missingText(cov)}` : ", plně obsazeno"}.` : "Mimo provozní dobu.";
   const r = makeReport(l, author, away && lenka ? l.name : undefined, prods, wos, day, abs, kind, note, { techMails, coverage, tasksOpen });
@@ -7328,9 +7233,9 @@ const dayWages = (staff: Employee[], day: number, att: AttMap) => {
 
 // Vliv personálního obsazení na tržby: bez hlavního pokladníka polovina zákazníků odejde,
 // každé další chybějící místo ubere 7 %.
-const staffFactor = (shifts: Shift[], employees: Employee[], day?: number | null) => {
+const staffFactor = (shifts: Shift[], employees: Employee[]) => {
   if (shifts.length === 0) return 0;
-  const cov = coverageOf(shifts.flatMap((s) => s.members), employees, sumNeeds(shifts, day));
+  const cov = coverageOf(shifts.flatMap((s) => s.members), employees, sumNeeds(shifts));
   if (cov.present === 0) return 0;
   let f = 1;
   cov.missing.forEach((m) => { f *= Math.pow(m.position === "Hlavní pokladní" ? 0.5 : 0.93, m.count); });
@@ -7630,7 +7535,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
   const todayRec: DayRecord = {
     day, revenue: today.revenue, customers: today.customers, income: today.income, costs: dailyCosts(costs),
     wages: dayWages(staff, day, att), purchases: today.purchases, extra: today.extra, writeOffs: today.writeOffs,
-    hours: todayHours, staffFactor: today.factorHours ? today.factorSum / today.factorHours : staffFactor(activeShifts, employees, day),
+    hours: todayHours, staffFactor: today.factorHours ? today.factorSum / today.factorHours : staffFactor(activeShifts, employees),
   };
   const allDays = [...days.filter((r) => r.day !== day), todayRec].sort((a, b) => a.day - b.day);
   const yesterday = allDays.find((r) => r.day === day - 1);
@@ -7638,7 +7543,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
   const months = Array.from(new Set(allDays.map((r) => monthOf(r.day)))).sort((a, b) => a - b)
     .map((m) => ({ month: m, rec: sumRecords(allDays.filter((r) => monthOf(r.day) === m)), count: allDays.filter((r) => monthOf(r.day) === m).length }));
   const thisMonth = months.find((m) => m.month === month);
-  const factorNow = staffFactor(activeShifts, employees, day);
+  const factorNow = staffFactor(activeShifts, employees);
   const presentNow = activeShifts.flatMap((s) => s.members).filter((x) => isPresent(employees.find((e) => e.id === x.employeeId))).length;
   const chart = allDays.slice(-14);
   const maxRevenue = Math.max(1, ...chart.map((r) => r.revenue));
@@ -8020,8 +7925,7 @@ function TaskPanel({ title, subtitle, onClose, children }: { title: string; subt
 const rowText = { flex: 1, minWidth: 200, fontSize: 13, color: "#344054" } as const;
 const okText = { margin: "4px 0 8px", fontSize: 13, fontWeight: 600, color: "#16743a" } as const;
 
-function ShiftCheck({ shifts, plan, employees, checks, setChecks, onMove, onCash, onReplace, onSend, onFinish, onClose, onOpenPlan, day }: {
-  day?: number;
+function ShiftCheck({ shifts, plan, employees, checks, setChecks, onMove, onCash, onReplace, onSend, onFinish, onClose, onOpenPlan }: {
   shifts: Shift[];
   plan: Shift[];
   employees: Employee[];
@@ -8042,7 +7946,7 @@ function ShiftCheck({ shifts, plan, employees, checks, setChecks, onMove, onCash
   const absent = members.filter(({ x }) => !isPresent(byId.get(x.employeeId)));
   const taken = new Set(plan.flatMap((s) => s.members.map((x) => x.employeeId)));
   const free = employees.filter((e) => e.status === "Aktivní" && !taken.has(e.id) && !isManagement(e.id));
-  const cov = coverageOf(members.map((m) => m.x), employees, sumNeeds(shifts, day));
+  const cov = coverageOf(members.map((m) => m.x), employees, sumNeeds(shifts));
   const surplus = (p: Position) => {
     const r = cov.rows.find((x) => x.name === p);
     return !!r && r.count > r.need;
@@ -10490,13 +10394,13 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
 
   const dayStrip = Array.from({ length: 8 }, (_, i) => firstDay + i).map((d) => {
     const st = staffOf(d);
-    const miss = planOf(d).reduce((n, s) => n + coverageOf(s.members, st, needsOf(s, d)).missing.reduce((a, m) => a + m.count, 0), 0);
+    const miss = planOf(d).reduce((n, s) => n + coverageOf(s.members, st, needsOf(s)).missing.reduce((a, m) => a + m.count, 0), 0);
     return { d, miss };
   });
   const hourCells = Array.from({ length: hours }, (_, i) => {
     const min = axis0 + i * 60 + 30;
     const on = shiftsAtMin(shifts, min);
-    const c = coverageOf(on.flatMap((s) => s.members), staff, sumNeeds(on.filter((s) => shiftCovers(s, min)), selDay));
+    const c = coverageOf(on.flatMap((s) => s.members), staff, sumNeeds(on.filter((s) => shiftCovers(s, min))));
     return { h: (axis0 / 60 + i) % 24, n: c.present, short: c.missing.length > 0, need: c.totalNeed };
   });
 
@@ -10588,7 +10492,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                   </div>
 
                   {shifts.flatMap((s) => {
-                    const cov = coverageOf(s.members, staff, needsOf(s, selDay));
+                    const cov = coverageOf(s.members, staff, needsOf(s));
                     const out = [
                       <div key={s.id} style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", background: "#f8fafc", borderBottom: "1px solid #edf0f4", padding: "8px 0 8px 8px" }}>
                         <strong style={{ fontSize: 13 }}>{s.name} <span style={{ fontWeight: 400, color: "#5b6676" }}>{s.start}–{s.end}</span></strong>
@@ -10859,655 +10763,6 @@ function ShiftViewBar({ view, setView, openFixes }: {
   );
 }
 
-
-type ZebraRole = "Zaměstnanec" | "Pokladní" | "Skladník" | "Zástupce vedoucího" | "Vedoucí prodejny";
-type ZebraLog = { id: string; at: string; employee: string; action: string; detail: string; kind: "provedeno" | "potvrzeno" };
-type ZebraState = { employeeId: string; employee: string; role: ZebraRole; logs: ZebraLog[]; tasks: { id: string; title: string; done: boolean }[]; messages: string[] };
-const ZEBRA_INITIAL: ZebraState = {
-  employeeId: "", employee: "Zaměstnanec", role: "Zaměstnanec", logs: [],
-  tasks: [
-    { id: "zt1", title: "Zkontrolovat cenovky v úseku", done: false },
-    { id: "zt2", title: "Doplnit chybějící zboží", done: false },
-    { id: "zt3", title: "Provést kontrolu expirací", done: false },
-  ],
-  messages: ["Vítejte v pracovním terminálu prodejny 014."],
-};
-const ZEBRA_ROLES: ZebraRole[] = ["Zaměstnanec", "Pokladní", "Skladník", "Zástupce vedoucího", "Vedoucí prodejny"];
-// Aplikace na ploše terminálu: [klíč, název na ploše, nadpis obrazovky].
-const ZEBRA_MODULES = [
-  ["scan", "Zboží", "Vyhledat zboží"], ["prices", "Ceny", "Kontrola cenovky"], ["replenish", "Doplnit", "Doplnění regálu"],
-  ["inventory", "Inventura", "Přepočet regálu"], ["expiry", "Expirace", "Kontrola čerstvosti"], ["writeoff", "Odpisy", "Odpis zboží"],
-  ["delivery", "Příjem", "Dodávky a objednávky"], ["bakery", "Pekárna", "Pečivo a pekárna"], ["clean", "Úklid", "Úklid a hygiena"],
-  ["store", "Kontrola", "Kontrola prodejny"], ["fault", "Závada", "Nahlásit závadu"], ["tasks", "Úkoly", "Moje úkoly"],
-  ["messages", "Zprávy", "Zprávy vedení"], ["attendance", "Směna", "Moje směna"], ["results", "Výsledky", "Moje výsledky"],
-] as const;
-type ZebraModule = typeof ZEBRA_MODULES[number][0];
-type ZebraView = ZebraModule | "home" | "profile";
-const ZEBRA_CLEAN = ["Úklid prodejní plochy", "Úklid zázemí", "Dezinfekce kontaktních ploch", "Kontrola hygienických pomůcek", "Kontrola čistoty chladicích zařízení"];
-// Barvy terminálu: grafitové tělo, světlý displej, žluté skenovací tlačítko jako na skutečném zařízení.
-const ZC = {
-  body: "#24282d", bodyEdge: "#14171a", screen: "#f1f3f0", card: "#ffffff", ink: "#14212b", mute: "#5d6975", line: "#dbe0dd",
-  navy: "#143a52", navySoft: "#e3ecf2", amber: "#f4b400", green: "#17734a", greenSoft: "#e4f3ea", red: "#b42318", redSoft: "#fdecea", warn: "#8a5a00", warnSoft: "#fff3cf",
-};
-const ZEBRA_ICONS: Record<ZebraModule | "back" | "user", string> = {
-  scan: "M4 6v12M7 6v12M10 6v12M13 6v12M16 6v12M20 6v12",
-  prices: "M3 12V4h8l10 10-8 8L3 12zM7.5 8.5h.01",
-  replenish: "M4 8l8-4 8 4v8l-8 4-8-4V8zM12 12v8M4 8l8 4 8-4",
-  inventory: "M9 4h6v3H9zM7 5H5v15h14V5h-2M8 11h8M8 15h5",
-  expiry: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2",
-  writeoff: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
-  delivery: "M3 6h11v10H3zM14 10h4l3 3v3h-7M7 19a2 2 0 100-4 2 2 0 000 4zM17 19a2 2 0 100-4 2 2 0 000 4z",
-  bakery: "M4 11a4 4 0 014-4h8a4 4 0 014 4c0 1.2-.8 2-2 2v6H6v-6c-1.2 0-2-.8-2-2zM9 7v3M12 7v3M15 7v3",
-  clean: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18",
-  store: "M11 18a7 7 0 100-14 7 7 0 000 14zM20 20l-4-4",
-  fault: "M12 4l9 16H3L12 4zM12 10v4M12 17h.01",
-  tasks: "M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6h9M11 12h9M11 18h9",
-  messages: "M4 5h16v11H9l-5 4V5z",
-  attendance: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5h4",
-  results: "M5 20V10M12 20V4M19 20v-7",
-  back: "M15 5l-7 7 7 7",
-  user: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 20c0-3.3 3.6-6 8-6s8 2.7 8 6",
-};
-function ZebraIcon({ name, size = 22 }: { name: keyof typeof ZEBRA_ICONS; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={ZEBRA_ICONS[name]} />
-    </svg>
-  );
-}
-const ZEBRA_CSS = `
-.ztc { font-family: Roboto, "Segoe UI", system-ui, -apple-system, Arial, sans-serif; color: ${ZC.ink}; font-size: 14px; line-height: 1.35; font-variant-numeric: tabular-nums; }
-.ztc *, .ztc *::before, .ztc *::after { box-sizing: border-box; }
-.ztc button { font: inherit; color: inherit; cursor: pointer; }
-.ztc button:disabled { cursor: not-allowed; opacity: .45; }
-.ztc :focus-visible { outline: 3px solid ${ZC.amber}; outline-offset: 2px; }
-.ztc-field { width: 100%; border: 1px solid #c3cbc7; border-radius: 10px; padding: 11px 12px; font: inherit; background: #fff; color: ${ZC.ink}; }
-.ztc-field::placeholder { color: #8a949c; }
-.ztc-btn { width: 100%; border: 0; border-radius: 10px; padding: 13px 12px; background: ${ZC.navy}; color: #fff !important; font-weight: 700 !important; }
-.ztc-btn:not(:disabled):active { transform: translateY(1px); }
-.ztc-btn2 { width: 100%; border: 1px solid #c3cbc7; border-radius: 10px; padding: 12px; background: #fff; font-weight: 600 !important; }
-.ztc-btn2:not(:disabled):hover { background: #f5f7f5; }
-.ztc-mini { border: 1px solid #c3cbc7; border-radius: 8px; padding: 7px 11px; background: #fff; font-weight: 600 !important; font-size: 13px !important; white-space: nowrap; }
-.ztc-mini.done { background: ${ZC.greenSoft}; border-color: #b5dcc4; color: ${ZC.green} !important; }
-.ztc-app { border: 0; background: transparent; padding: 8px 2px; border-radius: 12px; display: grid; justify-items: center; gap: 6px; font-size: 12.5px !important; font-weight: 600 !important; min-width: 0; }
-.ztc-app:hover .ztc-app-ic { background: ${ZC.navy}; color: #fff; }
-.ztc-app-ic { position: relative; width: 50px; height: 50px; border-radius: 15px; background: #fff; border: 1px solid ${ZC.line}; display: grid; place-items: center; color: ${ZC.navy}; transition: background .12s, color .12s; }
-.ztc-badge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: ${ZC.red}; color: #fff; font-size: 11.5px; font-weight: 700; display: grid; place-items: center; border: 2px solid ${ZC.screen}; }
-.ztc-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 0; border-bottom: 1px solid #edf0ee; background: #fff; text-align: left; }
-.ztc-row:last-child { border-bottom: 0; }
-button.ztc-row:hover { background: #f6f8f6; }
-button.ztc-row.on { background: ${ZC.navySoft}; box-shadow: inset 3px 0 0 ${ZC.navy}; }
-.ztc-scroll { scrollbar-width: thin; }
-.ztc-scanbtn { border: 0; height: 30px; width: 46%; border-radius: 9px; background: ${ZC.amber}; color: #3a2b00 !important; font-weight: 800 !important; font-size: 12.5px !important; letter-spacing: .4px; box-shadow: inset 0 -3px 0 #c48f00, 0 1px 0 #0006; }
-.ztc-scanbtn:active { transform: translateY(2px); box-shadow: inset 0 -1px 0 #c48f00; }
-.ztc-beam { position: absolute; left: 6%; right: 6%; top: 46%; height: 3px; border-radius: 3px; background: #ff3b30; box-shadow: 0 0 14px 3px #ff3b3088; pointer-events: none; animation: ztc-beam .55s ease-out forwards; }
-@keyframes ztc-beam { 0% { opacity: 0; transform: scaleX(.2); } 25% { opacity: 1; transform: scaleX(1); } 100% { opacity: 0; transform: scaleX(1); } }
-@media (prefers-reduced-motion: reduce) { .ztc-beam { animation-duration: .01s; } .ztc-app-ic { transition: none; } }
-`;
-
-function ZebraTerminalPage({ products, setProducts, day, stockActions, employees, tasks, notice, shifts, dutyIds, equipment, onService }: {
-  products: Product[];
-  setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
-  day: number;
-  stockActions: StockActions;
-  employees: Employee[];
-  tasks: StockTask[]; // co se na prodejně právě doplňuje nebo peče
-  notice: string; // hláška hry (např. proč nejde někoho poslat doplňovat)
-  shifts: Shift[]; // dnešní plán směn
-  dutyIds: Set<string>; // kdo je teď opravdu v práci
-  equipment: Equip[];
-  onService: (id: string) => void;
-}) {
-  const [data, setData, ready] = usePersisted<ZebraState>("sms-zebra-terminal-v2", ZEBRA_INITIAL, (x) => !!x && typeof x === "object" && Array.isArray((x as ZebraState).logs) && Array.isArray((x as ZebraState).tasks));
-  const [view, setView] = useState<ZebraView>("home");
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState("");
-  const [quantity, setQuantity] = useState("1");
-  const [note, setNote] = useState("");
-  const [reason, setReason] = useState<WoReason>("Prošlé");
-  const [feedback, setFeedback] = useState<{ text: string; tone: "ok" | "warn" | "info" } | null>(null);
-  const [photo, setPhoto] = useState("");
-  const [message, setMessage] = useState("");
-  const [deliveryRef, setDeliveryRef] = useState("");
-  const [checked, setChecked] = useState<string[]>([]); // co už bylo při tomhle otevření terminálu odškrtnuto
-  const [beam, setBeam] = useState(0);
-  const [cancelKey, setCancelKey] = useState(""); // dodávka, u které se čeká na potvrzení zrušení
-  const [workerPick, setWorkerPick] = useState(""); // koho poslat doplnit ("" = vybere se sám, kdo je volný)
-  const [, setTick] = useState(0); // překreslení odpočtu běžící práce
-  const seenNotice = useRef(notice);
-
-  const canManage = data.role === "Vedoucí prodejny" || data.role === "Zástupce vedoucího";
-  const canStock = canManage || data.role === "Skladník";
-  const cur = products.find((p) => p.id === selected);
-  const q = query.trim().toLocaleLowerCase("cs");
-  const visible = products.filter((p) => !q || p.name.toLocaleLowerCase("cs").includes(q) || p.category.toLocaleLowerCase("cs").includes(q));
-  const count = Math.max(0, Math.floor(Number(quantity) || 0));
-  const say = (text: string, tone: "ok" | "warn" | "info" = "ok") => setFeedback({ text, tone });
-  const log = (action: string, detail: string, kind: "provedeno" | "potvrzeno" = "provedeno", text?: string) => {
-    setData((d) => ({ ...d, logs: [{ id: crypto.randomUUID(), at: new Date().toLocaleString("cs-CZ"), employee: d.employee, action, detail, kind }, ...d.logs].slice(0, 300) }));
-    say(text ?? (kind === "provedeno" ? "Uloženo do historie terminálu." : "Úkol potvrzen. Potvrzení samo není důkaz, že je práce hotová."), kind === "provedeno" ? "ok" : "warn");
-  };
-  const updateProduct = (id: string, patch: Partial<Product>) => setProducts((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-  const open = (v: ZebraView) => { setView(v); setFeedback(null); setQuery(""); setQuantity(startQty(cur, v)); setNote(""); setWorkerPick(""); };
-  const roomOf = (p: Product) => Math.max(0, Math.min(p.warehouse, p.max - (p.shelf > 0 && p.expires < day ? 0 : p.shelf)));
-  const startQty = (p: Product | undefined, v: ZebraView) => String(v === "replenish" && p ? Math.max(1, roomOf(p)) : 1);
-  const choose = (id: string) => { setSelected(id); setFeedback(null); setWorkerPick(""); setQuantity(startQty(products.find((p) => p.id === id), view)); };
-  const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? "Někdo";
-  const taskOf = (id: string) => tasks.find((t) => t.productId === id);
-  const mark = (key: string) => setChecked((l) => (l.includes(key) ? l : [...l, key]));
-
-  useEffect(() => {
-    if (!employees.length) return;
-    if (!data.employeeId || !employees.some((e) => e.id === data.employeeId)) {
-      const first = employees[0];
-      setData((d) => ({ ...d, employeeId: first.id, employee: first.name }));
-    }
-  }, [employees, data.employeeId, setData]);
-  // Hlášky hry (kdo šel doplňovat, proč to nejde…) se ukážou přímo na displeji.
-  useEffect(() => {
-    if (notice && notice !== seenNotice.current) setFeedback({ text: notice, tone: "info" });
-    seenNotice.current = notice;
-  }, [notice]);
-  useEffect(() => {
-    if (!tasks.length) return;
-    const t = window.setInterval(() => setTick((n) => n + 1), 1000);
-    return () => window.clearInterval(t);
-  }, [tasks.length]);
-  useEffect(() => {
-    if (!beam) return;
-    const t = window.setTimeout(() => setBeam(0), 600);
-    return () => window.clearTimeout(t);
-  }, [beam]);
-
-  if (!ready) return <div style={{ padding: 20 }}>Načítám terminál…</div>;
-
-  // Co na prodejně právě hoří – ukazuje se na ploše a jako odznaky u aplikací.
-  const lv = (p: Product) => levelOf(p, day);
-  const expired = products.filter((p) => lv(p) === "expired");
-  const toFill = products.filter((p) => (lv(p) === "out" || lv(p) === "low") && p.warehouse > 0);
-  const freshList = products
-    .filter((p) => p.expires - day <= 2 || p.category === "Pečivo" || p.category === "MOPRO" || p.category === "MASO")
-    .sort((a, b) => a.expires - b.expires).slice(0, 40);
-  const openTasks = data.tasks.filter((t) => !t.done).length;
-  const broken = equipment.filter((e) => e.broken);
-  const storeTodo = (expired.length ? 1 : 0) + (toFill.length ? 1 : 0) + (broken.length ? 1 : 0);
-  const badges: Partial<Record<ZebraModule, number>> = { expiry: expired.length, replenish: toFill.length, tasks: openTasks + storeTodo, fault: broken.length, delivery: products.filter((p) => inboundOf(p).length).length };
-  const onDuty = shifts.flatMap((s) => s.members.map((m) => ({ m, s }))).filter(({ m }) => dutyIds.has(m.employeeId));
-  const bakeRunning = tasks.filter((t) => { const p = products.find((x) => x.id === t.productId); return !!p && isBake(p); }).length;
-  // Běžící práce: kdo, co a kolik zbývá.
-  const progress = (t: StockTask) => {
-    const dur = t.durationMs ?? RESTOCK_MAX_S * 1000;
-    const left = Math.max(0, (t.startMs ?? 0) + dur - (Date.now() + devOffset()));
-    return { left, pct: Math.max(4, Math.min(100, Math.round((1 - left / dur) * 100))) };
-  };
-  const running = (t: StockTask, withName = false) => {
-    const p = products.find((x) => x.id === t.productId);
-    const g = progress(t);
-    return (
-      <div key={t.id} style={{ display: "grid", gap: 5, padding: "9px 11px", background: ZC.navySoft, borderRadius: 10 }}>
-        <span style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13 }}>
-          <span style={{ minWidth: 0 }}><b>{nameOf(t.employeeId)}</b> {p && isBake(p) ? "peče" : "doplňuje"}{withName && p ? ` ${p.name}` : ""}{t.qty ? ` · ${t.qty} ks` : ""}</span>
-          <b style={{ whiteSpace: "nowrap" }}>{g.left > 0 ? mmss(g.left) : "hotovo"}</b>
-        </span>
-        <span style={{ height: 6, borderRadius: 3, background: "#c9d6df", overflow: "hidden" }}><span style={{ display: "block", height: "100%", width: `${g.pct}%`, background: ZC.navy, borderRadius: 3 }} /></span>
-      </div>
-    );
-  };
-  // Pošle někoho ze směny doplnit (nebo upéct). Když to nejde, hra vrátí důvod a ten se ukáže na displeji.
-  const sendRestock = (p: Product, qty?: number, workerId?: string) => {
-    const who = stockActions.restock(p.id, workerId || undefined, qty);
-    if (who) log(isBake(p) ? "Pečení" : "Doplnění regálu", `${p.name}${qty ? ` · ${qty} ks` : ""} · ${isBake(p) ? "peče" : "doplňuje"} ${who}`);
-  };
-  const myLogs = data.logs.filter((x) => x.employee === data.employee);
-  const firstName = data.employee.split(" ")[0];
-  const title = view === "home" ? "" : view === "profile" ? "Přihlášení" : ZEBRA_MODULES.find((x) => x[0] === view)?.[2] ?? "";
-  const productViews: ZebraView[] = ["scan", "prices", "replenish", "inventory", "writeoff", "delivery"];
-
-  // Žluté tlačítko na těle terminálu: načte zboží, které nejvíc potřebuje pozornost.
-  const scan = () => {
-    setBeam(Date.now());
-    const pool = (view === "replenish" ? toFill : []).concat([...products].sort((a, b) => LEVELS[lv(b)].rank - LEVELS[lv(a)].rank));
-    const next = pool.find((p) => p.id !== selected) ?? pool[0];
-    if (!next) return say("Není co skenovat – katalog je prázdný.", "warn");
-    if (!productViews.includes(view)) { setView("scan"); setNote(""); }
-    setQuery(""); setQuantity(startQty(next, productViews.includes(view) ? view : "scan")); setWorkerPick(""); setSelected(next.id);
-    say(`Načteno: ${next.name}`);
-  };
-
-  const chip = (text: string, bg: string, fg: string) => (
-    <span style={{ background: bg, color: fg, borderRadius: 999, padding: "3px 9px", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>{text}</span>
-  );
-  const levelChip = (p: Product) => { const l = LEVELS[lv(p)]; return chip(l.label, l.bg, l.fg); };
-  const card: React.CSSProperties = { background: ZC.card, border: `1px solid ${ZC.line}`, borderRadius: 14, overflow: "hidden" };
-  const pad: React.CSSProperties = { ...card, padding: 12, display: "grid", gap: 10 };
-  const hint: React.CSSProperties = { margin: 0, fontSize: 12.5, color: ZC.mute };
-  const lock = (ok: boolean, who: string) => (ok ? null : <p style={{ ...hint, color: ZC.warn, background: ZC.warnSoft, borderRadius: 8, padding: "8px 10px" }}>Tohle smí jen {who}. Přihlášená role: {data.role}.</p>);
-
-  const picker = (
-    <>
-      <input className="ztc-field" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Hledej název nebo úsek, nebo zmáčkni Skenovat" aria-label="Hledat zboží" />
-      <div className="ztc-scroll" style={{ ...card, maxHeight: cur ? 132 : 300, overflowY: "auto" }}>
-        {visible.slice(0, 60).map((p) => (
-          <button key={p.id} type="button" className={`ztc-row${selected === p.id ? " on" : ""}`} onClick={() => choose(p.id)}>
-            <span style={{ minWidth: 0 }}>
-              <b style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</b>
-              <span style={{ fontSize: 12.5, color: ZC.mute }}>{p.category} · regál {p.shelf} ks</span>
-            </span>
-            {lv(p) === "ok" ? <b style={{ whiteSpace: "nowrap" }}>{czk2(p.price)}</b> : levelChip(p)}
-          </button>
-        ))}
-        {!visible.length && <div style={{ padding: 14, color: ZC.mute }}>Nic takového v katalogu není. Zkus jiný název.</div>}
-      </div>
-    </>
-  );
-  const prodCard = (p: Product) => (
-    <div style={{ ...card, padding: 12, borderColor: ZC.navy, boxShadow: `inset 0 3px 0 ${ZC.navy}` }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-        <div style={{ minWidth: 0 }}>
-          <b style={{ fontSize: 16, display: "block" }}>{p.name}</b>
-          <span style={{ fontSize: 12.5, color: ZC.mute }}>{p.category}</span>
-        </div>
-        {levelChip(p)}
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 10 }}>
-        {([["Regál", `${p.shelf} / ${p.max}`], ["Sklad", `${p.warehouse} ks`], ["Cena", czk2(p.price * (1 - discPct(p) / 100))]] as const).map(([k, v]) => (
-          <div key={k} style={{ background: ZC.screen, borderRadius: 9, padding: "7px 9px" }}>
-            <span style={{ display: "block", fontSize: 12, color: ZC.mute }}>{k}</span>
-            <b style={{ fontSize: 14 }}>{v}</b>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-  const stepper = (label: string, max?: number, min = 1) => (
-    <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>
-      {label}
-      <span style={{ display: "grid", gridTemplateColumns: "48px 1fr 48px", gap: 6 }}>
-        <button type="button" className="ztc-btn2" style={{ padding: 0, fontSize: 20 }} aria-label="Ubrat" onClick={() => setQuantity(String(Math.max(min, count - 1)))}>−</button>
-        <input className="ztc-field" style={{ textAlign: "center", fontSize: 18, fontWeight: 700 }} type="number" inputMode="numeric" min={min} max={max} value={quantity} onChange={(e) => setQuantity(e.target.value)} />
-        <button type="button" className="ztc-btn2" style={{ padding: 0, fontSize: 20 }} aria-label="Přidat" onClick={() => setQuantity(String(max != null ? Math.min(max, count + 1) : count + 1))}>+</button>
-      </span>
-    </label>
-  );
-  const pickFirst = <p style={hint}>Vyber zboží ze seznamu, nebo ho načti žlutým tlačítkem Skenovat.</p>;
-
-  const screens: Record<ZebraModule, React.ReactNode> = {
-    scan: <>{picker}{cur ? <>{prodCard(cur)}<p style={hint}>Doplňuje se pod {cur.min} ks. Na cestě je {cur.ordered} ks.{cur.discount ? ` Sleva ${discPct(cur)} %, běžná cena ${czk2(cur.price)}.` : ""}</p></> : pickFirst}</>,
-    prices: <>{picker}{cur ? <>
-      {prodCard(cur)}
-      <div style={pad}>
-        <div style={{ display: "flex", justifyContent: "space-between" }}><span>Běžná cena</span><b>{czk2(cur.price)}</b></div>
-        <div style={{ display: "flex", justifyContent: "space-between" }}><span>Cena na cenovce</span><b>{czk2(cur.price * (1 - discPct(cur) / 100))}</b></div>
-        <div style={{ display: "flex", justifyContent: "space-between" }}><span>Sleva</span>{cur.discount ? chip(`−${discPct(cur)} %`, ZC.warnSoft, ZC.warn) : <span style={{ color: ZC.mute }}>žádná</span>}</div>
-      </div>
-      <button type="button" className="ztc-btn" onClick={() => log("Kontrola cenovky", `${cur.name} · cena zkontrolována`, "provedeno", `Cenovka u ${cur.name} sedí – uloženo.`)}>Cenovka souhlasí</button>
-      <button type="button" className="ztc-btn2" disabled={!canManage} onClick={() => { stockActions.discount(cur.id, cur.discount ? 0 : 30); log("Změna slevy", `${cur.name} · ${cur.discount ? "sleva zrušena" : "sleva 30 %"}`, "provedeno", cur.discount ? "Sleva zrušena." : "Sleva 30 % nastavena."); }}>{cur.discount ? "Zrušit slevu" : "Nastavit slevu 30 %"}</button>
-      {lock(canManage, "vedení prodejny")}
-    </> : pickFirst}</>,
-    replenish: <>
-      {toFill.length > 0 && !cur && <p style={{ ...hint, color: ZC.warn, background: ZC.warnSoft, borderRadius: 8, padding: "8px 10px" }}>Dochází {toFill.length} druhů, které jsou ve skladu. Skenovat ti je načte postupně.</p>}
-      {picker}{cur ? (() => {
-        const task = taskOf(cur.id);
-        const room = roomOf(cur);
-        const workers = stockActions.workersFor(cur.id);
-        const bake = isBake(cur);
-        return <>
-          {prodCard(cur)}
-          {task ? <>{running(task)}<p style={hint}>Až bude hotovo, stav regálu se sám upraví a objeví se to i v událostech prodejny.</p></> : cur.warehouse === 0 ? (
-            <p style={{ ...hint, color: ZC.red, background: ZC.redSoft, borderRadius: 8, padding: "8px 10px" }}>{bake ? "Došel polotovar" : "Ve skladu nic není"} – nejdřív je potřeba objednat (aplikace Příjem).</p>
-          ) : room === 0 ? (
-            <p style={{ ...hint, color: ZC.green, background: ZC.greenSoft, borderRadius: 8, padding: "8px 10px" }}>Regál je plný, není co doplňovat.</p>
-          ) : <>
-            {bake ? <p style={hint}>Pečivo se peče z polotovaru vždy na plný regál ({room} ks).</p> : stepper(`Kolik kusů doplnit (vejde se ${room})`, room)}
-            <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Kdo to udělá
-              <select className="ztc-field" value={workerPick} onChange={(e) => setWorkerPick(e.target.value)}>
-                <option value="">Kdo je zrovna volný (vybere se sám)</option>
-                {workers.map((w) => <option key={w.id} value={w.id} disabled={w.disabled}>{w.label}{w.disabled ? ` – ${w.reason}` : ` · ${mmss(w.seconds * 1000)}`}</option>)}
-              </select>
-            </label>
-            <button type="button" className="ztc-btn" disabled={!bake && (count < 1 || count > room)} onClick={() => sendRestock(cur, bake ? undefined : count, workerPick)}>{bake ? "Poslat upéct" : `Poslat doplnit ${count} ks`}</button>
-            {!bake && count > room && <p style={{ ...hint, color: ZC.red }}>Do regálu se vejde jen {room} ks.</p>}
-            {!workers.some((w) => !w.disabled) && <p style={{ ...hint, color: ZC.warn }}>Teď není na směně nikdo volný. Zkus to za chvíli, nebo uprav plán směn.</p>}
-            {cur.shelf > 0 && cur.expires < day && <p style={hint}>V regálu je prošlé zboží – při doplnění se vyřadí a odepíše.</p>}
-          </>}
-          <button type="button" className="ztc-btn2" onClick={() => log("Chybějící zboží", cur.name, "provedeno", "Chybějící zboží nahlášeno vedení.")}>Nahlásit, že zboží chybí</button>
-        </>;
-      })() : pickFirst}
-    </>,
-    inventory: <>{picker}{cur ? <>
-      {prodCard(cur)}
-      {stepper(`Skutečně napočítáno v regálu (systém: ${cur.shelf} ks)`, undefined, 0)}
-      <button type="button" className="ztc-btn" disabled={!canStock || quantity.trim() === "" || !Number.isFinite(Number(quantity)) || Number(quantity) < 0} onClick={() => { updateProduct(cur.id, { shelf: count }); log("Inventura", `${cur.name} · regál ${count} ks (původně ${cur.shelf} ks)`, "provedeno", count === cur.shelf ? "Stav sedí – uloženo." : `Stav regálu opraven z ${cur.shelf} na ${count} ks.`); }}>Uložit napočítaný stav</button>
-      {lock(canStock, "skladník nebo vedení")}
-    </> : pickFirst}</>,
-    expiry: <div style={card}>
-      {freshList.map((p) => { const done = checked.includes(`exp-${p.id}`); const left = p.expires - day; const bad = left < 0 && p.shelf > 0; const task = taskOf(p.id); return (
-        <div key={p.id} className="ztc-row" style={{ flexWrap: "wrap" }}>
-          <span style={{ minWidth: 0, flex: "1 1 130px" }}>
-            <b style={{ display: "block" }}>{p.name}</b>
-            <span style={{ fontSize: 12.5, fontWeight: left <= 0 ? 700 : 400, color: left < 0 ? ZC.red : left === 0 ? ZC.warn : ZC.mute }}>{bad ? `Prošlé – ${p.shelf} ks v regálu` : left < 0 ? "Prošlé, regál je prázdný" : left === 0 ? "Spotřebovat dnes" : `Zbývá ${left} ${left === 1 ? "den" : left < 5 ? "dny" : "dní"}`}</span>
-          </span>
-          {task ? <span style={{ fontSize: 12.5, fontWeight: 700, color: ZC.navy }}>{nameOf(task.employeeId).split(" ")[0]} mění · {mmss(progress(task).left)}</span> : bad ? (
-            <span style={{ display: "flex", gap: 6 }}>
-              {p.warehouse > 0 && <button type="button" className="ztc-mini" onClick={() => sendRestock(p)}>Vyměnit</button>}
-              <button type="button" className="ztc-mini" disabled={!canManage} title={canManage ? "" : "Odpis smí jen vedení"} onClick={() => { stockActions.writeOff(p.id); log("Odpis prošlého", `${p.name} · ${p.shelf} ks`); }}>Odepsat</button>
-            </span>
-          ) : <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`exp-${p.id}`); log("Kontrola expirace", p.name, "provedeno", `Zkontrolováno: ${p.name}.`); }}>{done ? "✓ Hotovo" : "Zkontrolováno"}</button>}
-        </div>
-      ); })}
-      {!freshList.length && <div style={{ padding: 14, color: ZC.mute }}>Žádné čerstvé zboží ke kontrole.</div>}
-    </div>,
-    writeoff: <>{picker}{cur ? <>
-      {prodCard(cur)}
-      {stepper("Kolik kusů odepsat", cur.shelf + cur.warehouse)}
-      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Důvod
-        <select className="ztc-field" value={reason} onChange={(e) => setReason(e.target.value as WoReason)}>{WO_REASONS.map((r) => <option key={r}>{r}</option>)}</select>
-      </label>
-      <input className="ztc-field" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Poznámka (nepovinná)" aria-label="Poznámka k odpisu" />
-      <button type="button" className="ztc-btn" style={{ background: ZC.red }} disabled={!canManage || count < 1 || count > cur.shelf + cur.warehouse} onClick={() => { stockActions.writeOffCustom(cur.id, count, reason, note); log("Odpis zboží", `${cur.name} · ${count} ks · ${reason}${note ? ` · ${note}` : ""}`, "provedeno", `Odepsáno ${count} ks: ${cur.name}.`); setNote(""); }}>Odepsat {count} ks</button>
-      {lock(canManage, "vedení prodejny")}
-    </> : pickFirst}</>,
-    delivery: <>
-      <div style={card}>
-        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Na cestě</div>
-        {products.flatMap((p) => inboundOf(p).map((x, i) => ({ p, x, i }))).sort((a2, b2) => a2.x.at - b2.x.at).slice(0, 40).map(({ p, x, i }) => { const key = `${p.id}|${x.at}|${x.qty}|${i}`; const asking = cancelKey === key; return (
-          <div key={key} className="ztc-row" style={asking ? { background: ZC.redSoft, flexWrap: "wrap" } : undefined}>
-            <span style={{ minWidth: 0, flex: "1 1 120px" }}><b style={{ display: "block" }}>{p.name}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{x.qty} ks · dorazí {hourLabel(x.at, day)}{x.express ? " · expres" : ""}</span></span>
-            {asking ? (
-              <span style={{ display: "flex", gap: 6 }}>
-                <button type="button" className="ztc-mini" style={{ background: ZC.red, borderColor: ZC.red, color: "#fff" }} onClick={() => { stockActions.cancelOrder(p.id, x.at, x.qty); log("Zrušená objednávka", `${p.name} · ${x.qty} ks · měla dorazit ${hourLabel(x.at, day)}`); setCancelKey(""); }}>Zrušit objednávku</button>
-                <button type="button" className="ztc-mini" onClick={() => setCancelKey("")}>Nechat</button>
-              </span>
-            ) : (
-              <button type="button" disabled={!canManage} onClick={() => setCancelKey(key)} aria-label={`Zrušit objednávku: ${p.name}`} title={canManage ? "Zrušit tuhle objednávku" : "Objednávku smí zrušit jen vedení"}
-                style={{ width: 36, height: 36, flexShrink: 0, borderRadius: 10, border: `1px solid ${ZC.line}`, background: "#fff", color: ZC.red, fontSize: 20, lineHeight: 1, display: "grid", placeItems: "center" }}>×</button>
-            )}
-          </div>
-        ); })}
-        {!products.some((p) => inboundOf(p).length) && <div style={{ padding: 14, color: ZC.mute }}>Nic není objednané. Zboží se po příjezdu naskladní samo.</div>}
-        {products.some((p) => inboundOf(p).length) && <div style={{ padding: "8px 12px", fontSize: 12.5, color: ZC.mute, borderTop: `1px solid ${ZC.line}` }}>Křížkem objednávku zrušíš. Cena zboží se vrátí na účet, příplatek za expres ne.{canManage ? "" : " Smí to jen vedení."}</div>}
-      </div>
-      <b style={{ marginTop: 4 }}>Objednat zboží</b>
-      {picker}{cur ? <>
-        {prodCard(cur)}
-        <p style={hint}>Na cestě je {cur.ordered} ks. Objedná se doporučené množství na běžný závoz a zaplatí se hned z účtu prodejny.</p>
-        <button type="button" className="ztc-btn" disabled={!canManage || !!cur.promo} onClick={() => { stockActions.order(cur.id); log("Objednávka zboží", `${cur.name} · doporučené množství`); }}>Objednat {cur.name}</button>
-        {cur.promo ? <p style={{ ...hint, color: ZC.warn }}>Akční zboží posílá jen centrála, doobjednat nejde.</p> : lock(canManage, "vedení prodejny")}
-      </> : pickFirst}
-    </>,
-    bakery: <>
-      {ovenBroken(equipment)
-        ? <p style={{ ...hint, color: ZC.red, background: ZC.redSoft, borderRadius: 8, padding: "8px 10px", fontWeight: 600 }}>Pec je porouchaná, péct nejde. Servis zavoláš v aplikaci Závada.</p>
-        : <p style={hint}>V peci je {bakeRunning} z {OVEN_SLOTS} míst. Peče jen člověk se zaměřením Pekárna.</p>}
-      <div style={card}>
-        {products.filter((p) => isBake(p)).map((p) => { const task = taskOf(p.id); return (
-          <div key={p.id} className="ztc-row">
-            <span style={{ minWidth: 0 }}>
-              <b style={{ display: "block" }}>{p.name}</b>
-              <span style={{ fontSize: 12.5, color: p.shelf === 0 ? ZC.red : ZC.mute }}>Regál {p.shelf} / {p.max} · polotovar {p.warehouse} ks</span>
-            </span>
-            {task ? <span style={{ fontSize: 12.5, fontWeight: 700, color: ZC.navy, whiteSpace: "nowrap" }}>{nameOf(task.employeeId).split(" ")[0]} peče · {mmss(progress(task).left)}</span>
-              : <button type="button" className="ztc-mini" disabled={p.warehouse === 0 || roomOf(p) === 0 || ovenBroken(equipment) || bakeRunning >= OVEN_SLOTS} title={p.warehouse === 0 ? "Došel polotovar" : roomOf(p) === 0 ? "Regál je plný" : ""} onClick={() => sendRestock(p)}>{p.warehouse === 0 ? "Bez polotovaru" : roomOf(p) === 0 ? "Plný regál" : "Upéct"}</button>}
-          </div>
-        ); })}
-        {!products.some((p) => isBake(p)) && <div style={{ padding: 14, color: ZC.mute }}>V katalogu teď není žádné pečivo.</div>}
-      </div>
-    </>,
-    clean: <div style={card}>
-      {ZEBRA_CLEAN.map((x) => { const done = checked.includes(`cl-${x}`); return (
-        <div key={x} className="ztc-row">
-          <span style={{ fontWeight: 600 }}>{x}</span>
-          <button type="button" className={`ztc-mini${done ? " done" : ""}`} onClick={() => { mark(`cl-${x}`); log("Úklid a hygiena", x, "provedeno", `Zapsáno: ${x}.`); }}>{done ? "✓ Hotovo" : "Provedeno"}</button>
-        </div>
-      ); })}
-    </div>,
-    store: <>
-      <textarea className="ztc-field" rows={4} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Co jsi na prodejně našel? Když je vše v pořádku, nech prázdné." aria-label="Zjištění z kontroly" />
-      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Fotka (nepovinná)
-        <input className="ztc-field" type="file" accept="image/*" capture="environment" onChange={(e) => setPhoto(e.target.files?.[0]?.name ?? "")} />
-      </label>
-      {photo && <p style={hint}>Přiloženo: {photo}</p>}
-      <button type="button" className="ztc-btn" onClick={() => { log("Kontrola prodejny", `${note || "Kontrola provedena, bez závad"}${photo ? ` · foto ${photo}` : ""}`, "provedeno", "Kontrola prodejny uložena."); setNote(""); setPhoto(""); }}>Uložit kontrolu</button>
-    </>,
-    fault: <>
-      <div style={card}>
-        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Porouchané vybavení</div>
-        {broken.map((e) => (
-          <div key={e.id} className="ztc-row" style={{ flexWrap: "wrap" }}>
-            <span style={{ minWidth: 0, flex: "1 1 130px" }}>
-              <b style={{ display: "block" }}>{e.name}</b>
-              <span style={{ fontSize: 12.5, color: e.fixBy ? ZC.mute : ZC.red }}>{e.fault ?? "Porucha"} · {e.fixBy ? `opravuje ${e.fixBy}${e.fixAt != null ? `, hotovo ${hourLabel(e.fixAt, day)}` : ""}` : "nikdo to neřeší"}</span>
-            </span>
-            {!e.fixBy && <button type="button" className="ztc-mini" disabled={!canManage} title={canManage ? "" : "Servis smí zavolat jen vedení"} onClick={() => { onService(e.id); log("Objednán servis", e.name); }}>Zavolat servis</button>}
-          </div>
-        ))}
-        {!broken.length && <div style={{ padding: 14, color: ZC.mute }}>Všechno vybavení funguje.</div>}
-      </div>
-      <b style={{ marginTop: 4 }}>Nahlásit něco jiného</b>
-      <textarea className="ztc-field" rows={5} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Co nefunguje a kde? Např. mrazák č. 2 u pokladen netěsní." aria-label="Popis závady" />
-      <button type="button" className="ztc-btn" disabled={!note.trim()} onClick={() => { log("Hlášení technické závady", note, "provedeno", "Závada nahlášena vedení."); setNote(""); }}>Nahlásit závadu</button>
-      {!note.trim() && <p style={hint}>Nejdřív popiš závadu, pak ji půjde odeslat.</p>}
-    </>,
-    tasks: <>
-      <div style={card}>
-        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Z prodejny právě teď</div>
-        {([
-          [expired.length, `Prošlé zboží v regálu: ${expired.length}`, "expiry"],
-          [toFill.length, `Dochází a je ve skladu: ${toFill.length}`, "replenish"],
-          [broken.length, `Porouchané vybavení: ${broken.length}`, "fault"],
-        ] as const).filter(([n]) => n > 0).map(([, text, target]) => (
-          <div key={target} className="ztc-row"><span style={{ fontWeight: 600 }}>{text}</span><button type="button" className="ztc-mini" onClick={() => open(target)}>Řešit</button></div>
-        ))}
-        {storeTodo === 0 && <div style={{ padding: 14, color: ZC.mute }}>Prodejna teď nic nepotřebuje.</div>}
-      </div>
-      <b style={{ marginTop: 4 }}>Zadané úkoly</b>
-      <div style={card}>
-        {data.tasks.map((t) => (
-          <div key={t.id} className="ztc-row">
-            <span style={{ fontWeight: 600, textDecoration: t.done ? "line-through" : "none", color: t.done ? ZC.mute : ZC.ink }}>{t.title}</span>
-            <button type="button" className={`ztc-mini${t.done ? " done" : ""}`} onClick={() => { setData((d) => ({ ...d, tasks: d.tasks.map((x) => (x.id === t.id ? { ...x, done: !x.done } : x)) })); if (t.done) say("Úkol vrácen mezi otevřené.", "warn"); else log("Potvrzení úkolu", t.title, "potvrzeno"); }}>{t.done ? "✓ Vrátit" : "Hotovo"}</button>
-          </div>
-        ))}
-        {!data.tasks.length && <div style={{ padding: 14, color: ZC.mute }}>Žádné úkoly. Až ti vedení nějaký zadá, objeví se tady.</div>}
-      </div>
-      <p style={hint}>Potvrzení úkolu se zapíše do historie, ale samo není důkaz, že je práce hotová.</p>
-    </>,
-    messages: <>
-      <textarea className="ztc-field" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Napiš vedoucímu…" aria-label="Zpráva vedoucímu" />
-      <button type="button" className="ztc-btn" disabled={!message.trim()} onClick={() => { setData((d) => ({ ...d, messages: [`${new Date().toLocaleString("cs-CZ")} · ${d.employee}: ${message}`, ...d.messages] })); log("Zpráva vedení", message, "provedeno", "Zpráva odeslána."); setMessage(""); }}>Odeslat zprávu</button>
-      <div style={{ display: "grid", gap: 6 }}>
-        {data.messages.slice(0, 10).map((m, i) => { const [head, ...rest] = m.split(": "); const mine = rest.length > 0; return (
-          <div key={i} style={{ justifySelf: mine ? "end" : "start", maxWidth: "88%", background: mine ? ZC.navy : ZC.card, color: mine ? "#fff" : ZC.ink, border: mine ? "0" : `1px solid ${ZC.line}`, borderRadius: 12, padding: "8px 11px" }}>
-            {mine && <span style={{ display: "block", fontSize: 11.5, opacity: 0.75 }}>{head}</span>}
-            {mine ? rest.join(": ") : m}
-          </div>
-        ); })}
-      </div>
-    </>,
-    attendance: <>
-      {(() => {
-        const mine = shifts.flatMap((sh) => sh.members.map((m) => ({ m, sh }))).find(({ m }) => m.employeeId === data.employeeId);
-        const t = mine ? memberTimes(mine.sh, mine.m) : null;
-        const here = dutyIds.has(data.employeeId);
-        return (
-          <div style={pad}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <b style={{ fontSize: 17 }}>{data.employee}</b>
-              {here ? chip("V práci", ZC.greenSoft, ZC.green) : chip(mine ? "Mimo směnu" : "Dnes volno", "#e9ecea", ZC.mute)}
-            </div>
-            {mine && t ? <span>Dnes {mine.sh.name.toLowerCase()} směna, {t.start}–{t.end}. Pozice: {mine.m.position}{mine.m.coversCash ? ", odbíhá na pokladnu" : ""}.</span> : <span style={{ color: ZC.mute }}>V dnešním plánu směn není.</span>}
-            {(() => { const job = tasks.find((k) => k.employeeId === data.employeeId); return job ? running(job, true) : null; })()}
-          </div>
-        );
-      })()}
-      <div style={card}>
-        <div style={{ padding: "9px 12px", borderBottom: `1px solid ${ZC.line}`, fontWeight: 700 }}>Teď na prodejně ({onDuty.length})</div>
-        {onDuty.map(({ m, s: sh }) => { const job = tasks.find((k) => k.employeeId === m.employeeId); const jp = job ? products.find((p) => p.id === job.productId) : undefined; return (
-          <div key={`${sh.id}-${m.employeeId}`} className="ztc-row">
-            <span style={{ minWidth: 0 }}><b style={{ display: "block" }}>{nameOf(m.employeeId)}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{m.position} · {sh.name}</span></span>
-            {job ? chip(`${jp && isBake(jp) ? "Peče" : "Doplňuje"} ${mmss(progress(job).left)}`, ZC.navySoft, ZC.navy) : <span style={{ fontSize: 12.5, color: ZC.mute }}>volný</span>}
-          </div>
-        ); })}
-        {!onDuty.length && <div style={{ padding: 14, color: ZC.mute }}>Teď neběží žádná směna.</div>}
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-        <button type="button" className="ztc-btn" style={{ background: ZC.green }} onClick={() => log("Docházka – příchod", "Příchod na směnu", "provedeno", "Příchod zapsán.")}>Příchod</button>
-        <button type="button" className="ztc-btn2" onClick={() => log("Docházka – odchod", "Odchod ze směny", "provedeno", "Odchod zapsán.")}>Odchod</button>
-      </div>
-    </>,
-    results: <>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-        {([[myLogs.filter((x) => x.kind === "provedeno").length, "zapsaných činností"], [myLogs.filter((x) => x.kind === "potvrzeno").length, "potvrzených úkolů"]] as const).map(([n, t]) => (
-          <div key={t} style={{ ...card, padding: 12 }}><b style={{ fontSize: 28, display: "block", lineHeight: 1.1 }}>{n}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{t}</span></div>
-        ))}
-      </div>
-      <div style={card}>
-        {myLogs.slice(0, 8).map((l) => (
-          <div key={l.id} className="ztc-row">
-            <span style={{ minWidth: 0 }}><b style={{ display: "block" }}>{l.action}</b><span style={{ fontSize: 12.5, color: ZC.mute }}>{l.at}</span></span>
-            {l.kind === "provedeno" ? chip("Provedeno", ZC.greenSoft, ZC.green) : chip("Potvrzeno", ZC.warnSoft, ZC.warn)}
-          </div>
-        ))}
-        {!myLogs.length && <div style={{ padding: 14, color: ZC.mute }}>Zatím tu nic není. Záznamy přibudou, jakmile na terminálu něco uděláš.</div>}
-      </div>
-    </>,
-  };
-
-  const home = (
-    <>
-      <button type="button" onClick={() => open("profile")} style={{ ...card, display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", textAlign: "left", width: "100%" }}>
-        <span style={{ width: 40, height: 40, borderRadius: "50%", background: ZC.navy, color: "#fff", display: "grid", placeItems: "center", fontWeight: 700, flexShrink: 0 }}>{data.employee.split(" ").map((x) => x[0]).slice(0, 2).join("")}</span>
-        <span style={{ minWidth: 0, flex: 1 }}>
-          <b style={{ display: "block", fontSize: 16 }}>Ahoj, {firstName}</b>
-          <span style={{ fontSize: 12.5, color: ZC.mute }}>{data.role} · změnit přihlášení</span>
-        </span>
-      </button>
-      {(expired.length > 0 || toFill.length > 0 || openTasks > 0) ? (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
-          {([["expiry", expired.length, "prošlé", ZC.redSoft, ZC.red], ["replenish", toFill.length, "doplnit", ZC.warnSoft, ZC.warn], ["tasks", openTasks, "úkoly", ZC.navySoft, ZC.navy]] as const).map(([m, n, t, bg, fg]) => (
-            <button key={m} type="button" onClick={() => open(m)} style={{ border: 0, borderRadius: 12, padding: "9px 6px", background: n ? bg : "#e9ecea", color: n ? fg : ZC.mute, textAlign: "center" }}>
-              <b style={{ display: "block", fontSize: 22, lineHeight: 1.1 }}>{n}</b>
-              <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t}</span>
-            </button>
-          ))}
-        </div>
-      ) : <p style={{ ...hint, background: ZC.greenSoft, color: ZC.green, borderRadius: 10, padding: "9px 11px", fontWeight: 600 }}>Nic nehoří: regály plné, nic prošlého, úkoly hotové.</p>}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 4 }}>
-        {ZEBRA_MODULES.map(([id, label]) => (
-          <button key={id} type="button" className="ztc-app" onClick={() => open(id)}>
-            <span className="ztc-app-ic"><ZebraIcon name={id} />{!!badges[id] && <span className="ztc-badge">{badges[id]}</span>}</span>
-            {label}
-          </button>
-        ))}
-      </div>
-    </>
-  );
-  const profile = (
-    <>
-      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Kdo terminál používá
-        <select className="ztc-field" value={data.employeeId} onChange={(e) => { const e1 = employees.find((x) => x.id === e.target.value); if (e1) { setData((d) => ({ ...d, employeeId: e1.id, employee: e1.name })); say(`Přihlášen(a): ${e1.name}.`); } }}>
-          {employees.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-        </select>
-      </label>
-      <label style={{ display: "grid", gap: 5, fontSize: 13, fontWeight: 600 }}>Oprávnění
-        <select className="ztc-field" value={data.role} onChange={(e) => { setData((d) => ({ ...d, role: e.target.value as ZebraRole })); say(`Role změněna na ${e.target.value}.`); }}>
-          {ZEBRA_ROLES.map((r) => <option key={r}>{r}</option>)}
-        </select>
-      </label>
-      <div style={pad}>
-        <b>Co která role smí</b>
-        <span style={{ fontSize: 13 }}>Každý: hledat zboží, kontrolovat cenovky a expirace, hlásit závady, psát vedení.</span>
-        <span style={{ fontSize: 13 }}>Skladník a vedení: doplňovat regály, přijímat dodávky, ukládat inventuru.</span>
-        <span style={{ fontSize: 13 }}>Jen vedení: odpisy a slevy.</span>
-      </div>
-    </>
-  );
-
-  return (
-    <div className="ztc" style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", alignItems: "flex-start", gap: 22, padding: "8px 0 18px" }}>
-      <style>{ZEBRA_CSS}</style>
-
-      {/* Tělo terminálu */}
-      <div style={{ width: "min(100%, 388px)", flexShrink: 0, background: `linear-gradient(160deg, #30353b, ${ZC.body} 45%, ${ZC.bodyEdge})`, borderRadius: 34, padding: "14px 12px 16px", boxShadow: "0 18px 40px #0c111755, inset 0 1px 0 #ffffff26, inset 0 -2px 0 #0008" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 12px 9px", color: "#aab2ba", fontSize: 11.5, fontWeight: 700, letterSpacing: 1.5 }}>
-          <span>ZEBRA</span>
-          <span aria-hidden="true" style={{ width: 46, height: 5, borderRadius: 3, background: "#0b0d0f" }} />
-          <span style={{ letterSpacing: 0.5, fontWeight: 500 }}>TC56</span>
-        </div>
-        <div style={{ position: "relative", background: ZC.screen, borderRadius: 12, height: 628, maxHeight: "calc(100vh - 250px)", minHeight: 440, display: "flex", flexDirection: "column", overflow: "hidden", border: "3px solid #0b0d0f" }}>
-          {/* Stavový řádek */}
-          <div style={{ background: ZC.ink, color: "#dfe6ea", padding: "5px 12px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, flexShrink: 0 }}>
-            <span>Prodejna 014 · den {day}</span>
-            <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
-              <svg width="15" height="12" viewBox="0 0 15 12" aria-label="Wi-Fi připojeno"><path d="M1 4.2a9.4 9.4 0 0113 0M3.3 6.6a6 6 0 018.4 0M5.6 9a2.7 2.7 0 013.8 0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
-              <svg width="22" height="11" viewBox="0 0 22 11" aria-label="Baterie 80 %"><rect x=".7" y=".7" width="18" height="9.6" rx="2" fill="none" stroke="currentColor" strokeWidth="1.2" /><rect x="2.4" y="2.4" width="11.5" height="6.2" rx="1" fill="currentColor" /><rect x="19.6" y="3.4" width="1.8" height="4.2" rx=".8" fill="currentColor" /></svg>
-            </span>
-          </div>
-          {/* Záhlaví obrazovky */}
-          {view !== "home" && (
-            <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 8px 6px 4px", background: ZC.card, borderBottom: `1px solid ${ZC.line}`, flexShrink: 0 }}>
-              <button type="button" onClick={() => open("home")} aria-label="Zpět na plochu" style={{ border: 0, background: "transparent", width: 40, height: 40, borderRadius: 10, display: "grid", placeItems: "center" }}><ZebraIcon name="back" /></button>
-              <b style={{ fontSize: 17 }}>{title}</b>
-            </div>
-          )}
-          <div className="ztc-scroll" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 12, display: "grid", alignContent: "start", gridAutoRows: "max-content", gridTemplateColumns: "minmax(0, 1fr)", gap: 10 }}>
-            {view === "home" ? home : view === "profile" ? profile : screens[view]}
-          </div>
-          {feedback && (
-            <div role="status" style={{ margin: "0 10px 8px", padding: "9px 12px", borderRadius: 10, fontSize: 13, fontWeight: 600, flexShrink: 0, background: feedback.tone === "ok" ? ZC.green : feedback.tone === "info" ? ZC.navy : ZC.warnSoft, color: feedback.tone === "warn" ? ZC.warn : "#fff", display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
-              <span>{feedback.text}</span>
-              <button type="button" onClick={() => setFeedback(null)} aria-label="Zavřít hlášku" style={{ border: 0, background: "transparent", color: "inherit", fontSize: 18, lineHeight: 1, padding: "0 2px" }}>×</button>
-            </div>
-          )}
-          {beam > 0 && <span key={beam} className="ztc-beam" aria-hidden="true" />}
-        </div>
-        {/* Hardwarová tlačítka */}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 10px 0" }}>
-          <button type="button" onClick={() => open("home")} aria-label="Plocha" title="Plocha" style={{ width: 44, height: 30, borderRadius: 9, border: "1px solid #3d444b", background: "#1a1d21", display: "grid", placeItems: "center" }}>
-            <span aria-hidden="true" style={{ width: 13, height: 13, borderRadius: "50%", border: "2px solid #aab2ba" }} />
-          </button>
-          <button type="button" className="ztc-scanbtn" onClick={scan} title="Načte zboží, které nejvíc potřebuje pozornost">SKENOVAT</button>
-          <button type="button" onClick={() => open("profile")} aria-label="Přihlášení" title="Přihlášení" style={{ width: 44, height: 30, borderRadius: 9, border: "1px solid #3d444b", background: "#1a1d21", color: "#aab2ba", display: "grid", placeItems: "center" }}>
-            <ZebraIcon name="user" size={17} />
-          </button>
-        </div>
-      </div>
-
-      {/* Historie vedle terminálu */}
-      <div style={{ flex: "1 1 270px", maxWidth: 400, minWidth: 0, display: "grid", gap: 10, alignContent: "start" }}>
-        <div>
-          <h2 style={{ margin: "4px 40px 4px 0", fontSize: 21 }}>Terminál Zebra TC56</h2>
-          <p style={{ ...hint, fontSize: 13 }}>Je napojený na chod prodejny. Doplnění a pečení dostane člověk ze směny a chvíli mu to trvá, odpisy, slevy a objednávky platí hned.</p>
-        </div>
-        <div style={{ ...card, padding: 12, display: "grid", gap: 8 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}><b>Právě se dělá</b><span style={{ fontSize: 12.5, color: ZC.mute }}>na směně {onDuty.length} lidí</span></div>
-          {tasks.map((t) => running(t, true))}
-          {!tasks.length && <span style={{ fontSize: 13, color: ZC.mute }}>Nikdo teď nedoplňuje ani nepeče. Pošli někoho z aplikace Doplnit.</span>}
-        </div>
-        <div style={card}>
-          <div style={{ padding: "10px 12px", borderBottom: `1px solid ${ZC.line}`, display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-            <b>Historie terminálu</b>
-            <span style={{ fontSize: 12.5, color: ZC.mute }}>{data.logs.length ? `${data.logs.length} záznamů` : ""}</span>
-          </div>
-          <div className="ztc-scroll" style={{ maxHeight: 520, overflowY: "auto" }}>
-            {data.logs.slice(0, 30).map((l) => (
-              <div key={l.id} className="ztc-row" style={{ alignItems: "flex-start" }}>
-                <span style={{ minWidth: 0 }}>
-                  <b style={{ display: "block" }}>{l.action}</b>
-                  <span style={{ display: "block", fontSize: 12.5, overflowWrap: "anywhere" }}>{l.detail}</span>
-                  <span style={{ fontSize: 12, color: ZC.mute }}>{l.employee}, {l.at}</span>
-                </span>
-                {l.kind === "provedeno" ? chip("Provedeno", ZC.greenSoft, ZC.green) : chip("Potvrzeno", ZC.warnSoft, ZC.warn)}
-              </div>
-            ))}
-            {!data.logs.length && <div style={{ padding: 14, color: ZC.mute, fontSize: 13 }}>Zatím prázdno. Zkus na terminálu zmáčknout Skenovat a zkontrolovat první cenovku.</div>}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 const navigation = [
   { icon: "▦", label: "Přehled" },
   { icon: "♙", label: "Zaměstnanci" },
@@ -11531,6 +10786,70 @@ const OVR_CSS = `
 .task-acts button:disabled { color: #98a2b3; cursor: default; background: #fff; }
 `;
 const START_NOTICE = "Prodejna byla převzata. Začni kontrolou směny a stavu zásob.";
+/* ---------- Terminál (Zebra TC56): úkony zapsané na stránce /terminal ---------- */
+// Terminál zapisuje jen seznam úkonů, hra si ho načítá a promítá do skladu, odpisů a pošty.
+const TERM_ACTIONS_KEY = "sms-terminal-actions-v1";
+type TermProof = "scan" | "count" | "photo" | "none"; // none = úkon jen odkliknutý, bez důkazu
+type TermAction = {
+  id: string; at: number; day: number; by: string; byName: string; role: string;
+  type: string; proof: TermProof;
+  productId?: string; productName?: string; qty?: number; qty2?: number;
+  reason?: string; note?: string; ref?: string; photo?: string;
+};
+const isTermAction = (x: unknown): x is TermAction => {
+  const a = x as Partial<TermAction> | null;
+  return !!a && typeof a.id === "string" && typeof a.type === "string" && typeof a.day === "number" && typeof a.byName === "string";
+};
+const TERM_LABEL: Record<string, string> = {
+  price: "Kontrola ceny", restock: "Doplnění", missing: "Chybějící zboží", count: "Inventura", writeoff: "Odpis", expiry: "Kontrola expirace",
+  discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží", bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny",
+  fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
+};
+const TERM_STOCK = ["restock", "bake", "writeoff", "count", "discount", "receive", "issue"];
+// U těchto úkonů má smysl hlídat, jestli byly doložené (sken, počet, foto), nebo jen potvrzené.
+const TERM_VERIFIABLE = ["price", "restock", "count", "writeoff", "expiry", "receive", "issue", "bake", "check", "inspect", "task"];
+// Promítnutí úkonu do položky. STEJNÁ funkce je v app/terminal/page.tsx (applyStock) – při změně uprav obě.
+function applyTerminalStock(p: Product, a: TermAction, day: number): Product {
+  const q = Math.max(0, Math.round(a.qty ?? 0));
+  switch (a.type) {
+    case "restock":
+    case "bake": {
+      const n = Math.min(q, p.warehouse, Math.max(0, p.max - p.shelf));
+      if (n <= 0) return p;
+      const empty = p.shelf === 0;
+      return { ...p, shelf: p.shelf + n, warehouse: p.warehouse - n, expires: empty ? day + p.shelfLife : p.expires, discount: empty ? false : p.discount, discountPct: empty ? undefined : p.discountPct };
+    }
+    case "writeoff": {
+      const n = Math.min(q, p.shelf + p.warehouse);
+      const fromShelf = Math.min(n, p.shelf);
+      const left = p.shelf - fromShelf;
+      const reset = a.reason === "Prošlé" || left === 0;
+      return { ...p, shelf: left, warehouse: p.warehouse - (n - fromShelf), discount: reset ? false : p.discount, discountPct: reset ? undefined : p.discountPct };
+    }
+    case "count":
+      return { ...p, shelf: q, warehouse: Math.max(0, Math.round(a.qty2 ?? 0)) };
+    case "discount":
+      return q <= 0 ? { ...p, discount: false, discountPct: undefined } : { ...p, discount: true, discountPct: Math.min(90, q) };
+    case "receive":
+      return { ...p, warehouse: Math.max(0, p.warehouse - Math.max(0, Math.round(a.qty2 ?? 0))) };
+    case "issue":
+      return { ...p, warehouse: Math.max(0, p.warehouse - q) };
+    default:
+      return p;
+  }
+}
+const termText = (a: TermAction) => {
+  switch (a.type) {
+    case "count": return `${a.productName} · regál ${a.qty}, sklad ${a.qty2}`;
+    case "receive": return `${a.productName} · přijato ${a.qty} ks${a.qty2 ? `, poškozeno ${a.qty2}` : ""}`;
+    case "clock": return a.reason ?? "";
+    case "check": case "msg": return a.note ?? "";
+    case "task": return `${a.note} – ${a.reason}`;
+    case "fault": case "inspect": return `${a.reason}: ${a.note}`;
+    default: return `${a.productName ?? ""}${a.qty != null ? ` · ${a.qty}${a.type === "discount" ? " %" : a.type === "price" ? " Kč" : " ks"}` : ""}${a.reason ? ` · ${a.reason}` : ""}`;
+  }
+};
+
 const PLAN_KEY = "sms-plan-v1";
 const MAIL_KEY = "sms-mail-v1";
 const STORAGE_KEY = "sms-employees-v5";
@@ -11544,7 +10863,6 @@ const INITIAL_EVENTS: GameEvent[] = [
 
 export default function Home() {
   const [activePage, setActivePage] = useState("Přehled");
-  const [zebraOpen, setZebraOpen] = useState(false);
   // Stránka Docházka: plán směn (Karty / Tabulka), časová osa dne, nebo korektury čipování.
   const [shiftView, setShiftView] = useState<"plan" | "line" | "fix">("plan");
   // Herní čas = skutečný čas (obnovuje se každých 5 s).
@@ -11629,7 +10947,7 @@ export default function Home() {
   const [mails, setMails] = usePersisted<Mail[]>(MAIL_KEY, initialMails, (x) => Array.isArray(x) && x.every(isMail));
   // Plán, který se vykresluje, je vždy čistý (bez duplicitních směn a lidí).
   const safePlan = useMemo(
-    () => cleanPlan(lateClose(dayPlans[String(day)] ?? plan, day), new Set(employees.map((e) => e.id))),
+    () => cleanPlan(dayPlans[String(day)] ?? plan, new Set(employees.map((e) => e.id))),
     [plan, dayPlans, day, employees]
   );
   // Kdo má naplánovanou směnu dnes nebo v příštích 7 dnech (pro označení lidí bez hodin).
@@ -11638,7 +10956,7 @@ export default function Home() {
     const ids = new Map<string, { d: number; name: string }>();
     const valid = new Set(employees.map((e) => e.id));
     for (let d = day; d <= day + 7; d++) {
-      cleanPlan(lateClose(dayPlans[String(d)] ?? plan, d), valid).forEach((s) => s.members.forEach((m) => { if (!ids.has(m.employeeId)) ids.set(m.employeeId, { d, name: s.name }); }));
+      cleanPlan(dayPlans[String(d)] ?? plan, valid).forEach((s) => s.members.forEach((m) => { if (!ids.has(m.employeeId)) ids.set(m.employeeId, { d, name: s.name }); }));
     }
     return ids;
   }, [plan, dayPlans, day, employees]);
@@ -11791,7 +11109,7 @@ export default function Home() {
   const nowMin = hour * 60 + minute;
   // Po půlnoci ještě běží noční (přespůlnoční) směna z předchozího dne.
   const prevPlan = useMemo(
-    () => (day > 1 ? cleanPlan(lateClose(dayPlans[String(day - 1)] ?? plan, day - 1), new Set(employees.map((e) => e.id))) : []),
+    () => (day > 1 ? cleanPlan(dayPlans[String(day - 1)] ?? plan, new Set(employees.map((e) => e.id))) : []),
     [plan, dayPlans, day, employees]
   );
   const activeShifts = [
@@ -11887,15 +11205,12 @@ export default function Home() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMin, day, clockReady]);
-  const invAllDone = (s: Shift) => !!s.inventory && s.inventory.tasks.length > 0 && s.inventory.tasks.every((t) => t.done);
-  const invDoneKey = [...safePlan, ...prevPlan].filter((s) => !s.inventory?.result && invAllDone(s)).map((s) => s.id).join(",");
   useEffect(() => {
     if (!clockReady) return;
-    // 2) Skončená inventura – vyhodnocení. Končí buď časem směny, nebo hned, jak jsou splněné všechny úkoly
-    // (dřív se na protokol čekalo až do konce směny, i když bylo dávno hotovo).
+    // 2) Skončená inventura (dnešní bez přesahu přes půlnoc, nebo včerejší) – vyhodnocení.
     const ended: { s: Shift; id: string }[] = [
-      ...safePlan.filter((s) => s.inventory && !s.inventory.result && (invAllDone(s) || (!isOvernight(s) && nowMin >= toMin(s.end)))).map((s) => ({ s, id: s.id })),
-      ...prevPlan.filter((s) => s.inventory && !s.inventory.result && (invAllDone(s) || !isOvernight(s) || nowMin >= toMin(s.end))).map((s) => ({ s, id: `${s.id}${PREV_SHIFT}` })),
+      ...safePlan.filter((s) => s.inventory && !s.inventory.result && !isOvernight(s) && nowMin >= toMin(s.end)).map((s) => ({ s, id: s.id })),
+      ...prevPlan.filter((s) => s.inventory && !s.inventory.result && (!isOvernight(s) || nowMin >= toMin(s.end))).map((s) => ({ s, id: `${s.id}${PREV_SHIFT}` })),
     ];
     ended.forEach(({ s, id }) => {
       if (invDoneRef.current.has(id)) return;
@@ -11914,12 +11229,8 @@ export default function Home() {
         const book = p.shelf + p.warehouse;
         const expired = p.shelf > 0 && p.expires < day ? p.shelf : 0;
         let real = book - expired;
-        // Inventura dopadá katastrofálně: chybí zhruba INV_MANKO (46 %) hodnoty zásob, přebytek skoro žádný.
-        // Skoro každé položce chybí 32–63 % kusů (drogerie, nápoje, sladké, maso a akční zboží spíš víc), jen výjimečně kus přebývá.
-        const risky = ["Drogerie", "Nápoje", "Sladké a slané", "MASO", "Akční zboží"].includes(p.category);
-        const roll = Math.random();
-        if (real > 0 && roll < 0.97) real = Math.max(0, real - Math.max(1, Math.round(real * Math.min(0.9, INV_MANKO + (risky ? 0.04 : -0.01) + (Math.random() - 0.5) * 0.31))));
-        else if (real > 0 && roll < 0.98) real += 1; // přebytek
+        if (real > 0 && Math.random() < 0.18) real = Math.max(0, real + (Math.random() < 0.7 ? -1 : 1) * (1 + Math.floor(Math.random() * 3)));
+        else if (real === 0 && Math.random() < 0.03) real = 1 + Math.floor(Math.random() * 2);
         return { id: p.id, name: p.name, category: p.category, price: p.price, book, real, expired };
       });
       const byLine = new Map(lines.map((l) => [l.id, l]));
@@ -11935,28 +11246,19 @@ export default function Home() {
         return { ...p, shelf, warehouse: wh, ...(l.expired && shelf === 0 ? { discount: false, discountPct: undefined } : {}) };
       }));
       let manko = 0, plus = 0;
-      lines.forEach((l) => { const d = (l.real - (l.book - l.expired)) * l.price * SORTIMENT_FACTOR; if (d < 0) manko -= d; else plus += d; });
-      // Manko je skutečná ztráta: jde do hospodaření dne (v nákupních cenách) a do přehledu odpisů.
-      const invLoss = Math.max(0, Math.round((manko - plus) * PURCHASE_RATIO));
-      if (invLoss > 0) setToday((a) => ({ ...a, writeOffs: a.writeOffs + invLoss }));
-      lines.forEach((l) => {
-        const miss = (l.book - l.expired) - l.real;
-        const pr = products.find((x) => x.id === l.id);
-        if (miss > 0 && pr) logWriteOff(woRecord(pr, miss, "Manko / krádež", "Inventura", day, clock, "zjištěno při inventuře"));
-      });
+      lines.forEach((l) => { const d = (l.real - (l.book - l.expired)) * l.price; if (d < 0) manko -= d; else plus += d; });
       const fixed = lines.filter((l) => l.real !== l.book - l.expired).length;
       const report: InvReport = {
         day: s.id === id ? day : day - 1, date: dateOf(s.id === id ? day : day - 1), start: s.start, end: s.end,
         people: s.members.map((m) => nameOf(m.employeeId)).filter(Boolean), lines,
-        tasksDone: tasks.filter((t) => t.done).length, tasksTotal: tasks.length, factor: SORTIMENT_FACTOR,
+        tasksDone: tasks.filter((t) => t.done).length, tasksTotal: tasks.length,
       };
-      const early = isOvernight(s) ? (s.id === id ? true : nowMin < toMin(s.end)) : nowMin < toMin(s.end);
-      const result = `✓ Inventura dokončena${early ? ` v ${clock}, před koncem směny` : ""} · rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} · výsledek ${money(plus - manko)}`;
+      const result = `✓ Inventura dokončena · rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} · výsledek ${money(plus - manko)}`;
       editShift(id, (x) => (x.inventory ? { ...x, inventory: { ...x.inventory, result, ok: true, report } } : x));
-      addEvent("📋", invLoss > 0 ? "red" : "green", "Inventura dokončena", `Rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)}${invLoss > 0 ? ` · ztráta ${money(invLoss)} jde do dnešních odpisů` : ""} – protokol je v Přehledu i v plánu směn`);
+      addEvent("📋", manko - plus > 2000 ? "red" : "green", "Inventura dokončena", `Rozdíl u ${fixed} položek · manko ${money(manko)} · přebytek ${money(plus)} – protokol je v Přehledu i v plánu směn`);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [absHour, clockReady, invDoneKey]);
+  }, [absHour, clockReady]);
   const setShiftMembers = (id: string, members: Member[]) => {
     const old = findShift(id);
     old?.members.forEach((o) => {
@@ -12026,7 +11328,7 @@ export default function Home() {
       history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` }],
     };
     setStaff((list) => [...list, employee]);
-    const target = safePlan.find((s) => coverageOf(s.members, employees, needsOf(s, day)).missing.some((m) => m.position === position));
+    const target = safePlan.find((s) => coverageOf(s.members, employees, needsOf(s)).missing.some((m) => m.position === position));
     if (target) {
       setAllPlans((list) => list.map((s) => (s.id === target.id && !s.members.some((m) => m.employeeId === id) ? { ...s, members: [...s.members, { employeeId: id, position, coversCash: false }] } : s)));
     }
@@ -12176,7 +11478,7 @@ export default function Home() {
   const validIds = useMemo(() => new Set(employees.map((e) => e.id)), [employees]);
   const planOfDay = (d: number) => {
     let pl = planDayCache.get(d);
-    if (!pl) { pl = cleanPlan(lateClose(dayPlans[String(d)] ?? plan, d), validIds); planDayCache.set(d, pl); }
+    if (!pl) { pl = cleanPlan(dayPlans[String(d)] ?? plan, validIds); planDayCache.set(d, pl); }
     return pl;
   };
   const helpEmployees = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
@@ -12361,7 +11663,7 @@ export default function Home() {
   const storeContext = () => {
     const names = (l: Product[]) => l.slice(0, 8).map((p) => p.name).join(", ") || "nic";
     const nm = (id: string) => employees.find((e) => e.id === id)?.name ?? "?";
-    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts, day));
+    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
     // Rozpis směny: kdo je na jaké pozici, kdo odbíhá na pokladnu, kdo dělá čerstvost, kdo chybí.
     const crew = (sh: Shift, staffList: Employee[]) => {
       const byIdL = new Map(staffList.map((e) => [e.id, e]));
@@ -12374,7 +11676,7 @@ export default function Home() {
           .filter(Boolean).join(", ");
         byPos.set(m.position, [...(byPos.get(m.position) ?? []), `${e.name}${tags ? ` (${tags})` : ""}`]);
       });
-      const c = coverageOf(sh.members, staffList, needsOf(sh, day));
+      const c = coverageOf(sh.members, staffList, needsOf(sh));
       return `${sh.name} ${sh.start}–${sh.end}: ${[...byPos.entries()].map(([pos, l]) => `${pos}: ${l.join(", ")}`).join("; ") || "nikdo"}${c.missing.length ? ` → CHYBÍ ${missingText(c)}` : " → obsazeno"}.`;
     };
     const tmr = day + 1;
@@ -12509,7 +11811,7 @@ export default function Home() {
         if (/na smene|je v praci|jsou v praci|kdo je tady|kdo tu je|kdo dela|kdo pracuje/.test(tn)) facts.push(`na směně je: ${activeShifts.map((sh) => `${sh.name} – ${sh.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).map((m) => `${nameOf(m.employeeId)} (${m.position})`).join(", ") || "nikdo"}`).join("; ")}`);
         if (/chybi|nemoc|nemocn|dovolen|neni tu|nikdo neprisel|kdo neni/.test(tn) && !/zbozi|regal|sklad/.test(tn)) {
           const away = employees.filter((e) => !e.guestOf && ["Nemoc", "Dovolená"].includes(e.status));
-          const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts, day));
+          const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
           facts.push(`nepřítomní: ${away.map((e) => `${e.name} (${e.status.toLowerCase()})`).join(", ") || "nikdo"}${cov.missing.length ? `; na směně chybí ${missingText(cov)}` : "; směna je obsazená"}`);
         }
         // Otázka na konkrétního člověka: „Má Jakub čerstvost?“, „Kde je Eva?“
@@ -12788,7 +12090,7 @@ export default function Home() {
     // 5) Lenka: na běžící směně chybí lidi.
     if (chatOnDuty(LENKA_ID)) {
       activeShifts.forEach((sh) => {
-        const cov = coverageOf(sh.members, employees, needsOf(sh, day));
+        const cov = coverageOf(sh.members, employees, needsOf(sh));
         if (cov.missing.length) add(LENKA_ID, `miss-${sh.id}-${day}`, `Na ${sh.name.toLowerCase()} nám chybí ${missingText(cov)}. Nemáš někoho, koho bych tam mohla dát? Případně si půjčíme z Výpomoci.`);
       });
       // Shrnutí po ranní směně (ve 14:00).
@@ -13175,26 +12477,8 @@ export default function Home() {
       placeOrder([{ id, qty }], false);
     },
     placeOrder: (lines, express) => placeOrder(lines, express),
-    // Zrušení objednaného zboží, které ještě nedorazilo: cena zboží se vrátí na účet, příplatek za expres ne.
-    cancelOrder: (id, at, qty) => {
-      const p = productOf(id);
-      if (!p) return;
-      const line = inboundOf(p).find((x) => x.at === at && x.qty === qty);
-      if (!line || at <= absHour) return setNotice(`${p.name}: tahle dodávka už dorazila nebo je zrušená.`);
-      const refund = Math.round(orderCost(p, qty));
-      setProducts((list) => list.map((x) => {
-        if (x.id !== id) return x;
-        const inb = inboundOf(x);
-        const i = inb.findIndex((y) => y.at === at && y.qty === qty);
-        return i < 0 ? x : withInbound(x, inb.filter((_, j) => j !== i));
-      }));
-      setCash((c) => c + refund);
-      pushTx("Příjem", "Zrušená objednávka", refund, `${p.name} · ${qty} ks · měla dorazit ${hourLabel(at, day)}`);
-      addEvent("✕", "gold", `Objednávka zrušena: ${p.name}`, `${qty} ks · vráceno ${money(refund)}${line.express ? " · příplatek za expres se nevrací" : ""}`);
-      setNotice(`Zrušeno: ${qty} ks ${p.name}. Na účet se vrátilo ${money(refund)}.${line.express ? " Příplatek za expres se nevrací." : ""}`);
-    },
     workersFor,
-    restock: (id, workerId, qty) => {
+    restock: (id, workerId) => {
       const p = productOf(id);
       if (!p) return;
       if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
@@ -13208,22 +12492,18 @@ export default function Home() {
       const worker = chosen ?? pickWorker(p.category);
       if (!worker) return setNotice(isBake(p) ? "Na směně není nikdo volný se zaměřením Pekárna, kdo by mohl péct." : "Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
       const bake = isBake(p);
-      // Jen část regálu (zadaný počet kusů, např. ze Zebry) zabere úměrně míň času.
-      const full = Math.max(1, Math.min(p.warehouse, p.max - (p.shelf > 0 && p.expires < day ? 0 : p.shelf)));
-      const part = !bake && qty != null && qty > 0 ? Math.min(Math.round(qty), full) : undefined;
-      const secs = Math.max(15, Math.round(restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake) * (part ? Math.max(0.35, part / full) : 1)));
+      const secs = restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake);
       setStockTasks((list) => [...list, {
         id: crypto.randomUUID(), productId: id, employeeId: worker.employeeId, doneAt: absHour + 1,
-        startMs: Date.now() + devOffset(), durationMs: secs * 1000, qty: part,
+        startMs: Date.now() + devOffset(), durationMs: secs * 1000,
       }]);
       if (bake) {
         addEvent("◐", "gold", `Pečení: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) peče z polotovaru · ${mmss(secs * 1000)}`);
         setNotice(`${nameOf(worker.employeeId)} jde péct ${p.name} z polotovaru – v troubě to bude ${mmss(secs * 1000)} min.`);
       } else {
-        addEvent("▣", "gold", `Doplňování: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) jde doplnit ${part ? `${part} ks` : "regál"} · ${mmss(secs * 1000)}`);
-        setNotice(`${nameOf(worker.employeeId)} jde doplnit ${part ? `${part} ks ` : ""}${p.name} – zabere to ${mmss(secs * 1000)} min.`);
+        addEvent("▣", "gold", `Doplňování: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) jde doplnit regál · ${mmss(secs * 1000)}`);
+        setNotice(`${nameOf(worker.employeeId)} jde doplnit ${p.name} – zabere to ${mmss(secs * 1000)} min.`);
       }
-      return nameOf(worker.employeeId);
     },
     // Jedním kliknutím pošle doplnit všechno, co skoro dochází (každého člověka max. na jednu věc, pekař až 4 druhy).
     restockLow: () => {
@@ -13317,6 +12597,108 @@ export default function Home() {
   /* --- Simulace po každé herní hodině --- */
   const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan });
   live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan };
+  /* --- Terminál: načíst úkony ze stránky /terminal a promítnout je do hry --- */
+  const [termApplied, setTermApplied, termReady] = usePersisted<string[]>("sms-terminal-applied-v1", [], (x) => Array.isArray(x) && x.every((s) => typeof s === "string"));
+  const [termActions, setTermActions] = useState<TermAction[]>([]);
+  const termSeen = useRef(new Set<string>());
+  useEffect(() => {
+    let alive = true;
+    const read = async () => {
+      const local = (): unknown => { try { return JSON.parse(localStorage.getItem(TERM_ACTIONS_KEY) || "null"); } catch { return null; } };
+      let value: unknown = null;
+      if (supabase) {
+        try {
+          const { data, error } = await supabase.from("app_state").select("value").eq("store_id", STORE_ID).eq("key", TERM_ACTIONS_KEY).limit(1);
+          value = error ? local() : ((data ?? []) as { value: unknown }[])[0]?.value ?? null;
+        } catch { value = local(); }
+      } else value = local();
+      if (!alive || !Array.isArray(value)) return;
+      const list = value.filter(isTermAction);
+      setTermActions((cur) => (cur.length === list.length && cur[cur.length - 1]?.id === list[list.length - 1]?.id ? cur : list));
+    };
+    void read();
+    const id = window.setInterval(() => { void read(); }, 10000);
+    const onStorage = (e: StorageEvent) => { if (e.key === TERM_ACTIONS_KEY) void read(); };
+    window.addEventListener("storage", onStorage);
+    return () => { alive = false; window.clearInterval(id); window.removeEventListener("storage", onStorage); };
+  }, []);
+  useEffect(() => {
+    if (!termReady || !productsReady || !clockReady) return;
+    const done = new Set(termApplied);
+    const fresh = termActions.filter((a) => !done.has(a.id) && !termSeen.current.has(a.id));
+    if (!fresh.length) return;
+    fresh.forEach((a) => termSeen.current.add(a.id));
+    let work = live.current.products; // pracovní kopie – kvůli výpočtu ztrát, když jde víc úkonů na jedno zboží
+    const stockActs: TermAction[] = [];
+    const woList: WriteOffRec[] = [];
+    const newMails: Mail[] = [];
+    let loss = 0;
+    const lossOf = (p: Product, n: number) => Math.round(n * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
+    fresh.forEach((a) => {
+      if (a.day < day - 1) return; // staré úkony (hra byla dlouho zavřená) se už do skladu nepromítají
+      const p = a.productId ? work.find((x) => x.id === a.productId) : undefined;
+      const who = `${a.byName} (terminál)`;
+      const tag = a.proof === "none" ? "jen potvrzeno" : a.proof === "scan" ? "ověřeno skenem" : a.proof === "photo" ? "doloženo fotkou" : "zadaný počet";
+      const mail = (subject: string, body: string, priority: Priority) => newMails.push({
+        ...newMail(crypto.randomUUID(), "Zaměstnanec", subject, "Provozní problém", stamp, priority, "Nový", body), from: a.byName, needsAction: false,
+      });
+      if (a.type === "restock" || a.type === "bake") {
+        if (!p) return;
+        const n = applyTerminalStock(p, a, day).shelf - p.shelf;
+        if (n > 0) addEvent("📱", "green", `${a.type === "bake" ? "Upečeno" : "Doplněno"}: ${p.name}`, `${n} ks · ${who} · ${tag}`);
+      } else if (a.type === "writeoff") {
+        if (!p) return;
+        const n = Math.min(Math.max(0, Math.round(a.qty ?? 0)), p.shelf + p.warehouse);
+        if (n > 0) {
+          const reason = (WO_REASONS as readonly string[]).includes(a.reason ?? "") ? (a.reason as WoReason) : "Jiné";
+          loss += lossOf(p, n);
+          woList.push(woRecord(p, n, reason, who, day, clock, a.note));
+          addEvent("📱", "red", `Odpis: ${p.name}`, `${n} ks · ${reason} · ${who} · ${tag}`);
+        }
+      } else if (a.type === "count") {
+        if (!p) return;
+        const diff = Math.round((a.qty ?? 0) + (a.qty2 ?? 0)) - (p.shelf + p.warehouse);
+        if (diff < 0) { loss += lossOf(p, -diff); woList.push(woRecord(p, -diff, "Manko / krádež", who, day, clock, "inventura v terminálu")); }
+        addEvent("📱", diff < 0 ? "red" : "green", `Inventura: ${p.name}`, `${diff === 0 ? "sedí se systémem" : `rozdíl ${diff > 0 ? "+" : ""}${diff} ks`} · ${who} · ${tag}`);
+      } else if (a.type === "receive") {
+        if (!p) return;
+        const bad = Math.min(Math.max(0, Math.round(a.qty2 ?? 0)), p.warehouse);
+        if (bad > 0) { loss += lossOf(p, bad); woList.push(woRecord(p, bad, "Chyba dodávky", who, day, clock, a.note)); }
+        addEvent("📱", bad ? "gold" : "green", `Příjem: ${p.name}`, `${a.qty ?? 0} ks v pořádku${bad ? `, ${bad} ks poškozeno (odepsáno)` : ""} · ${who}`);
+      } else if (a.type === "issue") {
+        if (p) addEvent("📱", "gold", `Výdej: ${p.name}`, `${Math.min(Math.round(a.qty ?? 0), p.warehouse)} ks · ${a.reason ?? ""} · ${who}`);
+      } else if (a.type === "discount") {
+        if (p) addEvent("📱", "gold", (a.qty ?? 0) > 0 ? `Zlevněno: ${p.name} −${a.qty} %` : `Sleva zrušena: ${p.name}`, `${who} · ${a.reason ?? ""}`);
+      } else if (a.type === "missing") {
+        addEvent("📱", "red", `Chybí zboží: ${a.productName ?? ""}`, `Není na regále ani ve skladu · hlásí ${who}`);
+      } else if (a.type === "price") {
+        if (a.reason && a.reason !== "Cenovka souhlasí") addEvent("📱", "gold", `Cenovka: ${a.productName ?? ""}`, `${a.reason} · ${who} · ${tag}`);
+      } else if (a.type === "expiry") {
+        if (a.reason && !a.reason.startsWith("Zkontrolováno")) addEvent("📱", "gold", `Expirace: ${a.productName ?? ""}`, `${a.reason} · ${who}`);
+      } else if (a.type === "fault") {
+        mail(`Závada: ${a.reason ?? "obecná"}`, `${a.note ?? ""}\n\nNahlášeno z terminálu${a.photo ? " – fotka je v terminálu v Činnostech týmu" : ""}. Servis objednáš v Přehledu → Vybavení prodejny.`, "Vysoká");
+        addEvent("📱", "red", `Závada: ${a.reason ?? ""}`, `${a.note ?? ""} · hlásí ${who}`);
+      } else if (a.type === "inspect") {
+        if (a.ref === "nedostatek") {
+          mail(`Nedostatek na prodejně: ${a.reason ?? ""}`, `${a.note ?? ""}\n\nZ obchůzky prodejny v terminálu${a.photo ? " – fotka je v terminálu v Činnostech týmu" : ""}.`, "Normální");
+          addEvent("📱", "gold", `Nedostatek: ${a.reason ?? ""}`, `${a.note ?? ""} · ${who}`);
+        }
+      } else if (a.type === "msg") {
+        mail(`Zpráva z terminálu – ${a.byName}`, `${a.note ?? ""}\n\nOdpovědět můžeš v terminálu v části Komunikace.`, "Normální");
+      }
+      if (p && TERM_STOCK.includes(a.type)) {
+        work = work.map((x) => (x.id === p.id ? applyTerminalStock(x, a, day) : x));
+        stockActs.push(a);
+      }
+    });
+    if (stockActs.length) setProducts((cur) => cur.map((p) => stockActs.filter((a) => a.productId === p.id).reduce((x, a) => applyTerminalStock(x, a, day), p)));
+    if (loss) setToday((t) => ({ ...t, writeOffs: t.writeOffs + loss }));
+    woList.forEach(logWriteOff);
+    if (newMails.length) setMails((list) => [...newMails, ...list]);
+    setTermApplied((list) => [...list, ...fresh.map((a) => a.id)].slice(-1500));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [termActions, termApplied, termReady, productsReady, clockReady]);
+
   const lastTick = useRef<number | null>(null);
 
   useEffect(() => {
@@ -13365,7 +12747,7 @@ export default function Home() {
     const S = { ...DEFAULT_AUTO, ...cur.autoSettings };
     // Plán směn pro konkrétní den (vlastní plán dne, jinak šablona).
     const planFor = (dd: number) =>
-      cleanPlan(lateClose(cur.dayPlans[String(dd)] ?? cur.plan, dd), new Set(emps.filter((e) => e.terminatedDay == null).map((e) => e.id)));
+      cleanPlan(cur.dayPlans[String(dd)] ?? cur.plan, new Set(emps.filter((e) => e.terminatedDay == null).map((e) => e.id)));
     const k = S.intensity;
     const news: GameEvent[] = [];
     const woNew: WriteOffRec[] = [];
@@ -13459,10 +12841,10 @@ export default function Home() {
       const sea = seasonOf(dh);
       if (h >= 8 && h <= 21 && seasonOpenAt(sea, h)) {
         const tb = trainSalesBoost(duty.map(({ x }) => x), cur.trainings, res);
-        const factor = staffFactor(shiftsNow, team, dh) * equipSalesFactor(eqList) * tb.all;
+        const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqList) * tb.all;
         // Nápor: víc zákazníků obslouží jen víc lidí. Bez posily se část poptávky ztratí ve frontách.
         const seaDemand = sea?.demand ?? 1;
-        const rushCov = coverageOf(shiftsNow.flatMap((s) => s.members), team, sumNeeds(shiftsNow, dh));
+        const rushCov = coverageOf(shiftsNow.flatMap((s) => s.members), team, sumNeeds(shiftsNow));
         const rushNeed = rushCov.totalNeed * (1 + Math.max(0, seaDemand - 1) * 0.5);
         const rushCap = seaDemand > 1.15 && rushNeed > 0 && rushCov.present < rushNeed ? Math.max(0.6, rushCov.present / rushNeed) : 1;
         if (rushCap < 1 && (h === 11 || h === 17)) ev("!", "gold", `Fronty u pokladen – ${sea?.name}`, `Na nápor je potřeba asi ${Math.ceil(rushNeed)} lidí, v prodejně je ${rushCov.present}. Přichází se o ${Math.round((1 - rushCap) * 100)} % tržeb navíc.`, t);
@@ -13474,7 +12856,7 @@ export default function Home() {
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * offerBoost(dh) * rushCap) * promoFactor(p, dh);
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * rushCap) * promoFactor(p, dh);
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -13790,60 +13172,11 @@ export default function Home() {
         });
       }
 
-      // Týdenní akční nabídka (středa, neděle): ráno závoz, ve 21:00 po zavření jde zboží do regálů, do 22:00 se vystavuje.
-      if (isOfferDay(d)) {
-        const theme = offerThemeOf(d);
-        const sale = offerSaleDay(d);
-        const key = offerKey(d);
-        if (h === 6) {
-          ev("🚚", "gold", `Závoz akční nabídky: ${theme.name}`, `${theme.items.length} položek na ${DAY_SHORT[weekdayIndex(sale)]} ${dm(sale)}. Do regálů smí až po zavření ve 21:00 – dnes se pracuje do ${OFFER_CLOSE}.`, t);
-          if (S.mails && !promoSeen.includes(OFFER_INFO_ID)) {
-            promoSeen = [...promoSeen, OFFER_INFO_ID];
-            mailList = [{
-              ...newMail(crypto.randomUUID(), "Centrála", "Týdenní akční nabídka – středa a neděle", "Provozní problém", autoStamp, "Normální", "Nový",
-                `Dobrý den, každou středu a neděli vám přivezeme speciální zboží na akční nabídku (elektro, oblečení, dětské zboží, domácnost, před Vánoci dárky pod stromeček). Prodávat se začíná vždy další den – ve čtvrtek a v pondělí, kdy čekejte asi o ${Math.round((OFFER_DAY_BOOST - 1) * 100)} % víc zákazníků. Zboží se smí vystavit až po zavření ve 21:00, proto se ve středu a v neděli pracuje do ${OFFER_CLOSE}. Jeden člověk stihne za tu hodinu vystavit asi ${OFFER_PER_WORKER} položky, vedení, pokladní a pekař jednu. Co se večer nestihne, bude ráno chybět v regálu. Zboží je na komisi, nedá se doobjednat, po ${OFFER_SELL_DAYS} dnech běží doprodej −50 % a zbytek jde do odpisu.`),
-              auto: true, needsAction: false,
-            }, ...mailList];
-          }
-        }
-        if (h === 21) {
-          let added = 0;
-          theme.items.forEach(([name, price, perHour, shelfCap], i) => {
-            const id = offerItemId(d, i);
-            if (promoSeen.includes(id)) return;
-            promoSeen = [...promoSeen, id];
-            const qty = offerQty(perHour, shelfCap);
-            prods = [...prods, {
-              id, name, category: "Akční zboží" as Category, price, shelf: 0, min: Math.max(1, Math.round(shelfCap * 0.2)), max: shelfCap,
-              warehouse: qty, perHour, shelfLife: 365, expires: d + 365, ordered: 0, orderAt: null, discount: false,
-              promo: { key, name: `${theme.name} (od ${dm(sale)})`, from: sale, until: sale + OFFER_SELL_DAYS - 1, weekly: true },
-            }];
-            added++;
-          });
-          if (added) ev(theme.icon, "gold", `Zavřeno – vystavit akční nabídku: ${theme.name}`, `${added} položek čeká ve skladu. Kdo je na směně do ${OFFER_CLOSE}, dává je do regálů.`, t);
-        }
-        if (h === 22) {
-          const waiting = prods.filter((p) => p.promo?.key === key && p.shelf === 0 && p.warehouse > 0);
-          if (waiting.length) {
-            const helpers = ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant"];
-            const cap = duty.reduce((n, { x }) => n + (helpers.includes(x.position) ? OFFER_PER_WORKER : 1), 0);
-            const done = new Set(waiting.slice(0, cap).map((p) => p.id));
-            prods = prods.map((p) => { if (!done.has(p.id)) return p; const n = Math.min(p.max, p.warehouse); return { ...p, shelf: n, warehouse: p.warehouse - n }; });
-            const left = waiting.filter((p) => !done.has(p.id));
-            if (!left.length) ev("✓", "green", `Akční nabídka je v regálech: ${theme.name}`, `${done.size} položek vystavilo ${duty.length} lidí po zavření. Zítra se začíná prodávat.`, t);
-            else ev("!", "red", `Nestihlo se vystavit: ${left.length} z ${waiting.length} položek`, `${duty.length ? `Po zavření zůstalo ${duty.length} lidí, stihli ${done.size}.` : "Po zavření nezůstal nikdo na směně."} Ráno chybí v regálu: ${left.map((p) => p.name).join(", ")}.`, t);
-          }
-        }
-      }
-      if (h === 7 && isOfferSaleDay(d) && !seasonOf(d)?.closed) {
-        ev("🏷", "gold", "Akční den – nová nabídka v prodeji", `${pctText(OFFER_DAY_BOOST)}. Hlídej doplňování akčního zboží, první den jde nejvíc.`, t);
-      }
-
       // Ráno v 7:00: sezóny a svátky – co začíná dnes a na co centrála upozorňuje předem.
       if (h === 7) {
         const todayS = seasonOf(d);
         if (todayS && todayS.key !== seasonOf(d - 1)?.key) {
-          ev(todayS.icon, todayS.closed ? "red" : "gold", todayS.closed ? "Dnes je zavřeno – státní svátek" : `Začíná: ${todayS.name}`, todayS.closed ? todayS.note : `${pctText(todayS.demand)} · ${todayS.note}${isRushDay(d) ? ` Posílené směny: ${rushExtraText} na ranní i odpolední.` : ""}`, t);
+          ev(todayS.icon, todayS.closed ? "red" : "gold", todayS.closed ? "Dnes je zavřeno – státní svátek" : `Začíná: ${todayS.name}`, todayS.closed ? todayS.note : `${pctText(todayS.demand)} · ${todayS.note}`, t);
         }
         if (S.mails) {
           [14, 3].forEach((lead) => {
@@ -13854,7 +13187,7 @@ export default function Home() {
             const top = Object.entries(s.cats ?? {}).sort((a, b) => (b[1] as number) - (a[1] as number)).slice(0, 3).map(([c]) => c).join(", ");
             mailList = [{
               ...newMail(crypto.randomUUID(), "Centrála", `${s.name} za ${lead} ${lead === 3 ? "dny" : "dní"} – příprava prodejny`, "Provozní problém", autoStamp, lead === 3 ? "Vysoká" : "Normální", "Nový",
-                `Dobrý den, za ${lead} ${lead === 3 ? "dny" : "dní"} začíná ${s.name}. Počítejte s tím, že přijde zhruba o ${Math.round((Math.max(s.demand, s.key === "black-week" ? 2 : 0) - 1) * 100)} % víc zákazníků než obvykle${top ? `, nejvíc půjde: ${top}` : ""}. ${lead === 14 ? `Naplánujte posílené směny – na ranní i odpolední je v ty dny potřeba víc lidí (${rushExtraText}). Rozhodněte žádosti o volno na ty dny a domluvte si výpomoc.` : "Zkontrolujte obsazení směn a objednejte zboží, ať regály nezůstanou prázdné."} Bez posily směn se v náporu tvoří fronty a část tržeb uteče.`),
+                `Dobrý den, za ${lead} ${lead === 3 ? "dny" : "dní"} začíná ${s.name}. Počítejte s tím, že přijde zhruba o ${Math.round((Math.max(s.demand, s.key === "black-week" ? 1.7 : 0) - 1) * 100)} % víc zákazníků než obvykle${top ? `, nejvíc půjde: ${top}` : ""}. ${lead === 14 ? "Naplánujte posílené směny (hlavně pokladny), rozhodněte žádosti o volno na ty dny a domluvte si výpomoc." : "Zkontrolujte obsazení směn a objednejte zboží, ať regály nezůstanou prázdné."} Bez posily směn se v náporu tvoří fronty a část tržeb uteče.`),
               auto: true, needsAction: false,
             }, ...mailList];
             ev("✉", "gold", `Centrála: ${s.name} za ${lead} ${lead === 3 ? "dny" : "dní"}`, "Připrav směny, volna a objednávky", t);
@@ -13887,7 +13220,7 @@ export default function Home() {
           const m = makeAutoMail({
             t, d, h, products: prods, employees: team, plan: planFor(dh),
             yesterday: dayList.find((r) => r.day === d - 1),
-            factor: staffFactor(shiftsNow, team, dh), trainings: cur.trainings, results: res,
+            factor: staffFactor(shiftsNow, team), trainings: cur.trainings, results: res,
           });
           if (m) {
             mailList = [m, ...mailList].slice(0, 300);
@@ -13925,7 +13258,7 @@ export default function Home() {
         if (openHelp < 6) {
           const team = emps.filter((e) => e.terminatedDay == null);
           const m = makeAutoMail({
-            t, d, h, products: prods, employees: team, plan: planFor(dh), factor: staffFactor(shiftsNow, team, dh),
+            t, d, h, products: prods, employees: team, plan: planFor(dh), factor: staffFactor(shiftsNow, team),
             trainings: cur.trainings, results: res, onlyHelp: true,
           });
           if (m) {
@@ -14107,7 +13440,6 @@ export default function Home() {
         const todo = prods
           .filter((p) => !tasks.some((x) => x.productId === p.id))
           .filter((p) => !(isBake(p) && ovenBroken(eqList)))
-          .filter((p) => !(p.promo?.weekly && d < p.promo.from))
           .filter((p) => {
             const l = levelOf(p, d);
             return l === "expired" || ((l === "out" || l === "low") && p.warehouse > 0);
@@ -14398,7 +13730,7 @@ export default function Home() {
       if (!p) return;
       const expired = p.shelf > 0 && p.expires < day;
       const base = expired ? 0 : p.shelf;
-      const qty = Math.min(p.warehouse, p.max - base, k.qty ?? Infinity);
+      const qty = Math.min(p.warehouse, p.max - base);
       const name = nameOf(k.employeeId);
       if (expired) {
         const loss = Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
@@ -14409,7 +13741,7 @@ export default function Home() {
         if (x.id !== p.id) return x;
         const xExpired = x.shelf > 0 && x.expires < day;
         const xBase = xExpired ? 0 : x.shelf;
-        const xQty = Math.min(x.warehouse, x.max - xBase, k.qty ?? Infinity);
+        const xQty = Math.min(x.warehouse, x.max - xBase);
         return {
           ...x, shelf: xBase + xQty, warehouse: x.warehouse - xQty,
           expires: xBase === 0 ? day + x.shelfLife : x.expires, discount: xBase === 0 ? false : x.discount, discountPct: xBase === 0 ? undefined : x.discountPct,
@@ -14441,7 +13773,7 @@ export default function Home() {
       openHelp: mails.filter((m) => m.help && !m.help.sent).length,
     };
     // Kontext prodejny pro AI – jen skutečná data ze hry.
-    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts, day));
+    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
     const names = (l: Product[]) => l.slice(0, 8).map((p) => p.name).join(", ") || "nic";
     const context = [
       `Den ${day} (${WEEKDAYS[weekdayIndex(day)]}), ${clock}. Peníze na účtu: ${money(cash)}.`,
@@ -14494,7 +13826,7 @@ export default function Home() {
   };
 
   /* --- Priority dne --- */
-  const shiftCov = coverageOf(activeShifts.flatMap((s) => s.members), employees, sumNeeds(activeShifts, day));
+  const shiftCov = coverageOf(activeShifts.flatMap((s) => s.members), employees, sumNeeds(activeShifts));
   const shiftIssues = shiftCov.absent + missingCount(shiftCov);
   const stockIssues = products.filter((p) => levelOf(p, day) !== "ok").length;
   const pendingLeaves = leaves.filter((l) => l.state === "Čeká" && employees.some((e) => e.id === l.employeeId)).length;
@@ -14571,7 +13903,7 @@ export default function Home() {
     const st = expectedForDay(employees, leaves, t, loans);
     const pl = planOfDay(t);
     const shifts = pl.map((sh) => {
-      const cov = coverageOf(sh.members, st, needsOf(sh, t));
+      const cov = coverageOf(sh.members, st, needsOf(sh));
       return { id: sh.id, name: sh.name, time: `${sh.start}–${sh.end}`, filled: filledTotal(cov), need: needTotal(cov), missing: missingCount(cov), missingText: cov.missing.length ? `Chybí ${missingText(cov)}` : "Obsazeno" };
     });
     const away = st.filter((e) => !e.guestOf && (e.status === "Dovolená" || e.status === "Nemoc")).map((e) => `${e.name.split(" ")[0]} ${e.name.split(" ")[1]?.[0] ?? ""}. (${e.status === "Dovolená" ? "dovolená" : "nemoc"})`);
@@ -14671,7 +14003,7 @@ export default function Home() {
       }
       const taken = new Set(safePlan.flatMap((s) => s.members.map((m) => m.employeeId)));
       const free = employees.find((e) => isPresent(e) && !taken.has(e.id) && !isManagement(e.id) && !e.guestOf && (pos !== "Vedení směny" || canLead(e)) && (pos !== "Pekař" || hasFocus(e, "Pekárna")));
-      const target = activeShifts.find((s) => needOf(needsOf(s, day), pos) > 0) ?? activeShifts[0];
+      const target = activeShifts.find((s) => needOf(needsOf(s), pos) > 0) ?? activeShifts[0];
       if (free && target) {
         editShift(target.id, (s) => ({ ...s, members: [...s.members, { employeeId: free.id, position: pos, coversCash: false }] }));
         return lenkaSay(`Povolala ${free.name} na ${pos} (${target.name} směna)`);
@@ -14774,6 +14106,10 @@ export default function Home() {
               {item.label === "Plán směn" && openFixes > 0 && <span className="nav-badge">{openFixes}</span>}
             </button>
           ))}
+          <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none" }} title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně">
+            <span className="nav-icon">📱</span>
+            <span>Terminál TC56 ↗</span>
+          </a>
         </nav>
 
         <div className="sidebar-bottom">
@@ -14940,6 +14276,36 @@ export default function Home() {
                 );
               })()}
 
+              {(() => {
+                const mine = termActions.filter((a) => a.type !== "scan" && a.day >= day - 1);
+                const todayWork = termActions.filter((a) => a.day === day && TERM_VERIFIABLE.includes(a.type));
+                const proven = todayWork.filter((a) => a.proof !== "none").length;
+                return (
+                  <section className="panel" style={{ marginBottom: 16 }}>
+                    <div className="panel-heading">
+                      <div>
+                        <h2>📱 Terminál zaměstnanců</h2>
+                        <p>{todayWork.length ? `Dnes ${todayWork.length} úkonů: ${proven} doložených (sken, počet, foto) a ${todayWork.length - proven} jen potvrzených.` : "Dnes zatím nikdo nic nezapsal. Zaměstnanci pracují na adrese /terminal."}</p>
+                      </div>
+                      <a className="text-button" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>Otevřít terminál ↗</a>
+                    </div>
+                    {mine.slice(-6).reverse().map((a) => (
+                      <div key={a.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "7px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+                        <span style={{ width: 44, color: "#667085" }}>{new Date(a.at).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}</span>
+                        <strong style={{ width: 130 }}>{TERM_LABEL[a.type] ?? a.type}</strong>
+                        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#344054" }}>{termText(a)}</span>
+                        <span style={{ color: "#475467", whiteSpace: "nowrap" }}>{a.byName}</span>
+                        {TERM_VERIFIABLE.includes(a.type) && (
+                          <span style={{ fontSize: 11, fontWeight: 800, padding: "2px 7px", borderRadius: 6, whiteSpace: "nowrap", background: a.proof === "none" ? "#ffedd5" : "#dcfce7", color: a.proof === "none" ? "#7c2d12" : "#14532d" }}>
+                            {a.proof === "none" ? "JEN POTVRZENO" : "PROVEDENO"}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </section>
+                );
+              })()}
+
               <div className="main-grid">
                 <div className="panel staff-panel">
                   <div className="panel-heading">
@@ -14983,7 +14349,7 @@ export default function Home() {
                           ...x, inventory: { ...x.inventory, tasks: x.inventory.tasks.map((t) => (t.id === tid ? { ...t, done: !t.done, by: "me" as const, progress: !t.done ? 100 : 0 } : t)) },
                         } : x))} />
                       )}
-                      <ShiftCrew shift={s} day={day} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
+                      <ShiftCrew shift={s} employees={employees} onChange={(members) => setShiftMembers(s.id, members)}
                         restIssue={(id) => restIssueFor(id, s.id.endsWith(PREV_SHIFT) ? day - 1 : day, s, planOfDay, dateOf)}
                         pairInfo={(id) => {
                           const e = employees.find((x) => x.id === id);
@@ -15070,7 +14436,7 @@ export default function Home() {
               <LenkaPanel lenka={lenka} items={todoItems} queue={lenkaQueue} setQueue={setLenkaQueue} hour={hour} />
 
               {openTask === "shift" && (
-                <ShiftCheck day={day}
+                <ShiftCheck
                   shifts={activeShifts}
                   plan={safePlan}
                   employees={employees}
@@ -15272,39 +14638,6 @@ export default function Home() {
           )}
         </div>
       </section>
-
-      <button
-        type="button"
-        onClick={() => setZebraOpen((open) => !open)}
-        aria-label={zebraOpen ? "Zavřít terminál Zebra" : "Otevřít terminál Zebra"}
-        title={zebraOpen ? "Zavřít terminál Zebra" : "Otevřít terminál Zebra"}
-        style={{
-          position: "fixed", right: 24, bottom: 24, zIndex: 1200,
-          width: 68, height: 68, borderRadius: "50%", border: "3px solid #f5c542",
-          background: "linear-gradient(145deg, #26332c, #101813)", color: "#fff",
-          boxShadow: "0 6px 22px #0005, inset 0 0 0 2px #ffffff18",
-          display: "grid", placeItems: "center", cursor: "pointer",
-          fontWeight: 1000, letterSpacing: 1, fontSize: 13,
-        }}
-      >
-        <span style={{ display: "grid", justifyItems: "center", gap: 1 }}>
-          <span style={{ fontSize: 9, color: "#f5c542", letterSpacing: 2 }}>TC56</span>
-          <span>ZEBRA</span>
-        </span>
-      </button>
-
-      {zebraOpen && (
-        <div
-          onMouseDown={(e) => { if (e.target === e.currentTarget) setZebraOpen(false); }}
-          style={{ position: "fixed", inset: 0, zIndex: 1190, background: "rgba(8, 15, 11, .68)", backdropFilter: "blur(3px)", display: "flex", justifyContent: "center", alignItems: "center", padding: "18px 12px 96px", overflowY: "auto" }}
-        >
-          <div style={{ position: "relative", width: "min(100%, 860px)", maxHeight: "100%", overflowY: "auto", borderRadius: 18, background: "#eef1ef", padding: "14px 16px 8px", boxShadow: "0 24px 80px #0008" }}>
-            <button type="button" onClick={() => setZebraOpen(false)} aria-label="Zavřít terminál" style={{ position: "sticky", top: 0, float: "right", zIndex: 5, border: 0, borderRadius: 999, width: 34, height: 34, background: "#26332c", color: "white", fontSize: 20, cursor: "pointer", marginBottom: -34 }}>×</button>
-            <ZebraTerminalPage products={products} setProducts={setProducts} day={day} stockActions={stockActions} employees={employees}
-              tasks={stockTasks} notice={notice} shifts={safePlan} dutyIds={dutyIds} equipment={equipment} onService={callService} />
-          </div>
-        </div>
-      )}
     </main>
   );
 }
