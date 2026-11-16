@@ -1680,12 +1680,14 @@ export default function TerminalPage() {
   const [screen, setScreen] = useState<ModuleKey | "home">("home");
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   const [scanned, setScanned] = useState<{ code: string; n: number } | null>(null);
-  const [tick, setTick] = useState(0);
+  // Aktuální čas se čte až v prohlížeči (v useEffect) – při sestavení webu (prerender) se Date.now() volat nesmí.
+  const [now, setNow] = useState<number | null>(null);
   const scanN = useRef(0);
 
   useEffect(() => {
     try { setUserId(localStorage.getItem(USER_KEY)); } catch { /* nic */ }
-    const id = window.setInterval(() => setTick((n) => n + 1), 20000); // hodiny v záhlaví
+    setNow(nowMs());
+    const id = window.setInterval(() => setNow(nowMs()), 20000); // hodiny v záhlaví
     return () => window.clearInterval(id);
   }, []);
   useEffect(() => {
@@ -1701,7 +1703,7 @@ export default function TerminalPage() {
     return list.some((e) => roleOf(e) === "ved") ? list : [{ id: MANAGER_ID, name: "Vedoucí prodejny", contract: "HPP", status: "Aktivní" } as Employee, ...list];
   }, [snap.employees]);
   const user = staff.find((e) => e.id === userId) || null;
-  const day = useMemo(() => dayFromStart(snap.start, nowMs()), [snap.start, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const day = useMemo(() => (now == null ? 1 : dayFromStart(snap.start, now)), [snap.start, now]);
 
   // Zboží tak, jak bude vypadat, až hra zpracuje čekající úkony z terminálu (ať terminál reaguje hned).
   const products = useMemo(() => {
@@ -1723,7 +1725,8 @@ export default function TerminalPage() {
   const mod = MODULES.find((m) => m.key === screen);
   const allowed = MODULES.filter((m) => m.roles.includes(role));
   const myTasks = records.filter((r) => r.kind === "task" && r.state === "open" && (r.assignee === user.id || r.assignee === "all")).length;
-  const hour = new Date(nowMs()).getHours();
+  const clock = now ?? 0; // po přihlášení je čas vždy načtený
+  const hour = new Date(clock).getHours();
   const syncColor = state === "uloženo" ? "#4ade80" : state === "offline" ? "#f87171" : "#fbbf24";
 
   return (
@@ -1733,7 +1736,7 @@ export default function TerminalPage() {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <div style={{ fontSize: 12, letterSpacing: "1px", opacity: 0.8 }}>PRACOVNÍ TERMINÁL</div>
             <div style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 9, height: 9, borderRadius: 9, background: syncColor, display: "inline-block" }} />{state} · {hm(nowMs())}
+              <span style={{ width: 9, height: 9, borderRadius: 9, background: syncColor, display: "inline-block" }} />{state} · {hm(clock)}
             </div>
           </div>
           {screen === "home" ? (
