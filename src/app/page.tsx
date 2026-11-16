@@ -145,7 +145,7 @@ const normEmpPos = (p: string): Position => {
 
 type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean; from?: string; to?: string }; // from/to = vlastní čas ve směně (Docházka)
 // custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
-type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory; promo?: boolean }; // promo = večerní směna v akční den (středa, neděle) – dopočítává se podle dne, neukládá se
+type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory; promo?: string }; // promo = název akce, kvůli které je na směně potřeba víc lidí (středa / neděle večer, Black Friday…) – dopočítává se podle dne, neukládá se
 // Inventura = zvláštní směna se seznamem úkolů, které se za ni musí stihnout.
 type InvTask = { id: string; text: string; done?: boolean; by?: "auto" | "me"; who?: string; progress?: number };
 // Jak dlouho úkol trvá průměrnému člověku (minuty) a jak rychlý kdo je.
@@ -179,6 +179,8 @@ const PROMO_NEEDS: Needs = {
 };
 const PROMO_EXTRA_TEXT = "+1 vedení směny, +2 krabicování";
 const isPromoDay = (d: number) => PROMO_WEEKDAYS.includes(weekdayIndex(d));
+// Velké akce a svátky (Black Friday, Black Friday týden, Vánoce, Silvestr, Velikonoce, den před svátkem…): od téhle poptávky je víc lidí potřeba na ranní i odpolední.
+const PROMO_SEASON_DEMAND = 1.25;
 // Na mezisměně se pekárna, krabicování ani odbíhání na pokladnu neplánuje.
 const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování"];
 const isMidShift = (s: { name: string; needs?: Needs }) => !s.needs && s.name.trim().toLowerCase().startsWith("mezi");
@@ -286,15 +288,23 @@ const cleanPlan = (list: Shift[], validIds: Set<string>, d?: number | null): Shi
   const shiftIds = new Set<string>();
   const people = new Set<string>();
   // Večerní směna = běžná (ne mezisměna, vlastní ani inventura) směna, která končí nejpozději – ta staví akci po zavíračce.
-  const promoId = d != null && isPromoDay(d)
-    ? list.filter((s) => !s.needs && !s.inventory && !s.custom && !isMidShift(s) && toMin(s.end) > toMin(s.start) && toMin(s.end) >= 20 * 60)
-        .sort((a, b) => toMin(b.end) - toMin(a.end))[0]?.id ?? null
-    : null;
+  const promoOf = new Map<string, string>();
+  if (d != null) {
+    const std = list.filter((s) => !s.needs && !s.inventory && !s.custom && !isMidShift(s) && toMin(s.end) > toMin(s.start));
+    if (isPromoDay(d)) {
+      const ev = std.filter((s) => toMin(s.end) >= 20 * 60).sort((a, b) => toMin(b.end) - toMin(a.end))[0];
+      if (ev) promoOf.set(ev.id, "Akční den");
+    }
+    // Velká akce / svátek: víc lidí na všech běžných směnách (na Štědrý den jen na těch, které začínají před zavřením).
+    const sea = seasonOf(d);
+    if (sea && !sea.closed && sea.demand >= PROMO_SEASON_DEMAND)
+      std.filter((s) => sea.closeAt == null || toMin(s.start) < sea.closeAt * 60).forEach((s) => promoOf.set(s.id, sea.name));
+  }
   const next = list
     .filter((s) => !shiftIds.has(s.id) && !!shiftIds.add(s.id))
     .map((s) => ({
       ...s,
-      promo: s.id === promoId ? true : undefined,
+      promo: promoOf.get(s.id),
       members: s.members.filter((x) => {
         if (!validIds.has(x.employeeId) || people.has(x.employeeId)) return false;
         people.add(x.employeeId);
@@ -2825,7 +2835,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             <div key={s.id} className={`pe-shift ${st}`}>
               <div className={`pe-sh ${dragOver === `${s.id}:head` ? "drop" : ""}`} onClick={() => setClosed((c) => ({ ...c, [s.id]: !c[s.id] }))} {...dropProps(`${s.id}:head`, s, null)}>
                 <span className="pe-chev">{isClosed ? "▸" : "▾"}</span>
-                <h3>{s.name}{s.promo && <span title={`Akční den – večer se staví akční regály, potřeba je víc lidí (${PROMO_EXTRA_TEXT})`} style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: "#b54708", background: "#fffaeb", border: "1px solid #fedf89", borderRadius: 999, padding: "2px 8px", verticalAlign: "middle" }}>🏷 Akční den · {PROMO_EXTRA_TEXT}</span>}</h3>
+                <h3>{s.name}{s.promo && <span title={`${s.promo} – na směně je potřeba víc lidí (${PROMO_EXTRA_TEXT})`} style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: "#b54708", background: "#fffaeb", border: "1px solid #fedf89", borderRadius: 999, padding: "2px 8px", verticalAlign: "middle" }}>🏷 {s.promo} · {PROMO_EXTRA_TEXT}</span>}</h3>
                 {s.custom && <span style={{ fontSize: 11, color: "#667085", border: "1px solid #e4e7ec", borderRadius: 4, padding: "0 5px" }}>vlastní</span>}
                 <span className="pe-time" onClick={(ev) => ev.stopPropagation()}>
                   <input type="time" value={s.start} onChange={(e) => setTime(s, { start: e.target.value })} />–
@@ -10087,7 +10097,7 @@ function BossPage({ msgs, pending, onSend, hour, stamp, stats }: {
 
 /* ---------- WhatsApp: chat s Tomášem, Lenkou a vedoucími (kteří podle zpráv opravdu jednají) ---------- */
 
-type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[]; who?: string }; // who = kdo zprávu napsal (jen ve skupině)
+type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[]; who?: string; take?: { day: number; shiftId: string; position: Position } }; // who = kdo zprávu napsal (jen ve skupině), take = hlásí se o směnu a čeká na zapsání do rozpisu
 // Skupina „Brigádníci“: nabídneš volnou směnu a kdo může, vezme si ji (zapíše se do plánu).
 const BRIG_GROUP = "grp-brigadnici";
 type GroupPending = { id: string; dueMs: number; who: string; text: string; ai?: string; nobody?: string; part?: string; take?: { day: number; shiftId: string; position: Position } };
@@ -10235,9 +10245,10 @@ const WA_CSS = `
 `;
 const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#1d4ed8", "#be123c", "#047857", "#4338ca"];
 
-function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup }: {
+function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup, onTake }: {
   group: GroupInfo;
   onSendGroup: (text: string, offer?: { day: number; shiftId: string; count: number }) => void;
+  onTake: (msgId: string) => void;
   aiStatus: string | null;
   contacts: ChatContact[];
   onDutyOf: (id: string) => boolean;
@@ -10263,6 +10274,7 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   const [offDay, setOffDay] = useState<number | null>(null);
   const [offShift, setOffShift] = useState("");
   const [offCount, setOffCount] = useState(1);
+  const [menuId, setMenuId] = useState<string | null>(null); // otevřené menu ⋮ u zprávy
   const box = useRef<HTMLDivElement | null>(null);
   const byId = new Map(contacts.map((c) => [c.id, c]));
   // Vedení (Lenka + vedoucí) je v seznamu napevno, zaměstnance a brigádníky si přidáváš přes +.
@@ -10275,7 +10287,7 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   const isBoss = open === BOSS_CHAT;
   const isGroup = open === BRIG_GROUP;
   const cur = byId.get(open);
-  const curMsgs = isBoss ? bossMsgs.map((m) => ({ id: m.id, from: m.from === "me" ? "me" as const : "them" as const, text: m.text, stamp: m.stamp, ms: m.ms, topic: m.topic, done: undefined as string[] | undefined, who: undefined as string | undefined })) : msgsOf(open).map((m) => ({ ...m, topic: undefined as string | undefined }));
+  const curMsgs = isBoss ? bossMsgs.map((m) => ({ id: m.id, from: m.from === "me" ? "me" as const : "them" as const, text: m.text, stamp: m.stamp, ms: m.ms, topic: m.topic, done: undefined as string[] | undefined, who: undefined as string | undefined, take: undefined as ChatMsg["take"] })) : msgsOf(open).map((m) => ({ ...m, topic: undefined as string | undefined }));
   const typing = isBoss ? bossPending.length > 0 : isGroup ? group.typing != null : pending.some((p) => p.contactId === open);
   // Skupina: jména členů a nabídka volné směny (den + směna).
   const grpName = (id?: string) => group.members.find((x) => x.id === id)?.name ?? byId.get(id ?? "")?.name ?? "Brigádník";
@@ -10408,11 +10420,24 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
             </div>
           )}
           {curMsgs.map((m) => (
-            <div key={m.id} className={`wa-b ${m.from}`}>
+            <div key={m.id} className={`wa-b ${m.from}`} style={m.take ? { position: "relative", paddingRight: 34 } : undefined}>
+              {isGroup && m.take && (
+                <>
+                  <button title="Možnosti" onClick={() => setMenuId(menuId === m.id ? null : m.id)}
+                    style={{ position: "absolute", top: 4, right: 4, width: 26, height: 26, border: 0, borderRadius: "50%", background: menuId === m.id ? "#e4e7ec" : "transparent", cursor: "pointer", fontSize: 18, lineHeight: 1, color: "#54656f" }}>⋮</button>
+                  {menuId === m.id && (
+                    <div style={{ position: "absolute", top: 32, right: 4, zIndex: 5, background: "#fff", border: "1px solid #e4e7ec", borderRadius: 8, boxShadow: "0 4px 14px rgba(11,20,26,.18)", padding: 4, minWidth: 210 }}>
+                      <button onClick={() => { setMenuId(null); onTake(m.id); }}
+                        style={{ display: "block", width: "100%", textAlign: "left", border: 0, background: "transparent", padding: "8px 10px", font: "inherit", fontSize: 14, cursor: "pointer", borderRadius: 6 }}>📅 Zapsat do rozpisu směn</button>
+                    </div>
+                  )}
+                </>
+              )}
               {m.topic && <b style={{ display: "block", fontSize: 11, color: "#16a34a" }}>{m.topic}</b>}
               {isGroup && m.from === "them" && <b style={{ display: "block", fontSize: 12, color: colorOf(m.who ?? "") }}>{grpName(m.who)}</b>}
               {m.text}
               {m.done && m.done.length > 0 && <div className="wa-done">✓ {m.done.join(" · ")}</div>}
+              {isGroup && m.take && <div className="wa-done" style={{ color: "#b54708" }}>Čeká na zapsání – klikni na ⋮ a „Zapsat do rozpisu směn“</div>}
               <small>{m.stamp ? m.stamp.split(" · ").pop() : timeOf(m.ms)}{m.from === "me" ? " ✓✓" : ""}</small>
             </div>
           ))}
@@ -12194,7 +12219,10 @@ export default function Home() {
       else {
         const label = offerDayLabel(d);
         // Kdo už na jinou nabídku kývl a ještě není zapsaný, znovu se nehlásí.
-        const busyIds = new Set(grpPending.filter((x) => x.take && x.take.day === d).map((x) => x.who));
+        const busyIds = new Set([
+          ...grpPending.filter((x) => x.take && x.take.day === d).map((x) => x.who),
+          ...(chats[BRIG_GROUP] ?? []).filter((m) => m.take && m.take.day === d && m.who).map((m) => m.who as string),
+        ]);
         const checked = members.filter((e) => !busyIds.has(e.id)).map((e) => ({ e, issue: offerIssue(e, d, sh), r: Math.random() })).sort((a, b) => a.r - b.r);
         const free = checked.filter((x) => !x.issue);
         // Ve „svůj“ den se hlásí skoro vždycky, jindy tak napůl.
@@ -12238,27 +12266,19 @@ export default function Home() {
     due.forEach((item, i) => {
       grpInflight.current.add(item.id);
       const e = employees.find((x) => x.id === item.who);
-      const post = (text: string, done?: string[]) => {
+      const post = (text: string, take?: ChatMsg["take"]) => {
         setGrpPending((l) => l.filter((x) => x.id !== item.id));
         grpInflight.current.delete(item.id);
         if (!e) return;
-        setChats((c) => ({ ...c, [BRIG_GROUP]: [...(c[BRIG_GROUP] ?? []), { id: crypto.randomUUID(), from: "them" as const, who: e.id, text, stamp, ms: Date.now() + devOffset() + i, done }].slice(-300) }));
+        setChats((c) => ({ ...c, [BRIG_GROUP]: [...(c[BRIG_GROUP] ?? []), { id: crypto.randomUUID(), from: "them" as const, who: e.id, text, stamp, ms: Date.now() + devOffset() + i, take }].slice(-300) }));
         addEvent("✆", "gold", `WhatsApp · Brigádníci: ${e.name}`, text.length > 90 ? `${text.slice(0, 90)}…` : text);
       };
       if (!e) return post("");
       if (item.take) {
-        const { day: d, shiftId, position } = item.take;
-        const sh = planOfDay(d).find((s) => s.id === shiftId);
-        if (!sh || offerIssue(e, d, sh)) return post("Tak nakonec to nepůjde, promiň – mezitím se mi to změnilo 🙁");
-        setDayPlans((dp) => ({
-          ...dp,
-          [String(d)]: (dp[String(d)] ?? plan).map((s) => (s.id === shiftId
-            ? { ...s, members: [...s.members.filter((m) => m.employeeId !== e.id), { employeeId: e.id, position, coversCash: false }] } : s)),
-        }));
-        const where = `${weekdayOf(d)} ${dateOf(d)} · ${sh.name} ${sh.start}–${sh.end}`;
-        logFor(e.id, {}, `Vzal(a) si volnou směnu ze skupiny Brigádníci: ${where}`);
-        addEvent("✓", "green", "Volná směna obsazena", `${e.name} – ${where} (${position})`);
-        return post(item.text, [`Zapsáno do plánu: ${where} · ${position}`]);
+        // Brigádník se jen přihlásí – do rozpisu ho zapíšeš ty přes ⋮ u jeho zprávy.
+        const sh = planOfDay(item.take.day).find((s) => s.id === item.take!.shiftId);
+        if (!sh || offerIssue(e, item.take.day, sh)) return post("Tak nakonec to nepůjde, promiň – mezitím se mi to změnilo 🙁");
+        return post(item.text, item.take);
       }
       if (item.part) addEvent("!", "gold", "Směna obsazena jen částečně", `${item.part}. Zbytek zkus přes Výpomoc nebo napiš do plánu ručně.`);
       if (item.nobody) addEvent("!", "red", "Volnou směnu si nikdo nevzal", `${item.nobody} – zkus jiný den, Výpomoc, nebo někoho napiš do plánu ručně.`);
@@ -12275,6 +12295,30 @@ export default function Home() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMs, clockReady, grpPending.length]);
+  // ⋮ → „Zapsat do rozpisu směn“: brigádník, který se o směnu přihlásil, se zapíše do plánu toho dne (Docházka).
+  const confirmTake = (msgId: string) => {
+    const m = (chats[BRIG_GROUP] ?? []).find((x) => x.id === msgId);
+    const e = employees.find((x) => x.id === m?.who);
+    if (!m?.take || !e) return;
+    const { day: d, shiftId, position } = m.take;
+    const patch = (fn: (x: ChatMsg) => ChatMsg) => setChats((c) => ({ ...c, [BRIG_GROUP]: (c[BRIG_GROUP] ?? []).map((x) => (x.id === msgId ? fn(x) : x)) }));
+    const sh = planOfDay(d).find((s) => s.id === shiftId);
+    const issue = !sh ? "směna už v plánu není" : d < day ? "ten den už proběhl" : offerIssue(e, d, sh);
+    if (!sh || issue) {
+      patch((x) => ({ ...x, take: undefined, done: [`Nezapsáno – ${issue}`] }));
+      return setNotice(`${e.name} na tu směnu zapsat nejde: ${issue}.`);
+    }
+    setDayPlans((dp) => ({
+      ...dp,
+      [String(d)]: (dp[String(d)] ?? plan).map((s) => (s.id === shiftId
+        ? { ...s, members: [...s.members.filter((x) => x.employeeId !== e.id), { employeeId: e.id, position, coversCash: false }] } : s)),
+    }));
+    const where = `${weekdayOf(d)} ${dateOf(d)} · ${sh.name} ${sh.start}–${sh.end}`;
+    patch((x) => ({ ...x, take: undefined, done: [`Zapsáno do rozpisu směn: ${where} · ${position}`] }));
+    logFor(e.id, {}, `Vzal(a) si volnou směnu ze skupiny Brigádníci: ${where}`);
+    addEvent("✓", "green", "Volná směna obsazena", `${e.name} – ${where} (${position})`);
+    setNotice(`${e.name} je zapsán(a) v Docházce: ${where} (${position}).`);
+  };
   // Údaje pro stránku WhatsApp: členové skupiny, kdo píše a které směny jde nabídnout (14 dní dopředu).
   const groupInfo = (): GroupInfo => {
     const next = [...grpPending].sort((a, b) => a.dueMs - b.dueMs)[0];
@@ -14950,7 +14994,7 @@ export default function Home() {
                     if (id === BOSS_CHAT) { if (lastMs > bossSeen) setBossSeen(lastMs); }
                     else if (lastMs > (chatSeen[id] ?? 0)) setChatSeen((x) => ({ ...x, [id]: lastMs }));
                   }}
-                  stamp={stamp} aiStatus={aiStatus} group={groupInfo()} onSendGroup={sendGroup} />
+                  stamp={stamp} aiStatus={aiStatus} group={groupInfo()} onSendGroup={sendGroup} onTake={confirmTake} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
