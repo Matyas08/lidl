@@ -6,6 +6,8 @@
  *
  * Jak to drží pohromadě s hrou:
  *  - Terminál ČTE stav hry (zboží, zaměstnanci, směny, vybavení) ze stejné databáze (tabulka app_state).
+ *  - Terminál ČTE i práci ostatních zaměstnanců: co v simulaci udělají (doplnění, pečení, odpisy, příjem, čipování,
+ *    kontroly…), zapisuje hra jako úkony do klíče sms-terminal-sim-v1. Terminál je jen ukazuje, do skladu se znovu nepromítají.
  *  - Terminál ZAPISUJE jen do svých klíčů: seznam provedených úkonů (akce) a záznamy (úkoly, zprávy).
  *  - Hra si akce pravidelně načítá a promítne je do skladu, odpisů a pošty (viz „Terminál“ v hlavním page.tsx).
  * Díky tomu si hra a terminál navzájem nepřepisují data, i když běží na dvou zařízeních zároveň.
@@ -41,6 +43,9 @@ const K = {
   start: "sms-start-date-v1",
   equipment: "sms-equipment-v1",
   stockTasks: "sms-stock-tasks-v1",
+  sim: "sms-terminal-sim-v1", // práce zaměstnanců ze simulace (zapisuje hra)
+  info: "sms-terminal-info-v1", // pauzy a kdo je teď na pokladně (zapisuje hra)
+  ops: "sms-ops-v1", // provoz: denní plán pečení, tašky s ovocem a zeleninou (zapisuje hra)
 };
 const USER_KEY = "sms-terminal-user";
 const SYNC_MS = 8000;
@@ -83,10 +88,13 @@ type Product = {
   promo?: { key: string; name: string; from: number; until: number };
 };
 type Employee = { id: string; name: string; contract: string; status: string; position?: string; role?: string; terminatedDay?: number; guestOf?: string; external?: boolean };
-type Member = { employeeId: string; position: string; from?: string; to?: string };
+type Member = { employeeId: string; position: string; from?: string; to?: string; coversCash?: boolean; fresh?: boolean };
 type Shift = { id: string; name: string; start: string; end: string; members: Member[] };
 type Equip = { id: string; name: string; kind: string; broken: boolean; fault?: string; fixAt?: number; fixBy?: string };
-type StockTask = { id: string; productId: string; employeeId: string };
+type StockTask = { id: string; productId: string; employeeId: string; qty?: number };
+type Info = { day: number; hour: number; people: Record<string, { brk?: string; till?: boolean }> };
+type BakeDay = { day: number; by: string; auto: boolean; trays: Record<string, number>; done: Record<string, number>; notes: string[] };
+type Ops = { bake?: Record<string, BakeDay>; rescue?: Record<string, { bags: number; sold: number; units: number; by: string }> };
 
 type RoleKey = "zam" | "pokl" | "sklad" | "zast" | "ved";
 const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLADNÍ", sklad: "SKLADNÍK", zast: "ZÁSTUPCE VEDOUCÍHO", ved: "VEDOUCÍ PRODEJNY" };
@@ -95,7 +103,7 @@ const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLAD
 type Proof = "scan" | "count" | "photo" | "none";
 type ActType =
   | "scan" | "price" | "restock" | "missing" | "count" | "writeoff" | "expiry" | "discount"
-  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock";
+  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover";
 type TAction = {
   id: string; at: number; day: number;
   by: string; byName: string; role: RoleKey;
@@ -103,6 +111,7 @@ type TAction = {
   productId?: string; productName?: string;
   qty?: number; qty2?: number;
   reason?: string; note?: string; ref?: string; photo?: string;
+  sim?: boolean; // úkon zaměstnance ze simulace (zapsala ho hra)
 };
 type TTask = {
   id: string; kind: "task"; at: number;
@@ -117,6 +126,7 @@ const ACT_LABEL: Record<ActType, string> = {
   scan: "Sken zboží", price: "Kontrola ceny", restock: "Doplnění", missing: "Chybějící zboží", count: "Inventura",
   writeoff: "Odpis", expiry: "Kontrola expirace", discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží",
   bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny", fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
+  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny",
 };
 const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"];
 
@@ -239,17 +249,22 @@ function applyStock(p: Product, a: TAction, day: number): Product {
       return { ...p, warehouse: Math.max(0, p.warehouse - Math.max(0, Math.round(a.qty2 ?? 0))) };
     case "issue":
       return { ...p, warehouse: Math.max(0, p.warehouse - q) };
+    case "rescue": {
+      const left = Math.max(0, p.shelf - Math.min(q, p.shelf));
+      return { ...p, shelf: left, ...(left === 0 ? { discount: false, discountPct: undefined } : {}) };
+    }
     default:
       return p;
   }
 }
-const STOCK_TYPES: ActType[] = ["restock", "bake", "writeoff", "count", "discount", "receive", "issue"];
+const STOCK_TYPES: ActType[] = ["restock", "bake", "writeoff", "count", "discount", "receive", "issue", "rescue"];
 
 /* ================================================================== */
 /*  Synchronizace s databází                                           */
 /* ================================================================== */
-type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[] };
-const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [] };
+type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops };
+const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {} };
+const obj = <T,>(x: unknown, fallback: T): T => (x && typeof x === "object" && !Array.isArray(x) ? (x as T) : fallback);
 
 const mergeActions = (a: TAction[], b: TAction[]): TAction[] => {
   const map = new Map<string, TAction>();
@@ -294,6 +309,8 @@ function useSync() {
         dayPlans: (get(K.dayPlans) && typeof get(K.dayPlans) === "object" ? get(K.dayPlans) : {}) as Record<string, Shift[]>,
         start: typeof get(K.start) === "string" ? (get(K.start) as string) : null,
         equipment: arr<Equip>(get(K.equipment)), stockTasks: arr<StockTask>(get(K.stockTasks)), applied: arr<string>(get(K.applied)),
+        sim: arr<TAction>(get(K.sim)).filter((a) => a && typeof a.id === "string" && typeof a.at === "number").map((a) => ({ ...a, sim: true })),
+        info: obj<Info | null>(get(K.info), null), ops: obj<Ops>(get(K.ops), {}),
       });
       // Úkony a záznamy: sloučit, co má toto zařízení, s tím, co je v databázi (jiný terminál mohl přidat své).
       const remoteA = arr<TAction>(get(K.actions));
@@ -910,6 +927,7 @@ function WriteOffScreen({ ctx }: { ctx: Ctx }) {
 /* ================================================================== */
 function ExpiryScreen({ ctx }: { ctx: Ctx }) {
   const [sel, setSel] = useState<{ id: string; via: Via } | null>(null);
+  const [bagQty, setBagQty] = useState(0);
   const p = sel ? ctx.products.find((x) => x.id === sel.id) || null : null;
   const ok = useVerify(ctx, p, sel ? sel.via : null);
   const list = ctx.products.filter((x) => x.shelfLife <= 30 && x.shelf > 0 && daysLeft(x, ctx.day) <= 2).sort((a, b) => a.expires - b.expires);
@@ -922,6 +940,15 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
         <ProductCard p={p} day={ctx.day} />
         <VerifyNote ok={ok} />
         {left >= 0 && <Btn color={C.green} onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "Zkontrolováno – v pořádku", qty: left }); ctx.toast("Zapsáno", "ok"); setSel(null); }}>✓ Zkontrolováno, v pořádku</Btn>}
+        {p.category === "Ovoce a zelenina" && p.shelf > 0 && (
+          <div style={{ ...S.card, borderColor: "#86efac" }}>
+            <div style={S.h2}>🥕 Do tašek s ovocem a zeleninou</div>
+            <div style={{ ...S.small, marginBottom: 8 }}>Co nevypadá dobře, ale jde sníst, dej do tašek (4 ks = 1 taška). Neodepisuje se.</div>
+            <Qty label={`Kolik kusů – max. ${p.shelf}`} value={bagQty} onChange={setBagQty} max={p.shelf} />
+            <div style={{ height: 8 }} />
+            <Btn color={C.green} disabled={bagQty <= 0} style={{ width: "100%" }} onClick={() => { ctx.act("rescue", ok ? "scan" : "count", { ...pInfo(p), qty: bagQty }); ctx.toast(`${bagQty} ks do tašek`, "ok"); setBagQty(0); setSel(null); }}>Dát {bagQty} ks do tašek</Btn>
+          </div>
+        )}
         {left >= 0 && canDiscount(ctx.role) && (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
             <Btn kind="ghost" onClick={() => { ctx.act("discount", ok ? "scan" : "none", { ...pInfo(p), qty: 30, reason: "blíží se konec trvanlivosti" }); ctx.toast("Zlevněno −30 %", "ok"); setSel(null); }}>Zlevnit −30 %</Btn>
@@ -1045,6 +1072,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
   }, [sel?.id]);
   const list = ctx.products.filter(isBake);
   const baked = ctx.actions.filter((a) => a.type === "bake" && a.day === ctx.day);
+  const plan = ctx.snap.ops.bake ? ctx.snap.ops.bake[String(ctx.day)] : undefined;
   const ovenBroken = ctx.snap.equipment.some((e) => e.kind === "pec" && e.broken);
 
   if (p) return (
@@ -1067,6 +1095,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
       <div style={S.card}>
         <div style={S.h2}>Pečivo dnes</div>
         <div style={S.small}>Upečeno {baked.reduce((n, a) => n + (a.qty ?? 0), 0)} ks v {baked.length} dávkách{ovenBroken ? " · PEC MIMO PROVOZ" : ""}</div>
+        {plan && <div style={{ ...S.small, marginTop: 6 }}>Plán pečení: {Object.values(plan.trays).reduce((a, b) => a + b, 0)} plechů ve vlnách 7:00 · 10:00 · 13:00 · 16:00 · připravil(a) {plan.by}</div>}
       </div>
       <ProductFinder ctx={ctx} onPick={(x, via) => setSel({ id: x.id, via })} filter={isBake} />
       {list.length === 0 && <Empty text="V sortimentu není žádné pečivo." />}
@@ -1079,7 +1108,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
               <span>{x.name}</span>
               <span style={{ color: old ? C.red : x.shelf <= x.min ? C.amber : C.green }}>{old ? "STARÉ" : `${x.shelf}/${x.max}`}</span>
             </div>
-            <div style={{ ...S.small, fontWeight: 400 }}>polotovar {x.warehouse} ks · dnes upečeno {mine} ks</div>
+            <div style={{ ...S.small, fontWeight: 400 }}>polotovar {x.warehouse} ks · dnes upečeno {Math.max(mine, plan?.done[x.id] ?? 0)} ks{plan && plan.trays[x.id] != null ? ` · plán ${plan.trays[x.id]} pl.` : ""}</div>
           </button>
         );
       })}
@@ -1411,7 +1440,7 @@ function TasksScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
       {tab === "mine" && gameTasks.map((t) => (
         <div key={t.id} style={{ ...S.card, borderColor: C.blue }}>
           <div style={{ fontWeight: 700 }}>Doplnit: {ctx.products.find((p) => p.id === t.productId)?.name || "zboží"}</div>
-          <div style={S.small}>Úkol od vedoucího z plánu doplňování – právě probíhá</div>
+          <div style={S.small}>{t.qty ? `${t.qty} ks · ` : ""}Úkol od vedoucího z plánu doplňování – právě probíhá</div>
         </div>
       ))}
       {list.length === 0 && gameTasks.length === 0 && <Empty text={tab === "mine" ? "Nemáš žádné úkoly." : "Tým nemá žádné úkoly."} />}
@@ -1504,7 +1533,7 @@ function ShiftsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
 /*  16  Výsledky zaměstnanců  +  přehled činností pro vedení           */
 /* ================================================================== */
 // Úkony, u kterých má smysl hlídat, jestli byly doložené (sken / počet / foto), nebo jen odkliknuté.
-const VERIFIABLE: ActType[] = ["price", "restock", "count", "writeoff", "expiry", "receive", "issue", "bake", "check", "inspect", "task"];
+const VERIFIABLE: ActType[] = ["price", "restock", "count", "writeoff", "expiry", "receive", "issue", "bake", "check", "inspect", "task", "rescue"];
 function statsOf(list: TAction[]) {
   const work = list.filter((a) => VERIFIABLE.includes(a.type));
   const proven = work.filter((a) => a.proof !== "none").length;
@@ -1579,6 +1608,9 @@ function describe(a: TAction) {
     case "check": case "msg": return a.note || "";
     case "task": return `${a.note} – ${a.reason}`;
     case "fault": case "inspect": return `${a.reason}: ${a.note}`;
+    case "rescue": return `${a.productName || ""} · ${a.qty ?? 0} ks do tašek`;
+    case "cash": return a.qty ? `${a.qty > 0 ? "přebytek +" : "manko −"}${Math.abs(a.qty)} Kč${a.note ? ` · ${a.note}` : ""}` : `zásuvka sedí${a.note ? ` · ${a.note}` : ""}`;
+    case "handover": return a.note || "";
     default: return `${a.productName || ""}${q}${a.reason ? ` · ${a.reason}` : ""}${a.note ? ` · ${a.note}` : ""}`;
   }
 }
@@ -1615,7 +1647,7 @@ function ActivityScreen({ ctx }: { ctx: Ctx }) {
           <div style={{ fontSize: 15, marginTop: 4 }}>{describe(a)}</div>
           <div style={{ ...S.small, marginTop: 4 }}>
             {a.byName} ({ROLE_LABEL[a.role].toLowerCase()}) · {a.day === ctx.day ? "dnes" : dateOfDay(ctx.start, a.day)} {hm(a.at)}
-            {STOCK_TYPES.concat(["missing", "fault", "inspect", "msg", "price"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
+            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["missing", "fault", "inspect", "msg", "price"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
           </div>
           {a.photo && <button onClick={() => setPhoto(a.photo || "")} style={{ ...S.btn2, minHeight: 40, marginTop: 8, fontSize: 14 }}>📷 Zobrazit fotku</button>}
         </div>
@@ -1713,11 +1745,17 @@ export default function TerminalPage() {
     return snap.products.map((p) => pending.filter((a) => a.productId === p.id).reduce((cur, a) => applyStock(cur, a, day), p));
   }, [snap.products, snap.applied, actions, day]);
 
+  // Úkony celého týmu: co zapsal kdokoli na terminálu + práce zaměstnanců ze simulace.
+  const teamActions = useMemo(() => {
+    const cut = now ?? Infinity;
+    return [...actions, ...snap.sim.filter((a) => a.at <= cut)].sort((x, y) => x.at - y.at);
+  }, [actions, snap.sim, now]);
+
   if (!user) return <Login staff={staff} loaded={loaded} state={state} onPick={(e) => { try { localStorage.setItem(USER_KEY, e.id); } catch { /* nic */ } setUserId(e.id); setScreen("home"); }} />;
 
   const role = roleOf(user);
   const ctx: Ctx = {
-    user, role, day, start: snap.start, products, snap, actions, records, scanned, save,
+    user, role, day, start: snap.start, products, snap, actions: teamActions, records, scanned, save,
     act: (type, proof, extra) => post({ id: uid(), at: nowMs(), day, by: user.id, byName: user.name, role, type, proof, ...extra }),
     toast: (text, tone = "ok") => setToast({ text, tone }),
     go: (m) => { if (m === "home" || can(role, m)) setScreen(m); },
@@ -1760,6 +1798,33 @@ export default function TerminalPage() {
             <>
               <div style={{ fontSize: 24, fontWeight: 800, padding: "4px 2px" }}>{hour < 10 ? "Dobré ráno!" : hour < 18 ? "Dobrý den!" : "Dobrý večer!"}</div>
               <div style={{ ...S.small, padding: "0 2px" }}>{dateOfDay(snap.start, day)} · {products.length} položek sortimentu</div>
+              {(() => {
+                const today = arr<Shift>(snap.dayPlans[String(day)] ?? snap.plan);
+                const mine = today.map((s) => ({ s, m: s.members.find((x) => x.employeeId === user.id) })).filter((x): x is { s: Shift; m: Member } => !!x.m);
+                const inf = snap.info && snap.info.day === day ? snap.info.people[user.id] : undefined;
+                const tillNow = !!inf?.till && snap.info?.hour === hour;
+                const work = teamActions.filter((a) => a.by === user.id && a.day === day && VERIFIABLE.includes(a.type));
+                const proven = work.filter((a) => a.proof !== "none").length;
+                const myStock = snap.stockTasks.filter((t) => t.employeeId === user.id);
+                return (
+                  <div style={{ ...S.card, borderColor: mine.length ? C.blue : C.line }}>
+                    <div style={S.h2}>Moje směna dnes</div>
+                    {mine.length === 0 ? <div style={S.small}>Dnes nemáš směnu.</div> : mine.map(({ s, m }) => (
+                      <div key={s.id} style={{ marginTop: 6, fontSize: 15 }}>
+                        <strong>{s.name} {m.from || s.start}–{m.to || s.end}</strong> · {m.position}
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                          {m.coversCash && m.position !== "Hlavní pokladní" && <Pill text="₭ ODBÍHÁŠ NA POKLADNU" bg="#dbeafe" fg="#1e3a8a" />}
+                          {m.fresh && <Pill text="❦ ČERSTVOST" bg="#dcfce7" fg="#14532d" />}
+                          {inf?.brk && <Pill text={`PAUZA ${inf.brk}`} bg="#e2e8f0" fg={C.ink} />}
+                          {tillNow && <Pill text="TEĎ JSI NA POKLADNĚ" bg="#fee2e2" fg="#7f1d1d" />}
+                        </div>
+                      </div>
+                    ))}
+                    {myStock.length > 0 && <div style={{ ...S.small, marginTop: 8, color: C.blue, fontWeight: 700 }}>Právě děláš: {myStock.map((t) => products.find((p) => p.id === t.productId)?.name || "zboží").join(", ")}</div>}
+                    <div style={{ ...S.small, marginTop: 8 }}>Dnes {work.length} úkonů · {proven} doložených{work.length ? ` (${Math.round((proven / work.length) * 100)} %)` : ""}</div>
+                  </div>
+                );
+              })()}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 {allowed.map((m) => (
                   <button key={m.key} onClick={() => setScreen(m.key)} style={{ ...S.card, minHeight: 92, textAlign: "left", cursor: "pointer", fontFamily: "inherit", position: "relative", display: "flex", flexDirection: "column", justifyContent: "space-between", color: C.ink }}>

@@ -11051,7 +11051,7 @@ const onBreakIn = (s: { start: string; end: string }, x: Member, from: number, t
 const TILL_TRAFFIC: Record<number, number> = { 8: 0.6, 9: 0.7, 10: 0.8, 11: 0.9, 12: 1.05, 13: 1.1, 14: 0.95, 15: 0.9, 16: 1.05, 17: 1.25, 18: 1.35, 19: 1.2, 20: 0.9, 21: 0.6, 22: 0.4 };
 const TILL_MAX = 4;
 const tillsNeeded = (traffic: number) => (traffic < 0.75 ? 1 : traffic < 1.15 ? 2 : traffic < 1.45 ? 3 : TILL_MAX);
-type TillHour = { h: number; need: number; open: number; queue: number; wait: number; names: string[]; brk?: string[] };
+type TillHour = { h: number; need: number; open: number; queue: number; wait: number; names: string[]; brk?: string[]; ids?: string[] };
 type TillCalc = TillHour & { ids: string[]; called: string[] };
 type TillDay = { hours: TillHour[]; emp: Record<string, number>; lost: number };
 // Kdo teď sedí na pokladně: hlavní pokladní (pokud nemá pauzu) + podle potřeby lidé se zaškrtnutým „₭ odbíhá na pokladnu“.
@@ -11779,6 +11779,7 @@ type TermAction = {
   type: string; proof: TermProof;
   productId?: string; productName?: string; qty?: number; qty2?: number;
   reason?: string; note?: string; ref?: string; photo?: string;
+  sim?: boolean; // úkon, který udělal zaměstnanec v simulaci (zapisuje hra, terminál ho jen ukazuje)
 };
 const isTermAction = (x: unknown): x is TermAction => {
   const a = x as Partial<TermAction> | null;
@@ -11788,10 +11789,11 @@ const TERM_LABEL: Record<string, string> = {
   price: "Kontrola ceny", restock: "Doplnění", missing: "Chybějící zboží", count: "Inventura", writeoff: "Odpis", expiry: "Kontrola expirace",
   discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží", bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny",
   fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
+  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny",
 };
-const TERM_STOCK = ["restock", "bake", "writeoff", "count", "discount", "receive", "issue"];
+const TERM_STOCK = ["restock", "bake", "writeoff", "count", "discount", "receive", "issue", "rescue"];
 // U těchto úkonů má smysl hlídat, jestli byly doložené (sken, počet, foto), nebo jen potvrzené.
-const TERM_VERIFIABLE = ["price", "restock", "count", "writeoff", "expiry", "receive", "issue", "bake", "check", "inspect", "task"];
+const TERM_VERIFIABLE = ["price", "restock", "count", "writeoff", "expiry", "receive", "issue", "bake", "check", "inspect", "task", "rescue"];
 // Promítnutí úkonu do položky. STEJNÁ funkce je v app/terminal/page.tsx (applyStock) – při změně uprav obě.
 function applyTerminalStock(p: Product, a: TermAction, day: number): Product {
   const q = Math.max(0, Math.round(a.qty ?? 0));
@@ -11818,6 +11820,11 @@ function applyTerminalStock(p: Product, a: TermAction, day: number): Product {
       return { ...p, warehouse: Math.max(0, p.warehouse - Math.max(0, Math.round(a.qty2 ?? 0))) };
     case "issue":
       return { ...p, warehouse: Math.max(0, p.warehouse - q) };
+    case "rescue": {
+      // Do tašek s ovocem a zeleninou jde jen to, co je na regále.
+      const left = Math.max(0, p.shelf - Math.min(q, p.shelf));
+      return { ...p, shelf: left, ...(left === 0 ? { discount: false, discountPct: undefined } : {}) };
+    }
     default:
       return p;
   }
@@ -11830,9 +11837,44 @@ const termText = (a: TermAction) => {
     case "check": case "msg": return a.note ?? "";
     case "task": return `${a.note} – ${a.reason}`;
     case "fault": case "inspect": return `${a.reason}: ${a.note}`;
+    case "rescue": return `${a.productName ?? ""} · ${a.qty ?? 0} ks do tašek`;
+    case "cash": return `${a.qty ? `${a.qty > 0 ? "+" : "−"}${Math.abs(a.qty)} Kč` : "zásuvka sedí"}`;
+    case "handover": return a.note ?? "";
     default: return `${a.productName ?? ""}${a.qty != null ? ` · ${a.qty}${a.type === "discount" ? " %" : a.type === "price" ? " Kč" : " ks"}` : ""}${a.reason ? ` · ${a.reason}` : ""}`;
   }
 };
+
+/* ---------- Práce zaměstnanců přes terminál ---------- */
+// Co v simulaci udělají zaměstnanci sami (doplnění, pečení, odpisy, příjem, čipování, kontroly…), se zapíše jako úkon
+// v terminálu pod jejich jménem. Hra zapisuje do vlastního klíče, terminál ho jen čte – data si navzájem nepřepisují.
+const TERM_SIM_KEY = "sms-terminal-sim-v1";
+const TERM_INFO_KEY = "sms-terminal-info-v1";
+const TERM_SIM_MAX = 900;
+type TermInfo = { day: number; hour: number; people: Record<string, { brk?: string; till?: boolean }> };
+const termRoleOf = (e?: Employee): string => (!e ? "zam" : e.id.startsWith("mgr-") ? "ved" : e.role ? "zast"
+  : e.position === "Hlavní pokladní" ? "pokl" : e.position === "Skladník" || e.position === "Krabicování / doplňování" ? "sklad" : "zam");
+// Spolehlivější lidé zboží naskenují, ostatní úkon občas jen odkliknou.
+const termProof = (e?: Employee): TermProof => (Math.random() < 0.5 + 0.09 * (e?.skills?.spolehlivost ?? 3) ? "scan" : "none");
+const gameMs = (d: number, minute: number) => {
+  const b = GAME_START_MS == null ? new Date() : new Date(GAME_START_MS);
+  return new Date(b.getFullYear(), b.getMonth(), b.getDate() + d - 1).getTime() + Math.round(minute) * 60000;
+};
+const simAct = (e: Employee | undefined, d: number, minute: number, type: string, proof: TermProof, extra: Partial<TermAction> = {}): TermAction => ({
+  id: crypto.randomUUID(), at: gameMs(d, minute), day: d, by: e?.id ?? "sim", byName: e?.name ?? "Směna", role: termRoleOf(e), type, proof, sim: true, ...extra,
+});
+const HACCP_ITEMS: { ref: string; text: string; lo: number; hi: number; kind?: EquipKind; cat?: Category }[] = [
+  { ref: "haccp-mopro", text: "Teplota chladicího regálu MOPRO", lo: 2.5, hi: 5.5, kind: "chlazení", cat: "MOPRO" },
+  { ref: "haccp-maso", text: "Teplota chladicího pultu MASO", lo: 0.5, hi: 3.5, kind: "chlazení", cat: "MASO" },
+  { ref: "haccp-mraz", text: "Teplota mrazicích boxů", lo: -22, hi: -18.5, kind: "mrazák" },
+];
+const CHECK_TEXT: Record<string, string> = {
+  "open-vstup": "Vstup, vozíky a košíky čisté a připravené", "open-podlaha": "Podlahy suché, bez překážek", "open-regaly": "Regály srovnané, uličky průchozí", "open-cenovky": "Akční cenovky na svých místech",
+  "haccp-pulty": "Pulty a nářadí u masa vydezinfikované", "haccp-pekarna": "Pekárna: plechy, pec a pracovní plocha čisté", "haccp-ruce": "Mýdlo, dezinfekce a ručníky doplněné",
+  "day-ovoce": "Ovoce a zelenina přebrané, shnilé kusy pryč", "day-kose": "Koše na prodejně vynesené", "day-wc": "Toalety a zázemí uklizené", "day-sklad": "Sklad: průchody volné, kartony slisované",
+  "cash-pasy": "Pokladní pásy a skenery otřené", "cash-tasky": "Tašky a účtenkové kotoučky doplněné", "cash-zona": "Pokladní zóna doplněná a srovnaná",
+  "close-cerstve": "Čerstvé pulty uklizené, zboží zakryté", "close-podlahy": "Podlahy vytřené", "close-odpad": "Odpad a kartony odvezené", "close-dvere": "Zadní vchod a sklad zamčené",
+};
+const TERM_AREAS = ["Vstup a vozíky", "Ovoce a zelenina", "Pečivo", "Chlazené zboží", "Mražené zboží", "Maso a uzeniny", "Trvanlivé a nápoje", "Drogerie", "Pokladny", "Sklad", "Zázemí"];
 
 const PLAN_KEY = "sms-plan-v1";
 const MAIL_KEY = "sms-mail-v1";
@@ -13823,6 +13865,22 @@ export default function Home() {
   /* --- Terminál: načíst úkony ze stránky /terminal a promítnout je do hry --- */
   const [termApplied, setTermApplied, termReady] = usePersisted<string[]>("sms-terminal-applied-v1", [], (x) => Array.isArray(x) && x.every((s) => typeof s === "string"));
   const [termActions, setTermActions] = useState<TermAction[]>([]);
+  // Úkony zaměstnanců ze simulace (zapisuje hra, terminál je ukazuje) a co terminál potřebuje vědět o dnešku.
+  const [simActs, setSimActs] = usePersisted<TermAction[]>(TERM_SIM_KEY, [], Array.isArray);
+  const [, setTermInfo] = usePersisted<TermInfo | null>(TERM_INFO_KEY, null, (x) => x === null || isRecord(x));
+  // Terminál potřebuje vědět, kdo má kdy pauzu a kdo teď sedí na pokladně.
+  useEffect(() => {
+    if (!clockReady) return;
+    const people: TermInfo["people"] = {};
+    safePlan.forEach((s) => s.members.forEach((x) => {
+      const b = breakStart(s, x);
+      const till = !!ops.till && ops.till.day === day && ops.till.h === hour && (ops.till.ids ?? []).includes(x.employeeId);
+      people[x.employeeId] = { ...(b != null ? { brk: `${minToTime(b)}–${minToTime(b + BREAK_MIN)}` } : {}), ...(till ? { till: true } : {}) };
+    }));
+    setTermInfo({ day, hour, people });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, hour, clockReady, safePlan, ops.till]);
+  const logSim = (list: TermAction[]) => { if (list.length) setSimActs((l) => [...l, ...list].sort((a, b) => a.at - b.at).slice(-TERM_SIM_MAX)); };
   const termSeen = useRef(new Set<string>());
   useEffect(() => {
     let alive = true;
@@ -13856,6 +13914,8 @@ export default function Home() {
     const woList: WriteOffRec[] = [];
     const newMails: Mail[] = [];
     let loss = 0;
+    let rescueUnits = 0;
+    let rescueValue = 0;
     const lossOf = (p: Product, n: number) => Math.round(n * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
     fresh.forEach((a) => {
       if (a.day < day - 1) return; // staré úkony (hra byla dlouho zavřená) se už do skladu nepromítají
@@ -13906,6 +13966,15 @@ export default function Home() {
           mail(`Nedostatek na prodejně: ${a.reason ?? ""}`, `${a.note ?? ""}\n\nZ obchůzky prodejny v terminálu${a.photo ? " – fotka je v terminálu v Činnostech týmu" : ""}.`, "Normální");
           addEvent("📱", "gold", `Nedostatek: ${a.reason ?? ""}`, `${a.note ?? ""} · ${who}`);
         }
+      } else if (a.type === "rescue") {
+        if (p) {
+          const n = Math.min(Math.max(0, Math.round(a.qty ?? 0)), p.shelf);
+          if (n > 0) {
+            rescueUnits += n;
+            rescueValue += n * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR;
+            addEvent("🥕", "green", `Do tašek: ${p.name}`, `${n} ks · ${who} · ${tag}`);
+          }
+        }
       } else if (a.type === "msg") {
         mail(`Zpráva z terminálu – ${a.byName}`, `${a.note ?? ""}\n\nOdpovědět můžeš v terminálu v části Komunikace.`, "Normální");
       }
@@ -13915,6 +13984,20 @@ export default function Home() {
       }
     });
     if (stockActs.length) setProducts((cur) => cur.map((p) => stockActs.filter((a) => a.productId === p.id).reduce((x, a) => applyTerminalStock(x, a, day), p)));
+    if (rescueUnits > 0) {
+      // Ovoce a zelenina z terminálu → tašky na regále (ke stávajícím dnešním).
+      const bags = Math.max(1, Math.round(rescueUnits / RESCUE_UNITS));
+      setProducts((cur) => {
+        const old = cur.find((x) => x.id === RESCUE_ID);
+        const have = old && old.expires >= day ? old.shelf : 0;
+        return [...cur.filter((x) => x.id !== RESCUE_ID), { ...rescueProduct(have + bags, day) }];
+      });
+      setOps((o) => {
+        const key = String(day);
+        const r = o.rescue?.[key] ?? { bags: 0, units: 0, value: 0, rotten: 0, by: "terminál", sold: 0, wasted: 0, items: [] };
+        return { ...o, rescue: { ...o.rescue, [key]: { ...r, bags: r.bags + bags, units: r.units + rescueUnits, value: Math.round(r.value + rescueValue) } } };
+      });
+    }
     if (loss) setToday((t) => ({ ...t, writeOffs: t.writeOffs + loss }));
     woList.forEach(logWriteOff);
     if (newMails.length) setMails((list) => [...newMails, ...list]);
@@ -14013,6 +14096,8 @@ export default function Home() {
     let bakePl = cur.bakePlan;
     let O: OpsState = cur.ops ?? EMPTY_OPS;
     const bossNew: BossMsg[] = [];
+    const simNew: TermAction[] = []; // co zaměstnanci udělali přes terminál
+    const byName = (n: string) => emps.find((e) => e.name === n);
     const S = { ...DEFAULT_AUTO, ...cur.autoSettings };
     // Plán směn pro konkrétní den (vlastní plán dne, jinak šablona).
     const planFor = (dd: number) =>
@@ -14081,6 +14166,22 @@ export default function Home() {
       let atTill = new Set<string>();
       let tillNow: TillCalc | null = null;
       const hh = `${pad(h)}:00`;
+      // Terminál: čipování příchodu, pauzy a odchodu (podle času ve směně, s pár minutami rozptylu).
+      {
+        const w0 = ((h - 1 + 24) % 24) * 60, w1 = w0 + 60;
+        const inW = (m: number) => m >= w0 && m < w1;
+        planFor(dh).filter((s) => !s.inventory && !isOvernight(s)).forEach((s) => s.members.forEach((x) => {
+          const e = byId.get(x.employeeId);
+          if (!e || !isPresent(e) || e.external) return;
+          const { a: st0, b: en0 } = workSpan(s, x);
+          const jit = [...x.employeeId].reduce((n, ch) => n + ch.charCodeAt(0), dh) % 9;
+          const punch = (m: number, step: string) => { if (inW(m)) simNew.push(simAct(e, dh, m, "clock", "count", { reason: step })); };
+          punch(st0 - 6 + jit, "Příchod");
+          const bs = breakStart(s, x);
+          if (bs != null && bs < 1440) { punch(bs, "Začátek pauzy"); punch(bs + BREAK_MIN, "Konec pauzy"); }
+          if (en0 < 1440) punch(en0 + (jit % 5), "Odchod");
+        }));
+      }
 
       // Prodej zboží (otevřeno 7–21). Tržby závisí na tom, jestli jsou obsazené směny.
       // Vybavení: dokončené opravy, nové poruchy, Martin sám opraví, co umí, a kažení zboží v nefunkčním chlazení.
@@ -14166,7 +14267,7 @@ export default function Home() {
           const emp = { ...td.emp };
           tillNow.ids.forEach((id) => { emp[id] = (emp[id] ?? 0) + 1; });
           const lost = queueCap < 1 ? (storeRevenue * (1 - queueCap)) / queueCap : 0;
-          const rec: TillHour = { h, need: tillNow.need, open: tillNow.open, queue: tillNow.queue, wait: tillNow.wait, names: tillNow.names, ...(tillNow.brk ? { brk: tillNow.brk } : {}) };
+          const rec: TillHour = { h, need: tillNow.need, open: tillNow.open, queue: tillNow.queue, wait: tillNow.wait, names: tillNow.names, ids: tillNow.ids, ...(tillNow.brk ? { brk: tillNow.brk } : {}) };
           O = { ...O, tills: { ...keepDays(O.tills, dh - 6), [key]: { hours: [...td.hours.filter((x) => x.h !== h), rec], emp, lost: Math.round(td.lost + lost) } }, till: { ...rec, day: dh } };
           const prevH = td.hours.find((x) => x.h === h - 1);
           if (tillNow.open < tillNow.need && (!prevH || prevH.open >= prevH.need)) {
@@ -14201,6 +14302,15 @@ export default function Home() {
         }
         return withInbound({ ...p, warehouse: p.warehouse + fits }, list.filter((x) => x.at > t));
       });
+      if (deliveredLines.length) {
+        // Terminál: příjem závozu skenuje skladník / krabicování (jinak vedoucí).
+        const rcv = duty.map(({ x }) => x).find((x) => ["Krabicování / doplňování", "Skladník", "Brigádník"].includes(x.position)) ?? duty.find(({ x }) => x.position === "Vedení směny")?.x;
+        const re = rcv ? byId.get(rcv.employeeId) : undefined;
+        deliveredLines.filter((x) => x.qty > 0).slice(0, 25).forEach((x, i) => {
+          const pr = prods.find((p2) => p2.name === x.name);
+          simNew.push(simAct(re, dh, ((h - 1 + 24) % 24) * 60 + 5 + i * 2, "receive", Math.random() < 0.85 ? "scan" : "count", { productId: pr?.id, productName: x.name, qty: x.qty, qty2: 0, note: x.express ? "expres" : "ranní závoz" }));
+        });
+      }
       if (deliveredLines.length) {
         const exp = deliveredLines.filter((x) => x.express);
         const norm = deliveredLines.filter((x) => !x.express);
@@ -14369,9 +14479,58 @@ export default function Home() {
             tasks = tasks.filter((k2) => k2.productId !== RESCUE_ID);
           }
           O = { ...O, rescue: { ...keepDays(O.rescue, dh - 13), [String(dh)]: { bags, units, value: Math.round(value), rotten, by: who, sold: 0, wasted: 0, items: items.slice(0, 8) } } };
+          const fe = byId.get(freshOn.x.employeeId);
+          items.slice(0, 12).forEach((it, i) => {
+            const nm = it.replace(/ \d+$/, "");
+            const pr = prods.find((p2) => p2.name === nm);
+            simNew.push(simAct(fe, dh, 6 * 60 + 10 + i * 2, "rescue", termProof(fe), { productId: pr?.id, productName: nm, qty: Number(it.split(" ").pop()) || 0 }));
+          });
           ev("🥕", "green", bags ? `Tašky s ovocem a zeleninou: ${bags}` : "Ranní kontrola ovoce a zeleniny",
             bags ? `${who} zachránil(a) ${units} ks (≈ ${money(value)})${rotten ? `, ${rotten} ks zkažených šlo do odpisu` : ""}` : `${who}: všechno vypadá dobře${rotten ? `, ${rotten} ks zkažených do odpisu` : ""}`, t);
         }
+      }
+
+      // Terminál: běžné kontroly během dne, jak je dělají lidé na směně.
+      if (!sea?.closed && duty.length) {
+        const w0 = ((h - 1 + 24) % 24) * 60;
+        const lead = duty.find(({ x }) => x.position === "Vedení směny");
+        const le = lead ? byId.get(lead.x.employeeId) : undefined;
+        const fresh = duty.find(({ x }) => x.fresh);
+        const fe = fresh ? byId.get(fresh.x.employeeId) : le;
+        const floor = duty.filter(({ x }) => !["Hlavní pokladní", "Vedení směny"].includes(x.position));
+        const anyFloor = floor.length ? byId.get(pick(floor).x.employeeId) : le;
+        const cashier = duty.find(({ x }) => x.position === "Hlavní pokladní");
+        const ce = cashier ? byId.get(cashier.x.employeeId) : undefined;
+        const chk = (e: Employee | undefined, m: number, ref: string, extra: Partial<TermAction> = {}) =>
+          simNew.push(simAct(e, dh, m, "check", extra.qty != null ? "count" : "none", { ref, note: CHECK_TEXT[ref] ?? ref, ...extra }));
+        if (h === 7) ["open-vstup", "open-podlaha", "open-regaly", "open-cenovky"].forEach((r, i) => chk(le ?? anyFloor, w0 + 30 + i * 3, r));
+        if (h === 8 && fe) {
+          HACCP_ITEMS.forEach((it, i) => {
+            const broken = eqList.some((e) => e.broken && e.kind === it.kind && (!it.cat || e.category === it.cat));
+            const v = Math.round((broken ? it.hi + 3 + Math.random() * 4 : it.lo + Math.random() * (it.hi - it.lo)) * 10) / 10;
+            chk(fe, w0 + 5 + i * 4, it.ref, { qty: v, note: `${it.text}: ${String(v).replace(".", ",")} °C${broken ? " – MIMO NORMU" : ""}` });
+          });
+          ["haccp-pulty", "haccp-ruce"].forEach((r, i) => chk(fe, w0 + 20 + i * 3, r));
+        }
+        if (h === 9 && fe) {
+          prods.filter((p) => p.shelfLife <= 30 && p.shelf > 0 && !p.rescue && p.expires - d <= 1).slice(0, 8).forEach((p, i) =>
+            simNew.push(simAct(fe, dh, w0 + 10 + i * 3, "expiry", termProof(fe), { productId: p.id, productName: p.name, qty: p.expires - d, reason: p.expires < d ? "PROŠLÉ na regále – staženo, čeká na odpis" : "Zkontrolováno – v pořádku" })));
+        }
+        if (h === 10) {
+          const att = duty.find(({ x }) => x.position === "Attendant");
+          const ae = att ? byId.get(att.x.employeeId) : le;
+          prods.filter((p) => (p.discount || p.promo) && p.shelf > 0).slice(0, 6).forEach((p, i) =>
+            simNew.push(simAct(ae, dh, w0 + 15 + i * 3, "price", termProof(ae), { productId: p.id, productName: p.name, qty: Math.round(p.price * (1 - discPct(p) / 100) * 100) / 100, reason: "Cenovka souhlasí" })));
+        }
+        if (h === 11 && ce) ["cash-pasy", "cash-tasky", "cash-zona"].forEach((r, i) => chk(ce, w0 + 40 + i * 2, r));
+        if (h === 13) ["day-ovoce", "day-kose", "day-wc", "day-sklad"].forEach((r, i) => chk(anyFloor, w0 + 20 + i * 5, r));
+        if ((h === 10 || h === 16) && le) {
+          [...TERM_AREAS].sort(() => Math.random() - 0.5).slice(0, 4).forEach((ar, i) => {
+            const bad = (ar === "Ovoce a zelenina" || ar === "Chlazené zboží" || ar === "Maso a uzeniny") && prods.some((p) => levelOf(p, d) === "expired" && (ar === "Ovoce a zelenina" ? p.category === "Ovoce a zelenina" : ar === "Maso a uzeniny" ? p.category === "MASO" : p.category === "MOPRO"));
+            simNew.push(simAct(le, dh, w0 + 5 + i * 6, "inspect", Math.random() < 0.35 ? "photo" : "none", { reason: ar, note: bad ? "prošlé zboží na regále" : "V pořádku", ...(bad ? { ref: "nedostatek" } : {}) }));
+          });
+        }
+        if (h === 21) ["close-cerstve", "close-podlahy", "close-odpad", "close-dvere"].forEach((r, i) => chk(le ?? anyFloor, w0 + 30 + i * 6, r));
       }
 
       // Kontroly zvenku: audit od Tomáše, ČOI, hygiena, SZPI, kontrolní nákup alkoholu a tabáku, mystery shopper.
@@ -14445,6 +14604,7 @@ export default function Home() {
           if (openMails) lines.push(`Nevyřízené e-maily: ${openMails}`);
           const ho: Handover = { id: crypto.randomUUID(), day: dh, at: s.end, from: s.name, to: next.name, toDay: sameDay ? dh : dh + 1, author, auto: lines };
           O = { ...O, hand: [ho, ...(O.hand ?? [])].slice(0, 60) };
+          if (authorM) simNew.push(simAct(byId.get(authorM.employeeId), dh, end - 5, "handover", "none", { note: `${s.name} → ${next.name}: ${lines.length ? lines.slice(0, 3).join(" · ") : "bez problémů"}` }));
           ev("✎", "gold", `Předávka směny: ${s.name} → ${next.name}`, `${author === "—" ? "Na směně nebyl vedoucí – předvyplnil systém" : `Zapsal(a) ${author}`} · ${lines.length ? `${lines.length} ${czPlural(lines.length, "bod", "body", "bodů")}` : "bez problémů"} – Provoz → Předávka`, t);
         });
         // Vedoucí další směny předávku po příchodu potvrdí.
@@ -14486,6 +14646,7 @@ export default function Home() {
             acc = { ...acc, income: acc.income + total };
             tx(dh, "Příjem", "Přebytek na pokladnách", total, rows.filter((r) => r.diff > 0).map((r) => `${r.name} ${cashDiffText(r.diff)}`).join(", "), "21:45");
           }
+          rows.forEach((r, i) => simNew.push(simAct(emps.find((e) => e.id === r.id), dh, 21 * 60 + 10 + i * 4, "cash", "count", { qty: r.diff, note: `zásuvka po ${r.hours} h na pokladně`, reason: r.diff === 0 ? "sedí" : r.diff < 0 ? "manko" : "přebytek" })));
           const off = rows.filter((r) => r.diff !== 0);
           ev("Kč", total < 0 ? "red" : "green", "Uzávěrka pokladen", off.length ? `${off.map((r) => `${r.name} ${cashDiffText(r.diff)}`).join(", ")} · přepočítal(a) ${by}` : `Všech ${rows.length} zásuvek sedí ✓ · přepočítal(a) ${by}`, t);
           rows.filter((r) => r.repeat).forEach((r) => ev("!", "red", `Opakované manko: ${r.name}`, "Za posledních 14 dní už ne poprvé – zvaž napomenutí (Provoz → Pokladny a fronty)", t));
@@ -14500,6 +14661,8 @@ export default function Home() {
           if (freshOn) {
             const dueIds = new Set(due.map((p) => p.id));
             prods = prods.map((p) => (dueIds.has(p.id) ? { ...p, discount: true, discountPct: eveningPct(p) } : p));
+            const fe = byId.get(freshOn.x.employeeId);
+            due.forEach((p, i) => simNew.push(simAct(fe, dh, (h - 1) * 60 + 3 + i, "discount", termProof(fe), { productId: p.id, productName: p.name, qty: eveningPct(p), reason: "večerní sleva pečiva" })));
             ev("%", "green", `Večerní sleva pečiva: ${due.length} ${czPlural(due.length, "druh", "druhy", "druhů")}`, `Zlevnil(a) ${byId.get(freshOn.x.employeeId)?.name ?? "čerstvost"} – ${due.slice(0, 4).map((p) => `${p.name} −${eveningPct(p)} %`).join(", ")}${due.length > 4 ? "…" : ""}`, t);
           } else {
             ev("⚠", "red", "Večerní sleva pečiva neproběhla", `Na směně není nikdo na čerstvosti – ${due.length} ${czPlural(due.length, "druh končí", "druhy končí", "druhů končí")} dnes bez slevy`, t);
@@ -15137,6 +15300,19 @@ export default function Home() {
     if (bakeSt !== cur.bakeStats) setBakeStats(bakeSt);
     if (bakePl !== cur.bakePlan) setBakePlan(bakePl);
     if (O !== (cur.ops ?? EMPTY_OPS)) setOps(O);
+    // Odpisy ze simulace a doplnění bez tebe jsou taky úkony zaměstnanců v terminálu.
+    woNew.forEach((w) => {
+      const e = byName(w.by);
+      const [hh2, mm2] = w.time.split(":").map(Number);
+      simNew.push(simAct(e, w.day, Math.max(0, (hh2 || 0) * 60 + (mm2 || 0) - 1 - Math.floor(Math.random() * 40)), "writeoff", w.reason === "Prošlé" ? termProof(e) : Math.random() < 0.4 ? "photo" : termProof(e),
+        { productId: w.productId, productName: w.name, qty: w.qty, reason: w.reason, note: w.note, ...(e ? {} : { byName: w.by }) }));
+    });
+    awayNew.filter((r) => r.kind !== "Chybí ve skladu").forEach((r) => {
+      const e = r.byId ? emps.find((x) => x.id === r.byId) : undefined;
+      const [hh2] = r.time.split(":").map(Number);
+      simNew.push(simAct(e, r.day, Math.max(0, ((hh2 || 1) - 1) * 60 + Math.floor(Math.random() * 55)), r.kind === "Upečeno" ? "bake" : "restock", termProof(e), { productId: r.productId, productName: r.name, qty: r.qty }));
+    });
+    logSim(simNew);
     if (bossNew.length) setBossMsgs((l) => [...l, ...bossNew]);
     if (leaveList !== cur.leaves) setLeaves(leaveList);
     if (candList !== cur.candidates) setCandidates(candList);
@@ -15244,6 +15420,11 @@ export default function Home() {
           expires: xBase === 0 ? day + x.shelfLife : x.expires, discount: xBase === 0 ? false : x.discount, discountPct: xBase === 0 ? undefined : x.discountPct,
         };
       }));
+      {
+        const e = employees.find((x) => x.id === k.employeeId);
+        logSim([{ ...simAct(e, day, 0, isBake(p) ? "bake" : "restock", termProof(e), { productId: p.id, productName: p.name, qty }), at: nowMs ?? Date.now() }]);
+        if (expired) logSim([{ ...simAct(e, day, 0, "writeoff", termProof(e), { productId: p.id, productName: p.name, qty: p.shelf, reason: "Prošlé", note: isBake(p) ? "staré pečivo při pečení" : "vyřazeno při doplňování" }), at: (nowMs ?? Date.now()) - 60000 }]);
+      }
       if (isBake(p)) {
         setOps((o) => bakeAddDone(o, day, p.id, qty));
         addEvent("◐", "green", `Upečeno: ${p.name}`, `${name} upekl(a) ${qty} ks z polotovaru${expired ? " a vyřadil(a) staré pečivo" : ""} · ${mmss(k.durationMs ?? 0)}`);
@@ -15798,15 +15979,16 @@ export default function Home() {
               })()}
 
               {(() => {
-                const mine = termActions.filter((a) => a.type !== "scan" && a.day >= day - 1);
-                const todayWork = termActions.filter((a) => a.day === day && TERM_VERIFIABLE.includes(a.type));
+                const allTerm = [...termActions, ...simActs].sort((a, b) => a.at - b.at);
+                const mine = allTerm.filter((a) => a.type !== "scan" && a.day >= day - 1 && a.at <= (nowMs ?? Infinity));
+                const todayWork = allTerm.filter((a) => a.day === day && TERM_VERIFIABLE.includes(a.type));
                 const proven = todayWork.filter((a) => a.proof !== "none").length;
                 return (
                   <section className="panel" style={{ marginBottom: 16 }}>
                     <div className="panel-heading">
                       <div>
                         <h2>📱 Terminál zaměstnanců</h2>
-                        <p>{todayWork.length ? `Dnes ${todayWork.length} úkonů: ${proven} doložených (sken, počet, foto) a ${todayWork.length - proven} jen potvrzených.` : "Dnes zatím nikdo nic nezapsal. Zaměstnanci pracují na adrese /terminal."}</p>
+                        <p>{todayWork.length ? `Dnes ${todayWork.length} úkonů celého týmu: ${proven} doložených (sken, počet, foto) a ${todayWork.length - proven} jen odkliknutých. Podrobnosti po lidech jsou v terminálu → Výsledky.` : "Dnes zatím nikdo nic nezapsal. Všichni zaměstnanci pracují přes terminál (/terminal)."}</p>
                       </div>
                       <a className="text-button" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>Otevřít terminál ↗</a>
                     </div>
