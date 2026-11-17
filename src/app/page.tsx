@@ -10989,6 +10989,8 @@ function ShiftViewBar({ view, setView, openFixes }: {
 // Kdo pracuje déle než 6 hodin, musí mít nejpozději po 6 hodinách práce aspoň 30 minut pauzu.
 const BREAK_MIN = 30;
 const BREAK_AFTER_H = 6;
+const BREAK_PEAK_FROM = 16 * 60; // ve špičce se na pauzu nechodí (pokud to jde)
+const BREAK_PEAK_TO = 19 * 60;
 // Čas člověka ve směně v minutách od půlnoci (přes půlnoc konec + 1440).
 const workSpan = (s: { start: string; end: string }, x: Member) => {
   const t = memberTimes(s, x);
@@ -11007,14 +11009,24 @@ const breakStart = (s: { start: string; end: string }, x: Member): number | null
     if (m < a) m += 1440;
     if (m >= a && m + BREAK_MIN <= b) return m;
   }
-  // Bez vlastního času: kolem poloviny směny, ale každý trochu jinak (aby neodešli na pauzu všichni najednou).
+  // Bez vlastního času: pauzy se rozloží po 30 min, aby neodešli všichni najednou, a mimo špičku 16–19 h.
+  // Nejdřív hlavní pokladní, pak ti, co odbíhají na pokladnu, pak ostatní – každý dostane jiný čas.
   const mid = a + Math.round((b - a - BREAK_MIN) / 2 / 15) * 15;
-  const spread = (([...x.employeeId].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 5) - 2) * 30
-    + (x.position === "Hlavní pokladní" ? -45 : x.coversCash ? 45 : 0); // hlavní pokladní dřív, kdo odbíhá na pokladnu později
-
-  const lo = Math.max(a + 60, b - BREAK_MIN - BREAK_AFTER_H * 60);
+  const lo = Math.ceil(Math.max(a + 60, b - BREAK_MIN - BREAK_AFTER_H * 60) / 30) * 30;
   const hi = Math.min(b - BREAK_MIN - 30, a + BREAK_AFTER_H * 60);
-  return lo <= hi ? Math.max(lo, Math.min(hi, mid + spread)) : Math.min(mid, a + BREAK_AFTER_H * 60);
+  if (lo > hi) return Math.min(mid, a + BREAK_AFTER_H * 60);
+  const slots: number[] = [];
+  for (let m = lo; m <= hi; m += 30) slots.push(m);
+  const peak = (m: number) => { const v = m % 1440; return v + BREAK_MIN > BREAK_PEAK_FROM && v < BREAK_PEAK_TO; };
+  const calm = slots.filter((m) => !peak(m));
+  const near = (l: number[]) => [...l].sort((p, q) => Math.abs(p - mid) - Math.abs(q - mid) || p - q);
+  const order = [...near(calm), ...near(slots.filter((m) => peak(m)))]; // když klidné časy dojdou, zbytek jde do špičky
+  const rank = (y: Member) => (y.position === "Hlavní pokladní" ? 0 : y.coversCash ? 1 : 2);
+  const crew = ("members" in s && Array.isArray((s as Shift).members) ? (s as Shift).members : [x])
+    .filter((y) => !y.brk && needsBreak(s, y))
+    .sort((p, q) => rank(p) - rank(q) || p.employeeId.localeCompare(q.employeeId));
+  const i = Math.max(0, crew.findIndex((y) => y.employeeId === x.employeeId));
+  return order[i % order.length];
 };
 const hText = (h: number) => String(Math.round(h * 100) / 100).replace(".", ",");
 const breakIssue = (s: { start: string; end: string }, x: Member): string | null => {
