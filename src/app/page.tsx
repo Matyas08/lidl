@@ -11404,7 +11404,7 @@ function MonthPrint({ mc, dateOf, onClose }: { mc: { month: number; rows: PayRow
   );
 }
 
-function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, onCloseMonth, onDiscipline, onOpenFixes, onOpenPlan, tab, setTab }: {
+function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, onCloseMonth, onDiscipline, onOpenFixes, onOpenPlan, tab, setTab, hideTabs = false }: {
   ops: OpsState;
   day: number;
   hour: number;
@@ -11419,6 +11419,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
   onOpenPlan: () => void;
   tab: OpsTab;
   setTab: (t: OpsTab) => void;
+  hideTabs?: boolean;
 }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [printM, setPrintM] = useState<number | null>(null);
@@ -11444,7 +11445,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
 
   return (
     <div>
-      <div role="group" aria-label="Provoz" style={{ display: "flex", flexWrap: "wrap", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden", background: "#fff", marginTop: 22, marginBottom: 16, width: "fit-content" }}>
+      {!hideTabs && <div role="group" aria-label="Provoz" style={{ display: "flex", flexWrap: "wrap", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden", background: "#fff", marginTop: 22, marginBottom: 16, width: "fit-content" }}>
         {OPS_TABS.map((t, i) => (
           <button key={t} style={btn(tab === t, i === 0)} aria-pressed={tab === t} onClick={() => setTab(t)}>
             {t}
@@ -11453,7 +11454,8 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
             {t === "Uzávěrka měsíce" && monthNeedsClose ? badge(1) : null}
           </button>
         ))}
-      </div>
+      </div>}
+      {hideTabs && <div style={{ height: 6 }} />}
 
       {tab === "Pokladny a fronty" && (
         <>
@@ -11745,21 +11747,20 @@ function RescuePanel({ rescue, day, dateOf, freshName }: { rescue: Record<string
   );
 }
 
-const navigation = [
-  { icon: "▦", label: "Přehled" },
-  { icon: "♙", label: "Zaměstnanci" },
-  { icon: "◷", label: "Plán směn", text: "Docházka" },
-  { icon: "☀", label: "Dovolené" },
-  { icon: "⇄", label: "Výpomoc" },
-  { icon: "◎", label: "Training", text: "Zaučení a trenéři" },
-  { icon: "▣", label: "Zásoby a zboží" },
-  { icon: "☑", label: "Provoz", text: "Provoz směny" },
-  { icon: "♧", label: "Statistiky" },
-  { icon: "✉", label: "Komunikace" },
-  { icon: "✆", label: "WhatsApp" },
-  { icon: "▧", label: "Reporty" },
-  { icon: "⚙", label: "Nastavení" },
+// Hlavní menu: 7 skupin, každá má své záložky (stránky). Nastavení a terminál jsou dole u profilu.
+type NavTab = { label: string; page: string; ops?: OpsTab };
+type NavGroup = { icon: string; label: string; tabs: NavTab[] };
+const NAV_GROUPS: NavGroup[] = [
+  { icon: "▦", label: "Přehled", tabs: [{ label: "Přehled", page: "Přehled" }] },
+  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }] },
+  { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
+  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
+  { icon: "☑", label: "Provoz", tabs: [{ label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Reporty úseků", page: "Reporty" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }] },
+  { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
+  { icon: "♧", label: "Statistiky", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }] },
 ];
+const SETTINGS_GROUP: NavGroup = { icon: "⚙", label: "Nastavení", tabs: [{ label: "Nastavení", page: "Nastavení" }] };
+const groupOfPage = (page: string): NavGroup => NAV_GROUPS.find((g) => g.tabs.some((t) => t.page === page)) ?? SETTINGS_GROUP;
 
 // Přehled: rychlé akce u priorit.
 const OVR_CSS = `
@@ -12123,7 +12124,23 @@ export default function Home() {
   const monthCloseDue = !(ops.months ?? []).some((x) => x.month === curMonth) && day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM;
   // Neuzavřený minulý měsíc se připomíná jen první týden nového měsíce.
   const prevMonthOpen = curMonth > 1 && day <= firstDayOf(curMonth) + 6 && !(ops.months ?? []).some((x) => x.month === curMonth - 1) && payrolls.some((x) => x.month === curMonth - 1);
-  const opsAlerts = tillMissing + handOpen + (monthCloseDue ? 1 : 0) + (prevMonthOpen ? 1 : 0);
+  // Menu: aktivní skupina a záložka, odznaky po záložkách.
+  const activeGroup = groupOfPage(activePage);
+  const activeTab = activeGroup.tabs.find((t) => t.page === activePage && (!t.ops || t.ops === opsTab)) ?? activeGroup.tabs.find((t) => t.page === activePage);
+  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); setActivePage(t.page); };
+  const navBadge = (t: NavTab): number => {
+    switch (t.ops ?? t.page) {
+      case "Komunikace": return unread;
+      case "WhatsApp": return bossUnread + chatUnread;
+      case "Výpomoc": return openHelp;
+      case "Training": return trainingAlerts;
+      case "Plán směn": return openFixes;
+      case "Pokladny a fronty": return tillMissing;
+      case "Předávka směny": return handOpen;
+      case "Uzávěrka měsíce": return (monthCloseDue ? 1 : 0) + (prevMonthOpen ? 1 : 0);
+      default: return 0;
+    }
+  };
   // Kdo má teď na směně čerstvost (dělá večerní slevu pečiva).
   const freshMember = activeShifts.flatMap((s) => s.members).find((m) => m.fresh && dutyIds.has(m.employeeId));
   const freshName = freshMember ? employees.find((e) => e.id === freshMember.employeeId)?.name ?? null : null;
@@ -15395,7 +15412,7 @@ export default function Home() {
       key: "monthclose", count: (monthCloseDue ? 1 : 0) + (prevMonthOpen ? 1 : 0), dot: prevMonthOpen || day === curMonth * MONTH_DAYS ? "urgent" : "warning",
       title: prevMonthOpen ? `Neuzavřený ${curMonth - 1}. měsíc` : `Uzávěrka ${curMonth}. měsíce`,
       sub: `Mzdy · ${prevMonthOpen ? "mzdy už odešly z neověřené docházky – uzavři ho" : `potvrď docházku do ${dateOf(curMonth * MONTH_DAYS)}`}${openFixes ? ` · nejdřív ${openFixes} korektur` : ""}`,
-      open: () => { setActivePage("Provoz"); setOpsTab("Uzávěrka měsíce"); }, acts: [] as PrioAct[],
+      open: () => setActivePage("Uzávěrka měsíce"), acts: [] as PrioAct[],
     },
   ];
   // Zítřek na první pohled: obsazení směn, kdo chybí, závoz, žádosti.
@@ -15592,26 +15609,20 @@ export default function Home() {
 
         <div className="nav-caption">HLAVNÍ MENU</div>
         <nav className="navigation">
-          {navigation.map((item) => (
-            <button
-              key={item.label}
-              className={`nav-item ${activePage === item.label ? "active" : ""}`}
-              onClick={() => setActivePage(item.label)}
-            >
-              <span className="nav-icon">{item.icon}</span>
-              <span>{item.text ?? item.label}</span>
-              {item.label === "Komunikace" && unread > 0 && <span className="nav-badge">{unread}</span>}
-              {item.label === "WhatsApp" && bossUnread + chatUnread > 0 && <span className="nav-badge">{bossUnread + chatUnread}</span>}
-              {item.label === "Výpomoc" && openHelp > 0 && <span className="nav-badge">{openHelp}</span>}
-              {item.label === "Training" && trainingAlerts > 0 && <span className="nav-badge">{trainingAlerts}</span>}
-              {item.label === "Plán směn" && openFixes > 0 && <span className="nav-badge">{openFixes}</span>}
-              {item.label === "Provoz" && opsAlerts > 0 && <span className="nav-badge">{opsAlerts}</span>}
-            </button>
-          ))}
-          <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none" }} title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně">
-            <span className="nav-icon">📱</span>
-            <span>Terminál TC56 ↗</span>
-          </a>
+          {NAV_GROUPS.map((g) => {
+            const n = g.tabs.reduce((a, t) => a + navBadge(t), 0);
+            return (
+              <button
+                key={g.label}
+                className={`nav-item ${activeGroup.label === g.label ? "active" : ""}`}
+                onClick={() => openTab(g.tabs[0])}
+              >
+                <span className="nav-icon">{g.icon}</span>
+                <span>{g.label}</span>
+                {n > 0 && <span className="nav-badge">{n}</span>}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="sidebar-bottom">
@@ -15621,6 +15632,14 @@ export default function Home() {
             <p>Stabilizuj provoz a získej důvěru centrály.</p>
             <div className="progress-track"><div className="progress-value" /></div>
             <small>Úkol 1 ze 4</small>
+          </div>
+          <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+            <button className={`nav-item ${activePage === "Nastavení" ? "active" : ""}`} onClick={() => setActivePage("Nastavení")} title="Nastavení automatiky prodejny" style={{ flex: 1, margin: 0 }}>
+              <span className="nav-icon">⚙</span><span>Nastavení</span>
+            </button>
+            <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně" style={{ flex: 1, margin: 0, textDecoration: "none" }}>
+              <span className="nav-icon">📱</span><span>Terminál ↗</span>
+            </a>
           </div>
           <div className="profile">
             <div className="avatar">MT</div>
@@ -15635,7 +15654,7 @@ export default function Home() {
 
       <section className="workspace">
         <header className="topbar">
-          <div className="breadcrumb">PROVOZ <span>/</span> {activePage.toUpperCase()}</div>
+          <div className="breadcrumb">{activeGroup.label.toUpperCase()}{activeGroup.tabs.length > 1 && activeTab ? <> <span>/</span> {activeTab.label.toUpperCase()}</> : null}</div>
           <div className="topbar-right">
             <div className="live-indicator"><span /> ŽIVĚ · SKUTEČNÝ ČAS</div>
             <button className="icon-button" onClick={() => setNotice("Nemáš žádná nová systémová upozornění.")} aria-label="Upozornění">♧</button>
@@ -16040,7 +16059,24 @@ export default function Home() {
           ) : (
             <div className="subpage">
               <div className="eyebrow"><span className="eyebrow-line" /> SPRÁVA PRODEJNY</div>
-              <h1>{navigation.find((n) => n.label === activePage)?.text ?? activePage}</h1>
+              <h1>{activeGroup.label}</h1>
+              {activeGroup.tabs.length > 1 && (
+                <div role="tablist" aria-label={activeGroup.label} style={{ display: "flex", flexWrap: "wrap", gap: 4, borderBottom: "1px solid #d5dce5", margin: "6px 0 12px" }}>
+                  {activeGroup.tabs.map((t) => {
+                    const on = activeTab === t;
+                    const n = navBadge(t);
+                    return (
+                      <button key={t.label} role="tab" aria-selected={on} onClick={() => openTab(t)} style={{
+                        display: "inline-flex", alignItems: "center", gap: 8, padding: "10px 14px", border: 0, borderBottom: on ? "3px solid #2463eb" : "3px solid transparent",
+                        marginBottom: -1, background: "transparent", cursor: "pointer", font: "inherit", fontSize: 14, fontWeight: on ? 700 : 600, color: on ? "#1a3a8a" : "#475467",
+                      }}>
+                        {t.label}
+                        {n > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{n}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <p className="page-description">
                 {activePage === "Zaměstnanci"
                   ? "Spravuj svůj tým, pracovní smlouvy, docházku a měsíční mzdové náklady."
@@ -16061,7 +16097,9 @@ export default function Home() {
                   : activePage === "Komunikace"
                   ? "Zprávy z jiných prodejen a od centrály. Odpovídej, přiděluj úkoly a archivuj vyřešené."
                   : activePage === "Provoz"
-                  ? "Každodenní práce vedoucích směn: pokladny a fronty, uzávěrka pokladen, předávka směny, kontroly zvenku a uzávěrka měsíce pro mzdy."
+                  ? "Každodenní práce vedoucích směn: pokladny a fronty, uzávěrka pokladen, předávka směny a kontroly zvenku."
+                  : activePage === "Uzávěrka měsíce"
+                  ? "Potvrzení docházky za měsíc – hodiny, přesčasy, nemoci, dovolené a bonusy jako podklady pro mzdy."
                   : activePage === "Reporty"
                   ? `Reporty od vedoucích úseků – co je dobře, co je špatně, čerstvost, odpisy a úkoly. Chodí denně ve ${REPORT_HOUR}:00 a kdykoli si je můžeš zadat.`
                   : activePage === "WhatsApp"
@@ -16108,7 +16146,14 @@ export default function Home() {
                   onDiscipline={(id, kind, reason) => giveDiscipline(id, kind, reason)}
                   onOpenFixes={() => { setActivePage("Plán směn"); setShiftView("fix"); }}
                   onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }}
-                  tab={opsTab} setTab={setOpsTab} />
+                  tab={opsTab === "Uzávěrka měsíce" ? "Pokladny a fronty" : opsTab} setTab={setOpsTab} hideTabs />
+              ) : activePage === "Uzávěrka měsíce" ? (
+                <OpsPage ops={ops} day={day} hour={hour} dateOf={dateOf} rowsFor={monthRows} openFixesIn={fixesInMonth}
+                  onNote={handNote} onAck={handAck} onCloseMonth={closeMonth}
+                  onDiscipline={(id, kind, reason) => giveDiscipline(id, kind, reason)}
+                  onOpenFixes={() => { setActivePage("Plán směn"); setShiftView("fix"); }}
+                  onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }}
+                  tab="Uzávěrka měsíce" setTab={setOpsTab} hideTabs />
               ) : activePage === "Nastavení" ? (
                 <SettingsPage settings={{ ...DEFAULT_AUTO, ...autoSettings }} setSettings={setAutoSettings} onReset={resetAll} />
               ) : activePage === "Training" ? (
@@ -16147,7 +16192,7 @@ export default function Home() {
                   helpEmployees={helpEmployees} planOf={planOfDay} onSendHelp={sendHelp} dateOf={dateOf} onSent={scheduleReply} />
               ) : (
                 <div className="panel placeholder-panel">
-                  <div className="placeholder-icon">{navigation.find((item) => item.label === activePage)?.icon || "▦"}</div>
+                  <div className="placeholder-icon">{activeGroup.icon}</div>
                   <h2>Modul {activePage.toLowerCase()}</h2>
                   <p>Dalším krokem zde vytvoříme skutečné funkce, formuláře a ukládání dat.</p>
                   <button className="start-button" onClick={() => setActivePage("Přehled")}>← Zpět na přehled</button>
