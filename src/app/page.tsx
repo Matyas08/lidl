@@ -15804,24 +15804,18 @@ export default function Home() {
               </button>
             );
           })}
+          <div aria-hidden="true" style={{ height: 1, background: "rgba(255,255,255,.12)", margin: "8px 10px" }} />
+          <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none", whiteSpace: "nowrap" }} title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně">
+            <span className="nav-icon">📱</span>
+            <span>Terminál TC56 ↗</span>
+          </a>
+          <button className={`nav-item ${activePage === "Nastavení" ? "active" : ""}`} onClick={() => setActivePage("Nastavení")} style={{ whiteSpace: "nowrap" }} title="Nastavení automatiky prodejny">
+            <span className="nav-icon">⚙</span>
+            <span>Nastavení</span>
+          </button>
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="campaign-card">
-            <div className="campaign-icon">↗</div>
-            <strong>První týden</strong>
-            <p>Stabilizuj provoz a získej důvěru centrály.</p>
-            <div className="progress-track"><div className="progress-value" /></div>
-            <small>Úkol 1 ze 4</small>
-          </div>
-          <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-            <button className={`nav-item ${activePage === "Nastavení" ? "active" : ""}`} onClick={() => setActivePage("Nastavení")} title="Nastavení automatiky prodejny" style={{ flex: 1, margin: 0 }}>
-              <span className="nav-icon">⚙</span><span>Nastavení</span>
-            </button>
-            <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně" style={{ flex: 1, margin: 0, textDecoration: "none" }}>
-              <span className="nav-icon">📱</span><span>Terminál ↗</span>
-            </a>
-          </div>
           <div className="profile">
             <div className="avatar">MT</div>
             <div className="profile-text">
