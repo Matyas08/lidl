@@ -367,6 +367,40 @@ const memberCovers = (s: Shift, x: Member, min: number) => {
 const shiftsAtMin = (plan: Shift[], min: number): Shift[] => plan
   .map((s) => (s.members.some(hasOwnTime) ? { ...s, members: s.members.filter((x) => memberCovers(s, x, min)) } : s))
   .filter((s) => shiftCovers(s, min) || (s.members.length > 0 && s.members.some(hasOwnTime)));
+// Přesahy do jiné směny: kdo má vlastní čas (ručně nebo automaticky) mimo svou směnu, počítá se po tu dobu i do směny, do které zasahuje.
+type PlanSpill = { x: Member; e: Employee; home: Shift; a: number; b: number; after: boolean };
+const spillEnd = (start: string, end: string) => { const a = toMin(start), b = toMin(end); return b <= a ? b + 1440 : b; };
+const spillsOf = (plan: Shift[], byId: Map<string, Employee>): Map<string, PlanSpill[]> => {
+  const out = new Map<string, PlanSpill[]>();
+  plan.forEach((home) => home.members.forEach((x) => {
+    const e = byId.get(x.employeeId);
+    if (!e || !hasOwnTime(x) || !(isPresent(e) || e.status === "Školení")) return;
+    const t = memberTimes(home, x);
+    const hs = toMin(home.start), he = spillEnd(home.start, home.end);
+    let from = toMin(t.start);
+    if (from < hs - 720) from += 1440; // vlastní začátek po půlnoci u noční směny
+    let to = spillEnd(t.start, t.end) + (from - toMin(t.start));
+    if (to <= from) to += 1440;
+    const segs: { a: number; b: number; after: boolean }[] = [];
+    if (from < hs) segs.push({ a: from, b: Math.min(to, hs), after: false });
+    if (to > he) segs.push({ a: Math.max(from, he), b: to, after: true });
+    segs.forEach((g) => {
+      // Cílová směna = ta, do které přesah zasahuje nejvíc; při shodě ta, která na domovskou směnu navazuje nejtěsněji.
+      let best: { s: Shift; o: number; dist: number; a: number; b: number } | null = null as { s: Shift; o: number; dist: number; a: number; b: number } | null;
+      plan.forEach((tg) => {
+        if (tg.id === home.id || tg.inventory || tg.members.some((m) => m.employeeId === x.employeeId)) return;
+        const ts = toMin(tg.start), te = spillEnd(tg.start, tg.end);
+        const a = Math.max(g.a, ts), b = Math.min(g.b, te);
+        if (b - a <= 0) return;
+        const dist = g.after ? Math.abs(ts - he) : Math.abs(te - hs);
+        if (!best || b - a > best.o || (b - a === best.o && dist < best.dist)) best = { s: tg, o: b - a, dist, a, b };
+      });
+      if (best) out.set(best.s.id, [...(out.get(best.s.id) ?? []), { x, e, home, a: best.a, b: best.b, after: g.after }]);
+    });
+  }));
+  out.forEach((list) => list.sort((p, q) => p.a - q.a || p.e.name.localeCompare(q.e.name, "cs")));
+  return out;
+};
 const PLAN_LAYOUT_EVENT = "sms-plan-layout-change";
 const readPlanLayout = (): "cards" | "rows" => { try { return localStorage.getItem("sms-plan-layout") === "rows" ? "rows" : "cards"; } catch { return "cards"; } };
 const minToTime = (m: number) => { const v = ((Math.round(m) % 1440) + 1440) % 1440; return `${pad(Math.floor(v / 60))}:${pad(v % 60)}`; };
@@ -1233,6 +1267,14 @@ const PLN_CSS = `
 .pe-body.cards .pe-note { grid-column: 1 / -1; margin: 0; }
 .pe-sec { border: 1px solid #e4e7ec; border-radius: 10px; background: #fcfcfd; padding: 9px; display: grid; gap: 6px; min-width: 0; }
 .pe-sec.low { border-color: #fda29b; background: #fffbfa; }
+.pe-spill.pe-sec { border: 1px dashed #a4bcfd; background: #f5f8ff; }
+.pe-spill .pe-sec-h .ic { color: #3538cd; }
+.pe-spill-i { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid #e0eaff; border-radius: 8px; background: #fff; font-size: 13px; min-width: 0; }
+.pe-row .pe-spill-i { padding: 3px 8px; }
+.pe-spill-i .av { width: 24px; height: 24px; border-radius: 50%; background: #e0eaff; color: #3538cd; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.pe-spill-i .nm { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pe-spill-i .nm small { font-size: 11px; color: #667085; overflow: hidden; text-overflow: ellipsis; }
+.pe-spill-i .tm { font-size: 12px; font-weight: 700; color: #3538cd; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pe-sec.drop { background: #eff4ff; outline: 2px dashed #84adff; outline-offset: -2px; }
 .pe-sec-h { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #101828; }
 .pe-sec-h .ic { width: 18px; text-align: center; color: #98a2b3; }
@@ -2406,6 +2448,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   const patch = (id: string, change: Partial<Shift>) =>
     setPlan((list) => list.map((s) => (s.id === id ? { ...s, ...change } : s)));
   const covOf = (s: Shift) => coverageOf(s.members, employees, needsOf(s));
+  const spills = spillsOf(plan, byId);
   // Mzdový náklad směny za den: HPP podílem z měsíční mzdy, DPP/DPČ podle hodin směny (+ odvody).
   const shiftCost = (s: Shift) =>
     s.members.reduce((n, x) => {
@@ -2809,7 +2852,36 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           const color = TONE[shiftTone(s, si) % TONE.length];
           const isClosed = !!closed[s.id];
           const issues = issuesCount(s);
-          const posRow = (key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode, dropPos: Position | null = null) => layout === "cards" ? (
+          const spill = spills.get(s.id) ?? [];
+          const spillUntil = spill.length ? minToTime(Math.max(...spill.map((g) => g.b))) : "";
+          const spillItem = (g: PlanSpill) => (
+            <div key={`${g.home.id}|${g.x.employeeId}`} className={`pe-spill-i ${contractCls(g.e)}`}
+              title={`${g.e.name} – ${g.home.name.toLowerCase()} směna, vlastní čas ${memberTimes(g.home, g.x).start}–${memberTimes(g.home, g.x).end}. Do této směny se počítá ${minToTime(g.a)}–${minToTime(g.b)}.`}>
+              <span className="av">{initials(g.e.name)}</span>
+              <span className="nm">{g.e.name}<small>{g.home.name} · {g.x.position}</small></span>
+              <span className="tm">{g.after ? `do ${minToTime(g.b)}` : `od ${minToTime(g.a)}`}</span>
+            </div>
+          );
+          const spillBox = spill.length === 0 ? null : layout === "cards" ? (
+            <div key="spill" className="pe-sec pe-spill">
+              <div className="pe-sec-h" title="Lidé z jiné směny, kteří mají vlastní čas zasahující do této směny – počítají se sem do konce svého napsaného času">
+                <span className="ic">⇆</span>
+                <b>Přesah z jiné směny</b>
+                <span className="pe-ct">{spill.length}</span>
+              </div>
+              {spill.map(spillItem)}
+            </div>
+          ) : (
+            <div key="spill" className="pe-row pe-spill">
+              <div className="pe-pos" title="Lidé z jiné směny, kteří mají vlastní čas zasahující do této směny">
+                <span className="ic" data-c="#667085">⇆</span>
+                <span className="lb">Přesah z jiné směny</span>
+              </div>
+              <span className="pe-ct">{spill.length}</span>
+              <div className="pe-people">{spill.map(spillItem)}</div>
+            </div>
+          );
+          const posRow =(key: string, icon: string, iconColor: string, label: string, hint: string, count: string, low: boolean, people: Member[], slots: React.ReactNode, dropPos: Position | null = null) => layout === "cards" ? (
             <div key={key} className={`pe-sec ${low ? "low" : ""} ${dragOver === `${s.id}:${key}` ? "drop" : ""}`} {...dropProps(`${s.id}:${key}`, s, dropPos)}>
               <div className="pe-sec-h" title={hint}>
                 <span className="ic">{icon}</span>
@@ -2846,7 +2918,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                 <span className={`pe-stat ${st}`} title={cov.missing.length ? `Chybí ${missingText(cov)}` : "Plně obsazeno"}>{filled}/{need} {cov.missing.length ? `· chybí ${missingCount(cov)}` : "obsazeno"}</span>
                 {issues > 0 && <span className="pe-stat warn">{issues} upozornění</span>}
                 <span className="pe-meta">
-                  {s.members.length} lidí · ≈ {money(shiftCost(s))}
+                  {s.members.length} lidí{spill.length > 0 && <b style={{ color: "#3538cd" }} title={spill.map((g) => `${g.e.name} (${minToTime(g.a)}–${minToTime(g.b)})`).join(", ")}> + {spill.length} {spill.length === 1 ? "přesah" : spill.length < 5 ? "přesahy" : "přesahů"} (do {spillUntil})</b>} · ≈ {money(shiftCost(s))}
                   {!mid && (needsOf(s).fresh > 0 || freshName) && <> · ❦ {freshName ? byId.get(freshName.employeeId)?.name.split(" ")[0] ?? "?" : <b style={{ color: "#b54708" }}>čerstvost nevybrána</b>}</>}
                   {!mid && cov.cash > 0 && <> · ₭ {cov.cash}</>}
                   {shiftHours(s) > SHIFT_NORM && <> · ⚠ {shiftHours(s)} h</>}
@@ -2898,6 +2970,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                             {n > 0 && empty === 0 && <SlotPicker s={s} pos={p.name} label={`Přidat navíc: ${p.short}…`} mini />}
                           </>, p.name);
                       })}
+                  {spillBox}
                   {!flex && s.custom && cov.present < cov.totalNeed &&
                     posRow("more", "+", color, "Další lidé", `celkem má být na směně ${cov.totalNeed} lidí`, `${cov.present}/${cov.totalNeed}`, true, [],
                       <SlotPicker s={s} pos={null} label="Přidat člověka…" />)}
