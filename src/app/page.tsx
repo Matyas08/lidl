@@ -3,6 +3,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
+import StoreMap, { defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText } from "./StoreMap";
+import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
 
 type Status = "Aktivní" | "Dovolená" | "Nemoc" | "Volno" | "Výpomoc" | "Školení"; // Volno = brigádník nemá svůj den, Výpomoc = pracuje na jiné prodejně
 type Contract = "HPP" | "DPP" | "DPČ";
@@ -11747,11 +11749,12 @@ function RescuePanel({ rescue, day, dateOf, freshName }: { rescue: Record<string
   );
 }
 
-// Hlavní menu: 7 skupin, každá má své záložky (stránky). Nastavení a terminál jsou dole u profilu.
+// Hlavní menu: 8 skupin, každá má své záložky (stránky). Nastavení a terminál jsou dole u profilu.
 type NavTab = { label: string; page: string; ops?: OpsTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const NAV_GROUPS: NavGroup[] = [
   { icon: "▦", label: "Přehled", tabs: [{ label: "Přehled", page: "Přehled" }] },
+  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
@@ -12071,6 +12074,9 @@ export default function Home() {
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
   const [awayRestocks, setAwayRestocks] = usePersisted<AwayRestock[]>("sms-away-restock-v1", [], isAwayRestocks);
   const [equipment, setEquipment] = usePersisted<Equip[]>("sms-equipment-v1", defaultEquip, isEquipList);
+  // Obchod – 3D mapa: rozložení prodejny (stavěcí režim) a stav mapy (špína, pucka, výkup lahví, samoobsluha, přejímka).
+  const [storeLayout, setStoreLayout, storeLayoutReady] = usePersisted<StoreLayout>("sms-store-layout-v1", defaultLayout, isStoreLayout);
+  const [mapState, setMapState, mapStateReady] = usePersisted<MapState>("sms-store-map-v1", emptyMapState, isMapState);
   const [writeoffs, setWriteoffs] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
   // Akční zboží, které už centrála poslala (aby vyprodaná položka nepřišla znovu).
   const [promoSent, setPromoSent] = usePersisted<string[]>("sms-promo-sent-v1", [], (x) => Array.isArray(x) && x.every((s) => typeof s === "string"));
@@ -13862,6 +13868,59 @@ export default function Home() {
   /* --- Simulace po každé herní hodině --- */
   const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops });
   live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops };
+  /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
+  useEffect(() => {
+    if (!storeLayoutReady || !mapStateReady) return;
+    setMapState((s) => mapHourTick(s, storeLayout, day, hour, Date.now() + devOffset()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, hour, storeLayoutReady, mapStateReady]);
+  // Úkoly z mapy (vytírání, výkup lahví, samoobsluha, přejímka…) doběhnou i když mapa není otevřená.
+  const mapLive = useRef(mapState);
+  mapLive.current = mapState;
+  const nameOfRef = useRef(nameOf);
+  nameOfRef.current = nameOf;
+  const mapLogRef = useRef<(id: string, text: string) => void>(() => {});
+  const mapEventRef = useRef<(icon: string, title: string, text: string) => void>(() => {});
+  mapLogRef.current = (id, text) => logFor(id, { tasks: 1 }, text);
+  mapEventRef.current = (icon, title, text) => addEvent(icon, "green", title, text);
+  useEffect(() => {
+    if (!mapStateReady) return;
+    const id = window.setInterval(() => {
+      const s = mapLive.current;
+      const due = mapJobsDue(s, Date.now() + devOffset());
+      if (!due.length) return;
+      due.forEach((j) => {
+        const t = mapJobText(j, s);
+        if (j.employeeId) mapLogRef.current(j.employeeId, `${t.title} – ${t.text}`);
+        mapEventRef.current(t.icon, t.title, j.employeeId ? `${nameOfRef.current(j.employeeId)} · ${t.text}` : t.text);
+      });
+      const ids = due.map((j) => j.id);
+      mapLive.current = mapFinishJobs(s, ids);
+      setMapState((x) => mapFinishJobs(x, ids));
+    }, 2000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapStateReady]);
+  // Kdo je teď na směně (pro úkoly z mapy).
+  const mapWorkers: MapWorker[] = (() => {
+    const seen = new Set<string>();
+    const out: MapWorker[] = [];
+    activeShifts.forEach((sh) => sh.members.forEach((m) => {
+      if (!dutyIds.has(m.employeeId) || seen.has(m.employeeId)) return;
+      seen.add(m.employeeId);
+      out.push({ id: m.employeeId, name: nameOf(m.employeeId), position: m.position, cash: m.coversCash || m.position === "Hlavní pokladní", brk: m.brk });
+    }));
+    return out;
+  })();
+  // Z mapy: poslat doplnit víc položek najednou (každý volný člověk dostane jednu).
+  const restockMany = (ids: string[]) => {
+    const list = ids.map((id) => productOf(id)).filter((p): p is Product => !!p && p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id));
+    if (!list.length) return setNotice("Tady není co doplnit – buď už se doplňuje, nebo nic není ve skladu.");
+    const { created, left } = restockBatch(list);
+    if (!created.length) return setNotice("Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
+    setNotice(`Posláno doplnit ${created.length} položek.${left.length ? ` Na ${left.length} už nezbyl volný člověk (${left.slice(0, 3).join(", ")}${left.length > 3 ? "…" : ""}).` : ""}`);
+  };
+
   /* --- Terminál: načíst úkony ze stránky /terminal a promítnout je do hry --- */
   const [termApplied, setTermApplied, termReady] = usePersisted<string[]>("sms-terminal-applied-v1", [], (x) => Array.isArray(x) && x.every((s) => typeof s === "string"));
   const [termActions, setTermActions] = useState<TermAction[]>([]);
@@ -16262,6 +16321,8 @@ export default function Home() {
                   ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
                   : activePage === "Zásoby a zboží"
                   ? "Zboží podle kategorií – co dochází, co došlo a co je prošlé. Objednávej, odepisuj a posílej lidi doplňovat."
+                  : activePage === "Obchod"
+                  ? "3D mapa prodejny. Klikni na regál, místnost nebo značku a pošli lidi doplnit, vytřít nebo vyřešit problém. Ve stavěcím režimu si prodejnu přestavíš."
                   : activePage === "Nastavení"
                   ? "Nastav, co se má v prodejně dít samo – e-maily, žádosti o volno, nemoci, doplňování a objednávky."
                   : activePage === "Statistiky"
@@ -16330,6 +16391,12 @@ export default function Home() {
                   onOpenFixes={() => { setActivePage("Plán směn"); setShiftView("fix"); }}
                   onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }}
                   tab="Uzávěrka měsíce" setTab={setOpsTab} hideTabs />
+              ) : activePage === "Obchod" ? (
+                <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState}
+                  products={products} equipment={equipment} tasks={stockTasks} workers={mapWorkers}
+                  day={day} hour={hour} nowMin={nowMin} nameOf={nameOf}
+                  onRestock={(id) => stockActions.restock(id)} onRestockMany={restockMany} onWriteOff={(id) => stockActions.writeOff(id)}
+                  onService={callService} onMartin={sendMartin} onOpenPage={(pg) => setActivePage(pg)} setNotice={setNotice} />
               ) : activePage === "Nastavení" ? (
                 <SettingsPage settings={{ ...DEFAULT_AUTO, ...autoSettings }} setSettings={setAutoSettings} onReset={resetAll} />
               ) : activePage === "Training" ? (
