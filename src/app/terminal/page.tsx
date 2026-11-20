@@ -46,6 +46,7 @@ const K = {
   sim: "sms-terminal-sim-v1", // práce zaměstnanců ze simulace (zapisuje hra)
   info: "sms-terminal-info-v1", // pauzy a kdo je teď na pokladně (zapisuje hra)
   ops: "sms-ops-v1", // provoz: denní plán pečení, tašky s ovocem a zeleninou (zapisuje hra)
+  labels: "sms-labels-v1", // ceny vytištěné na cenovkách (zapisuje hra, terminál posílá úkon „label“)
 };
 const USER_KEY = "sms-terminal-user";
 const SYNC_MS = 8000;
@@ -103,7 +104,7 @@ const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLAD
 type Proof = "scan" | "count" | "photo" | "none";
 type ActType =
   | "scan" | "price" | "restock" | "missing" | "count" | "writeoff" | "expiry" | "discount"
-  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover";
+  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label";
 type TAction = {
   id: string; at: number; day: number;
   by: string; byName: string; role: RoleKey;
@@ -126,7 +127,7 @@ const ACT_LABEL: Record<ActType, string> = {
   scan: "Sken zboží", price: "Kontrola ceny", restock: "Doplnění", missing: "Chybějící zboží", count: "Inventura",
   writeoff: "Odpis", expiry: "Kontrola expirace", discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží",
   bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny", fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
-  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny",
+  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka",
 };
 const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"];
 
@@ -135,7 +136,7 @@ const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácen�
 /* ================================================================== */
 type ModuleKey =
   | "scan" | "price" | "restock" | "inventory" | "expiry" | "writeoff" | "receive" | "tasks" | "chat" | "fault"
-  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes";
+  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels";
 const ALL: RoleKey[] = ["zam", "pokl", "sklad", "zast", "ved"];
 const FLOOR: RoleKey[] = ["zam", "sklad", "zast", "ved"]; // lidé na ploše (bez pokladních)
 const STOCK: RoleKey[] = ["sklad", "zast", "ved"];
@@ -143,6 +144,7 @@ const LEAD: RoleKey[] = ["zast", "ved"];
 const MODULES: { key: ModuleKey; label: string; icon: string; roles: RoleKey[] }[] = [
   { key: "scan", label: "Skenovat zboží", icon: "▥", roles: ALL },
   { key: "price", label: "Kontrola cen", icon: "Kč", roles: ALL },
+  { key: "labels", label: "Cenovky", icon: "🏷", roles: FLOOR },
   { key: "restock", label: "Doplňování", icon: "▤", roles: FLOOR },
   { key: "inventory", label: "Inventura", icon: "≡", roles: STOCK },
   { key: "expiry", label: "Expirace", icon: "◷", roles: FLOOR },
@@ -262,8 +264,8 @@ const STOCK_TYPES: ActType[] = ["restock", "bake", "writeoff", "count", "discoun
 /* ================================================================== */
 /*  Synchronizace s databází                                           */
 /* ================================================================== */
-type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops };
-const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {} };
+type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops; labels: Record<string, number> };
+const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {}, labels: {} };
 const obj = <T,>(x: unknown, fallback: T): T => (x && typeof x === "object" && !Array.isArray(x) ? (x as T) : fallback);
 
 const mergeActions = (a: TAction[], b: TAction[]): TAction[] => {
@@ -311,6 +313,7 @@ function useSync() {
         equipment: arr<Equip>(get(K.equipment)), stockTasks: arr<StockTask>(get(K.stockTasks)), applied: arr<string>(get(K.applied)),
         sim: arr<TAction>(get(K.sim)).filter((a) => a && typeof a.id === "string" && typeof a.at === "number").map((a) => ({ ...a, sim: true })),
         info: obj<Info | null>(get(K.info), null), ops: obj<Ops>(get(K.ops), {}),
+        labels: obj<Record<string, number>>(get(K.labels), {}),
       });
       // Úkony a záznamy: sloučit, co má toto zařízení, s tím, co je v databázi (jiný terminál mohl přidat své).
       const remoteA = arr<TAction>(get(K.actions));
@@ -741,6 +744,77 @@ function PriceScreen({ ctx }: { ctx: Ctx }) {
             <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center", fontWeight: 600 }}>
               <span>{checkedToday.has(x.id) ? "✓ " : ""}{x.name}</span>
               <span style={{ color: C.red, fontWeight: 800 }}>{kc(priceNow(x))}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ================================================================== */
+/*  3b  Cenovky: tisk a výměna cenovek po změně ceny                   */
+/* ================================================================== */
+// Cena na cenovce drží hra (sms-labels-v1). Úkon „label“ = vytištěno a vyměněno, hra si cenu cenovky přepíše.
+const tagPrice = (p: Product) => Math.round(priceNow(p) * 100) / 100;
+function LabelsScreen({ ctx }: { ctx: Ctx }) {
+  const [sel, setSel] = useState<{ id: string; via: Via } | null>(null);
+  const [printed, setPrinted] = useState(false);
+  const p = sel ? ctx.products.find((x) => x.id === sel.id) || null : null;
+  const ok = useVerify(ctx, p, sel ? sel.via : null);
+  const labels = ctx.snap.labels;
+  // Co už je vyměněné z tohoto terminálu, ale hra to ještě nenačetla.
+  const pending = new Map<string, number>();
+  ctx.actions.filter((a) => a.type === "label" && a.productId && !ctx.snap.applied.includes(a.id)).forEach((a) => pending.set(a.productId as string, a.qty ?? 0));
+  const onLabel = (x: Product) => pending.get(x.id) ?? labels[x.id];
+  const issue = (x: Product): string | null => {
+    if (x.id === "rescue-oz") return null; // tašky s ovocem a zeleninou mají cenu na tašce
+    const l = onLabel(x);
+    if (l == null) return labels.__init && x.promo ? "Chybí cenovka" : null;
+    const e = tagPrice(x);
+    return Math.abs(l - e) < 0.01 ? null : l < e ? `Na cenovce ${kc(l)} – pokladna účtuje víc` : `Na cenovce ${kc(l)} – chybí sleva`;
+  };
+  const todo = ctx.products.filter((x) => x.shelf > 0 && issue(x)).sort((a, b) => Number(/víc/.test(issue(b) ?? "")) - Number(/víc/.test(issue(a) ?? "")));
+  const done = (x: Product) => {
+    ctx.act("label", ok ? "scan" : "none", { ...pInfo(x), qty: tagPrice(x) });
+    ctx.toast(`Cenovka vyměněna: ${kc(tagPrice(x))}`, "ok");
+    setSel(null); setPrinted(false);
+  };
+  return (
+    <>
+      <ProductFinder ctx={ctx} onPick={(x, via) => { setSel({ id: x.id, via }); setPrinted(false); }} />
+      {p ? (
+        <>
+          <ProductCard p={p} day={ctx.day} />
+          <div style={S.card}>
+            <div style={S.h2}>Nová cenovka: {kc(tagPrice(p))}</div>
+            <div style={S.small}>{issue(p) ?? "Cenovka je aktuální – není potřeba měnit."}</div>
+            {printed && (
+              <div style={{ marginTop: 10, border: "2px dashed #94a3b8", borderRadius: 8, padding: 10, background: discPct(p) || p.promo ? "#fef9c3" : "#fff" }}>
+                <div style={{ fontWeight: 800, fontSize: 15 }}>{p.name}</div>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                  <span style={{ fontSize: 30, fontWeight: 900, color: discPct(p) ? C.red : C.ink }}>{kc(tagPrice(p))}</span>
+                  {discPct(p) > 0 && <span style={{ textDecoration: "line-through", color: C.sub }}>{kc(p.price)}</span>}
+                </div>
+                <Ean code={eanOf(p.id)} height={36} />
+              </div>
+            )}
+          </div>
+          {!printed ? <Btn onClick={() => setPrinted(true)}>🖨 Vytisknout cenovku</Btn> : (
+            <>
+              <VerifyNote ok={ok} />
+              <Btn color={C.green} onClick={() => done(p)}>✓ Vyměněno u regálu</Btn>
+            </>
+          )}
+        </>
+      ) : (
+        <div style={S.card}>
+          <div style={S.h2}>K výměně ({todo.length})</div>
+          {todo.length === 0 && <div style={S.small}>Všechny cenovky sedí s pokladnou. 👍</div>}
+          {todo.map((x) => (
+            <button key={x.id} onClick={() => { setSel({ id: x.id, via: "manual" }); setPrinted(false); }} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", fontWeight: 600 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}><span>{x.name}</span><span style={{ fontWeight: 800 }}>{kc(tagPrice(x))}</span></div>
+              <div style={{ fontSize: 13, color: /víc/.test(issue(x) ?? "") ? C.red : C.amber, fontWeight: 600 }}>{issue(x)}</div>
             </button>
           ))}
         </div>
@@ -1611,6 +1685,7 @@ function describe(a: TAction) {
     case "rescue": return `${a.productName || ""} · ${a.qty ?? 0} ks do tašek`;
     case "cash": return a.qty ? `${a.qty > 0 ? "přebytek +" : "manko −"}${Math.abs(a.qty)} Kč${a.note ? ` · ${a.note}` : ""}` : `zásuvka sedí${a.note ? ` · ${a.note}` : ""}`;
     case "handover": return a.note || "";
+    case "label": return `${a.productName || ""} · nová cenovka ${kc(a.qty ?? 0)}`;
     default: return `${a.productName || ""}${q}${a.reason ? ` · ${a.reason}` : ""}${a.note ? ` · ${a.note}` : ""}`;
   }
 }
@@ -1839,6 +1914,7 @@ export default function TerminalPage() {
           {screen !== "home" && !can(role, screen) && <Empty text="Na tuhle část nemáš oprávnění." />}
           {screen === "scan" && can(role, "scan") && <ScanScreen ctx={ctx} />}
           {screen === "price" && can(role, "price") && <PriceScreen ctx={ctx} />}
+          {screen === "labels" && can(role, "labels") && <LabelsScreen ctx={ctx} />}
           {screen === "restock" && can(role, "restock") && <RestockScreen ctx={ctx} />}
           {screen === "inventory" && can(role, "inventory") && <InventoryScreen ctx={ctx} />}
           {screen === "expiry" && can(role, "expiry") && <ExpiryScreen ctx={ctx} />}

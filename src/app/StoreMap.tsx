@@ -44,6 +44,7 @@ export type MapState = {
   mat: number; // rohož ve vestibulu – jak je mokrá / špinavá (0–100)
   recvDay: number; // den, kdy proběhla poslední přejímka
   island?: Island; // akční ostrov – jak je postavený
+  haccp?: Record<string, HaccpRec[]>; // deník teplot (HACCP) po dnech
   v2?: boolean; // stav po jednorázovém vyčištění mapy (po zavedení limitu problémů)
   cool?: Partial<Record<DirtKind, number>>; // kdy se který druh špíny objevil naposledy (pauza mezi stejnými problémy)
 };
@@ -202,14 +203,15 @@ const DIRT_COOL: Record<DirtKind, number> = { "rozbité": 120, "rozlité": 60, "
 
 // Jeden herní krok (hodina): občas přibude špína, plní se vak ve výkupu, na samoobsluze se objeví problém.
 // Problémů je najednou nejvýš MAP_MAX_OPEN a stejný druh se hned neopakuje.
-export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour: number, now: number, intensity: 1 | 2 | 3 = 2): MapState {
+export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour: number, now: number, intensity: 1 | 2 | 3 = 2, traffic = 1): MapState {
   const key = `${day}-${hour}`;
   if (s.tick === key) return s;
   const open = hour >= 8 && hour < 21;
   const month = new Date(now).getMonth(); // hra běží v reálném čase
   const winter = month >= 9 || month <= 2;
   const weekend = [0, 6].includes(new Date(now).getDay());
-  const k = intensity === 1 ? 0.6 : intensity === 3 ? 1.35 : 1;
+  // Víc zákazníků = víc špíny a víc problémů na samoobsluze.
+  const k = (intensity === 1 ? 0.6 : intensity === 3 ? 1.35 : 1) * clamp(traffic, 0.5, 1.4);
   const maxOpen = MAP_MAX_OPEN[intensity] ?? 5;
   const dirt = [...s.dirt];
   const cool = { ...(s.cool ?? {}) };
@@ -336,6 +338,47 @@ const JOB_VERB: Record<MapJobKind, string> = {
   clean: "Vytírá podlahu", empty: "Vylévá vodu z pucky", charge: "Nabíjí pucku", bottles: "Mění vak ve výkupu lahví",
   sco: "Pomáhá na samoobsluze", recv: "Dělá přejímku v púčku", mat: "Uklízí vestibul",
 };
+
+/* ---------- Deník teplot (HACCP) ---------- */
+
+export type HaccpSlot = "ráno" | "večer";
+export type HaccpRec = { unit: string; slot: HaccpSlot; value: number; by: string; time: string };
+export type HaccpUnit = { id: string; name: string; equip: string; fix: FixKind; min: number; max: number; base: number; freezer?: boolean };
+export const HACCP_UNITS: HaccpUnit[] = [
+  { id: "mopro", name: "Chlazení MOPRO", equip: "chl-mopro", fix: "mopro", min: 0, max: 6, base: 3.6 },
+  { id: "maso", name: "Pult MASO", equip: "chl-maso", fix: "maso", min: 0, max: 4, base: 2.2 },
+  { id: "ovo", name: "Chlazení ovoce a zeleniny", equip: "chl-ovo", fix: "oz", min: 2, max: 10, base: 6.5 },
+  { id: "mraz", name: "Mrazák TIKO", equip: "mraz", fix: "mrazak", min: -30, max: -18, base: -21, freezer: true },
+];
+export const haccpSlot = (hour: number): HaccpSlot => (hour < 14 ? "ráno" : "večer");
+// Aktuální teplota: v normě kolísá, při poruše vyleze nad limit.
+export function haccpTemp(u: HaccpUnit, broken: boolean, now: number): number {
+  const w = Math.sin(now / 600000 + u.base) * (u.freezer ? 1.2 : 0.7);
+  const v = broken ? (u.freezer ? -9 + w : u.max + 3.5 + w) : u.base + w;
+  return Math.round(v * 10) / 10;
+}
+export const haccpOk = (u: HaccpUnit, v: number) => v >= u.min && v <= u.max;
+// Kolik zápisů chybí za posledních n dní (dnešek jen to, co už mělo být: ráno do 12:00, večer do 21:00).
+export function haccpMissing(s: MapState, day: number, hour: number, days = 3): number {
+  let miss = 0;
+  // Počítá se až ode dne, kdy se deník začal vést (po nasazení se nic zpětně nechybí).
+  const first = Math.min(...Object.keys(s.haccp ?? {}).map(Number).filter((n) => n > 0), Infinity);
+  if (first === Infinity) return 0;
+  for (let d = Math.max(1, day - days + 1, first); d <= day; d++) {
+    const recs = s.haccp?.[String(d)] ?? [];
+    (["ráno", "večer"] as HaccpSlot[]).forEach((sl) => {
+      if (d === day && (sl === "ráno" ? hour < 12 : hour < 21)) return;
+      HACCP_UNITS.forEach((u) => { if (!recs.some((r) => r.unit === u.id && r.slot === sl)) miss++; });
+    });
+  }
+  return miss;
+}
+export function haccpAdd(s: MapState, day: number, recs: HaccpRec[]): MapState {
+  const key = String(day);
+  const cur = (s.haccp?.[key] ?? []).filter((r) => !recs.some((n) => n.unit === r.unit && n.slot === r.slot));
+  const kept = Object.fromEntries(Object.entries(s.haccp ?? {}).filter(([k]) => Number(k) >= day - 30));
+  return { ...s, haccp: { ...kept, [key]: [...cur, ...recs] } };
+}
 
 /* ---------- Akční ostrov: minihra se stavěním akce ---------- */
 
@@ -541,6 +584,10 @@ export type StoreMapProps = {
   onOpenPage: (page: string) => void;
   setNotice: (text: string) => void;
   auto?: boolean; // lidé na směně sami řeší úkoly z mapy (Nastavení → Automatika)
+  traffic?: number; // kolik je teď v prodejně zákazníků (1 = běžný provoz, 0 = zavřeno)
+  queue?: { open: number; queue: number }; // otevřené pokladny a fronta (z Provozu)
+  tags?: Record<string, string>; // zboží se špatnou nebo chybějící cenovkou (productId → co je špatně)
+  onLabel?: (id: string) => void; // vytisknout a vyměnit cenovku
   promoDay?: boolean; // dnes je akční den (středa, neděle) – staví se akční ostrov
 };
 
@@ -723,14 +770,50 @@ export default function StoreMap(props: StoreMapProps) {
     if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return <Pin tone="amber" text="🏷 postavit akci" />;
     if (f.kind === "mriz" && recvDue) return <Pin tone="amber" text="📦 přejímka" />;
     if (f.kind === "chladbox") return null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
+    const hu = HACCP_UNITS.find((u) => u.fix === f.kind);
+    if (hu && !haccpOk(hu, haccpTemp(hu, equipment.some((e) => e.id === hu.equip && e.broken), now))) return <Pin tone="red" text="🌡 teplota!" />;
     const list = productsOf(f);
     const busyHere = list.some((p) => taskOf(p.id));
     const l = worst(list, day);
     if (l === "expired" || l === "out") return <Pin tone="red" text={`! ${LVL[l].label}`} />;
     if (l === "low") return <Pin tone="amber" text="Dochází" />;
+    if (props.tags && list.some((x) => props.tags![x.id])) return <Pin tone="amber" text="🏷 cenovky" />;
     if (busyHere) return <Pin tone="blue" text="↻ doplňuje se" />;
     return null;
   };
+
+  const roomZOf = (i: number) => i * 0.4;
+  /* --- zákazníci: tečky, které chodí po prodejně, a fronty u pokladen --- */
+  const walkPoints = useMemo(() => {
+    const pts: { x: number; y: number; roomI: number }[] = [];
+    layout.rooms.forEach((r, ri) => {
+      if (r.kind !== "plocha") return;
+      for (let x = r.x + 1; x < r.x + r.w - 0.5; x += 1.5) for (let y = r.y + 1; y < r.y + r.d - 0.5; y += 1.5) {
+        if (layout.fixtures.some((f) => inside(x, y, f, 0.7))) continue;
+        if (layout.rooms.some((o) => o.kind !== "plocha" && inside(x, y, o, 0.3))) continue;
+        pts.push({ x, y, roomI: ri });
+      }
+    });
+    return pts;
+  }, [layout]);
+  const shoppers = props.traffic && !build ? Math.round(clamp(props.traffic, 0, 2) * 10) : 0;
+  const tills = layout.fixtures.filter((f) => f.kind === "kasa").sort((a, b) => a.x - b.x);
+  const openTills = props.queue ? clamp(props.queue.open, 0, tills.length) : shoppers ? 1 : 0;
+  const queueTotal = props.queue?.queue ?? 0;
+  const hash = (a: number, b: number) => { let h = (a * 374761393 + b * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177; return Math.abs(h ^ (h >>> 16)); };
+  const SHIRTS = ["#e76f51", "#2a9d8f", "#457b9d", "#e9c46a", "#8e7dbe", "#f4a261", "#6c757d", "#d62828"];
+  const people: { key: string; x: number; y: number; z: number; color: string; slow: boolean }[] = [];
+  if (walkPoints.length) {
+    for (let i = 0; i < shoppers; i++) {
+      const step = Math.floor((now / 1000 + i * 2.3) / 5);
+      const pt = walkPoints[hash(i + 1, step) % walkPoints.length];
+      people.push({ key: `c${i}`, x: pt.x, y: pt.y, z: roomZOf(pt.roomI), color: SHIRTS[i % SHIRTS.length], slow: false });
+    }
+  }
+  tills.slice(0, openTills).forEach((t, ti) => {
+    const n = Math.min(5, Math.floor(queueTotal / openTills) + (ti < queueTotal % openTills ? 1 : 0));
+    for (let j = 0; j < n; j++) people.push({ key: `q${ti}-${j}`, x: t.x + t.w / 2, y: t.y - 0.8 - j * 1.1, z: 1, color: SHIRTS[(ti * 3 + j) % SHIRTS.length], slow: true });
+  });
 
   /* --- vykreslení scény --- */
   const roomZ = (i: number) => i * 0.4;
@@ -778,6 +861,12 @@ export default function StoreMap(props: StoreMapProps) {
             </div>
           );
         })}
+        {people.map((c) => (
+          <div key={c.key} style={{ position: "absolute", left: c.x * CELL, top: c.y * CELL, width: 0, height: 0, transformStyle: "preserve-3d", transition: c.slow ? "top 1.5s ease" : "left 4.8s linear, top 4.8s linear", pointerEvents: "none" }}>
+            <Box x={-4} y={-4} w={8} d={8} h={15} z={c.z + 0.6} color={c.color} rot={rot} tilt={tilt} />
+            <Box x={-3} y={-3} w={6} d={6} h={6} z={c.z + 15.6} color="#f1c9a5" rot={rot} tilt={tilt} />
+          </div>
+        ))}
         {layout.fixtures.map((f) => {
           const def = FIX[f.kind];
           if (f.kind === "kamion" && !build && !(hour >= 5 && hour < 8)) return null;
@@ -826,6 +915,7 @@ export default function StoreMap(props: StoreMapProps) {
         </label>
         <button style={BTN} onClick={() => { setRot(-20); setTilt(55); setZoom(0.78); setPan({ x: 0, y: 10 }); }}>Výchozí pohled</button>
         <div style={{ flex: 1 }} />
+        <Chip tone="green" text={shoppers ? `Zákazníci: ${shoppers}${queueTotal ? ` · fronta ${queueTotal}` : ""}` : "Zavřeno – bez zákazníků"} />
         <Chip tone={props.auto ? "green" : "amber"} text={props.auto ? "Automatika: lidé řeší sami" : "Automatika vypnutá"} />
         <Chip tone={dirtN >= 4 ? "red" : dirtN ? "amber" : "green"} text={dirtN ? `Špína na podlaze: ${dirtN}` : "Podlaha čistá"} />
         <Chip tone={state.battery < 15 ? "red" : "green"} text={`Pucka ${Math.round(state.battery)} %${charging ? " ⚡" : ""}`} />
@@ -959,6 +1049,12 @@ function ProductList({ list, p }: { list: MapProduct[]; p: InfoProps }) {
             <div style={{ fontSize: 12, color: "#475467", marginTop: 2 }}>
               Regál {x.shelf}/{x.max} ks · sklad {x.warehouse} ks{x.ordered > 0 ? ` · na cestě ${x.ordered}` : ""}
             </div>
+            {p.tags?.[x.id] && (
+              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4, fontSize: 12, color: "#b42318" }}>
+                🏷 {p.tags[x.id]}
+                {p.onLabel && <button style={{ ...BTN_SM, padding: "1px 7px" }} onClick={() => p.onLabel!(x.id)}>Vyměnit cenovku</button>}
+              </div>
+            )}
             {t ? <Progress job={t} now={p.now} label={`${p.nameOf(t.employeeId)} doplňuje`} /> : (
               <div style={{ display: "flex", gap: 6, marginTop: 5, flexWrap: "wrap" }}>
                 {x.shelf < x.max && x.warehouse > 0 && <button style={BTN_SM} onClick={() => p.onRestock(x.id)}>{x.category === "Pečivo" ? "Upéct" : "Doplnit"}</button>}
@@ -1075,6 +1171,7 @@ function InfoPanel(p: InfoProps) {
       {back}
       <H title={f.name} sub={intro[f.kind]} />
       <EquipBox list={eq} p={p} />
+      {HACCP_UNITS.some((u) => u.fix === f.kind) && <HaccpPanel unit={HACCP_UNITS.find((u) => u.fix === f.kind)!} p={p} />}
       {f.kind === "akce" && <IslandPanel p={p} />}
       {f.kind === "sco" && <ScoPanel p={p} />}
       {f.kind === "vykup" && <BottlesPanel p={p} />}
@@ -1117,11 +1214,21 @@ function Overview({ p }: { p: InfoProps }) {
     if (bad.length) probs.push({ text: `${f.name}: ${bad.length}× ${bad.some((x) => lvlOf(x, day) === "expired") ? "prošlé / došlo" : "došlo"} (${bad.slice(0, 2).map((x) => x.name).join(", ")}${bad.length > 2 ? "…" : ""})`, tone: "red", go: () => p.setSel({ type: "fixture", id: f.id }) });
     else if (low.length) probs.push({ text: `${f.name}: dochází ${low.length} ${low.length === 1 ? "položka" : low.length < 5 ? "položky" : "položek"}`, tone: "amber", go: () => p.setSel({ type: "fixture", id: f.id }) });
   });
+  layout.fixtures.forEach((f) => {
+    const bad = p.productsOf(f).filter((x) => p.tags?.[x.id]);
+    if (bad.length) probs.push({ text: `${f.name}: ${bad.length} ${bad.length === 1 ? "cenovka nesedí" : "cenovek nesedí"} (${bad.slice(0, 2).map((x) => x.name).join(", ")}${bad.length > 2 ? "…" : ""})`, tone: bad.some((x) => /nižší/.test(p.tags![x.id])) ? "red" : "amber", go: () => p.setSel({ type: "fixture", id: f.id }) });
+  });
   state.dirt.forEach((d) => probs.push({ text: `${DIRT_INFO[d.kind].label}`, tone: d.kind === "rozbité" || d.kind === "rozlité" ? "red" : "amber", go: () => p.setSel({ type: "dirt", id: d.id }) }));
   const sco = layout.fixtures.find((f) => f.kind === "sco");
   if (sco && state.sco.length) probs.push({ text: `Samoobsluha: ${state.sco.length}× čeká na obsluhu`, tone: "amber", go: () => p.setSel({ type: "fixture", id: sco.id }) });
   const vyk = layout.fixtures.find((f) => f.kind === "vykup");
   if (vyk && state.bottles >= 85) probs.push({ text: state.bottles >= 100 ? "Výkup lahví: plný vak, nebere lahve" : "Výkup lahví: vak skoro plný", tone: state.bottles >= 100 ? "red" : "amber", go: () => p.setSel({ type: "fixture", id: vyk.id }) });
+  const slotNow = haccpSlot(p.hour);
+  const missNow = (p.hour >= 7 && p.hour < 22) ? HACCP_UNITS.filter((u) => !(state.haccp?.[String(day)] ?? []).some((r) => r.unit === u.id && r.slot === slotNow)) : [];
+  if (missNow.length) {
+    const fx = layout.fixtures.find((f) => f.kind === missNow[0].fix);
+    probs.push({ text: `Deník teplot (${slotNow}): chybí ${missNow.map((u) => u.name).join(", ")}`, tone: "amber", go: () => fx && p.setSel({ type: "fixture", id: fx.id }) });
+  }
   const mriz = layout.fixtures.find((f) => f.kind === "mriz");
   if (mriz && p.recvDue) probs.push({ text: "Púčko: ranní dodávka čeká na přejímku", tone: "amber", go: () => p.setSel({ type: "fixture", id: mriz.id }) });
   probs.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === "red" ? -1 : 1));
@@ -1328,6 +1435,33 @@ function MatPanel({ p }: { p: InfoProps }) {
       {job ? <Progress job={job} now={p.now} label={`${p.nameOf(job.employeeId)} uklízí vestibul`} /> : m > 20 && (
         <WorkerPick workers={p.freeWorkers} prefer={(w) => !w.cash} label="Uklidit" onGo={(id) => p.startJob("mat", "vestibul", id, 3)} />
       )}
+    </Sect>
+  );
+}
+
+function HaccpPanel({ unit, p }: { unit: HaccpUnit; p: InfoProps }) {
+  const broken = p.equipment.some((e) => e.id === unit.equip && e.broken);
+  const v = haccpTemp(unit, broken, p.now);
+  const ok = haccpOk(unit, v);
+  const slot = haccpSlot(p.hour);
+  const recs = p.state.haccp?.[String(p.day)] ?? [];
+  const done = recs.find((r) => r.unit === unit.id && r.slot === slot);
+  const fmt = (n: number) => `${n.toLocaleString("cs-CZ", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`;
+  const write = () => p.setState((s) => haccpAdd(s, p.day, [{ unit: unit.id, slot, value: v, by: "Matyáš Tibitanzl", time: `${String(p.hour).padStart(2, "0")}:${String(p.nowMin % 60).padStart(2, "0")}` }]));
+  return (
+    <Sect title="Teplota (HACCP)">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <strong style={{ fontSize: 22, color: ok ? "#16743a" : "#b42318" }}>{fmt(v)}</strong>
+        <span style={{ fontSize: 12, color: "#667085" }}>limit {unit.freezer ? `max. ${unit.max} °C` : `${unit.min} až ${unit.max} °C`}</span>
+      </div>
+      {!ok && <Note>⚠ Teplota mimo limit – zboží se kazí. Zavolej servis nebo Martina a zboží přesuň do chladicího boxu ve skladu.</Note>}
+      <div style={{ fontSize: 12.5, color: "#475467", marginTop: 4 }}>
+        Dnes: {(["ráno", "večer"] as HaccpSlot[]).map((sl) => {
+          const r = recs.find((x) => x.unit === unit.id && x.slot === sl);
+          return <span key={sl} style={{ marginRight: 10 }}>{sl} {r ? <b style={{ color: haccpOk(unit, r.value) ? "#16743a" : "#b42318" }}>{fmt(r.value)}</b> : <span style={{ color: "#98a2b3" }}>—</span>}{r ? <span style={{ color: "#98a2b3" }}> ({r.by.split(" ")[0]}, {r.time})</span> : null}</span>;
+        })}
+      </div>
+      {done ? <Note>Zapsáno ({slot}).</Note> : <button style={{ ...BTN_SM, marginTop: 6 }} onClick={write}>Zapsat do deníku teplot ({slot})</button>}
     </Sect>
   );
 }
