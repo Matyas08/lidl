@@ -34,7 +34,7 @@ export type DirtKind = "rozlité" | "bláto" | "rozbité" | "obaly";
 export type MapDirt = { id: string; kind: DirtKind; x: number; y: number; roomId: string; since: number };
 export type ScoIssue = { id: string; text: string; since: number };
 export type MapJobKind = "clean" | "empty" | "charge" | "bottles" | "sco" | "recv" | "mat";
-export type MapJob = { id: string; kind: MapJobKind; target: string; employeeId: string; startMs: number; durationMs: number; tool?: "pucka" | "mop" };
+export type MapJob = { id: string; kind: MapJobKind; target: string; employeeId: string; startMs: number; durationMs: number; tool?: "pucka" | "mop"; auto?: boolean };
 export type MapState = {
   tick: string; // „den-hodina“ posledního hodinového kroku
   dirt: MapDirt[]; jobs: MapJob[]; sco: ScoIssue[];
@@ -42,6 +42,7 @@ export type MapState = {
   bottles: number; // zaplnění vaku ve výkupu lahví v %
   mat: number; // rohož ve vestibulu – jak je mokrá / špinavá (0–100)
   recvDay: number; // den, kdy proběhla poslední přejímka
+  cool?: Partial<Record<DirtKind, number>>; // kdy se který druh špíny objevil naposledy (pauza mezi stejnými problémy)
 };
 
 /* ---------- Konstanty a výchozí rozložení ---------- */
@@ -191,33 +192,101 @@ function spawnDirt(layout: StoreLayout, kind: DirtKind, now: number): MapDirt | 
 
 const SCO_TEXTS = ["Čeká na ověření věku (alkohol)", "Neočekávaná položka v prostoru pro balení", "Zákazník neumí zvážit ovoce", "Zaseknutý tisk účtenky", "Storno položky – potřeba obsluha"];
 
-// Jeden herní krok (hodina): přibude špína, plní se vak ve výkupu, na samoobsluze se objeví problémy.
-export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour: number, now: number): MapState {
+// Kolik problémů může být na mapě najednou (podle intenzity provozu v Nastavení).
+export const MAP_MAX_OPEN: Record<number, number> = { 1: 3, 2: 5, 3: 6 };
+// Pauza, než se stejný druh špíny může objevit znovu (minuty).
+const DIRT_COOL: Record<DirtKind, number> = { "rozbité": 120, "rozlité": 60, "obaly": 60, "bláto": 45 };
+
+// Jeden herní krok (hodina): občas přibude špína, plní se vak ve výkupu, na samoobsluze se objeví problém.
+// Problémů je najednou nejvýš MAP_MAX_OPEN a stejný druh se hned neopakuje.
+export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour: number, now: number, intensity: 1 | 2 | 3 = 2): MapState {
   const key = `${day}-${hour}`;
   if (s.tick === key) return s;
   const open = hour >= 8 && hour < 21;
   const month = new Date(now).getMonth(); // hra běží v reálném čase
   const winter = month >= 9 || month <= 2;
   const weekend = [0, 6].includes(new Date(now).getDay());
+  const k = intensity === 1 ? 0.6 : intensity === 3 ? 1.35 : 1;
+  const maxOpen = MAP_MAX_OPEN[intensity] ?? 5;
   const dirt = [...s.dirt];
+  const cool = { ...(s.cool ?? {}) };
   let sco = s.sco.filter((x) => now - x.since < 3 * 60 * MIN);
   let { bottles, mat } = s;
   if (open && s.tick) {
-    const n = (Math.random() < 0.55 ? 1 : 0) + (Math.random() < (weekend ? 0.35 : 0.18) ? 1 : 0);
-    for (let i = 0; i < n && dirt.length < 10; i++) {
+    if (layout.fixtures.some((f) => f.kind === "vykup")) bottles = clamp(bottles + rnd(3, weekend ? 9 : 7) * k, 0, 100);
+    mat = clamp(mat + (winter ? rnd(4, 9) : rnd(1, 4)) * k, 0, 100);
+    const openNow = () => dirt.length + sco.length + (bottles >= 85 ? 1 : 0) + (mat >= 70 ? 1 : 0);
+    // Špína: nejvýš jedna za hodinu, nejvýš 3 na podlaze, stejný druh až po pauze.
+    if (openNow() < maxOpen && dirt.length < 3 && Math.random() < (weekend ? 0.5 : 0.4) * k) {
       const r = Math.random();
-      const kind: DirtKind = winter && r < 0.35 ? "bláto" : r < 0.6 ? "rozlité" : r < 0.8 ? "obaly" : "rozbité";
-      const d = spawnDirt(layout, kind, now);
-      if (d) dirt.push(d);
+      const kind: DirtKind = winter && r < 0.35 ? "bláto" : r < 0.6 ? "rozlité" : r < 0.82 ? "obaly" : "rozbité";
+      const free = !dirt.some((d) => d.kind === kind) && now - (cool[kind] ?? 0) >= DIRT_COOL[kind] * MIN;
+      const d = free ? spawnDirt(layout, kind, now) : null;
+      if (d) { dirt.push(d); cool[kind] = now; }
     }
-    if (layout.fixtures.some((f) => f.kind === "vykup")) bottles = clamp(bottles + rnd(5, weekend ? 16 : 12), 0, 100);
-    mat = clamp(mat + (winter ? rnd(6, 14) : rnd(2, 6)), 0, 100);
-    if (layout.fixtures.some((f) => f.kind === "sco")) {
-      const k = Math.random() < 0.5 ? 1 : Math.random() < 0.3 ? 2 : 0;
-      for (let i = 0; i < k && sco.length < 4; i++) sco = [...sco, { id: uid(), text: SCO_TEXTS[Math.floor(Math.random() * SCO_TEXTS.length)], since: now }];
+    // Samoobsluha: nejvýš 2 čekající problémy.
+    if (layout.fixtures.some((f) => f.kind === "sco") && openNow() < maxOpen && sco.length < 2 && Math.random() < 0.3 * k) {
+      sco = [...sco, { id: uid(), text: SCO_TEXTS[Math.floor(Math.random() * SCO_TEXTS.length)], since: now }];
     }
   }
-  return { ...s, tick: key, dirt, sco, bottles, mat };
+  return { ...s, tick: key, dirt, sco, bottles, mat, cool };
+}
+
+// Automatika: volní lidé ze směny si sami vezmou problémy z mapy (po pár minutách, aby šlo zasáhnout i ručně).
+// Pokladní zůstávají na pokladně (berou jen samoobsluhu), lidé na pauze se neruší, najednou běží nejvýš 2 automatické úkoly.
+const AUTO_WAIT = 4 * MIN;
+const AUTO_MAX = 2;
+export function mapAutoJobs(s: MapState, workers: MapWorker[], busyIds: string[], now: number, nowMin: number): MapJob[] {
+  const out: MapJob[] = [];
+  const all = () => [...s.jobs, ...out];
+  const has = (pred: (j: MapJob) => boolean) => all().some(pred);
+  // Pucka: vybitou dá automaticky nabíjet (na to nikoho nepotřebuje).
+  if (s.battery < 15 && !has((j) => j.kind === "charge" || j.tool === "pucka")) {
+    out.push({ id: uid(), kind: "charge", target: "pucka", employeeId: "", startMs: now, durationMs: 20 * MIN, auto: true });
+  }
+  const busy = new Set([...busyIds, ...s.jobs.map((j) => j.employeeId)]);
+  const onBreak = (w: MapWorker) => {
+    if (!w.brk) return false;
+    const [hh, mm] = w.brk.split(":").map(Number);
+    const st = hh * 60 + mm;
+    return nowMin >= st && nowMin < st + 30;
+  };
+  let pool = workers.filter((w) => !busy.has(w.id) && !onBreak(w));
+  let slots = AUTO_MAX - s.jobs.filter((j) => j.auto && j.employeeId).length;
+  const take = (cash: boolean | "any"): MapWorker | undefined => {
+    if (slots <= 0) return undefined;
+    const cand = cash === "any" ? [...pool].sort((a, b) => Number(b.cash) - Number(a.cash)) : pool.filter((w) => w.cash === cash);
+    const w = cand[0];
+    if (w) { pool = pool.filter((x) => x.id !== w.id); slots--; }
+    return w;
+  };
+  const add = (kind: MapJobKind, target: string, w: MapWorker, mins: number, tool?: "pucka" | "mop") =>
+    out.push({ id: uid(), kind, target, employeeId: w.id, startMs: now, durationMs: mins * MIN, tool, auto: true });
+  const puckaFree = () => s.battery >= 15 && s.water < 90 && !has((j) => j.kind === "charge" || j.tool === "pucka");
+
+  // 1) samoobsluha (zákazník čeká) – může jít i pokladní
+  s.sco.filter((x) => now - x.since >= 2 * MIN && !has((j) => j.target === x.id)).forEach((x) => {
+    const w = take("any");
+    if (w) add("sco", x.id, w, 1);
+  });
+  // 2) rozbité a rozlité (riziko úrazu), 4) ostatní špína
+  const order = [...s.dirt].sort((a, b) => Number(b.kind === "rozbité" || b.kind === "rozlité") - Number(a.kind === "rozbité" || a.kind === "rozlité") || a.since - b.since);
+  const cleanOne = (d: MapDirt) => {
+    if (now - d.since < AUTO_WAIT || has((j) => j.target === d.id)) return;
+    const w = take(false);
+    if (!w) return;
+    const mins = DIRT_INFO[d.kind].mins;
+    if (puckaFree()) add("clean", d.id, w, mins, "pucka"); else add("clean", d.id, w, mins * 2, "mop");
+  };
+  order.filter((d) => d.kind === "rozbité" || d.kind === "rozlité").forEach(cleanOne);
+  // 3) plný vak ve výkupu lahví
+  if (s.bottles >= 90 && !has((j) => j.kind === "bottles")) { const w = take(false); if (w) add("bottles", "vykup", w, 4); }
+  order.filter((d) => d.kind !== "rozbité" && d.kind !== "rozlité").forEach(cleanOne);
+  // 5) mokrá rohož ve vestibulu
+  if (s.mat >= 70 && !has((j) => j.kind === "mat")) { const w = take(false); if (w) add("mat", "vestibul", w, 3); }
+  // 6) plná špinavá voda v pucce
+  if (s.water >= 90 && !has((j) => j.kind === "empty" || j.tool === "pucka")) { const w = take(false); if (w) add("empty", "pucka", w, 2); }
+  return out;
 }
 
 // Úkoly, kterým už doběhl čas (page.tsx je dokončí a zapíše lidem).
@@ -356,6 +425,7 @@ export type StoreMapProps = {
   onService: (equipId: string) => void; onMartin: (equipId: string) => void;
   onOpenPage: (page: string) => void;
   setNotice: (text: string) => void;
+  auto?: boolean; // lidé na směně sami řeší úkoly z mapy (Nastavení → Automatika)
 };
 
 type Sel = { type: "room" | "fixture" | "dirt"; id: string } | null;
@@ -518,6 +588,7 @@ export default function StoreMap(props: StoreMapProps) {
     setState((s) => ({ ...s, jobs: [...s.jobs, { id: uid(), kind, target, employeeId, startMs: Date.now() + devOffset(), durationMs: mins * MIN, tool }] }));
     if (w) props.setNotice(`${w.name} jde na to – hotovo za ${mins} min.`);
   };
+  const firstVykup = layout.fixtures.find((f) => f.kind === "vykup")?.id;
   const puckaReady = layout.fixtures.some((f) => f.kind === "pucka") && state.battery >= 15 && state.water < 90 && !charging && !state.jobs.some((j) => j.tool === "pucka");
 
   /* --- značky nad vybavením --- */
@@ -525,6 +596,7 @@ export default function StoreMap(props: StoreMapProps) {
     const eq = equipOf(f);
     if (eq.some((e) => e.broken)) return <Pin tone="red" text={eq.some((e) => e.broken && e.fixAt != null) ? "⚙ opravuje se" : "⚙ porucha"} />;
     if (f.kind === "sco" && state.sco.length) return <Pin tone="amber" text={`! ${state.sco.length}`} />;
+    if (f.kind === "vykup" && f.id !== firstVykup) return null;
     if (f.kind === "vykup" && state.bottles >= 85) return <Pin tone={state.bottles >= 100 ? "red" : "amber"} text={state.bottles >= 100 ? "Plný vak" : `${Math.round(state.bottles)} %`} />;
     if (f.kind === "pucka") {
       if (charging) return <Pin tone="blue" text="🔋 nabíjí" />;
@@ -583,7 +655,7 @@ export default function StoreMap(props: StoreMapProps) {
               }}>
               {/* barva zvlášť – průhlednost na rodiči by „zplacatila“ 3D značku nad skvrnou */}
               <div style={{ position: "absolute", inset: 0, borderRadius: "50%", background: DIRT_INFO[d.kind].color, opacity: 0.85, outline: selected ? "3px solid #2463eb" : undefined }} />
-              <Billboard x={18} y={12} z={6} rot={rot} tilt={tilt}><Pin tone={job ? "blue" : d.kind === "rozbité" || d.kind === "rozlité" ? "red" : "amber"} text={job ? "uklízí se" : d.kind === "bláto" ? "bláto" : d.kind === "obaly" ? "obaly" : d.kind === "rozbité" ? "rozbité" : "rozlité"} /></Billboard>
+              <Billboard x={18} y={12} z={6} rot={rot} tilt={tilt}><Pin tone={job ? "blue" : d.kind === "rozbité" || d.kind === "rozlité" ? "red" : "amber"} text={job ? `${props.nameOf(job.employeeId).split(" ")[0]} uklízí` : d.kind === "bláto" ? "bláto" : d.kind === "obaly" ? "obaly" : d.kind === "rozbité" ? "rozbité" : "rozlité"} /></Billboard>
             </div>
           );
         })}
@@ -634,6 +706,7 @@ export default function StoreMap(props: StoreMapProps) {
         </label>
         <button style={BTN} onClick={() => { setRot(-20); setTilt(55); setZoom(0.78); setPan({ x: 0, y: 10 }); }}>Výchozí pohled</button>
         <div style={{ flex: 1 }} />
+        <Chip tone={props.auto ? "green" : "amber"} text={props.auto ? "Automatika: lidé řeší sami" : "Automatika vypnutá"} />
         <Chip tone={dirtN >= 4 ? "red" : dirtN ? "amber" : "green"} text={dirtN ? `Špína na podlaze: ${dirtN}` : "Podlaha čistá"} />
         <Chip tone={state.battery < 15 ? "red" : "green"} text={`Pucka ${Math.round(state.battery)} %${charging ? " ⚡" : ""}`} />
         <Chip tone={state.bottles >= 100 ? "red" : state.bottles >= 85 ? "amber" : "green"} text={`Výkup ${Math.round(state.bottles)} %`} />

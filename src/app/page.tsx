@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
-import StoreMap, { defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText } from "./StoreMap";
+import StoreMap, { defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
 
 type Status = "Aktivní" | "Dovolená" | "Nemoc" | "Volno" | "Výpomoc" | "Školení"; // Volno = brigádník nemá svůj den, Výpomoc = pracuje na jiné prodejně
@@ -9265,9 +9265,10 @@ type AutoSettings = {
   selfTraining: boolean; // školení si dělají sami během směn (bez posílání)
   homeTraining: boolean; // ve volnu si školení dělají sami doma
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
+  mapAuto?: boolean; // lidé na směně sami řeší úkoly z mapy Obchodu (špína, výkup lahví, samoobsluha, rohož)
   intensity: 1 | 2 | 3; // jak často se věci dějí
 };
-const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, eveningDiscount: true, selfTraining: false, homeTraining: true, intensity: 2 };
+const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, eveningDiscount: true, selfTraining: false, homeTraining: true, mapAuto: true, intensity: 2 };
 const INTENSITY_LABEL: Record<number, string> = { 1: "Klidný provoz", 2: "Běžný provoz", 3: "Hektický provoz" };
 
 const pick = <T,>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
@@ -9557,6 +9558,7 @@ function SettingsPage({ settings, setSettings, onReset }: {
     { key: "resignations", name: "Výpovědi zaměstnanců", text: "Zapnuto = zaměstnanci můžou sami podat výpověď – častěji po výtkách a srážkách, zamítnutém volnu nebo přetížení, občas i jen tak. Najdeš je v Zaměstnanci → Personální oddělení a v Prioritách dne, kde je můžeš zkusit přemluvit." },
     { key: "eveningDiscount", name: "Večerní sleva pečiva", text: "Zapnuto = v 19:00 zlevní člověk na čerstvosti pečivo, které ten den končí. Cena neklesne pod nákupní cenu + 2 Kč (u zboží do 10 Kč stačí, aby nebylo ve ztrátě). Když na směně nikdo čerstvost nemá, sleva neproběhne a dostaneš upozornění." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
+    { key: "mapAuto", name: "Úkoly na mapě Obchodu řeší lidé sami", text: "Zapnuto = když se v Obchodě objeví rozbité nebo rozlité zboží, špína, plný vak ve výkupu lahví, mokrá rohož nebo problém na samoobsluze, po pár minutách to sám vezme volný člověk ze směny (pokladní zůstávají na pokladně, kdo má pauzu, toho nikdo neruší, najednou jdou nejvýš 2 lidé). Vybitou pucku dá někdo nabíjet. Vypnuto = posíláš lidi ručně z mapy." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
     { key: "awayRestock", name: "Doplňování, když nejsi přihlášený", text: "Zapnuto = když nejsi ve hře, lidé na směně (i na noční) sami doplní a upečou zboží, které skoro dochází, a vyřadí prošlé. Po přihlášení to najdeš v Zásobách → Doplněno bez tebe a jen to odklikneš. Když je prázdný i sklad, zapíšou, co je potřeba objednat." },
     { key: "autoOrder", name: "Automatické objednávky", text: "Každý večer ve 21:00 (před uzávěrkou) se objedná doporučené množství všeho, co dochází. Zaplatí se hned, dorazí ráno v 6:00. Vypnuto = objednáváš sama v Zásobách → Objednávka zboží." },
@@ -14304,7 +14306,7 @@ export default function Home() {
   /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
   useEffect(() => {
     if (!storeLayoutReady || !mapStateReady) return;
-    setMapState((s) => mapHourTick(s, storeLayout, day, hour, Date.now() + devOffset()));
+    setMapState((s) => mapHourTick(s, storeLayout, day, hour, Date.now() + devOffset(), ({ ...DEFAULT_AUTO, ...autoSettings }).intensity));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [day, hour, storeLayoutReady, mapStateReady]);
   // Úkoly z mapy (vytírání, výkup lahví, samoobsluha, přejímka…) doběhnou i když mapa není otevřená.
@@ -14316,9 +14318,21 @@ export default function Home() {
   const mapEventRef = useRef<(icon: string, title: string, text: string) => void>(() => {});
   mapLogRef.current = (id, text) => logFor(id, { tasks: 1 }, text);
   mapEventRef.current = (icon, title, text) => addEvent(icon, "green", title, text);
+  // Pro automatiku mapy: kdo je na směně, kdo už něco dělá a jestli je automatika zapnutá (plní se níž, po výpočtu mapWorkers).
+  const mapAutoRef = useRef<{ on: boolean; workers: MapWorker[]; busy: string[]; nowMin: number }>({ on: false, workers: [], busy: [], nowMin: 0 });
   useEffect(() => {
     if (!mapStateReady) return;
     const id = window.setInterval(() => {
+      // Automatika: volní lidé si sami vezmou problémy z mapy.
+      const a = mapAutoRef.current;
+      if (a.on && a.workers.length) {
+        const cur = mapLive.current;
+        const added = mapAutoJobs(cur, a.workers, a.busy, Date.now() + devOffset(), a.nowMin);
+        if (added.length) {
+          mapLive.current = { ...cur, jobs: [...cur.jobs, ...added] };
+          setMapState((x) => ({ ...x, jobs: [...x.jobs, ...added.filter((j) => !x.jobs.some((y) => y.kind === j.kind && y.target === j.target))] }));
+        }
+      }
       const s = mapLive.current;
       const due = mapJobsDue(s, Date.now() + devOffset());
       if (!due.length) return;
@@ -14345,6 +14359,7 @@ export default function Home() {
     }));
     return out;
   })();
+  mapAutoRef.current = { on: ({ ...DEFAULT_AUTO, ...autoSettings }).mapAuto !== false, workers: mapWorkers, busy: stockTasks.map((t) => t.employeeId), nowMin };
   // Z mapy: poslat doplnit víc položek najednou (každý volný člověk dostane jednu).
   const restockMany = (ids: string[]) => {
     const list = ids.map((id) => productOf(id)).filter((p): p is Product => !!p && p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id));
@@ -15540,7 +15555,7 @@ export default function Home() {
       // Samostatné doplňování: lidé na doplňování a ve skladu sami řeší, co dochází nebo je prošlé.
       // Doplňuje se kdykoli, když je někdo na směně – i v noci na vlastní (noční) směně.
       if (S.autoRestock && duty.length) {
-        const busy = new Set(tasks.map((x) => x.employeeId));
+        const busy = new Set([...tasks.map((x) => x.employeeId), ...mapLive.current.jobs.map((j) => j.employeeId)]);
         const workers = duty
           .map(({ x }) => x)
           .filter((x) => !busy.has(x.employeeId) && !atTill.has(x.employeeId) && (["Krabicování / doplňování", "Brigádník", "Bez pozice"].includes(x.position) || x.fresh));
@@ -16840,7 +16855,8 @@ export default function Home() {
                   products={products} equipment={equipment} tasks={stockTasks} workers={mapWorkers}
                   day={day} hour={hour} nowMin={nowMin} nameOf={nameOf}
                   onRestock={(id) => stockActions.restock(id)} onRestockMany={restockMany} onWriteOff={(id) => stockActions.writeOff(id)}
-                  onService={callService} onMartin={sendMartin} onOpenPage={(pg) => setActivePage(pg)} setNotice={setNotice} />
+                  onService={callService} onMartin={sendMartin} onOpenPage={(pg) => setActivePage(pg)} setNotice={setNotice}
+                  auto={({ ...DEFAULT_AUTO, ...autoSettings }).mapAuto !== false} />
               ) : activePage === "Nastavení" ? (
                 <SettingsPage settings={{ ...DEFAULT_AUTO, ...autoSettings }} setSettings={setAutoSettings} onReset={resetAll} />
               ) : activePage === "Training" ? (
