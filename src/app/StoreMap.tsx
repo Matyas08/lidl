@@ -42,6 +42,7 @@ export type MapState = {
   bottles: number; // zaplnění vaku ve výkupu lahví v %
   mat: number; // rohož ve vestibulu – jak je mokrá / špinavá (0–100)
   recvDay: number; // den, kdy proběhla poslední přejímka
+  v2?: boolean; // stav po jednorázovém vyčištění mapy (po zavedení limitu problémů)
   cool?: Partial<Record<DirtKind, number>>; // kdy se který druh špíny objevil naposledy (pauza mezi stejnými problémy)
 };
 
@@ -147,7 +148,7 @@ export const defaultLayout = (): StoreLayout => ({
     F("f-tisk", "tiskarna", 8, 30, 1, 1),
   ],
 });
-export const emptyMapState = (): MapState => ({ tick: "", dirt: [], jobs: [], sco: [], battery: 100, water: 0, bottles: 20, mat: 10, recvDay: 0 });
+export const emptyMapState = (): MapState => ({ tick: "", dirt: [], jobs: [], sco: [], battery: 100, water: 0, bottles: 20, mat: 10, recvDay: 0, v2: true });
 
 export const isStoreLayout = (x: unknown): boolean => {
   const l = x as StoreLayout;

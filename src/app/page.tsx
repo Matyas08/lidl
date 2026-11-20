@@ -14309,6 +14309,12 @@ export default function Home() {
     setMapState((s) => mapHourTick(s, storeLayout, day, hour, Date.now() + devOffset(), ({ ...DEFAULT_AUTO, ...autoSettings }).intensity));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [day, hour, storeLayoutReady, mapStateReady]);
+  // Jednorázově: staré nahromaděné problémy z mapy se smažou (špína, samoobsluha, plný vak, mokrá rohož, rozdělané úkoly).
+  useEffect(() => {
+    if (!mapStateReady || mapState.v2) return;
+    setMapState((s) => ({ ...s, dirt: [], sco: [], jobs: [], bottles: 20, mat: 10, battery: 100, water: 0, cool: {}, v2: true }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapStateReady]);
   // Úkoly z mapy (vytírání, výkup lahví, samoobsluha, přejímka…) doběhnou i když mapa není otevřená.
   const mapLive = useRef(mapState);
   mapLive.current = mapState;
