@@ -12853,18 +12853,6 @@ export default function Home() {
       if (petra && e.id === petra.id) return { ...e, ...(e.contract === "HPP" ? { role: e.role ?? ("Zástupce vedoucího" as Role), position: "Vedení směny" as Position } : {}), leadAreas: ["MOPRO" as Category], area: "MOPRO – mléčné a chlazené výrobky", focus: withFocus(e, "Čerstvost"), history: hist(e, "Druhá vedoucí MOPRA (s Natálií Dřevikovskou)") };
       return e;
     }));
-    // Markéta jen na odpolední, Lenka na ranní (šablona a vlastní plány od dneška dál).
-    const place = (list: Shift[]) => {
-      let out = list.map((s) => ({ ...s, members: s.members.filter((m) => m.employeeId !== MARKETA_ID || s.inventory || onDeputyShift(MARKETA_ID, s.name)) }));
-      DEPUTY_IDS.forEach((id) => {
-        if (out.some((s) => s.members.some((m) => m.employeeId === id))) return;
-        const target = out.find((s) => !s.inventory && !s.custom && onDeputyShift(id, s.name));
-        if (target) out = out.map((s) => (s.id === target.id ? { ...s, members: [{ employeeId: id, position: "Vedení směny" as Position, coversCash: false }, ...s.members] } : s));
-      });
-      return out;
-    };
-    setPlan((list) => place(list));
-    setDayPlans((dp) => Object.fromEntries(Object.entries(dp).map(([k, v]) => [k, Number(k) >= day ? place(v) : v])));
     setMigDone((l) => [...l, KEY]);
     addEvent("★", "gold", "Povýšení ve vedení", notes.join(" · "));
     setNotice(`Povýšení zapsáno: ${notes.join(" · ")}.`);
