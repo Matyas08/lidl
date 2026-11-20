@@ -38,6 +38,7 @@ type Employee = {
   resign?: Resignation; // podaná výpověď (běží výpovědní lhůta)
   focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
+  contractDoc?: { contract: Contract; amount: number; position?: Position; role?: Role; day: number }; // podepsaná smlouva při nástupu
 };
 
 // Ukázkoví lidé, plán, školení a žádosti o volno. Vypnuto – prodejna začíná prázdná
@@ -3460,6 +3461,132 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
   );
 }
 
+/* ---------- Pracovní smlouva / dohoda pro nově nastupující ---------- */
+// Zaměstnavatel je vymyšlená firma (ve hře nepoužíváme skutečné značky).
+const EMPLOYER = { name: "Jihočeský diskont s.r.o.", ico: "123 45 678", seat: "Pražská tř. 12, 370 04 České Budějovice" };
+type ContractTerms = { contract: Contract; amount: number; position?: Position; role?: Role; day: number };
+const termsNow = (e: Employee): ContractTerms => ({
+  contract: e.contract, amount: e.contract === "HPP" ? e.salary : e.rate ?? DEFAULT_RATE, position: e.position, role: e.role, day: e.hiredDay ?? 1,
+});
+const fullDate = (d: number) => {
+  const x = GAME_START_MS == null ? null : new Date(GAME_START_MS + (d - 1) * 86400000 + 43200000);
+  return x ? x.toLocaleDateString("cs-CZ") : `herní den ${d}`;
+};
+const CONTRACT_CSS = `
+.plp .ct { width: 190mm; min-height: 270mm; padding: 14mm 16mm; font-size: 11.5px; line-height: 1.55; }
+.plp .ct h1 { font-size: 19px; text-align: center; margin: 0 0 2px; letter-spacing: .01em; }
+.plp .ct .lead { text-align: center; color: #4b5563; font-size: 10.5px; margin-bottom: 14px; }
+.plp .ct .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 10mm; margin-bottom: 12px; }
+.plp .ct .parties div { border: 1px solid #9ca3af; padding: 6px 9px; }
+.plp .ct .parties small { display: block; font-size: 9px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; }
+.plp .ct .fill { display: inline-block; min-width: 42mm; border-bottom: 1px dotted #6b7280; }
+.plp .ct h3 { font-size: 12px; margin: 10px 0 2px; }
+.plp .ct p { margin: 0 0 4px; }
+.plp .ct .sign { grid-template-columns: 1fr 1fr; gap: 24mm; margin-top: 18mm; }
+@media print { @page { size: A4 portrait; margin: 12mm; } .plp .ct { width: auto; min-height: 0; padding: 0; } }
+`;
+
+function ContractView({ employee, onClose }: { employee: Employee; onClose: () => void }) {
+  const t = employee.contractDoc ?? termsNow(employee);
+  const now = termsNow(employee);
+  const job = (x: ContractTerms) => x.role ?? x.position ?? "prodavač/ka – pokladní";
+  const changes: string[] = [];
+  if (now.contract !== t.contract) changes.push(`typ úvazku: ${t.contract} → ${now.contract}`);
+  if (job(now) !== job(t)) changes.push(`druh práce: ${job(t)} → ${job(now)}`);
+  if (now.amount !== t.amount) changes.push(now.contract === "HPP" ? `měsíční mzda: ${money(now.amount)} hrubého` : `hodinová odměna: ${money(now.amount)} hrubého`);
+  const lastChange = [...(employee.history ?? [])].reverse().find((h) => h.text.startsWith("Změna"))?.day ?? t.day;
+  const lead = t.role === "Vedoucí směny" || t.role === "Zástupce vedoucího" || t.role === "Zástupce manažera" || t.role === "Manažer prodejny";
+  const signDay = Math.max(1, t.day - 1);
+  const yearEnd = (() => { const x = GAME_START_MS == null ? null : new Date(GAME_START_MS + (t.day - 1) * 86400000); return x ? `31. 12. ${x.getFullYear()}` : "konce kalendářního roku"; })();
+  const title = t.contract === "HPP" ? "Pracovní smlouva" : t.contract === "DPP" ? "Dohoda o provedení práce" : "Dohoda o pracovní činnosti";
+  const who = t.contract === "HPP" ? "Zaměstnanec" : "Zaměstnanec (pracovník)";
+  const parties = (
+    <div className="parties">
+      <div><small>Zaměstnavatel</small><b>{EMPLOYER.name}</b><br />IČO {EMPLOYER.ico}, {EMPLOYER.seat}<br />zastoupený: Matyáš Tibitanzl, manažer prodejny {MY_STORE}</div>
+      <div><small>{who}</small><b>{employee.name}</b><br />datum narození: <span className="fill" /><br />bydliště: <span className="fill" style={{ minWidth: 60 + "mm" }} /></div>
+    </div>
+  );
+  const sign = (d: number) => (
+    <>
+      <p style={{ marginTop: 12 }}>V Českých Budějovicích dne {fullDate(d)}</p>
+      <div className="sign"><div>za zaměstnavatele – Matyáš Tibitanzl</div><div>{employee.name}</div></div>
+    </>
+  );
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="plp">
+      <style>{PRINT_CSS}</style>
+      <style>{CONTRACT_CSS}</style>
+      <div className="plp-toolbar">
+        <strong>📄 {title} · {employee.name}</strong>
+        <button className="go" onClick={() => window.print()}>Tisknout / PDF</button>
+        <button onClick={onClose}>Zavřít</button>
+      </div>
+      <div className="plp-sheet ct">
+        <h1>{title.toUpperCase()}</h1>
+        <div className="lead">
+          {t.contract === "HPP" ? "uzavřená podle § 33 a násl. zákona č. 262/2006 Sb., zákoník práce"
+            : t.contract === "DPP" ? "uzavřená podle § 75 zákona č. 262/2006 Sb., zákoník práce"
+            : "uzavřená podle § 76 zákona č. 262/2006 Sb., zákoník práce"}
+        </div>
+        {parties}
+        {t.contract === "HPP" ? (
+          <>
+            <h3>1. Druh a místo práce</h3>
+            <p>Zaměstnanec bude vykonávat práci na pozici <b>{job(t)}</b> v prodejně <b>{MY_STORE}</b>, České Budějovice.</p>
+            <h3>2. Den nástupu a doba trvání</h3>
+            <p>Dnem nástupu do práce je <b>{fullDate(t.day)}</b>. Pracovní poměr se sjednává na dobu neurčitou.</p>
+            <h3>3. Zkušební doba</h3>
+            <p>Sjednává se zkušební doba <b>{lead ? "6 měsíců" : "3 měsíce"}</b> ode dne nástupu{lead ? " (vedoucí zaměstnanec)" : ""}.</p>
+            <h3>4. Pracovní doba</h3>
+            <p>Stanovená týdenní pracovní doba je 40 hodin. Rozvržení do směn určuje zaměstnavatel rozpisem směn, a to i nerovnoměrně.</p>
+            <h3>5. Mzda</h3>
+            <p>Měsíční mzda činí <b>{money(t.amount)} hrubého</b>. Mzda je splatná do 15. dne následujícího měsíce na účet zaměstnance.</p>
+            <h3>6. Dovolená a výpovědní doba</h3>
+            <p>Zaměstnanec má nárok na dovolenou podle zákoníku práce, nejméně 4 týdny v kalendářním roce. Výpovědní doba je 2 měsíce.</p>
+            <h3>7. Závěrečná ustanovení</h3>
+            <p>Zaměstnanec potvrzuje, že byl seznámen s pracovním řádem, předpisy BOZP a požární ochrany. Ostatní práva a povinnosti se řídí zákoníkem práce. Smlouva je vyhotovena ve dvou stejnopisech, každá strana obdrží jeden.</p>
+          </>
+        ) : (
+          <>
+            <h3>1. Sjednaná práce</h3>
+            <p>Pracovník bude vykonávat práci na pozici <b>{job(t)}</b> v prodejně <b>{MY_STORE}</b>, České Budějovice, podle rozpisu směn.</p>
+            <h3>2. Rozsah práce</h3>
+            <p>{t.contract === "DPP"
+              ? <>Rozsah práce nepřesáhne <b>{DPP_YEAR_LIMIT} hodin v kalendářním roce</b>.</>
+              : <>Rozsah práce nepřesáhne v průměru <b>{DPC_WEEK_LIMIT} hodin týdně</b> (polovinu stanovené týdenní pracovní doby).</>}</p>
+            <h3>3. Doba trvání</h3>
+            <p>{t.contract === "DPP"
+              ? <>Dohoda se uzavírá na dobu od <b>{fullDate(t.day)}</b> do <b>{yearEnd}</b>.</>
+              : <>Dohoda se uzavírá na dobu neurčitou s účinností od <b>{fullDate(t.day)}</b>.</>}</p>
+            <h3>4. Odměna</h3>
+            <p>Odměna činí <b>{money(t.amount)} hrubého za hodinu</b> a je splatná do 15. dne následujícího měsíce na účet pracovníka.</p>
+            <h3>5. Zrušení dohody</h3>
+            <p>Dohodu lze zrušit dohodou smluvních stran nebo výpovědí z jakéhokoli důvodu i bez uvedení důvodu s patnáctidenní výpovědní dobou, která začíná dnem doručení výpovědi.</p>
+            <h3>6. Závěrečná ustanovení</h3>
+            <p>Pracovník potvrzuje, že byl seznámen s předpisy BOZP a požární ochrany. Ostatní práva a povinnosti se řídí zákoníkem práce. Dohoda je vyhotovena ve dvou stejnopisech.</p>
+          </>
+        )}
+        {sign(signDay)}
+      </div>
+      {changes.length > 0 && (
+        <div className="plp-sheet ct">
+          <h1>DODATEK Č. 1</h1>
+          <div className="lead">k dokumentu „{title}“ ze dne {fullDate(signDay)}</div>
+          {parties}
+          <h3>1. Změna sjednaných podmínek</h3>
+          <p>S účinností od <b>{fullDate(lastChange)}</b> se smluvní strany dohodly na těchto změnách:</p>
+          <ul style={{ margin: "2px 0 6px", paddingLeft: 18 }}>{changes.map((c) => <li key={c}>{c}</li>)}</ul>
+          <h3>2. Ostatní ujednání</h3>
+          <p>Ostatní ujednání zůstávají beze změny. Dodatek je vyhotoven ve dvou stejnopisech.</p>
+          {sign(lastChange)}
+        </div>
+      )}
+    </div>,
+    document.body,
+  );
+}
+
 type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[]; role?: LeadRole };
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
@@ -4193,6 +4320,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
   const [editAmount, setEditAmount] = useState(String(employee.contract === "HPP" ? employee.salary : rateOf(employee)));
   const [editPosition, setEditPosition] = useState<Position>(employee.position ?? member?.position ?? "Krabicování / doplňování");
   const [editRole, setEditRole] = useState<string>(employee.role ?? "");
+  const [showContract, setShowContract] = useState(false);
 
   const saveJob = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -4232,9 +4360,11 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
           </div>
           <div style={{ display: "flex", gap: 6 }}>
             <button className="skip-button" onClick={onBack}>← Zpět na seznam</button>
+            {!employee.external && !employee.guestOf && <button className="skip-button" onClick={() => setShowContract(true)}>📄 Smlouva</button>}
             <button className="dismiss-button" onClick={onDismiss}>Propustit</button>
           </div>
         </div>
+        {showContract && <ContractView employee={employee} onClose={() => setShowContract(false)} />}
 
         {(employee.role || employee.skills) && (
           <div className="coverage" style={{ marginBottom: 14 }}>
@@ -12491,7 +12621,8 @@ export default function Home() {
       salary: contract === "HPP" ? amount : 0,
       rate: contract === "HPP" ? undefined : amount,
       role,
-      history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` }],
+      contractDoc: { contract, amount, position, role, day },
+      history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` }, { day, text: `Podepsána ${contract === "HPP" ? "pracovní smlouva" : contract === "DPP" ? "dohoda o provedení práce" : "dohoda o pracovní činnosti"}` }],
     };
     setStaff((list) => [...list, employee]);
     const target = safePlan.find((s) => coverageOf(s.members, employees, needsOf(s)).missing.some((m) => m.position === position));
@@ -12500,8 +12631,8 @@ export default function Home() {
     }
     addEvent("♙", "green", `Nástup: ${name}`, `${contract} · ${role ? `${role} · ` : ""}${position}${target ? ` · ${target.name} směna` : ""}`);
     setNotice(target
-      ? `${name} nastoupil(a) a byl(a) automaticky zařazen(a) na směnu ${target.name} (${position}), kde tahle pozice chyběla.`
-      : `${name} nastoupil(a). Žádné směně tahle pozice nechybí – zařaď ho/ji ručně v Plánu směn.`);
+      ? `${name} nastoupil(a) a byl(a) automaticky zařazen(a) na směnu ${target.name} (${position}), kde tahle pozice chyběla. Smlouvu najdeš v profilu (📄 Smlouva).`
+      : `${name} nastoupil(a). Žádné směně tahle pozice nechybí – zařaď ho/ji ručně v Plánu směn. Smlouvu najdeš v profilu (📄 Smlouva).`);
   };
 
   const terminateEmployee = (id: string) => {
