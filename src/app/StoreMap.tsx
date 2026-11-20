@@ -16,6 +16,7 @@ export type MapProduct = {
   shelf: number; min: number; max: number; warehouse: number;
   shelfLife: number; expires: number; discount: boolean;
   ordered: number; orderAt: number | null; rescue?: boolean;
+  promo?: { name: string; from: number; until: number }; // akční zboží
 };
 export type MapEquip = { id: string; name: string; kind: string; broken: boolean; fixAt?: number; fixBy?: string; fault?: string };
 export type MapTask = { id: string; productId: string; employeeId: string; startMs?: number; durationMs?: number };
@@ -42,6 +43,7 @@ export type MapState = {
   bottles: number; // zaplnění vaku ve výkupu lahví v %
   mat: number; // rohož ve vestibulu – jak je mokrá / špinavá (0–100)
   recvDay: number; // den, kdy proběhla poslední přejímka
+  island?: Island; // akční ostrov – jak je postavený
   v2?: boolean; // stav po jednorázovém vyčištění mapy (po zavedení limitu problémů)
   cool?: Partial<Record<DirtKind, number>>; // kdy se který druh špíny objevil naposledy (pauza mezi stejnými problémy)
 };
@@ -335,6 +337,118 @@ const JOB_VERB: Record<MapJobKind, string> = {
   sco: "Pomáhá na samoobsluze", recv: "Dělá přejímku v púčku", mat: "Uklízí vestibul",
 };
 
+/* ---------- Akční ostrov: minihra se stavěním akce ---------- */
+
+// Ostrov má dvě strany (A do hlavní uličky, B k regálům), na každé 3 patra po 4 přihrádkách.
+export type IslandRow = "top" | "mid" | "bot";
+export type Island = { day: number; slots: Record<string, string>; score: number; by: "me" | "staff"; notes: string[] };
+export const ISLAND_SIDES = ["A", "B"] as const;
+export const ISLAND_ROWS: { id: IslandRow; label: string; hint: string }[] = [
+  { id: "top", label: "Horní police", hint: "lehké a drobné" },
+  { id: "mid", label: "Ve výšce očí", hint: "drobné a střední – prodává se nejlíp" },
+  { id: "bot", label: "Dolní koš", hint: "velké a těžké" },
+];
+export const ISLAND_COLS = 4;
+const ISLAND_TOTAL = ISLAND_SIDES.length * ISLAND_ROWS.length * ISLAND_COLS;
+export const slotKey = (side: string, row: IslandRow, col: number) => `${side}-${row}-${col}`;
+
+export type ItemSize = "velké" | "střední" | "drobné";
+export const itemSize = (p: { name: string; price: number }): ItemSize =>
+  p.price >= 350 || /bunda|batoh|hrnc|gril|lehátko|substrát|uhlí|XXL|5 l|květináč|věnec|sekt|0,75 l/i.test(p.name) ? "velké"
+    : p.price < 80 ? "drobné" : "střední";
+const FIT: Record<ItemSize, Record<IslandRow, number>> = {
+  "velké": { bot: 1, mid: 0.5, top: 0 },
+  "střední": { mid: 1, bot: 0.7, top: 0.6 },
+  "drobné": { mid: 1, top: 1, bot: 0.3 },
+};
+
+// Hodnocení postavené akce (0–100) a co by šlo líp.
+export function islandScore(slots: Record<string, string>, products: MapProduct[]): { score: number; notes: string[] } {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const placed = Object.entries(slots).filter(([, id]) => byId.has(id));
+  const notes: string[] = [];
+  if (!placed.length) return { score: 0, notes: ["Ostrov je prázdný."] };
+  // 1) zaplnění (30 b., každá prázdná přihrádka −3)
+  const empty = ISLAND_TOTAL - placed.length;
+  const fill = Math.max(0, 30 - 3 * empty);
+  if (empty) notes.push(`Prázdné přihrádky: ${empty} – prázdný ostrov vypadá jako vyprodaný.`);
+  ISLAND_SIDES.forEach((sd) => { if (!placed.some(([k]) => k.startsWith(sd + "-"))) notes.push(`Strana ${sd} je úplně prázdná.`); });
+  // 2) správná výška (30 b.)
+  let fitSum = 0;
+  const wrong: string[] = [];
+  placed.forEach(([k, id]) => {
+    const row = k.split("-")[1] as IslandRow, pr = byId.get(id)!, sz = itemSize(pr), f = FIT[sz][row];
+    fitSum += f;
+    if (f < 0.4 && !wrong.includes(pr.name)) {
+      wrong.push(pr.name);
+      notes.push(sz === "velké" ? `${pr.name} je moc vysoko – velké a těžké zboží patří do dolního koše.` : `${pr.name} je dole – drobné zboží patří nahoru nebo do výšky očí.`);
+    }
+  });
+  const fit = 30 * Math.pow(fitSum / placed.length, 2);
+  // 3) stejné zboží pohromadě (25 b.) – na každé straně má jeden druh tvořit jeden souvislý blok
+  const ids = [...new Set(placed.map(([, id]) => id))];
+  let together = 0;
+  ids.forEach((id) => {
+    let ok = true;
+    ISLAND_SIDES.forEach((sd) => {
+      const cells = ISLAND_ROWS.flatMap((r, ri) => Array.from({ length: ISLAND_COLS }, (_, c) => ({ ri, c, k: slotKey(sd, r.id, c) }))).filter((x) => slots[x.k] === id);
+      if (cells.length < 2) return;
+      const seen = new Set([cells[0].k]);
+      const stack = [cells[0]];
+      while (stack.length) {
+        const a = stack.pop()!;
+        cells.forEach((b) => { if (!seen.has(b.k) && Math.abs(a.ri - b.ri) + Math.abs(a.c - b.c) === 1) { seen.add(b.k); stack.push(b); } });
+      }
+      if (seen.size < cells.length) ok = false;
+    });
+    if (ok) together++;
+    else notes.push(`${byId.get(id)!.name} je rozházené po ostrově – dej stejné zboží k sobě.`);
+  });
+  const tog = 25 * Math.pow(together / ids.length, 1.5);
+  // 4) vystavené všechno akční zboží (15 b.)
+  const avail = products.filter((p) => p.shelf + p.warehouse > 0);
+  const missing = avail.filter((p) => !ids.includes(p.id));
+  const shown = 15 * (avail.length ? (avail.length - missing.length) / avail.length : 1);
+  if (missing.length) notes.push(`Chybí na ostrově: ${missing.slice(0, 3).map((p) => p.name).join(", ")}${missing.length > 3 ? "…" : ""}.`);
+  return { score: Math.round(fill + fit + tog + shown), notes: notes.slice(0, 6) };
+}
+
+// Jak se prodává akční zboží podle ostrova: nepostavený 0,85×, postavený 0,75× (špatně) až 1,25× (výborně).
+export const islandSalesFactor = (island: Island | undefined, day: number) =>
+  !island || day - island.day > 4 ? 0.85 : 0.75 + clamp(island.score, 0, 100) / 200;
+
+// Jak ostrov postaví lidé ze směny: zhruba správně, ale s chybami (quality 0–1).
+export function islandAutoBuild(products: MapProduct[], quality: number): Record<string, string> {
+  const avail = products.filter((p) => p.shelf + p.warehouse > 0);
+  const slots: Record<string, string> = {};
+  if (!avail.length) return slots;
+  const used = new Map<string, number>();
+  const prefFor = (row: IslandRow) => {
+    const want: ItemSize[][] = row === "bot" ? [["velké"], ["střední"]] : row === "top" ? [["drobné"], ["střední"]] : [["střední", "drobné"], ["velké"]];
+    for (const w of want) { const l = avail.filter((p) => w.includes(itemSize(p))); if (l.length) return l; }
+    return avail;
+  };
+  // Dobré rozložení: v každém patře 2 druhy po 2 přihrádkách, přednostně ty, které ještě na ostrově nejsou.
+  ISLAND_SIDES.forEach((sd) => ISLAND_ROWS.forEach((r) => {
+    const list = [...prefFor(r.id)].sort((x, y) => (used.get(x.id) ?? 0) - (used.get(y.id) ?? 0));
+    const per = list.length >= 2 ? 2 : ISLAND_COLS;
+    for (let c = 0; c < ISLAND_COLS; c++) {
+      const pr = list[Math.floor(c / per) % list.length];
+      slots[slotKey(sd, r.id, c)] = pr.id;
+      used.set(pr.id, (used.get(pr.id) ?? 0) + 1);
+    }
+  }));
+  // Chyby podle toho, jak se lidem chce: prázdné místo, zboží jinde, než patří.
+  const keys = Object.keys(slots);
+  const errors = Math.round((1 - quality) * 40);
+  for (let i = 0; i < errors; i++) {
+    const k = keys[Math.floor(Math.random() * keys.length)];
+    if (Math.random() < 0.45) delete slots[k];
+    else slots[k] = avail[Math.floor(Math.random() * avail.length)].id;
+  }
+  return slots;
+}
+
 /* ---------- Pomocné funkce zboží ---------- */
 
 type Lvl = "expired" | "out" | "low" | "soon" | "ok";
@@ -427,6 +541,7 @@ export type StoreMapProps = {
   onOpenPage: (page: string) => void;
   setNotice: (text: string) => void;
   auto?: boolean; // lidé na směně sami řeší úkoly z mapy (Nastavení → Automatika)
+  promoDay?: boolean; // dnes je akční den (středa, neděle) – staví se akční ostrov
 };
 
 type Sel = { type: "room" | "fixture" | "dirt"; id: string } | null;
@@ -589,6 +704,8 @@ export default function StoreMap(props: StoreMapProps) {
     setState((s) => ({ ...s, jobs: [...s.jobs, { id: uid(), kind, target, employeeId, startMs: Date.now() + devOffset(), durationMs: mins * MIN, tool }] }));
     if (w) props.setNotice(`${w.name} jde na to – hotovo za ${mins} min.`);
   };
+  const promoGoods = products.filter((p) => p.category === "Akční zboží" && p.shelf + p.warehouse > 0);
+  const [islandOpen, setIslandOpen] = useState(false);
   const firstVykup = layout.fixtures.find((f) => f.kind === "vykup")?.id;
   const puckaReady = layout.fixtures.some((f) => f.kind === "pucka") && state.battery >= 15 && state.water < 90 && !charging && !state.jobs.some((j) => j.tool === "pucka");
 
@@ -603,6 +720,7 @@ export default function StoreMap(props: StoreMapProps) {
       if (charging) return <Pin tone="blue" text="🔋 nabíjí" />;
       if (state.battery < 15 || state.water >= 90) return <Pin tone="amber" text={state.battery < 15 ? "🔋 vybitá" : "plná voda"} />;
     }
+    if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return <Pin tone="amber" text="🏷 postavit akci" />;
     if (f.kind === "mriz" && recvDue) return <Pin tone="amber" text="📦 přejímka" />;
     if (f.kind === "chladbox") return null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
     const list = productsOf(f);
@@ -686,7 +804,8 @@ export default function StoreMap(props: StoreMapProps) {
       onReset={() => { if (window.confirm("Vrátit rozložení prodejny do výchozího stavu podle náčrtu?")) { setLayout(() => defaultLayout()); setSel(null); } }} />
   ) : (
     <InfoPanel {...props} sel={sel} setSel={setSel} productsOf={productsOf} equipOf={equipOf} freeWorkers={freeWorkers}
-      now={now} taskOf={taskOf} jobOn={jobOn} startJob={startJob} puckaReady={puckaReady} charging={charging} recvDue={recvDue} />
+      now={now} taskOf={taskOf} jobOn={jobOn} startJob={startJob} puckaReady={puckaReady} charging={charging} recvDue={recvDue}
+      promoGoods={promoGoods} openIsland={() => setIslandOpen(true)} />
   );
 
   const dirtN = state.dirt.length;
@@ -727,6 +846,15 @@ export default function StoreMap(props: StoreMapProps) {
           {panel}
         </div>
       </div>
+      {islandOpen && (
+        <IslandBuilder products={promoGoods} island={state.island} day={day}
+          onClose={() => setIslandOpen(false)}
+          onSave={(slots) => {
+            const r = islandScore(slots, promoGoods);
+            setState((s) => ({ ...s, island: { day, slots, score: r.score, by: "me", notes: r.notes } }));
+            return r;
+          }} />
+      )}
     </div>
   );
 }
@@ -770,6 +898,7 @@ type InfoProps = StoreMapProps & {
   taskOf: (pid: string) => MapTask | undefined; jobOn: (target: string) => MapJob | undefined;
   startJob: (kind: MapJobKind, target: string, employeeId: string, mins: number, tool?: "pucka" | "mop") => void;
   puckaReady: boolean; charging: boolean; recvDue: boolean;
+  promoGoods: MapProduct[]; openIsland: () => void;
 };
 
 function H({ title, sub }: { title: string; sub?: string }) {
@@ -946,6 +1075,7 @@ function InfoPanel(p: InfoProps) {
       {back}
       <H title={f.name} sub={intro[f.kind]} />
       <EquipBox list={eq} p={p} />
+      {f.kind === "akce" && <IslandPanel p={p} />}
       {f.kind === "sco" && <ScoPanel p={p} />}
       {f.kind === "vykup" && <BottlesPanel p={p} />}
       {f.kind === "pucka" && <PuckaPanel p={p} />}
@@ -1199,6 +1329,159 @@ function MatPanel({ p }: { p: InfoProps }) {
         <WorkerPick workers={p.freeWorkers} prefer={(w) => !w.cash} label="Uklidit" onGo={(id) => p.startJob("mat", "vestibul", id, 3)} />
       )}
     </Sect>
+  );
+}
+
+function IslandPanel({ p }: { p: InfoProps }) {
+  const isl = p.state.island;
+  const fresh = isl && p.day - isl.day <= 4;
+  const f = islandSalesFactor(isl, p.day);
+  return (
+    <Sect title="Akce">
+      {fresh ? (
+        <div style={{ fontSize: 13, color: "#344054" }}>
+          Postavil{isl.by === "me" ? " jsi to ty" : "i to lidé ze směny"} ({isl.day === p.day ? "dnes" : `před ${p.day - isl.day} dny`}) · hodnocení{" "}
+          <strong style={{ color: isl.score >= 80 ? "#16743a" : isl.score >= 60 ? "#a15c07" : "#b42318" }}>{isl.score} %</strong>
+          <div style={{ color: "#667085", fontSize: 12, marginTop: 2 }}>Prodej akčního zboží {f >= 1 ? "+" : "−"}{Math.abs(Math.round((f - 1) * 100))} %</div>
+        </div>
+      ) : <Note>Ostrov není postavený – akční zboží se prodává o 15 % hůř.{p.promoDay ? " Dnes je akční den, po zavíračce ho jinak postaví lidé ze směny." : ""}</Note>}
+      {p.promoGoods.length ? (
+        <button style={{ ...BTN_PRI, marginTop: 8 }} onClick={p.openIsland}>{fresh && isl.day === p.day ? "🏷 Přestavět akci" : "🏷 Postavit akci"}</button>
+      ) : <Note>Teď tu není žádné akční zboží. Chodí ve středu a v neděli podle akcí z centrály.</Note>}
+    </Sect>
+  );
+}
+
+// Barva podle zboží, aby šlo na ostrově poznat, co je pohromadě.
+const tint = (id: string) => {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 360;
+  return `hsl(${h}, 70%, 86%)`;
+};
+const SIZE_ICON: Record<ItemSize, string> = { "velké": "📦", "střední": "🛍", "drobné": "🧸" };
+
+function IslandBuilder({ products, island, day, onClose, onSave }: {
+  products: MapProduct[]; island?: Island; day: number;
+  onClose: () => void; onSave: (slots: Record<string, string>) => { score: number; notes: string[] };
+}) {
+  const ids = new Set(products.map((p) => p.id));
+  const [slots, setSlots] = useState<Record<string, string>>(() =>
+    island && day - island.day <= 4 ? Object.fromEntries(Object.entries(island.slots).filter(([, id]) => ids.has(id))) : {});
+  const [result, setResult] = useState<{ score: number; notes: string[] } | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const filled = Object.keys(slots).length;
+
+  const onDragStart = (pid: string, from?: string) => (e: React.DragEvent) => {
+    e.dataTransfer.setData("text/plain", JSON.stringify({ pid, from }));
+    e.dataTransfer.effectAllowed = "move";
+  };
+  const read = (e: React.DragEvent): { pid: string; from?: string } | null => {
+    try { return JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return null; }
+  };
+  const dropOnSlot = (key: string) => (e: React.DragEvent) => {
+    e.preventDefault();
+    setOver(null);
+    const d = read(e);
+    if (!d || !byId.has(d.pid)) return;
+    setResult(null);
+    setSlots((s) => {
+      const n = { ...s };
+      const prev = n[key];
+      n[key] = d.pid;
+      if (d.from && d.from !== key) { if (prev) n[d.from] = prev; else delete n[d.from]; } // přesun = prohození
+      return n;
+    });
+  };
+  const dropOnPallet = (e: React.DragEvent) => {
+    e.preventDefault();
+    const d = read(e);
+    if (d?.from) { setResult(null); setSlots((s) => { const n = { ...s }; delete n[d.from!]; return n; }); }
+  };
+  const clear = (key: string) => { setResult(null); setSlots((s) => { const n = { ...s }; delete n[key]; return n; }); };
+
+  const face = (side: string) => (
+    <div style={{ flex: "1 1 330px", minWidth: 300 }}>
+      <div style={{ fontWeight: 800, fontSize: 13, color: "#344054", marginBottom: 6 }}>Strana {side} {side === "A" ? "· do hlavní uličky" : "· k regálům"}</div>
+      <div style={{ background: "#f2c94c", borderRadius: 10, padding: 8, boxShadow: "inset 0 -6px 0 rgba(0,0,0,.12)" }}>
+        {ISLAND_ROWS.map((r) => (
+          <div key={r.id} style={{ marginBottom: 6 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: "#5c4a12", margin: "0 0 3px 2px" }}>{r.label} <span style={{ fontWeight: 500 }}>– {r.hint}</span></div>
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(${ISLAND_COLS}, 1fr)`, gap: 5 }}>
+              {Array.from({ length: ISLAND_COLS }, (_, c) => {
+                const k = slotKey(side, r.id, c), pr = slots[k] ? byId.get(slots[k]) : undefined;
+                return (
+                  <div key={k} onDragOver={(e) => { e.preventDefault(); setOver(k); }} onDragLeave={() => setOver((o) => (o === k ? null : o))} onDrop={dropOnSlot(k)}
+                    draggable={!!pr} onDragStart={pr ? onDragStart(pr.id, k) : undefined}
+                    style={{ position: "relative", height: r.id === "bot" ? 74 : 58, borderRadius: 7, border: over === k ? "2px solid #2463eb" : pr ? "1px solid rgba(0,0,0,.15)" : "2px dashed rgba(92,74,18,.35)",
+                      background: pr ? tint(pr.id) : "rgba(255,255,255,.55)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 3, boxSizing: "border-box",
+                      cursor: pr ? "grab" : "default", fontSize: 11, textAlign: "center", lineHeight: 1.15, color: "#1d2939" }}>
+                    {pr ? (
+                      <>
+                        <span style={{ fontSize: 16 }}>{SIZE_ICON[itemSize(pr)]}</span>
+                        <span style={{ fontWeight: 700, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{pr.name}</span>
+                        <button onClick={() => clear(k)} title="Vyndat" style={{ position: "absolute", top: 1, right: 3, border: 0, background: "transparent", cursor: "pointer", fontSize: 13, color: "#475467" }}>×</button>
+                      </>
+                    ) : <span style={{ color: "rgba(92,74,18,.5)" }}>prázdné</span>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(16,24,40,.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 14, width: "min(1120px, 100%)", maxHeight: "94vh", overflowY: "auto", padding: 18, boxSizing: "border-box" }}>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 12 }}>
+          <div style={{ flex: 1 }}>
+            <h3 style={{ margin: 0, fontSize: 19 }}>🏷 Stavba akčního ostrova</h3>
+            <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "#667085" }}>Přetahuj zboží z palet do přihrádek. Velké a těžké dolů, drobné nahoru a do výšky očí, stejné zboží k sobě, nic nenechávej prázdné. Přihrádky jde mezi sebou přetahovat a prohazovat, zpátky na paletu vyndáš přetažením nebo křížkem.</p>
+          </div>
+          <button style={BTN} onClick={onClose}>Zavřít</button>
+        </div>
+        <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <div onDragOver={(e) => e.preventDefault()} onDrop={dropOnPallet}
+            style={{ flex: "0 0 220px", background: "#f7f4ee", border: "1px solid #e4dccb", borderRadius: 10, padding: 8 }}>
+            <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 6 }}>Palety s akčním zbožím</div>
+            {products.map((pr) => {
+              const n = Object.values(slots).filter((x) => x === pr.id).length;
+              return (
+                <div key={pr.id} draggable onDragStart={onDragStart(pr.id)}
+                  style={{ background: tint(pr.id), border: "1px solid rgba(0,0,0,.12)", borderRadius: 8, padding: "6px 8px", marginBottom: 6, cursor: "grab", fontSize: 12.5 }}>
+                  <div style={{ fontWeight: 700 }}>{SIZE_ICON[itemSize(pr)]} {pr.name}</div>
+                  <div style={{ fontSize: 11.5, color: "#475467" }}>{itemSize(pr)} · {pr.price} Kč · {pr.shelf + pr.warehouse} ks{n ? ` · ${n}× na ostrově` : ""}</div>
+                </div>
+              );
+            })}
+            <Note>📦 velké · 🛍 střední · 🧸 drobné</Note>
+          </div>
+          <div style={{ flex: "1 1 600px", display: "flex", gap: 14, flexWrap: "wrap" }}>
+            {ISLAND_SIDES.map((sd) => <div key={sd} style={{ display: "contents" }}>{face(sd)}</div>)}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 14, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 13, color: "#475467" }}>Zaplněno {filled}/{ISLAND_TOTAL}</span>
+          <div style={{ flex: 1 }} />
+          <button style={BTN} onClick={() => { setSlots({}); setResult(null); }}>Vyprázdnit</button>
+          <button style={BTN_PRI} disabled={!filled} onClick={() => setResult(onSave(slots))}>Hotovo – vyhodnotit</button>
+        </div>
+        {result && (
+          <div style={{ marginTop: 12, border: "1px solid #eaecf0", borderRadius: 10, padding: 12, background: result.score >= 80 ? "#f0fbf4" : result.score >= 60 ? "#fffcf0" : "#fff5f4" }}>
+            <div style={{ fontSize: 16, fontWeight: 800 }}>
+              Hodnocení {result.score} % · prodej akčního zboží {islandSalesFactor({ day, slots, score: result.score, by: "me", notes: [] }, day) >= 1 ? "+" : "−"}
+              {Math.abs(Math.round((islandSalesFactor({ day, slots, score: result.score, by: "me", notes: [] }, day) - 1) * 100))} %
+            </div>
+            {result.notes.length ? <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 13, color: "#344054" }}>{result.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+              : <Note>Výborně postavené, nic bych neměnil. 👌</Note>}
+            <Note>Uloženo. Kdykoli můžeš přeskládat a vyhodnotit znovu.</Note>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

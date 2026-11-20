@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
-import StoreMap, { defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs } from "./StoreMap";
+import StoreMap, { defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
 
 type Status = "Aktivní" | "Dovolená" | "Nemoc" | "Volno" | "Výpomoc" | "Školení"; // Volno = brigádník nemá svůj den, Výpomoc = pracuje na jiné prodejně
@@ -14366,6 +14366,20 @@ export default function Home() {
     return out;
   })();
   mapAutoRef.current = { on: ({ ...DEFAULT_AUTO, ...autoSettings }).mapAuto !== false, workers: mapWorkers, busy: stockTasks.map((t) => t.employeeId), nowMin };
+  // Akční den: když akční ostrov nepostavíš sám, postaví ho po zavíračce (21:00) lidé ze směny – zhruba správně, ale s chybami.
+  const productsRef = useRef(products);
+  productsRef.current = products;
+  useEffect(() => {
+    if (!mapStateReady || !isPromoDay(day) || hour < 21) return;
+    if (mapLive.current.island?.day === day || !mapAutoRef.current.workers.length) return;
+    const goods = productsRef.current.filter((p) => p.category === "Akční zboží" && p.shelf + p.warehouse > 0);
+    if (!goods.length) return;
+    const slots = islandAutoBuild(goods, 0.5 + Math.random() * 0.25);
+    const r = islandScore(slots, goods);
+    setMapState((s) => (s.island?.day === day ? s : { ...s, island: { day, slots, score: r.score, by: "staff", notes: r.notes } }));
+    addEvent("🏷", "gold", "Akční ostrov postavili lidé ze směny", `Hodnocení ${r.score} % · prodej akčního zboží ${((pct) => `${pct >= 0 ? "+" : ""}${pct}`)(Math.round((islandSalesFactor({ day, slots, score: r.score, by: "staff", notes: [] }, day) - 1) * 100))} %. Líp to postavíš sám v Obchodě → Akční ostrov.`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, hour, mapStateReady]);
   // Z mapy: poslat doplnit víc položek najednou (každý volný člověk dostane jednu).
   const restockMany = (ids: string[]) => {
     const list = ids.map((id) => productOf(id)).filter((p): p is Product => !!p && p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id));
@@ -14749,7 +14763,7 @@ export default function Home() {
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh);
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(mapLive.current.island, dh) : 1);
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -16862,7 +16876,7 @@ export default function Home() {
                   day={day} hour={hour} nowMin={nowMin} nameOf={nameOf}
                   onRestock={(id) => stockActions.restock(id)} onRestockMany={restockMany} onWriteOff={(id) => stockActions.writeOff(id)}
                   onService={callService} onMartin={sendMartin} onOpenPage={(pg) => setActivePage(pg)} setNotice={setNotice}
-                  auto={({ ...DEFAULT_AUTO, ...autoSettings }).mapAuto !== false} />
+                  auto={({ ...DEFAULT_AUTO, ...autoSettings }).mapAuto !== false} promoDay={isPromoDay(day)} />
               ) : activePage === "Nastavení" ? (
                 <SettingsPage settings={{ ...DEFAULT_AUTO, ...autoSettings }} setSettings={setAutoSettings} onReset={resetAll} />
               ) : activePage === "Training" ? (
