@@ -47,6 +47,9 @@ const K = {
   info: "sms-terminal-info-v1", // pauzy a kdo je teď na pokladně (zapisuje hra)
   ops: "sms-ops-v1", // provoz: denní plán pečení, tašky s ovocem a zeleninou (zapisuje hra)
   labels: "sms-labels-v1", // ceny vytištěné na cenovkách (zapisuje hra, terminál posílá úkon „label“)
+  sales: "sms-product-sales-v1", // prodané kusy po dnech (zapisuje hra) – historie položky
+  map: "sms-store-map-v1", // mapa prodejny: denik teplot HACCP (zapisuje hra)
+  layout: "sms-store-layout-v1", // rozložení prodejny (regály) – „Kde to je?“
 };
 const USER_KEY = "sms-terminal-user";
 const SYNC_MS = 8000;
@@ -104,7 +107,7 @@ const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLAD
 type Proof = "scan" | "count" | "photo" | "none";
 type ActType =
   | "scan" | "price" | "restock" | "missing" | "count" | "writeoff" | "expiry" | "discount"
-  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label";
+  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label" | "gap";
 type TAction = {
   id: string; at: number; day: number;
   by: string; byName: string; role: RoleKey;
@@ -121,13 +124,15 @@ type TTask = {
   state: "open" | "confirmed" | "done"; doneBy?: string; doneName?: string; doneAt?: number; proof?: Proof;
 };
 type TMsg = { id: string; kind: "msg"; at: number; thread: string; from: string; fromName: string; text: string }; // thread = id zaměstnance nebo "all"
-type TRecord = TTask | TMsg;
+// Skutečný čárový kód (z obalu, naskenovaný kamerou nebo čtečkou) přiřazený ke zboží ve hře.
+type TCode = { id: string; kind: "code"; at: number; code: string; productId: string; by: string; byName: string };
+type TRecord = TTask | TMsg | TCode;
 
 const ACT_LABEL: Record<ActType, string> = {
   scan: "Sken zboží", price: "Kontrola ceny", restock: "Doplnění", missing: "Chybějící zboží", count: "Inventura",
   writeoff: "Odpis", expiry: "Kontrola expirace", discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží",
   bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny", fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
-  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka",
+  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
 };
 const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"];
 
@@ -136,18 +141,22 @@ const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácen�
 /* ================================================================== */
 type ModuleKey =
   | "scan" | "price" | "restock" | "inventory" | "expiry" | "writeoff" | "receive" | "tasks" | "chat" | "fault"
-  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels";
+  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels" | "where" | "gaps" | "history" | "haccp";
 const ALL: RoleKey[] = ["zam", "pokl", "sklad", "zast", "ved"];
 const FLOOR: RoleKey[] = ["zam", "sklad", "zast", "ved"]; // lidé na ploše (bez pokladních)
 const STOCK: RoleKey[] = ["sklad", "zast", "ved"];
 const LEAD: RoleKey[] = ["zast", "ved"];
 const MODULES: { key: ModuleKey; label: string; icon: string; roles: RoleKey[] }[] = [
   { key: "scan", label: "Skenovat zboží", icon: "▥", roles: ALL },
+  { key: "where", label: "Kde to je?", icon: "⌖", roles: ALL },
+  { key: "history", label: "Historie položky", icon: "↺", roles: ALL },
   { key: "price", label: "Kontrola cen", icon: "Kč", roles: ALL },
   { key: "labels", label: "Cenovky", icon: "🏷", roles: FLOOR },
   { key: "restock", label: "Doplňování", icon: "▤", roles: FLOOR },
+  { key: "gaps", label: "Mezery v regálu", icon: "▦", roles: FLOOR },
   { key: "inventory", label: "Inventura", icon: "≡", roles: STOCK },
-  { key: "expiry", label: "Expirace", icon: "◷", roles: FLOOR },
+  { key: "expiry", label: "Trvanlivost", icon: "◷", roles: FLOOR },
+  { key: "haccp", label: "Teploty HACCP", icon: "🌡", roles: FLOOR },
   { key: "writeoff", label: "Odpisy", icon: "✕", roles: STOCK },
   { key: "receive", label: "Příjem zboží", icon: "⇩", roles: STOCK },
   { key: "tasks", label: "Moje úkoly", icon: "✓", roles: ALL },
@@ -210,11 +219,29 @@ const eanOf = (id: string) => {
   for (let i = 0; i < 12; i++) sum += Number(body[i]) * (i % 2 ? 3 : 1);
   return body + String((10 - (sum % 10)) % 10);
 };
-const findByCode = (products: Product[], raw: string): Product | undefined => {
+const findByCode = (products: Product[], raw: string, codes: Record<string, string> = {}): Product | undefined => {
   const code = raw.trim();
   if (!code) return undefined;
   const qr = code.replace(/^SMS:/i, "");
-  return products.find((p) => eanOf(p.id) === code || p.id === qr || p.name.toLowerCase() === code.toLowerCase());
+  const own = codes[code];
+  return (own ? products.find((p) => p.id === own) : undefined) || products.find((p) => eanOf(p.id) === code || p.id === qr || p.name.toLowerCase() === code.toLowerCase());
+};
+// Pípnutí a zavibrování po skenu (jako skutečná Zebra). Když prohlížeč neumí, nic se neděje.
+let audioCtx: AudioContext | null = null;
+const beep = (ok: boolean) => {
+  try { if (navigator.vibrate) navigator.vibrate(ok ? 50 : [90, 60, 90]); } catch { /* nic */ }
+  try {
+    const W = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+    const Ctor = W.AudioContext || W.webkitAudioContext;
+    if (!Ctor) return;
+    audioCtx = audioCtx || new Ctor();
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.value = ok ? 2400 : 380;
+    g.gain.value = 0.08;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + (ok ? 0.09 : 0.3));
+  } catch { /* nic */ }
 };
 
 const discPct = (p: Product) => (p.discount ? Math.max(0, Math.min(90, p.discountPct ?? 30)) : 0);
@@ -264,8 +291,9 @@ const STOCK_TYPES: ActType[] = ["restock", "bake", "writeoff", "count", "discoun
 /* ================================================================== */
 /*  Synchronizace s databází                                           */
 /* ================================================================== */
-type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops; labels: Record<string, number> };
-const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {}, labels: {} };
+type HaccpRec = { unit: string; slot: string; value: number; by: string; time: string };
+type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops; labels: Record<string, number>; sales: Record<string, Record<string, number>>; haccp: Record<string, HaccpRec[]>; layout: unknown };
+const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {}, labels: {}, sales: {}, haccp: {}, layout: null };
 const obj = <T,>(x: unknown, fallback: T): T => (x && typeof x === "object" && !Array.isArray(x) ? (x as T) : fallback);
 
 const mergeActions = (a: TAction[], b: TAction[]): TAction[] => {
@@ -314,6 +342,9 @@ function useSync() {
         sim: arr<TAction>(get(K.sim)).filter((a) => a && typeof a.id === "string" && typeof a.at === "number").map((a) => ({ ...a, sim: true })),
         info: obj<Info | null>(get(K.info), null), ops: obj<Ops>(get(K.ops), {}),
         labels: obj<Record<string, number>>(get(K.labels), {}),
+        sales: obj<Record<string, Record<string, number>>>(get(K.sales), {}),
+        haccp: obj<Record<string, HaccpRec[]>>(obj<{ haccp?: unknown }>(get(K.map), {}).haccp, {}),
+        layout: get(K.layout) ?? null,
       });
       // Úkony a záznamy: sloučit, co má toto zařízení, s tím, co je v databázi (jiný terminál mohl přidat své).
       const remoteA = arr<TAction>(get(K.actions));
@@ -566,20 +597,39 @@ type Ctx = {
   toast: (text: string, tone?: "ok" | "bad") => void;
   scanned: { code: string; n: number } | null; // poslední kód z fyzické čtečky
   go: (m: ModuleKey | "home") => void;
+  codes: Record<string, string>; // vlastní (skutečné) čárové kódy → id zboží
+  focus: string | null; // zboží naposledy otevřené ve Skenovat zboží (pro tlačítka „Kde to je?“ apod.)
+  setFocus: (id: string | null) => void;
 };
 
 // Vyhledání zboží: fyzická čtečka, kamera, ruční kód, nebo výběr ze seznamu podle názvu.
 function ProductFinder({ ctx, onPick, filter }: { ctx: Ctx; onPick: (p: Product, via: Via) => void; filter?: (p: Product) => boolean }) {
   const [text, setText] = useState("");
   const [cam, setCam] = useState(false);
+  const [unknown, setUnknown] = useState(""); // naskenovaný kód, který nikdo nezná – jde přiřadit ke zboží
+  const [assignQ, setAssignQ] = useState("");
   const keys = useRef<{ first: number; n: number }>({ first: 0, n: 0 });
   const seen = useRef(0);
   const list = filter ? ctx.products.filter(filter) : ctx.products;
 
   const resolve = (code: string, via: Via) => {
-    const p = findByCode(list, code);
-    if (p) { onPick(p, via); setText(""); } else ctx.toast(`Kód ${code} neznám`, "bad");
+    const p = findByCode(list, code, ctx.codes);
+    if (p) { beep(true); setUnknown(""); onPick(p, via); setText(""); return; }
+    beep(false);
+    const other = findByCode(ctx.products, code, ctx.codes);
+    if (other) { ctx.toast(`${other.name} sem nepatří`, "bad"); return; }
+    // Číselný kód (EAN z opravdového obalu) jde přiřadit ke zboží ve hře.
+    if (/^\d{6,14}$/.test(code.trim())) { setUnknown(code.trim()); setAssignQ(""); setText(""); } else ctx.toast(`Kód ${code} neznám`, "bad");
   };
+  const assign = (p: Product) => {
+    ctx.save({ id: `code-${unknown}`, kind: "code", at: nowMs(), code: unknown, productId: p.id, by: ctx.user.id, byName: ctx.user.name });
+    ctx.toast(`Kód přiřazen: ${p.name}`, "ok");
+    const ok = !filter || filter(p);
+    setUnknown("");
+    if (ok) onPick(p, "scan");
+  };
+  const aq = assignQ.trim().toLowerCase();
+  const aHits = aq.length >= 2 ? ctx.products.filter((p) => p.name.toLowerCase().includes(aq)).slice(0, 8) : [];
   // Sken z fyzické čtečky, když není aktivní žádné pole.
   useEffect(() => {
     if (ctx.scanned && ctx.scanned.n !== seen.current) { seen.current = ctx.scanned.n; resolve(ctx.scanned.code, "scan"); }
@@ -608,8 +658,21 @@ function ProductFinder({ ctx, onPick, filter }: { ctx: Ctx; onPick: (p: Product,
       <span style={S.label}>Naskenuj čtečkou, nebo napiš kód / název</span>
       <div style={{ display: "flex", gap: 8 }}>
         <input style={S.input} value={text} placeholder="EAN nebo název zboží" onKeyDown={onKey} onChange={(e: ChangeEvent<HTMLInputElement>) => setText(e.target.value)} />
-        {cameraSupported() && <button onClick={() => setCam(true)} style={{ ...S.btn2, width: 60, fontSize: 22 }} aria-label="Skenovat kamerou">📷</button>}
+        <button onClick={() => { if (cameraSupported()) setCam(true); else ctx.toast("Čtení kódů kamerou umí Chrome na Androidu. Tady použij čtečku nebo napiš kód.", "bad"); }} style={{ ...S.btn2, width: 60, fontSize: 22, opacity: cameraSupported() ? 1 : 0.5 }} aria-label="Skenovat kamerou">📷</button>
       </div>
+      {unknown && (
+        <div style={{ marginTop: 10, border: `2px solid ${C.amber}`, borderRadius: 10, padding: 10, background: "#fff7ed" }}>
+          <div style={{ fontWeight: 800 }}>Neznámý kód {unknown}</div>
+          <div style={{ ...S.small, marginBottom: 8 }}>Je to kód z opravdového obalu? Přiřaď ho ke zboží ve hře – příště ho Zebra pozná.</div>
+          <TextIn value={assignQ} onChange={setAssignQ} placeholder="Napiš název zboží…" />
+          {aHits.map((p) => (
+            <button key={p.id} onClick={() => assign(p)} style={{ ...S.btn2, width: "100%", marginTop: 6, textAlign: "left", minHeight: 46, fontWeight: 600 }}>
+              {p.name} <span style={{ color: C.sub, fontWeight: 400 }}>· {p.category}</span>
+            </button>
+          ))}
+          <button onClick={() => setUnknown("")} style={{ background: "none", border: "none", color: C.blue, fontSize: 15, fontWeight: 700, padding: "8px 0 0", fontFamily: "inherit" }}>Zrušit</button>
+        </div>
+      )}
       {hits.length > 0 && (
         <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
           {hits.map((p) => (
@@ -664,9 +727,9 @@ function useVerify(ctx: Ctx, p: Product | null, via: Via | null) {
   useEffect(() => {
     if (!p || !ctx.scanned || ctx.scanned.n === seen.current) return;
     seen.current = ctx.scanned.n;
-    const hit = findByCode(ctx.products, ctx.scanned.code);
-    if (hit && hit.id === p.id) { setOk(true); ctx.toast("Ověřeno skenem", "ok"); }
-    else ctx.toast("To je jiné zboží", "bad");
+    const hit = findByCode(ctx.products, ctx.scanned.code, ctx.codes);
+    if (hit && hit.id === p.id) { beep(true); setOk(true); ctx.toast("Ověřeno skenem", "ok"); }
+    else { beep(false); ctx.toast("To je jiné zboží", "bad"); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.scanned]);
   return ok;
@@ -686,7 +749,7 @@ const pInfo = (p: Product) => ({ productId: p.id, productName: p.name });
 function ScanScreen({ ctx }: { ctx: Ctx }) {
   const [sel, setSel] = useState<{ id: string; via: Via } | null>(null);
   const p = sel ? ctx.products.find((x) => x.id === sel.id) || null : null;
-  const pick = (x: Product, via: Via) => { setSel({ id: x.id, via }); ctx.act("scan", via === "scan" ? "scan" : "none", pInfo(x)); };
+  const pick = (x: Product, via: Via) => { setSel({ id: x.id, via }); ctx.setFocus(x.id); ctx.act("scan", via === "scan" ? "scan" : "none", pInfo(x)); };
   return (
     <>
       <ProductFinder ctx={ctx} onPick={pick} />
@@ -694,6 +757,8 @@ function ScanScreen({ ctx }: { ctx: Ctx }) {
         <>
           <ProductCard p={p} day={ctx.day} showCode />
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <Btn kind="ghost" onClick={() => ctx.go("where")}>⌖ Kde to je?</Btn>
+            <Btn kind="ghost" onClick={() => ctx.go("history")}>↺ Historie</Btn>
             {can(ctx.role, "price") && <Btn kind="ghost" onClick={() => ctx.go("price")}>Kontrola ceny</Btn>}
             {can(ctx.role, "restock") && <Btn kind="ghost" onClick={() => ctx.go("restock")}>Doplnit</Btn>}
             {can(ctx.role, "expiry") && <Btn kind="ghost" onClick={() => ctx.go("expiry")}>Expirace</Btn>}
@@ -999,22 +1064,54 @@ function WriteOffScreen({ ctx }: { ctx: Ctx }) {
 /* ================================================================== */
 /*  7  Expirace a čerstvost                                            */
 /* ================================================================== */
+function YellowTag({ p, pct }: { p: Product; pct: number }) {
+  const price = Math.round(p.price * (1 - pct / 100) * 100) / 100;
+  return (
+    <div style={{ border: "2px dashed #ca8a04", borderRadius: 8, padding: 10, background: "#fde047" }}>
+      <div style={{ fontSize: 12, fontWeight: 900, letterSpacing: ".5px" }}>SLEVA −{pct} % · SPOTŘEBUJTE BRZY</div>
+      <div style={{ fontWeight: 800, fontSize: 15 }}>{p.name}</div>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <span style={{ fontSize: 30, fontWeight: 900, color: C.red }}>{kc(price)}</span>
+        <span style={{ textDecoration: "line-through", color: "#713f12" }}>{kc(p.price)}</span>
+      </div>
+    </div>
+  );
+}
 function ExpiryScreen({ ctx }: { ctx: Ctx }) {
   const [sel, setSel] = useState<{ id: string; via: Via } | null>(null);
   const [bagQty, setBagQty] = useState(0);
+  const [cat, setCat] = useState("");
+  const [range, setRange] = useState<0 | 2 | 3>(2);
+  const [printed, setPrinted] = useState<{ id: string; pct: number } | null>(null);
   const p = sel ? ctx.products.find((x) => x.id === sel.id) || null : null;
   const ok = useVerify(ctx, p, sel ? sel.via : null);
-  const list = ctx.products.filter((x) => x.shelfLife <= 30 && x.shelf > 0 && daysLeft(x, ctx.day) <= 2).sort((a, b) => a.expires - b.expires);
+  const fresh = ctx.products.filter((x) => x.shelfLife <= 30 && x.shelf > 0 && x.id !== "rescue-oz");
+  const cats = Array.from(new Set(fresh.map((x) => x.category)));
+  const list = fresh.filter((x) => (!cat || x.category === cat) && daysLeft(x, ctx.day) <= range).sort((a, b) => a.expires - b.expires);
   const checked = new Set(ctx.actions.filter((a) => a.type === "expiry" && a.day === ctx.day).map((a) => a.productId));
+  // Sleva + rovnou žlutá cenovka: terminál ji „vytiskne“ a cena na cenovce se ve hře hned přepíše.
+  const discount = (x: Product, pct: number, proof: Proof) => {
+    ctx.act("discount", proof, { ...pInfo(x), qty: pct, reason: "blíží se konec trvanlivosti" });
+    ctx.act("label", proof, { ...pInfo(x), qty: Math.round(x.price * (1 - pct / 100) * 100) / 100, note: "žlutá cenovka" });
+  };
+  const todayList = list.filter((x) => daysLeft(x, ctx.day) === 0 && discPct(x) < 50);
 
   if (p) {
     const left = daysLeft(p, ctx.day);
+    const pr = printed && printed.id === p.id ? printed : null;
     return (
       <>
         <ProductCard p={p} day={ctx.day} />
         <VerifyNote ok={ok} />
-        {left >= 0 && <Btn color={C.green} onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "Zkontrolováno – v pořádku", qty: left }); ctx.toast("Zapsáno", "ok"); setSel(null); }}>✓ Zkontrolováno, v pořádku</Btn>}
-        {p.category === "Ovoce a zelenina" && p.shelf > 0 && (
+        {pr && (
+          <>
+            <YellowTag p={p} pct={pr.pct} />
+            <Btn color={C.green} onClick={() => { discount(p, pr.pct, ok ? "scan" : "none"); ctx.toast(`Zlevněno −${pr.pct} %, žlutá cenovka nalepená`, "ok"); setPrinted(null); setSel(null); }}>✓ Nalepeno na zboží</Btn>
+            <Btn kind="ghost" onClick={() => setPrinted(null)}>Zpět</Btn>
+          </>
+        )}
+        {!pr && left >= 0 && <Btn color={C.green} onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "Zkontrolováno – v pořádku", qty: left }); ctx.toast("Zapsáno", "ok"); setSel(null); }}>✓ Zkontrolováno, v pořádku</Btn>}
+        {!pr && p.category === "Ovoce a zelenina" && p.shelf > 0 && (
           <div style={{ ...S.card, borderColor: "#86efac" }}>
             <div style={S.h2}>🥕 Do tašek s ovocem a zeleninou</div>
             <div style={{ ...S.small, marginBottom: 8 }}>Co nevypadá dobře, ale jde sníst, dej do tašek (4 ks = 1 taška). Neodepisuje se.</div>
@@ -1023,17 +1120,20 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
             <Btn color={C.green} disabled={bagQty <= 0} style={{ width: "100%" }} onClick={() => { ctx.act("rescue", ok ? "scan" : "count", { ...pInfo(p), qty: bagQty }); ctx.toast(`${bagQty} ks do tašek`, "ok"); setBagQty(0); setSel(null); }}>Dát {bagQty} ks do tašek</Btn>
           </div>
         )}
-        {left >= 0 && canDiscount(ctx.role) && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <Btn kind="ghost" onClick={() => { ctx.act("discount", ok ? "scan" : "none", { ...pInfo(p), qty: 30, reason: "blíží se konec trvanlivosti" }); ctx.toast("Zlevněno −30 %", "ok"); setSel(null); }}>Zlevnit −30 %</Btn>
-            <Btn kind="ghost" onClick={() => { ctx.act("discount", ok ? "scan" : "none", { ...pInfo(p), qty: 50, reason: "blíží se konec trvanlivosti" }); ctx.toast("Zlevněno −50 %", "ok"); setSel(null); }}>Zlevnit −50 %</Btn>
+        {!pr && left >= 0 && canDiscount(ctx.role) && (
+          <div style={S.card}>
+            <div style={S.h2}>Zlevnit a vytisknout žlutou cenovku</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
+              <Btn kind="ghost" onClick={() => setPrinted({ id: p.id, pct: 30 })}>🖨 −30 %</Btn>
+              <Btn kind="ghost" onClick={() => setPrinted({ id: p.id, pct: 50 })}>🖨 −50 %</Btn>
+            </div>
           </div>
         )}
-        {left >= 0 && !canDiscount(ctx.role) && <Btn kind="ghost" onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "Návrh na slevu – blíží se konec trvanlivosti", qty: left }); ctx.toast("Návrh poslán vedení", "ok"); setSel(null); }}>Navrhnout slevu vedení</Btn>}
-        {left < 0 && (canWriteOff(ctx.role)
-          ? <Btn color={C.red} onClick={() => { ctx.act("writeoff", ok ? "scan" : "none", { ...pInfo(p), qty: p.shelf, reason: "Prošlé", note: "kontrola expirací" }); ctx.toast(`Odepsáno ${p.shelf} ks prošlého`, "ok"); setSel(null); }}>Stáhnout z regálu a odepsat {p.shelf} ks</Btn>
+        {!pr && left >= 0 && !canDiscount(ctx.role) && <Btn kind="ghost" onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "Návrh na slevu – blíží se konec trvanlivosti", qty: left }); ctx.toast("Návrh poslán vedení", "ok"); setSel(null); }}>Navrhnout slevu vedení</Btn>}
+        {!pr && left < 0 && (canWriteOff(ctx.role)
+          ? <Btn color={C.red} onClick={() => { ctx.act("writeoff", ok ? "scan" : "none", { ...pInfo(p), qty: p.shelf, reason: "Prošlé", note: "kontrola trvanlivosti" }); ctx.toast(`Odepsáno ${p.shelf} ks prošlého`, "ok"); setSel(null); }}>Stáhnout z regálu a odepsat {p.shelf} ks</Btn>
           : <Btn color={C.red} onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "PROŠLÉ na regále – staženo, čeká na odpis", qty: left }); ctx.toast("Nahlášeno vedení", "ok"); setSel(null); }}>Stáhnout z regálu a nahlásit</Btn>)}
-        <Btn kind="ghost" onClick={() => setSel(null)}>Zpět na seznam</Btn>
+        {!pr && <Btn kind="ghost" onClick={() => setSel(null)}>Zpět na seznam</Btn>}
       </>
     );
   }
@@ -1041,12 +1141,26 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
     <>
       <ProductFinder ctx={ctx} onPick={(x, via) => setSel({ id: x.id, via })} filter={(x) => x.shelf > 0} />
       <div style={S.card}>
-        <div style={S.h2}>Prošlé a končící do 2 dnů ({list.length})</div>
+        <div style={S.h2}>Obchůzka trvanlivosti</div>
+        <div style={{ marginTop: 8 }}><Pick value={cat} onChange={setCat} options={[{ value: "", label: "Všechny úseky" }, ...cats.map((c) => ({ value: c, label: c }))]} /></div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginTop: 8 }}>
+          {([[0, "Dnes"], [2, "Do 2 dnů"], [3, "Do 3 dnů"]] as [0 | 2 | 3, string][]).map(([r, l]) => (
+            <Btn key={r} kind={range === r ? "primary" : "ghost"} onClick={() => setRange(r)} style={{ fontSize: 14, padding: "0 6px" }}>{l}</Btn>
+          ))}
+        </div>
+      </div>
+      {canDiscount(ctx.role) && todayList.length > 1 && (
+        <Btn color={C.amber} onClick={() => { todayList.forEach((x) => discount(x, 50, "none")); ctx.toast(`Zlevněno ${todayList.length} položek −50 %, cenovky vytištěné`, "ok"); }}>
+          🖨 Vše, co končí dnes: −50 % ({todayList.length})
+        </Btn>
+      )}
+      <div style={S.card}>
+        <div style={S.h2}>Prošlé a končící ({list.length})</div>
         {list.length === 0 && <div style={S.small}>Všechno čerstvé.</div>}
         {list.map((x) => {
           const left = daysLeft(x, ctx.day);
           return (
-            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
+            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600, background: x.discount ? "#fefce8" : "#fff" }}>
               <span>{checked.has(x.id) ? "✓ " : ""}{x.name} <span style={{ color: C.sub, fontWeight: 400 }}>· {x.shelf} ks</span></span>
               <span style={{ fontWeight: 800, color: left < 0 ? C.red : C.amber }}>{left < 0 ? "PROŠLÉ" : left === 0 ? "dnes" : `${left} d`}{x.discount ? ` · −${discPct(x)} %` : ""}</span>
             </button>
@@ -1200,7 +1314,7 @@ const CHECKLISTS: { key: string; title: string; roles: RoleKey[]; items: CheckIt
     { id: "open-regaly", text: "Regály srovnané, uličky průchozí" }, { id: "open-cenovky", text: "Akční cenovky na svých místech" } ] },
   { key: "haccp", title: "Hygiena čerstvých úseků (HACCP)", roles: FLOOR, items: [
     { id: "haccp-mopro", text: "Teplota chladicího regálu MOPRO", measure: "°C (má být 2–6)" }, { id: "haccp-maso", text: "Teplota chladicího pultu MASO", measure: "°C (má být 0–4)" },
-    { id: "haccp-mraz", text: "Teplota mrazicích boxů", measure: "°C (má být −18 a méně)" }, { id: "haccp-pulty", text: "Pulty a nářadí u masa vydezinfikované" },
+    { id: "haccp-mraz", text: "Teplota mrazicích boxů", measure: "°C (má být −18 a méně)" }, { id: "haccp-ovo", text: "Teplota chlazení ovoce a zeleniny", measure: "°C (má být 2–10)" }, { id: "haccp-pulty", text: "Pulty a nářadí u masa vydezinfikované" },
     { id: "haccp-pekarna", text: "Pekárna: plechy, pec a pracovní plocha čisté" }, { id: "haccp-ruce", text: "Mýdlo, dezinfekce a ručníky doplněné" } ] },
   { key: "day", title: "Úklid během dne", roles: ALL, items: [
     { id: "day-ovoce", text: "Ovoce a zelenina přebrané, shnilé kusy pryč" }, { id: "day-kose", text: "Koše na prodejně vynesené" },
@@ -1685,7 +1799,8 @@ function describe(a: TAction) {
     case "rescue": return `${a.productName || ""} · ${a.qty ?? 0} ks do tašek`;
     case "cash": return a.qty ? `${a.qty > 0 ? "přebytek +" : "manko −"}${Math.abs(a.qty)} Kč${a.note ? ` · ${a.note}` : ""}` : `zásuvka sedí${a.note ? ` · ${a.note}` : ""}`;
     case "handover": return a.note || "";
-    case "label": return `${a.productName || ""} · nová cenovka ${kc(a.qty ?? 0)}`;
+    case "label": return `${a.productName || ""} · nová cenovka ${kc(a.qty ?? 0)}${a.note ? ` (${a.note})` : ""}`;
+    case "gap": return `${a.productName || ""} · mezera v regálu${a.qty ? `, chybí ${a.qty} ks` : ""}`;
     default: return `${a.productName || ""}${q}${a.reason ? ` · ${a.reason}` : ""}${a.note ? ` · ${a.note}` : ""}`;
   }
 }
@@ -1722,11 +1837,296 @@ function ActivityScreen({ ctx }: { ctx: Ctx }) {
           <div style={{ fontSize: 15, marginTop: 4 }}>{describe(a)}</div>
           <div style={{ ...S.small, marginTop: 4 }}>
             {a.byName} ({ROLE_LABEL[a.role].toLowerCase()}) · {a.day === ctx.day ? "dnes" : dateOfDay(ctx.start, a.day)} {hm(a.at)}
-            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["missing", "fault", "inspect", "msg", "price"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
+            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["missing", "fault", "inspect", "msg", "price", "gap", "label"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
           </div>
           {a.photo && <button onClick={() => setPhoto(a.photo || "")} style={{ ...S.btn2, minHeight: 40, marginTop: 8, fontSize: 14 }}>📷 Zobrazit fotku</button>}
         </div>
       ))}
+    </>
+  );
+}
+
+/* ================================================================== */
+/*  17  Kde to je? – zboží na mapě prodejny                            */
+/* ================================================================== */
+// Rozložení prodejny staví hráč v Obchodě (klíč sms-store-layout-v1). Terminál ho jen čte.
+type MRoom = { id: string; kind: string; name: string; x: number; y: number; w: number; d: number };
+type MDil = { label: string; ids: string[] };
+type MFix = { id: string; kind: string; name: string; x: number; y: number; w: number; d: number; dily?: MDil[] };
+type MLayout = { rooms: MRoom[]; fixtures: MFix[] };
+const asLayout = (x: unknown): MLayout | null => {
+  const l = x as MLayout | null;
+  return l && typeof l === "object" && Array.isArray(l.rooms) && Array.isArray(l.fixtures) ? l : null;
+};
+// Které kategorie patří na které vybavení (stejně jako v StoreMap.tsx).
+const FIX_CATS: Record<string, string[]> = { mopro: ["MOPRO"], maso: ["MASO"], oz: ["Ovoce a zelenina"], akce: ["Akční zboží"], mrazak: ["TIKO"], pecivo: ["Pečivo"] };
+const ROOM_COL: Record<string, string> = { plocha: "#f2ede3", vestibul: "#e3e8ef", sklad: "#e5dfd2", pucko: "#dcd4c4", rampa: "#cdcdcd", pekarna: "#f5e2c6", tomra: "#dbe7f1", zazemi: "#e3eedf", kancelar: "#ebe4f3" };
+type Spot = { fix: MFix; dil?: string };
+function locate(l: MLayout, p: Product): { shelf: Spot | null; store: Spot | null } {
+  const inDil = l.fixtures.find((f) => (f.dily ?? []).some((d) => d.ids.includes(p.id)));
+  const assigned = new Set(l.fixtures.flatMap((f) => (f.dily ?? []).flatMap((d) => d.ids)));
+  let shelf: Spot | null = inDil ? { fix: inDil, dil: (inDil.dily ?? []).find((d) => d.ids.includes(p.id))?.label } : null;
+  if (!shelf && !assigned.has(p.id)) {
+    const f = l.fixtures.find((x) => (p.promo ? x.kind === "akce" : (FIX_CATS[x.kind] ?? []).includes(p.category)));
+    if (f) shelf = { fix: f };
+  }
+  // Zásoba: maso a MOPRO v chladicím boxu, TIKO a pečivo v mrazáku pekárny, ostatní ve skladovém regálu.
+  const storeKind = p.category === "MOPRO" || p.category === "MASO" ? "chladbox" : p.category === "TIKO" || p.category === "Pečivo" ? "mrazak" : "skladregal";
+  const sf = l.fixtures.find((x) => x.kind === storeKind);
+  return { shelf, store: sf ? { fix: sf } : null };
+}
+function MiniMap({ l, hi, hi2 }: { l: MLayout; hi?: string; hi2?: string }) {
+  const W = Math.max(40, ...l.rooms.map((r) => r.x + r.w), ...l.fixtures.map((f) => f.x + f.w)) + 1;
+  const D = Math.max(30, ...l.rooms.map((r) => r.y + r.d), ...l.fixtures.map((f) => f.y + f.d)) + 1;
+  return (
+    <svg viewBox={`-0.5 -0.5 ${W} ${D}`} style={{ width: "100%", background: "#fff", borderRadius: 8, border: `1px solid ${C.line}`, display: "block" }} role="img" aria-label="Mapa prodejny">
+      {l.rooms.map((r) => <rect key={r.id} x={r.x} y={r.y} width={r.w} height={r.d} fill={ROOM_COL[r.kind] || "#eee"} stroke="#94a3b8" strokeWidth={0.15} />)}
+      {l.fixtures.filter((f) => f.kind !== "kamion").map((f) => {
+        const on = f.id === hi, on2 = f.id === hi2;
+        return <rect key={f.id} x={f.x} y={f.y} width={Math.max(0.4, f.w)} height={Math.max(0.4, f.d)} fill={on ? C.red : on2 ? C.blue : "#b8bfca"} stroke={on || on2 ? "#000" : "none"} strokeWidth={0.25} />;
+      })}
+      {l.rooms.map((r) => <text key={`t-${r.id}`} x={r.x + 0.6} y={r.y + 1.6} fontSize={1.3} fill="#475569">{r.name}</text>)}
+    </svg>
+  );
+}
+function WhereScreen({ ctx }: { ctx: Ctx }) {
+  const [id, setId] = useState<string | null>(ctx.focus);
+  const p = id ? ctx.products.find((x) => x.id === id) || null : null;
+  const l = asLayout(ctx.snap.layout);
+  const loc = p && l ? locate(l, p) : null;
+  return (
+    <>
+      <ProductFinder ctx={ctx} onPick={(x) => { setId(x.id); ctx.setFocus(x.id); }} />
+      {!p && <Empty text="Naskenuj nebo vyhledej zboží – ukážu, kde ho najdeš na prodejně a ve skladu." />}
+      {p && (
+        <>
+          <div style={S.card}>
+            <div style={{ fontSize: 19, fontWeight: 800 }}>{p.name}</div>
+            <div style={S.small}>{p.category}</div>
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              <div style={{ flex: 1, background: "#fee2e2", borderRadius: 8, padding: "6px 8px" }}>
+                <div style={{ fontSize: 12, color: "#7f1d1d" }}>■ Na prodejně</div>
+                <div style={{ fontSize: 15, fontWeight: 800 }}>{loc?.shelf ? `${loc.shelf.fix.name}${loc.shelf.dil ? ` · ${loc.shelf.dil}` : ""}` : "nezařazeno"}</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: p.shelf === 0 ? C.red : C.ink }}>{p.shelf} ks</div>
+              </div>
+              <div style={{ flex: 1, background: "#dbeafe", borderRadius: 8, padding: "6px 8px" }}>
+                <div style={{ fontSize: 12, color: "#1e3a8a" }}>■ Zásoba</div>
+                <div style={{ fontSize: 15, fontWeight: 800 }}>{loc?.store ? loc.store.fix.name : "sklad"}</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: p.warehouse === 0 ? C.red : C.ink }}>{p.warehouse} ks{p.ordered ? ` · na cestě ${p.ordered}` : ""}</div>
+              </div>
+            </div>
+          </div>
+          {l ? <MiniMap l={l} hi={loc?.shelf?.fix.id} hi2={loc?.store?.fix.id} /> : <Empty text="Mapa prodejny se ještě nenačetla. Otevři ve hře Obchod." />}
+          {l && !loc?.shelf && <div style={{ ...S.small, padding: "0 2px" }}>Zboží zatím není v žádném dílu regálu. Přiřadíš ho ve hře: Obchod → stavěcí režim → regál → díly.</div>}
+          {can(ctx.role, "restock") && p.shelf < p.max && p.warehouse > 0 && <Btn kind="ghost" onClick={() => ctx.go("restock")}>Doplnit ze skladu</Btn>}
+        </>
+      )}
+    </>
+  );
+}
+
+/* ================================================================== */
+/*  18  Mezery v regálu – projdi úsek, Zebra pošle lidi doplnit       */
+/* ================================================================== */
+function GapsScreen({ ctx }: { ctx: Ctx }) {
+  const cats = Array.from(new Set(ctx.products.filter((x) => !isBake(x) && x.id !== "rescue-oz").map((x) => x.category)));
+  const [cat, setCat] = useState(cats[0] || "");
+  const [picked, setPicked] = useState<string[]>([]);
+  const list = ctx.products.filter((x) => x.category === cat && x.id !== "rescue-oz").sort((a, b) => a.shelf / Math.max(1, a.max) - b.shelf / Math.max(1, b.max));
+  const sentToday = new Set(ctx.actions.filter((a) => a.type === "gap" && a.day === ctx.day).map((a) => a.productId));
+  const working = new Set(ctx.snap.stockTasks.map((t) => t.productId));
+  useEffect(() => { setPicked(list.filter((x) => x.shelf <= x.min && !working.has(x.id)).map((x) => x.id)); // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cat]);
+  const toggle = (id: string) => setPicked((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
+  const send = () => {
+    const items = ctx.products.filter((x) => picked.includes(x.id));
+    items.forEach((x) => ctx.act("gap", "scan", { ...pInfo(x), qty: Math.max(0, x.max - x.shelf), reason: cat }));
+    const noStock = items.filter((x) => x.warehouse === 0).length;
+    ctx.toast(`Posláno ${items.length} mezer${noStock ? ` (${noStock} není ve skladu)` : ""}`, "ok");
+    setPicked([]);
+  };
+  return (
+    <>
+      <div style={S.card}>
+        <div style={S.h2}>Úsek</div>
+        <div style={{ marginTop: 8 }}><Pick value={cat} onChange={setCat} options={cats.map((c) => ({ value: c, label: c }))} /></div>
+        <div style={{ ...S.small, marginTop: 8 }}>Projdi regál a označ mezery. Kódem zboží ho přidáš rovnou. Úkoly na doplnění dostanou volní lidé na směně.</div>
+      </div>
+      <ProductFinder ctx={ctx} onPick={(x) => { if (x.category !== cat) setCat(x.category); setPicked((l) => (l.includes(x.id) ? l : [...l, x.id])); }} />
+      <Btn disabled={!picked.length} onClick={send}>Vytvořit úkoly na doplnění ({picked.length})</Btn>
+      <div style={S.card}>
+        {list.length === 0 && <div style={S.small}>V tomto úseku není zboží.</div>}
+        {list.map((x) => {
+          const on = picked.includes(x.id);
+          const state = working.has(x.id) ? "doplňuje se" : sentToday.has(x.id) ? "nahlášeno" : x.shelf === 0 ? "PRÁZDNÉ" : x.shelf <= x.min ? "dochází" : "ok";
+          const col = state === "PRÁZDNÉ" ? C.red : state === "dochází" ? C.amber : state === "ok" ? C.green : C.blue;
+          return (
+            <button key={x.id} onClick={() => toggle(x.id)} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", gap: 10, alignItems: "center", fontWeight: 600, background: on ? "#eff6ff" : "#fff", borderColor: on ? C.blue : C.line }}>
+              <span style={{ width: 26, height: 26, borderRadius: 6, border: `2px solid ${on ? C.blue : C.line}`, background: on ? C.blue : "#fff", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{on ? "✓" : ""}</span>
+              <span style={{ flex: 1 }}>{x.name}<span style={{ display: "block", fontSize: 12, color: C.sub, fontWeight: 400 }}>regál {x.shelf}/{x.max} · sklad {x.warehouse}</span></span>
+              <span style={{ fontSize: 13, fontWeight: 800, color: col }}>{state}</span>
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/* ================================================================== */
+/*  19  Historie položky – prodeje, dodávky, odpisy, návrh objednávky */
+/* ================================================================== */
+function HistoryScreen({ ctx }: { ctx: Ctx }) {
+  const [id, setId] = useState<string | null>(ctx.focus);
+  const p = id ? ctx.products.find((x) => x.id === id) || null : null;
+  const days = Array.from({ length: 7 }, (_, i) => ctx.day - 6 + i);
+  const sold = days.map((d) => (p ? ctx.snap.sales[String(d)]?.[p.id] ?? 0 : 0));
+  const known = days.filter((d) => ctx.snap.sales[String(d)] && d < ctx.day);
+  const avg = p && known.length ? known.reduce((n, d) => n + (ctx.snap.sales[String(d)]?.[p.id] ?? 0), 0) / known.length : p ? p.perHour * 14 : 0;
+  const mine = p ? ctx.actions.filter((a) => a.productId === p.id && a.day > ctx.day - 7) : [];
+  const lastIn = p ? ctx.actions.filter((a) => a.productId === p.id && a.type === "receive").slice(-1)[0] : undefined;
+  const wo = mine.filter((a) => a.type === "writeoff");
+  const woQty = wo.reduce((n, a) => n + (a.qty ?? 0), 0);
+  const restocks = mine.filter((a) => a.type === "restock" || a.type === "bake");
+  const max = Math.max(1, ...sold);
+  // Doporučená objednávka: na 3 dny prodeje + minimum na regále, minus co je v prodejně a na cestě.
+  const rec = p ? Math.max(0, Math.ceil(avg * 3 + p.min - (p.shelf + p.warehouse + (p.ordered || 0)))) : 0;
+  const absHour = (ctx.day - 1) * 24 + new Date(nowMs()).getHours();
+  return (
+    <>
+      <ProductFinder ctx={ctx} onPick={(x) => { setId(x.id); ctx.setFocus(x.id); }} />
+      {!p && <Empty text="Naskenuj zboží – uvidíš prodeje za týden, dodávky, odpisy a kolik objednat." />}
+      {p && (
+        <>
+          <ProductCard p={p} day={ctx.day} />
+          <div style={S.card}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+              <div style={S.h2}>Prodej za 7 dní</div>
+              <span style={{ fontWeight: 800 }}>{sold.reduce((a, b) => a + b, 0)} ks</span>
+            </div>
+            <div style={{ display: "flex", alignItems: "flex-end", gap: 6, height: 90, marginTop: 10 }}>
+              {days.map((d, i) => (
+                <div key={d} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700 }}>{sold[i] || ""}</span>
+                  <div style={{ width: "100%", height: Math.max(2, Math.round((sold[i] / max) * 60)), background: d === ctx.day ? "#93c5fd" : C.blue, borderRadius: 3 }} />
+                  <span style={{ fontSize: 10, color: C.sub }}>{d === ctx.day ? "dnes" : dateOfDay(ctx.start, d).split(" ")[0]}</span>
+                </div>
+              ))}
+            </div>
+            <div style={{ ...S.small, marginTop: 8 }}>{known.length ? `Průměrně ${Math.round(avg * 10) / 10} ks za den` : "Prodeje se teprve začínají zapisovat – zatím odhad podle běžného prodeje."}</div>
+          </div>
+          <div style={S.card}>
+            {[
+              ["Poslední dodávka", lastIn ? `${dateOfDay(ctx.start, lastIn.day)} ${hm(lastIn.at)} · ${lastIn.qty ?? 0} ks${lastIn.qty2 ? ` (poškozeno ${lastIn.qty2})` : ""}` : "za poslední dny žádná"],
+              ["Další dodávka", p.ordered ? `${p.ordered} ks${p.orderAt != null ? ` · za ${Math.max(0, p.orderAt - absHour)} h` : ""}` : "nic objednáno"],
+              ["Doplněno na regál (7 dní)", `${restocks.length}× · ${restocks.reduce((n, a) => n + (a.qty ?? 0), 0)} ks`],
+              ["Odpisy (7 dní)", woQty ? `${woQty} ks · ${Array.from(new Set(wo.map((a) => a.reason || "jiné"))).join(", ")}` : "žádné"],
+            ].map(([l, v]) => (
+              <div key={l} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "7px 0", borderTop: `1px solid ${C.line}`, fontSize: 15 }}>
+                <span style={{ color: C.sub }}>{l}</span><strong style={{ textAlign: "right" }}>{v}</strong>
+              </div>
+            ))}
+          </div>
+          <div style={{ ...S.card, borderColor: rec ? C.amber : "#86efac", background: rec ? "#fff7ed" : "#f0fdf4" }}>
+            <div style={S.h2}>{p.promo ? "Akční zboží – neobjednává se" : rec ? `Doporučeno objednat: ${rec} ks` : "Objednávat není potřeba"}</div>
+            <div style={S.small}>{p.promo ? `Akce ${p.promo.name} se doprodává.` : `Na 3 dny prodeje + minimum na regále (${p.min} ks), po odečtení zásoby a zboží na cestě.${woQty > avg ? " Hodně se odepisuje – objednávej spíš míň." : ""}`}</div>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+/* ================================================================== */
+/*  20  Teploty HACCP – obchůzka chlazení s teploměrem                 */
+/* ================================================================== */
+// Stejné jednotky a stejný „teploměr“ jako denik teplot v Obchodě (StoreMap.tsx, HACCP_UNITS a haccpTemp).
+const T_UNITS: { id: string; ref: string; name: string; equip: string; min: number; max: number; base: number; freezer?: boolean }[] = [
+  { id: "mopro", ref: "haccp-mopro", name: "Chlazení MOPRO", equip: "chl-mopro", min: 0, max: 6, base: 3.6 },
+  { id: "maso", ref: "haccp-maso", name: "Pult MASO", equip: "chl-maso", min: 0, max: 4, base: 2.2 },
+  { id: "ovo", ref: "haccp-ovo", name: "Chlazení ovoce a zeleniny", equip: "chl-ovo", min: 2, max: 10, base: 6.5 },
+  { id: "mraz", ref: "haccp-mraz", name: "Mrazák TIKO", equip: "mraz", min: -30, max: -18, base: -21, freezer: true },
+];
+const tempNow = (u: (typeof T_UNITS)[number], broken: boolean, now: number) => {
+  const w = Math.sin(now / 600000 + u.base) * (u.freezer ? 1.2 : 0.7);
+  const v = broken ? (u.freezer ? -9 + w : u.max + 3.5 + w) : u.base + w;
+  return Math.round(v * 10) / 10;
+};
+function HaccpScreen({ ctx }: { ctx: Ctx }) {
+  const [measure, setMeasure] = useState<{ id: string; val: string } | null>(null);
+  const hour = new Date(nowMs()).getHours();
+  const slot = hour < 14 ? "ráno" : "večer";
+  const denik = ctx.snap.haccp[String(ctx.day)] ?? [];
+  const mineToday = ctx.actions.filter((a) => a.type === "check" && a.day === ctx.day && a.ref && a.qty != null && T_UNITS.some((u) => u.ref === a.ref));
+  const recOf = (u: (typeof T_UNITS)[number], sl: string): { value: number; by: string; time: string } | null => {
+    const own = mineToday.filter((a) => a.ref === u.ref && (new Date(a.at).getHours() < 14 ? "ráno" : "večer") === sl).slice(-1)[0];
+    if (own) return { value: own.qty as number, by: own.byName, time: hm(own.at) };
+    const r = denik.find((x) => x.unit === u.id && x.slot === sl);
+    return r ? { value: r.value, by: r.by, time: r.time } : null;
+  };
+  const okVal = (u: (typeof T_UNITS)[number], v: number) => v >= u.min && v <= u.max;
+  const norm = (u: (typeof T_UNITS)[number]) => (u.freezer ? `${u.max} °C a méně` : `${u.min} až ${u.max} °C`);
+  const cur = measure ? T_UNITS.find((u) => u.id === measure.id) || null : null;
+  const valN = measure ? Number(measure.val.replace(",", ".")) : NaN;
+  const eqOf = (u: (typeof T_UNITS)[number]) => ctx.snap.equipment.find((e) => e.id === u.equip);
+  const missing = T_UNITS.filter((u) => !recOf(u, slot)).length;
+
+  if (cur && measure) {
+    const bad = Number.isFinite(valN) && !okVal(cur, valN);
+    const eq = eqOf(cur);
+    return (
+      <>
+        <div style={S.card}>
+          <div style={S.h2}>{cur.name}</div>
+          <div style={S.small}>Norma {norm(cur)} · zápis „{slot}“</div>
+          <div style={{ textAlign: "center", fontSize: 54, fontWeight: 900, color: bad ? C.red : C.green, margin: "10px 0" }}>{Number.isFinite(valN) ? `${valN.toLocaleString("cs-CZ")} °C` : "—"}</div>
+          <Field label="Naměřená teplota (jde přepsat)"><TextIn value={measure.val} onChange={(v) => setMeasure({ ...measure, val: v })} numeric /></Field>
+        </div>
+        {bad && (
+          <div style={{ ...S.card, background: "#fee2e2", borderColor: "#fca5a5", color: "#7f1d1d", fontWeight: 700 }}>
+            ⚠ Teplota mimo normu! Zkontroluj zboží a zavřené dveře chlazení.{eq?.broken ? (eq.fixAt != null ? ` Oprava běží (${eq.fixBy || "servis"}).` : " Po zápisu hra automaticky objedná servis.") : " Za hodinu přeměř."}
+          </div>
+        )}
+        <Btn disabled={!Number.isFinite(valN)} color={bad ? C.red : C.green} onClick={() => {
+          ctx.act("check", "count", { ref: cur.ref, note: `${cur.name}: ${valN} °C`, qty: valN });
+          ctx.toast(bad ? "Zapsáno – teplota mimo normu nahlášena" : "Zapsáno do deníku teplot", bad ? "bad" : "ok");
+          setMeasure(null);
+        }}>Zapsat do deníku</Btn>
+        {bad && !eq?.broken && <Btn kind="ghost" color={C.red} onClick={() => {
+          ctx.act("fault", "count", { ref: cur.equip, reason: eq?.name || cur.name, note: `Teplota ${valN} °C mimo normu (${norm(cur)})` });
+          ctx.toast("Závada nahlášena vedení", "ok");
+        }}>Nahlásit závadu chlazení</Btn>}
+        <Btn kind="ghost" onClick={() => setMeasure(null)}>Zpět</Btn>
+      </>
+    );
+  }
+  return (
+    <>
+      <div style={{ ...S.card, borderColor: missing ? C.amber : "#86efac" }}>
+        <div style={S.h2}>Deník teplot · {dateOfDay(ctx.start, ctx.day)}</div>
+        <div style={S.small}>{missing ? `Pro zápis „${slot}“ chybí ${missing} ${missing === 1 ? "měření" : missing < 5 ? "měření" : "měření"}.` : `Zápis „${slot}“ je kompletní ✓`} Ranní zápis do 12:00, večerní do 21:00.</div>
+      </div>
+      {T_UNITS.map((u) => {
+        const eq = eqOf(u);
+        const r1 = recOf(u, "ráno"), r2 = recOf(u, "večer");
+        return (
+          <div key={u.id} style={S.card}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+              <div><div style={S.h2}>{u.name}</div><div style={S.small}>norma {norm(u)}{eq?.broken ? " · PORUCHA" : ""}</div></div>
+              <Btn onClick={() => setMeasure({ id: u.id, val: String(tempNow(u, !!eq?.broken, nowMs())) })} style={{ minHeight: 46 }}>🌡 Změřit</Btn>
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              {([["Ráno", r1], ["Večer", r2]] as [string, { value: number; by: string; time: string } | null][]).map(([l, r]) => (
+                <div key={l} style={{ flex: 1, background: r ? (okVal(u, r.value) ? "#dcfce7" : "#fee2e2") : "#f4f6f9", borderRadius: 8, padding: "6px 8px" }}>
+                  <div style={{ fontSize: 12, color: C.sub }}>{l}</div>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: r ? (okVal(u, r.value) ? C.green : C.red) : C.sub }}>{r ? `${r.value.toLocaleString("cs-CZ")} °C` : "—"}</div>
+                  {r && <div style={{ fontSize: 11, color: C.sub }}>{r.by} · {r.time}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -1787,6 +2187,7 @@ export default function TerminalPage() {
   const [screen, setScreen] = useState<ModuleKey | "home">("home");
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   const [scanned, setScanned] = useState<{ code: string; n: number } | null>(null);
+  const [focus, setFocus] = useState<string | null>(null);
   // Aktuální čas se čte až v prohlížeči (v useEffect) – při sestavení webu (prerender) se Date.now() volat nesmí.
   const [now, setNow] = useState<number | null>(null);
   const scanN = useRef(0);
@@ -1810,6 +2211,12 @@ export default function TerminalPage() {
     return list.some((e) => roleOf(e) === "ved") ? list : [{ id: MANAGER_ID, name: "Vedoucí prodejny", contract: "HPP", status: "Aktivní" } as Employee, ...list];
   }, [snap.employees]);
   const user = staff.find((e) => e.id === userId) || null;
+  // Vlastní čárové kódy (z opravdových obalů) přiřazené ke zboží.
+  const codes = useMemo(() => {
+    const m: Record<string, string> = {};
+    records.forEach((r) => { if (r.kind === "code") m[r.code] = r.productId; });
+    return m;
+  }, [records]);
   const day = useMemo(() => (now == null ? 1 : dayFromStart(snap.start, now)), [snap.start, now]);
 
   // Zboží tak, jak bude vypadat, až hra zpracuje čekající úkony z terminálu (ať terminál reaguje hned).
@@ -1830,7 +2237,7 @@ export default function TerminalPage() {
 
   const role = roleOf(user);
   const ctx: Ctx = {
-    user, role, day, start: snap.start, products, snap, actions: teamActions, records, scanned, save,
+    user, role, day, start: snap.start, products, snap, actions: teamActions, records, scanned, save, codes, focus, setFocus,
     act: (type, proof, extra) => post({ id: uid(), at: nowMs(), day, by: user.id, byName: user.name, role, type, proof, ...extra }),
     toast: (text, tone = "ok") => setToast({ text, tone }),
     go: (m) => { if (m === "home" || can(role, m)) setScreen(m); },
@@ -1930,6 +2337,10 @@ export default function TerminalPage() {
           {screen === "results" && can(role, "results") && <ResultsScreen ctx={ctx} staff={staff} />}
           {screen === "activity" && can(role, "activity") && <ActivityScreen ctx={ctx} />}
           {screen === "codes" && can(role, "codes") && <CodesScreen ctx={ctx} />}
+          {screen === "where" && can(role, "where") && <WhereScreen ctx={ctx} />}
+          {screen === "gaps" && can(role, "gaps") && <GapsScreen ctx={ctx} />}
+          {screen === "history" && can(role, "history") && <HistoryScreen ctx={ctx} />}
+          {screen === "haccp" && can(role, "haccp") && <HaccpScreen ctx={ctx} />}
         </div>
 
         {toast && (

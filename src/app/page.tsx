@@ -37,6 +37,7 @@ type Employee = {
   workDays?: number[]; // brigádník: dny v týdnu, kdy může chodit (0 = pondělí)
   vacationDays?: number; // individuální roční nárok na dovolenou (jinak podle pravidel)
   discipline?: DiscRec[]; // napomenutí, výtky, srážky, pochvaly a bonusy
+  reviews?: Review[]; // pololetní hodnocení (pohovory)
   resign?: Resignation; // podaná výpověď (běží výpovědní lhůta)
   focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
@@ -3761,7 +3762,9 @@ type HireData = { name: string; contract: Contract; amount: number; position: Po
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
-function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign }: {
+function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview }: {
+  reviewStart: number;
+  onReview: (employeeId: string, r: { rating: number; goal?: string; note?: string; raise: number }) => void;
   onDiscipline: (employeeId: string, kind: DiscKind, reason: string, amount?: number) => void;
   dateOf: (d: number) => string;
   onPersuade: (employeeId: string, how: "bonus" | "raise") => void;
@@ -3857,6 +3860,8 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
         onSendTraining={(trainingId) => onSendTraining(profile.id, trainingId)}
         onDiscipline={(kind, reason, amount) => onDiscipline(profile.id, kind, reason, amount)}
         dateOf={dateOf}
+        reviewStart={reviewStart}
+        onReview={(r) => onReview(profile.id, r)}
       />
     );
   }
@@ -3976,6 +3981,11 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   const showQuick = (f: QuickFilter) => () => { setStatusFilter("Vše"); setQuick(f); };
   const attention: { text: string; urgent: boolean; run: () => void }[] = [];
   if (resignCount) attention.push({ text: `${resignCount} ${czPlural(resignCount, "výpověď", "výpovědi", "výpovědí")} – zkus přemluvit`, urgent: true, run: () => setTab("hr") });
+  {
+    const dueR = employees.filter(canReview).map((e) => ({ e, d: reviewDueDay(e, reviewStart) })).filter((x) => x.d - day <= REVIEW_SOON).sort((a, b) => a.d - b.d);
+    const lateR = dueR.filter((x) => x.d < day).length;
+    if (dueR.length) attention.push({ text: `${dueR.length} ${czPlural(dueR.length, "pohovor", "pohovory", "pohovorů")} k hodnocení${lateR ? ` (${lateR} po termínu)` : ""} – další: ${dueR[0].e.name}`, urgent: lateR > 0, run: () => setProfileId(dueR[0].e.id) });
+  }
   if (brigWarn) attention.push({ text: `${brigWarn} ${czPlural(brigWarn, "brigádník se blíží", "brigádníci se blíží", "brigádníků se blíží")} limitu hodin`, urgent: false, run: showQuick("U limitu") });
   if (quickCount("Bez směny")) attention.push({ text: `${quickCount("Bez směny")} bez naplánované směny`, urgent: false, run: showQuick("Bez směny") });
   if (quickCount("S postihem")) attention.push({ text: `${quickCount("S postihem")} s postihem za 30 dní`, urgent: false, run: showQuick("S postihem") });
@@ -4344,7 +4354,7 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
 /* ---------- Osobní profil zaměstnance ---------- */
 
 /* ---------- Výpovědi: zaměstnanec může sám odejít (kvůli problémům, naštvání nebo jen tak) ---------- */
-type ResignCause = "postihy" | "volno" | "přetížení" | "peníze" | "jen tak";
+type ResignCause = "postihy" | "volno" | "přetížení" | "peníze" | "hodnocení" | "jen tak";
 type Resignation = { day: number; lastDay: number; reason: string; cause: ResignCause; state: "Podaná" | "Stažená"; tries?: number };
 const RESIGN_NOTICE_HPP = 14; // výpovědní lhůta v herních dnech
 const RESIGN_NOTICE_BRIG = 5;
@@ -4353,6 +4363,7 @@ const RESIGN_TEXT: Record<ResignCause, string[]> = {
   "volno": ["Zamítli jste mi volno, které jsem nutně potřeboval(a). Odcházím.", "Nemůžu si vzít volno, ani když ho potřebuju – končím."],
   "přetížení": ["Mám moc hodin a jsem vyčerpaný(á).", "Pořád přesčasy a žádné volno, takhle to nejde."],
   "peníze": ["Jinde mi nabídli víc peněz.", "Za tu mzdu to dál dělat nechci."],
+  "hodnocení": ["Moje práce tu nikoho nezajímá – ani pohovor jsem pořádně neměl(a).", "Po tom hodnocení mám pocit, že si mé práce nikdo neváží."],
   "jen tak": ["Stěhuju se do jiného města.", "Našel(a) jsem si práci blíž domova.", "Jdu studovat a nebudu to stíhat.", "Chci zkusit něco úplně jiného.", "Rodinné důvody – potřebuju víc času doma."],
 };
 // Jak snadno ho jde přemluvit (podle důvodu odchodu): s bonusem / s přidáním na mzdě.
@@ -4361,6 +4372,7 @@ const RESIGN_PERSUADE: Record<ResignCause, { bonus: number; raise: number }> = {
   "volno": { bonus: 0.4, raise: 0.45 },
   "přetížení": { bonus: 0.3, raise: 0.45 },
   "peníze": { bonus: 0.45, raise: 0.8 },
+  "hodnocení": { bonus: 0.4, raise: 0.6 },
   "jen tak": { bonus: 0.12, raise: 0.2 },
 };
 
@@ -4397,6 +4409,128 @@ const applyDisc = (e: Employee, rec: DiscRec): Employee => {
     history: [...(e.history ?? []), { day: rec.day, text: `${rec.kind}${money_ ? ` ${money(money_)}` : ""}: ${rec.reason} (${rec.by})` }],
   };
 };
+
+/* ---------- Hodnocení zaměstnanců: pololetní pohovory (brigádníci jednou ročně) ---------- */
+// Hodnocení 1–5, cíl na další období a návrh na přidání. Větší přidání musí schválit Tomáš Buřič.
+type ReviewRaise = { amount: number; state: "Schváleno" | "Čeká na Tomáše" | "Zamítnuto"; askAbs?: number }; // amount = Kč měsíčně (HPP) nebo Kč/h (DPP/DPČ)
+type Review = { id: string; day: number; rating: number; goal?: string; note?: string; raise?: ReviewRaise; suggested: number; fair: boolean; by: string };
+const REVIEW_HALF = 180; // HPP a vedení: dvakrát ročně (herní rok = 360 dní)
+const REVIEW_YEAR = 360; // brigádníci: jednou ročně
+const REVIEW_SOON = 7; // kolik dní předem se pohovor ukáže v „Vyžaduje pozornost“
+const REVIEW_LIMIT_HPP = 1500; // přidání nad tuto částku měsíčně schvaluje Tomáš
+const REVIEW_LIMIT_RATE = 10; // přidání nad tuto částku za hodinu schvaluje Tomáš
+const REVIEW_TEXT = ["", "Nevyhovující", "Pod očekáváním", "Odpovídá očekávání", "Nad očekávání", "Výborný"];
+const REVIEW_GOALS = ["Zrychlit se na pokladně", "Hlídat čerstvost a expirace", "Méně chyb při doplňování", "Chodit včas a spolehlivě", "Zaučit nového kolegu", "Převzít víc odpovědnosti na směně", "Zlepšit práci ve skladu", "Lepší přístup k zákazníkům"];
+const reviewHash = (s: string) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h; };
+const canReview = (e: Employee) => e.id !== MANAGER_ID && !e.external && !e.guestOf && e.terminatedDay == null;
+const lastReview = (e: Employee): Review | undefined => (e.reviews ?? [])[(e.reviews ?? []).length - 1];
+// Kdy má mít člověk další pohovor. Kdo ještě žádný neměl: měsíc po nástupu (nejdřív týden po zapnutí hodnocení).
+const reviewDueDay = (e: Employee, start: number) => {
+  const last = lastReview(e);
+  if (last) return last.day + (isBrigadnik(e) ? REVIEW_YEAR : REVIEW_HALF);
+  return Math.max((e.hiredDay ?? 1) + 30, start + REVIEW_SOON);
+};
+// Podklady k pohovoru za období od posledního hodnocení (nejvýš půl roku).
+const reviewBasis = (e: Employee, day: number, att: AttMap, trainings: Training[], results: Results) => {
+  const from = Math.max(lastReview(e)?.day ?? (e.hiredDay ?? 1), day - (isBrigadnik(e) ? REVIEW_YEAR : REVIEW_HALF));
+  let hours = 0, sick = 0, shifts = 0;
+  for (let d = from; d < day; d++) {
+    const a = att[d]?.[e.id];
+    if (!a) continue;
+    if (a.s === "Práce") { hours += a.h; shifts++; }
+    if (a.s === "Nemoc") sick++;
+  }
+  const disc = (e.discipline ?? []).filter((r) => r.day >= from);
+  const penalties = disc.filter((r) => PENALTIES.includes(r.kind)).length;
+  const praise = disc.filter((r) => r.kind === "Pochvala" || r.kind === "Bonus").length;
+  const t = trainingSummary(e.id, trainings, results);
+  // Navržené hodnocení z podkladů: hlavně výkon, postihy ho snižují, pochvaly zvyšují.
+  let s = e.performance >= 90 ? 5 : e.performance >= 80 ? 4 : e.performance >= 65 ? 3 : e.performance >= 50 ? 2 : 1;
+  s += Math.min(1, praise * 0.5) - Math.min(2, penalties * 0.5);
+  if (sick > 15) s -= 0.5;
+  const suggested = Math.max(1, Math.min(5, Math.round(s)));
+  return { from, hours: Math.round(hours), shifts, sick, penalties, praise, trainDone: t.done, trainTotal: t.total, suggested, prevGoal: lastReview(e)?.goal };
+};
+const reviewPerf = (rating: number, fair: boolean) => (rating >= 5 ? 4 : rating === 4 ? 2 : rating === 3 ? 0 : rating === 2 ? (fair ? -1 : -4) : fair ? -2 : -6);
+const raiseLimit = (e: Employee) => (e.contract === "HPP" ? REVIEW_LIMIT_HPP : REVIEW_LIMIT_RATE);
+const applyRaise = (e: Employee, amount: number): Employee => (e.contract === "HPP" ? { ...e, salary: e.salary + amount } : { ...e, rate: rateOf(e) + amount });
+
+function ReviewPanel({ employee, day, dateOf, start, att, trainings, results, onReview }: {
+  employee: Employee; day: number; dateOf: (d: number) => string; start: number; att: AttMap; trainings: Training[]; results: Results;
+  onReview: (r: { rating: number; goal?: string; note?: string; raise: number }) => void;
+}) {
+  const b = reviewBasis(employee, day, att, trainings, results);
+  const due = reviewDueDay(employee, start);
+  const [open, setOpen] = useState(false);
+  const [rating, setRating] = useState(b.suggested);
+  const [goal, setGoal] = useState("");
+  const [note, setNote] = useState("");
+  const [raise, setRaise] = useState("0");
+  const hpp = employee.contract === "HPP";
+  const raiseN = Math.max(0, Math.round(Number(raise) || 0));
+  const needBoss = raiseN > raiseLimit(employee);
+  const pending = (employee.reviews ?? []).find((r) => r.raise?.state === "Čeká na Tomáše");
+  const late = day - due;
+  const brig = isBrigadnik(employee);
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading">
+        <div><h2>Hodnocení</h2><p>{brig ? "Brigádník: krátké hodnocení jednou ročně" : "Pohovor dvakrát ročně"} · další {late > 0 ? <strong style={{ color: "#b42318" }}>zpožděný o {late} {czPlural(late, "den", "dny", "dní")}</strong> : late === 0 ? <strong style={{ color: "#b54708" }}>dnes</strong> : `${dateOf(due)} (za ${-late} ${czPlural(-late, "den", "dny", "dní")})`}</p></div>
+        {!open && <button className="start-button" onClick={() => { setRating(b.suggested); setOpen(true); }}>{late >= -REVIEW_SOON ? "Udělat pohovor" : "Udělat pohovor dřív"}</button>}
+      </div>
+      {pending && <div style={{ background: "#fff8e6", border: "1px solid #fedf89", borderRadius: 8, padding: "8px 12px", fontSize: 13, color: "#93370d", marginBottom: 10 }}>⏳ Přidání {money(pending.raise?.amount ?? 0)}{hpp ? " měsíčně" : " za hodinu"} čeká na schválení Tomášem Buřičem.</div>}
+      {open && (
+        <div style={{ border: "1px solid #d5dce5", borderRadius: 10, padding: 14, marginBottom: 12 }}>
+          <span style={{ color: "#667085", fontSize: 11, fontWeight: 700, display: "block", marginBottom: 6 }}>PODKLADY ZA OBDOBÍ OD {dateOf(b.from).toUpperCase()}</span>
+          <div className="coverage" style={{ marginBottom: 12 }}>
+            <div className={`coverage-item ${employee.performance < 65 ? "low" : ""}`}><span>Průměrný výkon</span><strong>{employee.performance} %</strong></div>
+            <div className="coverage-item"><span>Odpracováno</span><strong>{b.hours} h</strong><span>{b.shifts} směn</span></div>
+            <div className={`coverage-item ${b.sick > 10 ? "low" : ""}`}><span>Nemoc</span><strong>{b.sick} dní</strong></div>
+            <div className={`coverage-item ${b.penalties ? "low" : ""}`}><span>Postihy</span><strong>{b.penalties}</strong></div>
+            <div className="coverage-item"><span>Pochvaly a bonusy</span><strong>{b.praise}</strong></div>
+            <div className="coverage-item"><span>Školení</span><strong>{b.trainDone} / {b.trainTotal}</strong></div>
+          </div>
+          {b.prevGoal && <div style={{ fontSize: 13, color: "#344054", marginBottom: 10 }}>Minulý cíl: <strong>{b.prevGoal}</strong></div>}
+          <div style={{ fontSize: 13, color: "#475467", marginBottom: 6 }}>Podle podkladů vychází hodnocení <strong>{b.suggested} – {REVIEW_TEXT[b.suggested]}</strong>.</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button key={n} className={`speed-button ${rating === n ? "selected" : ""}`} onClick={() => setRating(n)} title={REVIEW_TEXT[n]}>{"★".repeat(n)} {n}</button>
+            ))}
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10, color: rating < b.suggested - 1 ? "#b42318" : "#344054" }}>
+            {REVIEW_TEXT[rating]}{rating < b.suggested - 1 ? " – podklady tak špatné hodnocení neodůvodňují, bude to brát jako nespravedlnost." : ""}
+          </div>
+          <form className="employee-form" onSubmit={(ev) => { ev.preventDefault(); onReview({ rating, goal: goal.trim() || undefined, note: note.trim() || undefined, raise: raiseN }); setOpen(false); setGoal(""); setNote(""); setRaise("0"); }}>
+            <label>Cíl na další období
+              <input list="review-goals" value={goal} onChange={(ev) => setGoal(ev.target.value)} placeholder="např. Zrychlit se na pokladně" />
+              <datalist id="review-goals">{REVIEW_GOALS.map((g) => <option key={g} value={g} />)}</datalist>
+            </label>
+            <label>Poznámka z pohovoru
+              <input value={note} onChange={(ev) => setNote(ev.target.value)} placeholder="nepovinné" />
+            </label>
+            <label>Přidání {hpp ? "(Kč měsíčně)" : "(Kč za hodinu)"} · teď {wageLabel(employee)}
+              <input type="number" min="0" step={hpp ? 100 : 1} value={raise} onChange={(ev) => setRaise(ev.target.value)} />
+              <small style={{ color: needBoss ? "#b54708" : "#667085" }}>{raiseN <= 0 ? "Bez přidání" : needBoss ? `Nad ${money(raiseLimit(employee))} – musí schválit Tomáš Buřič` : "Schválíš sám, platí hned"}</small>
+            </label>
+            <div style={{ display: "flex", gap: 6, alignItems: "flex-end" }}>
+              <button className="start-button" type="submit">Uložit hodnocení</button>
+              <button className="skip-button" type="button" onClick={() => setOpen(false)}>Zrušit</button>
+            </div>
+          </form>
+        </div>
+      )}
+      {(employee.reviews ?? []).length === 0 && !open && <div className="empty-employees">Zatím žádné hodnocení.</div>}
+      {[...(employee.reviews ?? [])].reverse().map((r) => (
+        <div key={r.id} style={{ borderTop: "1px solid #eaecf0", padding: "8px 0", fontSize: 13, color: "#344054" }}>
+          <div><strong>{dateOf(r.day)}</strong> · <span style={{ color: r.rating >= 4 ? "#067647" : r.rating <= 2 ? "#b42318" : "#344054", fontWeight: 700 }}>{"★".repeat(r.rating)}{"☆".repeat(5 - r.rating)} {REVIEW_TEXT[r.rating]}</span>{!r.fair ? <span style={{ color: "#b42318" }}> · bral(a) to jako nespravedlivé</span> : null}</div>
+          {r.goal && <div>Cíl: {r.goal}</div>}
+          {r.note && <div style={{ color: "#667085" }}>{r.note}</div>}
+          {r.raise && <div>Přidání {money(r.raise.amount)}{hpp ? " měsíčně" : " za hodinu"} · <strong style={{ color: r.raise.state === "Schváleno" ? "#067647" : r.raise.state === "Zamítnuto" ? "#b42318" : "#b54708" }}>{r.raise.state}</strong></div>}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function DisciplinePanel({ employee, day, dateOf, onGive }: {
   employee: Employee;
@@ -4463,7 +4597,9 @@ function DisciplinePanel({ employee, day, dateOf, onGive }: {
   );
 }
 
-function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining, onDiscipline, dateOf }: {
+function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining, onDiscipline, dateOf, reviewStart, onReview }: {
+  reviewStart: number;
+  onReview: (r: { rating: number; goal?: string; note?: string; raise: number }) => void;
   onDiscipline: (kind: DiscKind, reason: string, amount?: number) => void;
   dateOf: (d: number) => string;
   onShift: boolean;
@@ -4641,6 +4777,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
       </div>
 
       {employee.id !== MANAGER_ID ? <DisciplinePanel employee={employee} day={day} dateOf={dateOf} onGive={onDiscipline} /> : null}
+      {canReview(employee) ? <ReviewPanel employee={employee} day={day} dateOf={dateOf} start={reviewStart} att={att} trainings={trainings} results={results} onReview={onReview} /> : null}
 
       <div className="panel subpage-panel">
         <div className="panel-heading"><div><h2>Školení</h2><p>Jak si vede ve školeních, která jsi vytvořil(a)</p></div></div>
@@ -12258,10 +12395,10 @@ const TERM_LABEL: Record<string, string> = {
   price: "Kontrola ceny", restock: "Doplnění", missing: "Chybějící zboží", count: "Inventura", writeoff: "Odpis", expiry: "Kontrola expirace",
   discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží", bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny",
   fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
-  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka",
+  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
 };
 // Měření teplot z terminálu (Úklid a hygiena → HACCP) se zapíše i do deníku teplot v Obchodě.
-const TERM_HACCP: Record<string, string> = { "haccp-mopro": "mopro", "haccp-maso": "maso", "haccp-mraz": "mraz" };
+const TERM_HACCP: Record<string, string> = { "haccp-mopro": "mopro", "haccp-maso": "maso", "haccp-ovo": "ovo", "haccp-mraz": "mraz" };
 const TERM_STOCK = ["restock", "bake", "writeoff", "count", "discount", "receive", "issue", "rescue"];
 
 /* ---------- Cenovky: cena na cenovce u regálu vs. cena na pokladně ---------- */
@@ -12334,6 +12471,7 @@ const termText = (a: TermAction) => {
     case "cash": return `${a.qty ? `${a.qty > 0 ? "+" : "−"}${Math.abs(a.qty)} Kč` : "zásuvka sedí"}`;
     case "handover": return a.note ?? "";
     case "label": return `${a.productName ?? ""} · nová cenovka ${money2(a.qty ?? 0)}`;
+    case "gap": return `${a.productName ?? ""} · mezera v regálu${a.qty ? ` (chybí ${a.qty} ks)` : ""}`;
     default: return `${a.productName ?? ""}${a.qty != null ? ` · ${a.qty}${a.type === "discount" ? " %" : a.type === "price" ? " Kč" : " ks"}` : ""}${a.reason ? ` · ${a.reason}` : ""}`;
   }
 };
@@ -12342,6 +12480,8 @@ const termText = (a: TermAction) => {
 // Co v simulaci udělají zaměstnanci sami (doplnění, pečení, odpisy, příjem, čipování, kontroly…), se zapíše jako úkon
 // v terminálu pod jejich jménem. Hra zapisuje do vlastního klíče, terminál ho jen čte – data si navzájem nepřepisují.
 const TERM_SIM_KEY = "sms-terminal-sim-v1";
+const PROD_SALES_KEY = "sms-product-sales-v1";
+type ProdSales = Record<string, Record<string, number>>;
 const TERM_INFO_KEY = "sms-terminal-info-v1";
 const TERM_SIM_MAX = 900;
 type TermInfo = { day: number; hour: number; people: Record<string, { brk?: string; till?: boolean }> };
@@ -12511,6 +12651,8 @@ export default function Home() {
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
   const [bossMsgs, setBossMsgs] = usePersisted<BossMsg[]>("sms-boss-chat-v1", [], isBossMsgs);
+  // Den, kdy se ve hře zapnulo hodnocení zaměstnanců (aby se starým lidem neobjevily pohovory všechny naráz po termínu).
+  const [reviewStart, setReviewStart, reviewStartReady] = usePersisted<number | null>("sms-review-start-v1", null, (x) => x === null || typeof x === "number");
   const [bossPending, setBossPending] = usePersisted<BossPending[]>("sms-boss-pending-v1", [], Array.isArray);
   const bossInflight = useRef<Set<string>>(new Set());
   const [bossSeen, setBossSeen] = usePersisted<number>("sms-boss-seen-v1", 0, (x) => typeof x === "number");
@@ -13322,6 +13464,44 @@ export default function Home() {
     logFor(employeeId, {}, `${kind}${amount ? ` ${money(amount)}` : ""}: ${reason}`);
     addEvent(DISC_INFO[kind].icon, PENALTIES.includes(kind) ? "red" : "green", `${kind}: ${e.name}`, `${reason}${amount ? ` · ${money(amount)}` : ""}${by !== "Matyáš Tibitanzl" ? ` · udělil(a) ${by}` : ""}`);
     if (by === "Matyáš Tibitanzl") setNotice(`${e.name}: ${kind.toLowerCase()}${amount ? ` ${money(amount)}` : ""} – ${reason}.`);
+  };
+
+  useEffect(() => { if (reviewStartReady && clockReady && reviewStart == null) setReviewStart(day); }, [reviewStartReady, clockReady, reviewStart, day]); // eslint-disable-line react-hooks/exhaustive-deps
+  /* --- Hodnocení zaměstnanců (pohovor): výkon, cíl, přidání; větší přidání schvaluje Tomáš --- */
+  const giveReview = (employeeId: string, r: { rating: number; goal?: string; note?: string; raise: number }) => {
+    const e = staff.find((x) => x.id === employeeId);
+    if (!e) return;
+    const b = reviewBasis(e, day, att, trainings, results);
+    const fair = r.rating >= b.suggested - 1;
+    const boss = r.raise > raiseLimit(e);
+    const unit = e.contract === "HPP" ? " měsíčně" : " za hodinu";
+    const rec: Review = {
+      id: crypto.randomUUID(), day, rating: r.rating, goal: r.goal, note: r.note, suggested: b.suggested, fair, by: "Matyáš Tibitanzl",
+      ...(r.raise > 0 ? { raise: { amount: r.raise, state: boss ? "Čeká na Tomáše" as const : "Schváleno" as const, ...(boss ? { askAbs: absHour } : {}) } } : {}),
+    };
+    const perf = reviewPerf(r.rating, fair) + (r.raise > 0 && !boss ? 1 : 0);
+    setStaff((list) => list.map((x) => {
+      if (x.id !== employeeId) return x;
+      let y: Employee = { ...x, performance: Math.max(0, Math.min(100, x.performance + perf)), reviews: [...(x.reviews ?? []), rec].slice(-12) };
+      if (r.raise > 0 && !boss) y = applyRaise(y, r.raise);
+      return { ...y, history: [...(y.history ?? []), { day, text: `Hodnocení ${r.rating}/5 (${REVIEW_TEXT[r.rating]})${r.goal ? ` · cíl: ${r.goal}` : ""}${r.raise > 0 ? ` · přidání ${money(r.raise)}${unit}${boss ? " – čeká na schválení" : ""}` : ""}` }] };
+    }));
+    logFor(employeeId, {}, `Hodnocení ${r.rating}/5${fair ? "" : " – bral(a) to jako nespravedlivé"}`);
+    addEvent("★", r.rating >= 4 ? "green" : r.rating <= 2 ? "red" : "gold", `Hodnocení: ${e.name} ${r.rating}/5`, `${REVIEW_TEXT[r.rating]}${r.raise > 0 ? ` · přidání ${money(r.raise)}${unit}${boss ? " (čeká na Tomáše)" : ""}` : ""}`);
+    if (boss) {
+      const now = Date.now() + devOffset();
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "me" as const, text: `Ahoj Tomáši, po pohovoru navrhuju přidat ${e.name} ${money(r.raise)}${unit} (teď ${wageLabel(e)}). Hodnocení ${r.rating}/5 – ${REVIEW_TEXT[r.rating].toLowerCase()}, výkon ${e.performance} %. Můžeš to schválit?`, stamp, ms: now, topic: "Přidání" }].slice(-400));
+    }
+    // Shrnutí pohovoru na WhatsApp – dotyčný odpoví sám (podle výsledku poděkuje, nebo je zklamaný, ale slušně).
+    if (chatContacts(staff).some((c) => c.id === employeeId)) {
+      const first = e.name.split(" ")[0];
+      const txt = r.rating >= 4 ? `Ahoj ${first}, díky za dnešní pohovor. Hodnotím tě ${r.rating}/5 – ${REVIEW_TEXT[r.rating].toLowerCase()}, jen tak dál!`
+        : r.rating === 3 ? `Ahoj ${first}, díky za pohovor. Hodnocení ${r.rating}/5 – odpovídá očekávání.`
+        : `Ahoj ${first}, díky za pohovor. Hodnocení ${r.rating}/5 – ${REVIEW_TEXT[r.rating].toLowerCase()}. Věřím, že se to zlepší.`;
+      const extra = `${r.goal ? ` Cíl na další období: ${r.goal}.` : ""}${r.raise > 0 ? boss ? ` Navrhl jsem ti přidání ${money(r.raise)}${unit}, teď to musí schválit Tomáš.` : ` Od teď máš přidáno ${money(r.raise)}${unit}.` : ""}`;
+      sendChat(employeeId, txt + extra);
+    }
+    setNotice(`${e.name}: hodnocení ${r.rating}/5 uloženo.${!fair ? " Podle podkladů si zasloužil(a) víc – bere to jako nespravedlnost." : ""}${boss ? " Přidání čeká na schválení Tomášem." : ""}`);
   };
 
   /* --- AI a WhatsApp s vedoucími --- */
@@ -14443,8 +14623,8 @@ export default function Home() {
   }, [day]);
 
   /* --- Simulace po každé herní hodině --- */
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels };
+  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart });
+  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart };
   /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
   useEffect(() => {
     if (!storeLayoutReady || !mapStateReady) return;
@@ -14523,6 +14703,8 @@ export default function Home() {
   // Úkony zaměstnanců ze simulace (zapisuje hra, terminál je ukazuje) a co terminál potřebuje vědět o dnešku.
   const [simActs, setSimActs] = usePersisted<TermAction[]>(TERM_SIM_KEY, [], Array.isArray);
   const [, setTermInfo] = usePersisted<TermInfo | null>(TERM_INFO_KEY, null, (x) => x === null || isRecord(x));
+  // Prodané kusy po dnech (den → zboží → ks) – terminál z toho ukazuje historii položky. Drží se posledních 14 dní.
+  const [, setProdSales] = usePersisted<ProdSales>(PROD_SALES_KEY, {}, isRecord);
   // Terminál potřebuje vědět, kdo má kdy pauzu a kdo teď sedí na pokladně.
   useEffect(() => {
     if (!clockReady) return;
@@ -14573,6 +14755,9 @@ export default function Home() {
     let rescueValue = 0;
     const termLabels: Labels = {};
     const termHaccp: HaccpRec[] = [];
+    const gapList: Product[] = []; // mezery v regálu z terminálu → úkoly na doplnění pro lidi na směně
+    const gapNone: string[] = [];
+    const haccpService: string[] = []; // vybavení, kam se kvůli teplotě mimo normu volá servis
     const lossOf = (p: Product, n: number) => Math.round(n * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
     fresh.forEach((a) => {
       if (a.day < day - 1) return; // staré úkony (hra byla dlouho zavřená) se už do skladu nepromítají
@@ -14637,6 +14822,18 @@ export default function Home() {
       } else if (a.type === "check" && a.ref && TERM_HACCP[a.ref] && a.qty != null) {
         const hr = new Date(a.at).getHours();
         termHaccp.push({ unit: TERM_HACCP[a.ref], slot: hr < 14 ? "ráno" : "večer", value: a.qty, by: a.byName, time: `${pad(hr)}:${pad(new Date(a.at).getMinutes())}` });
+        const nrm = HACCP_UNITS.find((u) => u.id === TERM_HACCP[a.ref as string]);
+        if (nrm && (a.qty < nrm.min || a.qty > nrm.max)) {
+          const eq = equipment.find((x) => x.id === nrm.equip);
+          const svc = !!eq && eq.broken && eq.fixAt == null;
+          if (svc && eq && !haccpService.includes(eq.id)) haccpService.push(eq.id);
+          mail(`Teplota mimo normu: ${nrm.name}`, `Naměřeno ${a.qty} °C (norma ${nrm.freezer ? `${nrm.max} °C a méně` : `${nrm.min}–${nrm.max} °C`}).\n\n${svc ? "Chlazení je porouchané – servis je objednaný automaticky." : eq?.fixAt != null ? `Oprava už běží (${eq.fixBy}).` : "Vybavení hlásí, že běží. Nech teplotu za hodinu přeměřit, zboží zkontroluj a případně přesuň do skladového chladicího boxu."}`, "Vysoká");
+          addEvent("🌡", "red", `HACCP: ${nrm.name} ${a.qty} °C`, `mimo normu · měřil(a) ${who}${svc ? " · volá se servis" : ""}`);
+        }
+      } else if (a.type === "gap") {
+        if (p && p.shelf < p.max && !stockTasks.some((k2) => k2.productId === p.id) && !gapList.some((x) => x.id === p.id)) {
+          if (p.warehouse > 0) gapList.push(p); else gapNone.push(p.name);
+        }
       } else if (a.type === "msg") {
         mail(`Zpráva z terminálu – ${a.byName}`, `${a.note ?? ""}\n\nOdpovědět můžeš v terminálu v části Komunikace.`, "Normální");
       }
@@ -14648,6 +14845,12 @@ export default function Home() {
     if (stockActs.length) setProducts((cur) => cur.map((p) => stockActs.filter((a) => a.productId === p.id).reduce((x, a) => applyTerminalStock(x, a, day), p)));
     if (Object.keys(termLabels).length) setLabels((l) => ({ ...l, ...termLabels }));
     if (termHaccp.length) setMapState((x) => haccpAdd(x, day, termHaccp));
+    haccpService.forEach((id) => callService(id));
+    if (gapList.length || gapNone.length) {
+      const { created, left } = gapList.length ? restockBatch(gapList) : { created: [] as StockTask[], left: [] as string[] };
+      addEvent("📱", created.length ? "gold" : "red", `Mezery v regálu: ${gapList.length + gapNone.length} položek`,
+        `${created.length ? `posláno doplnit ${created.length}` : "nikdo volný na doplnění"}${left.length ? ` · čeká ${left.length}` : ""}${gapNone.length ? ` · ve skladu není: ${gapNone.slice(0, 4).join(", ")}` : ""}`);
+    }
     if (rescueUnits > 0) {
       // Ovoce a zelenina z terminálu → tašky na regále (ke stávajícím dnešním).
       const bags = Math.max(1, Math.round(rescueUnits / RESCUE_UNITS));
@@ -14771,6 +14974,7 @@ export default function Home() {
     const woNew: WriteOffRec[] = [];
     let promoSeen = cur.promoSent;
     const haccpNew: { day: number; recs: HaccpRec[] }[] = []; // zápisy do deníku teplot ze simulace
+    const salesNew: ProdSales = {}; // prodané kusy po dnech (pro historii položky v terminálu)
     let labelsNext: Labels = cur.labels; // cenovky (mění lidé ze směny)
     const labelFix: Labels = {};
     let isl = mapLive.current.island; // akční ostrov (staví se v akční dny po zavíračce)
@@ -14933,6 +15137,7 @@ export default function Home() {
           if (n === 0) return p;
           if (p.promo) promoCost += n * p.price * PURCHASE_RATIO;
           sold += n;
+          { const sm = (salesNew[String(dh)] ??= {}); sm[p.id] = (sm[p.id] ?? 0) + n; }
           if (isBake(p)) bakeSt = addBakeSale(bakeSt, dh, p, n, pct > 0);
           if (p.rescue) rescueSold += n;
           hourRevenue += n * p.price * (1 - pct / 100);
@@ -15475,6 +15680,27 @@ export default function Home() {
           return { ...e, terminatedDay: e.resign.lastDay, history: [...(e.history ?? []), { day: d, text: `Odchod po výpovědi (${e.resign.reason})` }] };
         });
       }
+      // Přidání po pohovoru, které čeká na Tomáše: rozhodne za 1–3 hodiny (v pracovní době), podle hodnocení a výše přidání.
+      if (h >= 7 && h <= 20 && emps.some((e) => (e.reviews ?? []).some((r) => r.raise?.state === "Čeká na Tomáše" && (r.raise.askAbs ?? 0) + 1 + (reviewHash(r.id) % 3) <= t))) {
+        emps = emps.map((e) => {
+          const idx = (e.reviews ?? []).findIndex((r) => r.raise?.state === "Čeká na Tomáše" && (r.raise.askAbs ?? 0) + 1 + (reviewHash(r.id) % 3) <= t);
+          if (idx < 0) return e;
+          const r = (e.reviews ?? [])[idx];
+          const amt = r.raise?.amount ?? 0;
+          const big = amt > raiseLimit(e) * 2.5;
+          const p0 = r.rating >= 5 ? 0.9 : r.rating === 4 ? 0.75 : r.rating === 3 ? 0.4 : 0.1;
+          const ok = chance(big ? p0 * 0.5 : p0);
+          const unit = e.contract === "HPP" ? " měsíčně" : " za hodinu";
+          const reviews = (e.reviews ?? []).map((x, i) => (i === idx && x.raise ? { ...x, raise: { ...x.raise, state: ok ? "Schváleno" as const : "Zamítnuto" as const } } : x));
+          bossNew.push({ id: crypto.randomUUID(), from: "boss", stamp: tStamp, ms: Date.now() + bossNew.length, topic: "Přidání",
+            text: ok ? `Přidání pro ${e.name} (${money(amt)}${unit}) schvaluju. Po hodnocení ${r.rating}/5 si to zaslouží, propiš to do výplaty.`
+              : `Přidání pro ${e.name} (${money(amt)}${unit}) teď neschválím${big ? " – je to na jedno hodnocení moc" : r.rating <= 3 ? ` – na hodnocení ${r.rating}/5 to nesedí` : " – rozpočet na mzdy je teď napnutý"}. Vrátíme se k tomu u dalšího pohovoru.` });
+          ev(ok ? "✓" : "×", ok ? "green" : "red", ok ? `Tomáš schválil přidání: ${e.name}` : `Tomáš zamítl přidání: ${e.name}`, `${money(amt)}${unit}`, t);
+          let y: Employee = { ...e, reviews, performance: Math.max(0, Math.min(100, e.performance + (ok ? 1 : -2))), history: [...(e.history ?? []), { day: d, text: `Přidání ${money(amt)}${unit} ${ok ? "schválil" : "zamítl"} Tomáš Buřič` }] };
+          if (ok) y = applyRaise(y, amt);
+          return y;
+        });
+      }
       if (h === 8 && S.resignations !== false) {
         const mult = [0, 0.6, 1, 1.6][k];
         emps = emps.map((e) => {
@@ -15490,10 +15716,19 @@ export default function Home() {
               return (isBrigadnik(e) ? hrs > 30 : hrs > 52) ? 0.006 : 0;
             })()],
             ["peníze", e.performance < 60 ? 0.003 : 0],
+            ["hodnocení", (() => {
+              if (!canReview(e)) return 0;
+              const lr = lastReview(e);
+              const late = d - reviewDueDay(e, cur.reviewStart ?? d);
+              return (late > 14 ? 0.002 + Math.min(0.004, (late - 14) * 0.0002) : 0)
+                + (lr && !lr.fair && d - lr.day < 45 ? 0.006 : 0)
+                + (lr?.raise?.state === "Zamítnuto" && d - lr.day < 30 ? 0.002 : 0);
+            })()],
             ["jen tak", 0.0008],
           ];
           let total = risks.reduce((n, [, r]) => n + r, 0) * mult;
           if (recent.some((r) => r.kind === "Pochvala" || r.kind === "Bonus")) total *= 0.5; // pochvala a bonus drží lidi
+          { const lr = lastReview(e); if (lr && lr.rating >= 4 && lr.fair && d - lr.day < 60) total *= 0.6; } // dobré hodnocení drží lidi
           if (!chance(total)) return e;
           const cause = [...risks].sort((a, b) => b[1] - a[1])[0][0];
           const reason = pick(RESIGN_TEXT[cause]);
@@ -16107,6 +16342,16 @@ export default function Home() {
     if (promoSeen !== cur.promoSent) setPromoSent(promoSeen.slice(-600));
     if (Object.keys(labelFix).length) setLabels((l) => ({ ...l, ...labelFix }));
     if (haccpNew.length) setMapState((x) => haccpNew.reduce((acc2, n) => haccpAdd(acc2, n.day, n.recs), x));
+    if (Object.keys(salesNew).length) setProdSales((cur0) => {
+      const next: ProdSales = { ...cur0 };
+      Object.entries(salesNew).forEach(([dk, m]) => {
+        const old = { ...(next[dk] ?? {}) };
+        Object.entries(m).forEach(([pid, n]) => { old[pid] = (old[pid] ?? 0) + n; });
+        next[dk] = old;
+      });
+      const keep = Object.keys(next).map(Number).sort((a, b) => b - a).slice(0, 14);
+      return Object.fromEntries(keep.map((k2) => [String(k2), next[String(k2)]]));
+    });
     if (isl !== mapLive.current.island) { const ni = isl; setMapState((x) => (x.island?.day === ni?.day && x.island?.by === "me" ? x : { ...x, island: ni })); }
     if (repNew.length) setReports((list) => [...repNew, ...list].slice(0, 600));
     if (reqList !== cur.reportReqs) {
@@ -17089,7 +17334,8 @@ export default function Home() {
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
-                  onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign} />
+                  onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign}
+                  reviewStart={reviewStart ?? day} onReview={giveReview} />
               ) : activePage === "Plán směn" ? (
                 <>
                   <ShiftViewBar view={shiftView} setView={setShiftView} openFixes={openFixes} />
