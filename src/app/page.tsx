@@ -12930,6 +12930,8 @@ export default function Home() {
   // Provoz: pokladny a fronty, uzávěrky pokladen, předávky, kontroly, uzávěrka měsíce, denní plán pečení, tašky s ovocem a zeleninou.
   const [ops, setOps] = usePersisted<OpsState>("sms-ops-v1", EMPTY_OPS, isRecord);
   const [opsTab, setOpsTab] = useState<OpsTab>("Pokladny a fronty");
+  const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
+  const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
   const [loans, setLoans] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
@@ -14914,8 +14916,6 @@ export default function Home() {
 
   /* --- Simulace po každé herní hodině --- */
   /* --- Kancelář: papírování --- */
-  const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
-  const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
   const officeMail = (from: string, subject: string, body: string, priority: Priority = "Normální") =>
     setMails((l) => [{ ...newMail(crypto.randomUUID(), from, subject, "Provozní problém", stamp, priority, "Nový", body), needsAction: false }, ...l]);
   const leaderChat = (cid: string, text: string) => {
