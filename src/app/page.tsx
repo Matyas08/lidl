@@ -42,7 +42,11 @@ type Employee = {
   focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
   contractDoc?: { contract: Contract; amount: number; position?: Position; role?: Role; day: number }; // podepsaná smlouva při nástupu
+  contractUntil?: number; // brigádník: dohoda platí do tohoto dne (jinak do 31. 12. roku nástupu)
+  renewal?: Renewal; // prodloužení dohody: odpověď z WhatsAppu a rozhodnutí manažera
 };
+// Prodloužení dohody brigádníka – platí pro konkrétní konec dohody (forEnd).
+type Renewal = { forEnd: number; answer?: "ano" | "ne" | "hpp"; reason?: string; askedDay?: number; decision?: "Neprodlužuji"; decidedDay?: number };
 
 // Ukázkoví lidé, plán, školení a žádosti o volno. Vypnuto – prodejna začíná prázdná
 // lokálně i na hostingu. Pro testování to jde zapnout přepsáním na true.
@@ -3668,7 +3672,9 @@ function ContractView({ employee, onClose }: { employee: Employee; onClose: () =
   const lastChange = [...(employee.history ?? [])].reverse().find((h) => h.text.startsWith("Změna"))?.day ?? t.day;
   const lead = t.role === "Vedoucí směny" || t.role === "Zástupce vedoucího" || t.role === "Zástupce manažera" || t.role === "Manažer prodejny";
   const signDay = Math.max(1, t.day - 1);
-  const yearEnd = (() => { const x = GAME_START_MS == null ? null : new Date(GAME_START_MS + (t.day - 1) * 86400000); return x ? `31. 12. ${x.getFullYear()}` : "konce kalendářního roku"; })();
+  const origEnd = yearEndDay(t.day);
+  const yearEnd = origEnd != null ? fullDate(origEnd) : "31. 12.";
+  if (isBrigadnik(employee) && employee.contractUntil != null && employee.contractUntil !== origEnd) changes.push(`doba trvání dohody prodloužena do ${fullDate(employee.contractUntil)}`);
   const title = t.contract === "HPP" ? "Pracovní smlouva" : t.contract === "DPP" ? "Dohoda o provedení práce" : "Dohoda o pracovní činnosti";
   const who = t.contract === "HPP" ? "Zaměstnanec" : "Zaměstnanec (pracovník)";
   const parties = (
@@ -3727,9 +3733,7 @@ function ContractView({ employee, onClose }: { employee: Employee; onClose: () =
               ? <>Rozsah práce nepřesáhne <b>{DPP_YEAR_LIMIT} hodin v kalendářním roce</b>.</>
               : <>Rozsah práce nepřesáhne v průměru <b>{DPC_WEEK_LIMIT} hodin týdně</b> (polovinu stanovené týdenní pracovní doby).</>}</p>
             <h3>3. Doba trvání</h3>
-            <p>{t.contract === "DPP"
-              ? <>Dohoda se uzavírá na dobu od <b>{fullDate(t.day)}</b> do <b>{yearEnd}</b>.</>
-              : <>Dohoda se uzavírá na dobu neurčitou s účinností od <b>{fullDate(t.day)}</b>.</>}</p>
+            <p>Dohoda se uzavírá na dobu určitou od <b>{fullDate(t.day)}</b> do <b>{yearEnd}</b>.</p>
             <h3>4. Odměna</h3>
             <p>Odměna činí <b>{money(t.amount)} hrubého za hodinu</b> a je splatná do 15. dne následujícího měsíce na účet pracovníka.</p>
             <h3>5. Zrušení dohody</h3>
@@ -4701,6 +4705,37 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
         </div>
       </div>
 
+      {(() => {
+        const end = contractEndOf(employee);
+        if (end == null) return null;
+        const rn = renewalOf(employee);
+        const next = yearEndDay(end + 1);
+        const left = end - day;
+        const ans = !rn?.answer ? "Zatím nevíš" : rn.answer === "ano" ? "Chce pokračovat ✓" : rn.answer === "hpp" ? "Chce pokračovat, do budoucna HPP" : "Nechce pokračovat";
+        const no = rn?.decision === "Neprodlužuji";
+        return (
+          <div className="panel subpage-panel">
+            <div className="panel-heading"><div><h2>Prodloužení dohody</h2><p>{employee.contract} platí do {fullDate(end)}{left >= 0 ? ` · zbývá ${left} ${czPlural(left, "den", "dny", "dní")}` : ""}</p></div></div>
+            <div className="coverage">
+              <div className={`coverage-item ${rn?.answer === "ne" ? "low" : ""}`}><span>Odpověď na WhatsAppu{rn?.askedDay ? ` · ${dateOf(rn.askedDay)}` : ""}</span><strong>{ans}</strong>
+                <span>{rn?.reason ? `„${rn.reason}“` : !rn?.answer ? "Napiš mu/jí, jestli chce pokračovat na brigádě" : ""}</span></div>
+              <div className={`coverage-item ${no ? "low" : ""}`}><span>Tvoje rozhodnutí</span><strong>{no ? "Smlouvu neprodlužuji" : "Neprodlužovat zatím nepotvrzeno"}</strong>
+                <span>{no ? `Poslední den ${fullDate(end)}${rn?.decidedDay ? ` · potvrzeno ${dateOf(rn.decidedDay)}` : ""}` : `Bez potvrzení se dohoda po ${fullDate(end)} sama prodlouží`}</span></div>
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              {no ? (
+                <button className="skip-button" onClick={() => onUpdate({ renewal: { ...(rn as Renewal), decision: undefined, decidedDay: undefined } }, "Zrušeno potvrzení: smlouvu neprodlužuji")}>↶ Vzít zpět</button>
+              ) : (
+                <>
+                  {next != null && <button className="start-button" onClick={() => onUpdate({ contractUntil: next, renewal: undefined }, `Změna: dohoda prodloužena do ${fullDate(next)}`)}>✓ Prodloužit do {fullDate(next)}</button>}
+                  <button className="dismiss-button" onClick={() => onUpdate({ renewal: { ...(rn ?? { forEnd: end }), forEnd: end, decision: "Neprodlužuji", decidedDay: day } }, `Smlouvu neprodlužuji – dohoda skončí ${fullDate(end)}`)}>✕ Potvrdit: smlouvu neprodlužuji</button>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       <div className="panel subpage-panel">
         <div className="panel-heading"><div><h2>Mzda a docházka – {monthOf(day)}. měsíc</h2><p>Počítá se automaticky ze skutečně odpracovaných směn</p></div></div>
         <div className="coverage">
@@ -5475,6 +5510,32 @@ const CAMPAIGNS: Campaign[] = [
 ];
 const PROMO_CLEAR_DAYS = 4; // tolik dní po akci běží doprodej, pak jde zbytek do odpisu
 const dayOfDate = (dt: Date) => (GAME_START_MS == null ? 0 : Math.floor((dt.getTime() - GAME_START_MS) / 86400000) + 1);
+/* ---------- Dohody brigádníků do 31. 12. a jejich prodloužení ---------- */
+// Herní den, na který připadne 31. 12. roku, ve kterém leží den fromDay.
+const yearEndDay = (fromDay: number) => { const x = gameDate(fromDay); return x ? dayOfDate(new Date(x.getFullYear(), 11, 31, 12)) : null; };
+const contractEndOf = (e: Employee) => (!isBrigadnik(e) || e.external || e.guestOf ? null : e.contractUntil ?? yearEndDay(e.hiredDay ?? 1));
+const renewalOf = (e: Employee) => { const end = contractEndOf(e); return end != null && e.renewal?.forEnd === end ? e.renewal : undefined; };
+const RENEW_NO = ["od ledna mi začíná praxe ve škole a nebudu na to mít čas", "po Novém roce se stěhuju kvůli škole", "našel/našla jsem si brigádu blíž k domovu", "potřebuju se teď víc soustředit na maturitu", "chci si od práce na chvíli dát pauzu"];
+const RENEW_HPP = ["do budoucna bych chtěl(a) přejít na HPP, kdyby se uvolnilo místo", "po škole bych tu rád(a) zůstal(a) na plný úvazek (HPP)", "potřeboval(a) bych víc hodin – šlo by časem HPP?"];
+// Odpověď je pro daného člověka a konec dohody pevná (nemění se, když se zeptáš znovu).
+const renewalAnswer = (e: Employee, end: number): Renewal => {
+  let h = 7; for (const ch of `${e.id}-${end}`) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const r = (h % 100) / 100, k = h >>> 8, good = e.performance >= 80;
+  const pNo = good ? 0.2 : 0.4, pHpp = good ? 0.2 : 0.1;
+  if (r < pNo) return { forEnd: end, answer: "ne", reason: RENEW_NO[k % RENEW_NO.length] };
+  if (r < pNo + pHpp) return { forEnd: end, answer: "hpp", reason: RENEW_HPP[k % RENEW_HPP.length] };
+  return { forEnd: end, answer: "ano" };
+};
+// Ptá se Matyáš, jestli chce brigádník pokračovat / prodloužit dohodu?
+const renewalAsk = (t: string) => {
+  const n = normCz(t);
+  return /brigad|u nas|smlouv|dohod|ledn|novy rok|novem roce|pristi rok|dalsi rok|31\.? ?12/.test(n) && /pokracov|prodlouz|zustan|zustat/.test(n);
+};
+const renewalText = (rn: Renewal) => rn.answer === "ne" ? `Asi ne, promiň – ${rn.reason}. Do konce dohody ale normálně chodím 🙂`
+  : rn.answer === "hpp" ? `Jo, chci pokračovat 🙂 A ${rn.reason}`
+  : "Jasně, rád(a) bych pokračoval(a) i po Novém roce 🙂";
+const renewalPrompt = (rn: Renewal) => `Matyáš se ptá, jestli chceš pokračovat na brigádě i po skončení dohody (${fullDate(rn.forEnd)}). Tvoje rozhodnutí je dané, napiš ho jasně: ${
+  rn.answer === "ne" ? `NE, nechceš pokračovat. Důvod: ${rn.reason}.` : rn.answer === "hpp" ? `ANO, chceš pokračovat, a zmiň, že ${rn.reason}.` : "ANO, chceš pokračovat."}`;
 type CampaignRun = { c: Campaign; year: number; from: number; until: number };
 // Akce, které se v rozmezí dnů d0–d1 naváží nebo prodávají.
 const campaignRuns = (d0: number, d1: number): CampaignRun[] => {
@@ -10664,7 +10725,7 @@ function BossPage({ msgs, pending, onSend, hour, stamp, stats }: {
 type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[]; who?: string; take?: { day: number; shiftId: string; position: Position } }; // who = kdo zprávu napsal (jen ve skupině), take = hlásí se o směnu a čeká na zapsání do rozpisu
 // Skupina „Brigádníci“: nabídneš volnou směnu a kdo může, vezme si ji (zapíše se do plánu).
 const BRIG_GROUP = "grp-brigadnici";
-type GroupPending = { id: string; dueMs: number; who: string; text: string; ai?: string; nobody?: string; part?: string; take?: { day: number; shiftId: string; position: Position } };
+type GroupPending = { id: string; dueMs: number; who: string; text: string; ai?: string; nobody?: string; part?: string; take?: { day: number; shiftId: string; position: Position }; renew?: Renewal };
 type GroupInfo = {
   members: { id: string; name: string }[];
   typing: string | null;
@@ -14377,6 +14438,7 @@ export default function Home() {
     if (status !== "Aktivní") return status === "Dovolená" ? "mám ten den dovolenou" : status === "Nemoc" ? "jsem nemocný/á" : status === "Výpomoc" ? "jsem ten den na výpomoci jinde" : status === "Školení" ? "mám ten den školení" : "ten den nemůžu";
     if (e.resign?.state === "Podaná" && e.resign.lastDay < d) return "to už tu nebudu pracovat";
     if ((e.hiredDay ?? 1) > d) return "to ještě nenastupuju";
+    { const cEnd = contractEndOf(e); if (cEnd != null && d > cEnd && renewalOf(e)?.decision === "Neprodlužuji") return "to už mi skončí dohoda"; }
     const other = planOfDay(d).find((s) => s.members.some((m) => m.employeeId === e.id));
     if (other) return other.id === sh.id ? "na té směně už napsaný/á jsem" : `ten den už mám ${other.name.toLowerCase()}`;
     const withMe: Shift = { ...sh, members: [...sh.members, { employeeId: e.id, position: "Brigádník", coversCash: false }] };
@@ -14401,7 +14463,16 @@ export default function Home() {
     let at = 8 + Math.random() * 10; // první odpověď za pár vteřin, další postupně
     const push = (item: Omit<GroupPending, "id" | "dueMs">) => { queue.push({ id: crypto.randomUUID(), dueMs: ms + at * 1000, ...item }); at += 10 + Math.random() * 15; };
     const t = normCz(text);
-    if (offer || /smen|sluzb|voln|zaskok|zastup|vezme|vzit|vzal|potreb|hledam|shanim|kdo muze|kdo by mohl/.test(t)) {
+    if (!offer && renewalAsk(text)) {
+      // Dotaz na prodloužení dohody – odpoví každý brigádník (svým rozhodnutím).
+      members.forEach((e) => {
+        const end = contractEndOf(e);
+        if (end == null) return;
+        const prev = renewalOf(e);
+        const rn: Renewal = prev?.answer ? prev : { ...renewalAnswer(e, end), ...(prev?.decision ? { decision: prev.decision, decidedDay: prev.decidedDay } : {}), askedDay: day };
+        push({ who: e.id, ai: text, text: renewalText(rn), renew: rn });
+      });
+    } else if (offer || /smen|sluzb|voln|zaskok|zastup|vezme|vzit|vzal|potreb|hledam|shanim|kdo muze|kdo by mohl/.test(t)) {
       const d = offer?.day ?? parseOfferDay(t, day, dateOf);
       const shifts = d == null ? [] : planOfDay(d).filter((s) => !s.inventory);
       const sh = d == null ? null : offer ? shifts.find((s) => s.id === offer.shiftId) ?? null : matchOfferShift(t, shifts);
@@ -14475,6 +14546,18 @@ export default function Home() {
       }
       if (item.part) addEvent("!", "gold", "Směna obsazena jen částečně", `${item.part}. Zbytek zkus přes Výpomoc nebo napiš do plánu ručně.`);
       if (item.nobody) addEvent("!", "red", "Volnou směnu si nikdo nevzal", `${item.nobody} – zkus jiný den, Výpomoc, nebo někoho napiš do plánu ručně.`);
+      if (item.renew) {
+        const rn = item.renew;
+        setStaff((list) => list.map((x) => (x.id === e.id && !renewalOf(x)?.answer && contractEndOf(x) === rn.forEnd ? { ...x, renewal: rn } : x)));
+        addEvent("✎", rn.answer === "ne" ? "red" : "green", `Prodloužení dohody: ${e.name}`, rn.answer === "ne" ? `Nechce pokračovat – ${rn.reason}` : rn.answer === "hpp" ? `Chce pokračovat · ${rn.reason}` : "Chce pokračovat");
+        const system = [
+          `Jsi ${e.name}, brigádník (${e.contract}) v supermarketu (prodejna ${MY_STORE}). Povaha: ${e.personality ?? "běžný kolega"}.`,
+          "Jsi ve WhatsApp skupině „Brigádníci“, kam píše manažer prodejny Matyáš. Odpověz jednou krátkou zprávou (1–2 věty) česky, přirozeně jako v chatu, tykáte si, bez podpisu a bez uvozovek.",
+          renewalPrompt(rn),
+        ].join("\n");
+        askAI(system, [{ role: "user", content: item.ai ?? "" }]).then((ai) => post(ai || item.text));
+        return;
+      }
       if (item.ai) {
         const system = [
           `Jsi ${e.name}, brigádník (${e.contract}) v supermarketu (prodejna ${MY_STORE}). Povaha: ${e.personality ?? "běžný kolega"}.`,
@@ -14563,6 +14646,22 @@ export default function Home() {
       if (!contact) return finish(res.reply);
       const history = (chats[cid] ?? []).slice(-12).map((m) => ({ role: m.from === "me" ? "user" as const : "assistant" as const, content: m.text }));
       if (!history.length || history[history.length - 1].role !== "user") history.push({ role: "user", content: text });
+      // Dotaz brigádníkovi, jestli chce pokračovat (prodloužit dohodu) – odpověď se uloží do jeho profilu.
+      let renewLine = "", renewFallback = "";
+      {
+        const meE = staff.find((x) => x.id === cid && x.terminatedDay == null);
+        const rEnd = meE ? contractEndOf(meE) : null;
+        if (meE && rEnd != null && renewalAsk(text)) {
+          const prev = renewalOf(meE);
+          const rn: Renewal = prev?.answer ? prev : { ...renewalAnswer(meE, rEnd), ...(prev?.decision ? { decision: prev.decision, decidedDay: prev.decidedDay } : {}), askedDay: day };
+          if (!prev?.answer) {
+            setStaff((list) => list.map((x) => (x.id === cid ? { ...x, renewal: rn } : x)));
+            addEvent("✎", rn.answer === "ne" ? "red" : "green", `Prodloužení dohody: ${meE.name}`, rn.answer === "ne" ? `Nechce pokračovat – ${rn.reason}` : rn.answer === "hpp" ? `Chce pokračovat · ${rn.reason}` : "Chce pokračovat");
+          }
+          renewLine = renewalPrompt(rn);
+          renewFallback = renewalText(rn);
+        }
+      }
       const system = [
         contact.kind === "emp"
           ? `Jsi ${contact.name}, ${contact.role} v supermarketu (prodejna ${MY_STORE}). ${contact.about}. Povaha: ${contact.personality}. Jsi řadový zaměstnanec – objednávky a rozhodování nechává na vedení.`
@@ -14578,11 +14677,12 @@ export default function Home() {
           return `Tvoje dovolená v systému: ${list || "žádná naplánovaná"}.${bal ? ` Nárok letos ${bal.ent} dní, vyčerpáno ${bal.used}, naplánováno ${bal.planned}, zbývá ${bal.left}.` : ""} `
             + "Když ti Matyáš napíše, že ti dal nebo naplánoval dovolenou, ber to tak, že je zapsaná a schválená v systému (manažer ji zapisuje rovnou jako schválenou a podle zákoníku práce může čerpání dovolené určit). Reaguj normálně a lidsky – většinou poděkuj nebo potvrď termín. Nerozčiluj se a netvrď, že nic schváleného nemáš. Když by ti termín opravdu nevyhovoval, slušně se zeptej, jestli by šel posunout.";
         })(),
+        renewLine,
         res.done.length ? `Na základě jeho zprávy jsi právě udělal(a) tohle – zmiň to konkrétně a nic dalšího si nevymýšlej: ${res.done.join("; ")}.` : "V prodejně jsi teď nic neudělal(a); když chce akci, kterou nejde udělat, vysvětli proč podle poznámek.",
         res.notes.length ? `Fakta a poznámky ze systému (odpověz přesně podle nich, jména a pozice neměň): ${res.notes.join("; ")}.` : "",
         `Aktuální stav prodejny z informačního systému (používej jen tato fakta – kdo je na směně, kdo odbíhá na pokladnu, kdo dělá čerstvost atd.; když se Matyáš ptá, odpověz podle nich):\n${storeContext()}`,
       ].filter(Boolean).join("\n");
-      askAI(system, history).then((t) => finish(t || res.reply));
+      askAI(system, history).then((t) => finish(t || renewFallback || res.reply));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMs, clockReady, chatPending.length]);
@@ -16630,6 +16730,20 @@ export default function Home() {
           if (e.terminatedDay != null || !e.resign || e.resign.state !== "Podaná" || d <= e.resign.lastDay) return e;
           ev("×", "red", `Odešel(a): ${e.name}`, `Skončila výpovědní lhůta · ${e.resign.reason}`, t);
           return { ...e, terminatedDay: e.resign.lastDay, history: [...(e.history ?? []), { day: d, text: `Odchod po výpovědi (${e.resign.reason})` }] };
+        });
+        // Dohody brigádníků: po konci dohody buď odchází (potvrzeno „neprodlužuji“), nebo se dohoda prodlouží do dalšího 31. 12.
+        emps = emps.map((e) => {
+          const end = e.terminatedDay == null ? contractEndOf(e) : null;
+          if (end == null || d <= end) return e;
+          const rn = renewalOf(e);
+          if (rn?.decision === "Neprodlužuji") {
+            ev("×", "red", `Skončila dohoda: ${e.name}`, `${e.contract} neprodloužena${rn.reason ? ` · ${rn.reason}` : ""}`, t);
+            return { ...e, terminatedDay: end, history: [...(e.history ?? []), { day: d, text: `Skončila dohoda (${e.contract}) – neprodloužena` }] };
+          }
+          const next = yearEndDay(end + 1);
+          if (next == null) return e;
+          ev("✓", "green", `Dohoda prodloužena: ${e.name}`, `${e.contract} do ${fullDate(next)}`, t);
+          return { ...e, contractUntil: next, renewal: undefined, history: [...(e.history ?? []), { day: d, text: `Změna: dohoda prodloužena do ${fullDate(next)}` }] };
         });
       }
       // Přidání po pohovoru, které čeká na Tomáše: rozhodne za 1–3 hodiny (v pracovní době), podle hodnocení a výše přidání.
