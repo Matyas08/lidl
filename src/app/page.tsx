@@ -4452,7 +4452,7 @@ const reviewBasis = (e: Employee, day: number, att: AttMap, trainings: Training[
   return { from, hours: Math.round(hours), shifts, sick, penalties, praise, trainDone: t.done, trainTotal: t.total, suggested, prevGoal: lastReview(e)?.goal };
 };
 const reviewPerf = (rating: number, fair: boolean) => (rating >= 5 ? 4 : rating === 4 ? 2 : rating === 3 ? 0 : rating === 2 ? (fair ? -1 : -4) : fair ? -2 : -6);
-const raiseLimit = (e: Employee) => (e.contract === "HPP" ? REVIEW_LIMIT_HPP : REVIEW_LIMIT_RATE);
+const raiseLimit = (e: Employee) => (e.contract === "HPP" ? (careerRaiseBoost ? 2500 : REVIEW_LIMIT_HPP) : (careerRaiseBoost ? 15 : REVIEW_LIMIT_RATE));
 const applyRaise = (e: Employee, amount: number): Employee => (e.contract === "HPP" ? { ...e, salary: e.salary + amount } : { ...e, rate: rateOf(e) + amount });
 
 function ReviewPanel({ employee, day, dateOf, start, att, trainings, results, onReview }: {
@@ -9429,6 +9429,7 @@ type AutoSettings = {
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
   autoLabels?: boolean; // lidé na směně sami tisknou a mění cenovky
   mapAuto?: boolean; // lidé na směně sami řeší úkoly z mapy Obchodu (špína, výkup lahví, samoobsluha, rohož)
+  briefing?: boolean; // po prvním přihlášení dne se otevře „Můj den“
   intensity: 1 | 2 | 3; // jak často se věci dějí
 };
 const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, eveningDiscount: true, selfTraining: false, homeTraining: true, mapAuto: true, autoLabels: true, intensity: 2 };
@@ -12634,12 +12635,248 @@ function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekS
   );
 }
 
+/* ---------- Kariéra manažera: zkušenosti, hodnosti s výhodami, odznaky a povýšení ---------- */
+type CareerLog = { day: number; text: string; xp: number };
+type Career = { start?: number; xp: number; log: CareerLog[]; badges: Record<string, number>; seen: string[]; cleanStreak?: number; staffStreak?: number; lastRank?: number; offered?: boolean; promoted?: number };
+const EMPTY_CAREER: Career = { xp: 0, log: [], badges: {}, seen: [] };
+const RANKS: { name: string; xp: number; perk: string }[] = [
+  { name: "Manažer prodejny", xp: 0, perk: "Začátek kariéry – ukaž, co umíš." },
+  { name: "Zkušený manažer", xp: 250, perk: "Přidání po pohovoru do 2 500 Kč měsíčně (u brigádníků do 15 Kč/h) schvaluješ sám, bez Tomáše." },
+  { name: "Vedoucí manažer", xp: 700, perk: "Převody zboží bez poplatku za dopravu a okolní prodejny ti vyhoví častěji." },
+  { name: "Top manažer regionu", xp: 1400, perk: "Bonus za měsíční hodnocení od Tomáše je o 20 % vyšší." },
+  { name: "Zástupce oblastního manažera", xp: 2500, perk: "Povýšení! Jednorázová odměna 30 000 Kč pro prodejnu a nový titul. Prodejnu dál vedeš ty." },
+];
+const BADGES: { id: string; icon: string; name: string; text: string; xp: number }[] = [
+  { id: "prvni-pohovor", icon: "★", name: "První pohovor", text: "Udělej první hodnocení zaměstnance.", xp: 20 },
+  { id: "report-10", icon: "✎", name: "Report na jedničku", text: "Pošli Tomášovi týdenní report s pečlivostí 10/10.", xp: 30 },
+  { id: "audit-90", icon: "◎", name: "Audit snů", text: "Získej v auditu od Tomáše aspoň 90 bodů.", xp: 50 },
+  { id: "hodnoceni-85", icon: "🏆", name: "Prodejna měsíce", text: "Měsíční hodnocení od Tomáše 85/100 a víc.", xp: 60 },
+  { id: "bez-pokuty", icon: "⚖", name: "Měsíc bez pokuty", text: "Celý hodnocený měsíc žádná pokuta z kontroly.", xp: 40 },
+  { id: "cisty-tyden", icon: "✓", name: "Čistý týden", text: "7 dní po sobě večer žádné prošlé zboží na regále.", xp: 50 },
+  { id: "plna-smena", icon: "♙", name: "Plná sestava", text: "7 dní po sobě směny obsazené aspoň na 97 %.", xp: 40 },
+  { id: "porady-10", icon: "☰", name: "Šéf porad", text: "Vedoucí splní 10 úkolů z porad.", xp: 30 },
+  { id: "tym-drzi", icon: "♥", name: "Tým drží", text: "30 dní nikdo neodejde po výpovědi.", xp: 50 },
+  { id: "prestavba", icon: "⌂", name: "Nová prodejna", text: "Dokonči přestavbu prodejny.", xp: 60 },
+];
+const rankOf = (c: Career) => {
+  let r = 0;
+  RANKS.forEach((x, i) => { if (c.xp >= x.xp && (i < RANKS.length - 1 || c.promoted)) r = i; });
+  return r;
+};
+// Výhoda „Zkušený manažer“: vyšší limit přidání bez Tomáše (nastavuje se při vykreslení hry).
+let careerRaiseBoost = false;
+
+function CareerPage({ career, dateOf, onAccept }: { career: Career; dateOf: (d: number) => string; onAccept: () => void }) {
+  const r = rankOf(career);
+  const next = RANKS[r + 1];
+  const cur = RANKS[r];
+  const pct = next ? Math.min(100, Math.round(((career.xp - cur.xp) / (next.xp - cur.xp)) * 100)) : 100;
+  const canPromote = !career.promoted && career.xp >= RANKS[RANKS.length - 1].xp;
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div className="panel subpage-panel">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 18, alignItems: "center" }}>
+          <div style={{ width: 72, height: 72, borderRadius: 36, background: "linear-gradient(135deg, #2456b8, #7c3aed)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 30, fontWeight: 800 }}>{r + 1}</div>
+          <div style={{ flex: "1 1 260px" }}>
+            <div style={{ fontSize: 13, color: "#667085" }}>Matyáš Tibitanzl</div>
+            <h2 style={{ margin: "2px 0 6px" }}>{cur.name}</h2>
+            <div style={{ height: 12, borderRadius: 6, background: "#eaecf0", overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: "linear-gradient(90deg, #2456b8, #7c3aed)" }} /></div>
+            <div style={{ fontSize: 13, color: "#475467", marginTop: 4 }}>{career.xp} XP{next ? ` · do hodnosti „${next.name}“ chybí ${Math.max(0, next.xp - career.xp)} XP` : " · nejvyšší hodnost"}</div>
+          </div>
+          {canPromote && <button className="start-button" onClick={onAccept}>🎉 Přijmout povýšení</button>}
+        </div>
+      </div>
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Hodnosti a výhody</h2><p>XP získáváš za hodnocení od Tomáše, audity a kontroly, reporty, pohovory, splněné porady, přestavbu a odznaky. Pokuty, špatné audity a odchody lidí berou.</p></div></div>
+        {RANKS.map((x, i) => (
+          <div key={x.name} style={{ display: "grid", gridTemplateColumns: "36px minmax(0, 1.4fr) 90px minmax(0, 3fr)", gap: 10, alignItems: "center", padding: "8px 0", borderTop: "1px solid #edf0f4", opacity: i <= r ? 1 : 0.55 }}>
+            <span style={{ fontSize: 18 }}>{i < r ? "✓" : i === r ? "➤" : "🔒"}</span>
+            <strong>{x.name}</strong><span style={{ color: "#667085" }}>{x.xp} XP</span><span style={{ fontSize: 13 }}>{x.perk}</span>
+          </div>
+        ))}
+      </div>
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Odznaky ({Object.keys(career.badges).length}/{BADGES.length})</h2></div></div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 10 }}>
+          {BADGES.map((b) => {
+            const got = career.badges[b.id];
+            return (
+              <div key={b.id} style={{ border: `1px solid ${got ? "#a6e3bd" : "#eaecf0"}`, background: got ? "#ecfdf3" : "#f9fafb", borderRadius: 12, padding: 12, opacity: got ? 1 : 0.7 }}>
+                <div style={{ fontSize: 24 }}>{got ? b.icon : "🔒"}</div>
+                <strong style={{ display: "block" }}>{b.name}</strong>
+                <span style={{ fontSize: 12.5, color: "#475467" }}>{b.text}</span>
+                <div style={{ fontSize: 12, color: got ? "#067647" : "#667085", marginTop: 4, fontWeight: 600 }}>{got ? `získáno ${dateOf(got)}` : `+${b.xp} XP`}</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Poslední zkušenosti</h2></div></div>
+        {career.log.length === 0 && <div className="empty-employees">Zatím nic – XP přibydou s prvním auditem, reportem nebo pohovorem.</div>}
+        {[...career.log].reverse().slice(0, 25).map((l, i) => (
+          <div key={i} style={{ display: "flex", gap: 10, fontSize: 13, padding: "5px 0", borderTop: "1px solid #f2f4f7" }}>
+            <span style={{ width: 70, color: "#667085" }}>{dateOf(l.day)}</span>
+            <span style={{ flex: 1 }}>{l.text}</span>
+            <strong style={{ color: l.xp >= 0 ? "#067647" : "#b42318" }}>{l.xp >= 0 ? "+" : ""}{l.xp} XP</strong>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Můj den: ranní briefing po přihlášení ---------- */
+type BriefItem = { text: string; tone: "red" | "gold" | "green" | "gray"; go?: () => void; goLabel?: string };
+type BriefSection = { icon: string; title: string; items: BriefItem[] };
+function MyDayPage({ title, sub, sections, autoOpen, setAutoOpen }: { title: string; sub: string; sections: BriefSection[]; autoOpen: boolean; setAutoOpen: (v: boolean) => void }) {
+  const col = { red: "#b42318", gold: "#b54708", green: "#067647", gray: "#475467" };
+  const dot = { red: "#f04438", gold: "#f79009", green: "#12b76a", gray: "#98a2b3" };
+  const urgent = sections.reduce((n, s) => n + s.items.filter((i) => i.tone === "red").length, 0);
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div className="panel subpage-panel" style={{ background: "linear-gradient(135deg, #eef4ff, #f9f5ff)" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between" }}>
+          <div>
+            <h2 style={{ margin: 0 }}>{title}</h2>
+            <p style={{ margin: "4px 0 0", color: "#475467" }}>{sub}</p>
+          </div>
+          <div style={{ fontSize: 14, fontWeight: 700, color: urgent ? "#b42318" : "#067647" }}>{urgent ? `${urgent} ${czPlural(urgent, "věc hoří", "věci hoří", "věcí hoří")}` : "Nic nehoří 👍"}</div>
+        </div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 14 }}>
+        {sections.map((s) => (
+          <div key={s.title} className="panel subpage-panel" style={{ margin: 0 }}>
+            <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>{s.icon} {s.title}</h3>
+            {s.items.length === 0 && <div style={{ fontSize: 13, color: "#067647" }}>✓ V pořádku</div>}
+            {s.items.map((it, i) => (
+              <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", padding: "6px 0", borderTop: i ? "1px solid #f2f4f7" : "none" }}>
+                <span style={{ width: 8, height: 8, borderRadius: 4, background: dot[it.tone], flexShrink: 0 }} />
+                <span style={{ flex: 1, fontSize: 13.5, color: col[it.tone] === col.gray ? "#344054" : col[it.tone] }}>{it.text}</span>
+                {it.go && <button className="skip-button" style={{ padding: "4px 10px", whiteSpace: "nowrap" }} onClick={it.go}>{it.goLabel ?? "Otevřít"}</button>}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, color: "#475467", marginTop: 14 }}>
+        <input type="checkbox" checked={autoOpen} onChange={(ev) => setAutoOpen(ev.target.checked)} /> Ukazovat „Můj den“ po prvním přihlášení každý den
+      </label>
+    </div>
+  );
+}
+
+/* ---------- Přestavba prodejny: nařídí centrála, staví se v noci, požadavky se plní v mapě Obchodu ---------- */
+type RemodelReq = { id: string; text: string; kind?: string; min?: number; dist?: number };
+type Remodel = { id: string; announced: number; start: number; nights: number; reqs: RemodelReq[]; crews: Record<string, string[]>; nightsDone: Record<string, number>; state: "Ohlášeno" | "Probíhá" | "Hotovo"; doneDay?: number; nagDay?: number };
+const REMODEL_GAP = 90; // další přestavba nejdřív za tolik dní
+const REMODEL_CREW = 5; // kolik lidí je potřeba na jednu noc (aspoň 1 vedoucí)
+const fixCenter = (f: { x: number; y: number; w: number; d: number }) => ({ x: f.x + f.w / 2, y: f.y + f.d / 2 });
+const fixDist = (l: StoreLayout, a: string, b: string) => {
+  const fa = l.fixtures.find((f) => f.kind === a), fb = l.fixtures.find((f) => f.kind === b);
+  if (!fa || !fb) return 99;
+  const ca = fixCenter(fa), cb = fixCenter(fb);
+  return Math.round(Math.hypot(ca.x - cb.x, ca.y - cb.y));
+};
+const countKind = (l: StoreLayout, k: string) => l.fixtures.filter((f) => f.kind === k).length;
+// Požadavky z „nového planogramu“ podle toho, jak prodejna vypadá teď (vždycky jdou splnit ve stavěcím režimu).
+const makeRemodelReqs = (l: StoreLayout): RemodelReq[] => {
+  const pool: RemodelReq[] = [
+    { id: "regal", text: `Přidat regál (aspoň ${countKind(l, "regal") + 1} regálů na prodejně)`, kind: "regal", min: countKind(l, "regal") + 1 },
+    { id: "akce", text: `Druhý akční ostrov (aspoň ${countKind(l, "akce") + 1})`, kind: "akce", min: countKind(l, "akce") + 1 },
+    { id: "sco", text: `Víc samoobslužných pokladen (aspoň ${countKind(l, "sco") + 1} bloky)`, kind: "sco", min: countKind(l, "sco") + 1 },
+    { id: "pecivo", text: `Další regál s pečivem (aspoň ${countKind(l, "pecivo") + 1})`, kind: "pecivo", min: countKind(l, "pecivo") + 1 },
+    { id: "kasa", text: `Další pokladna (aspoň ${countKind(l, "kasa") + 1})`, kind: "kasa", min: countKind(l, "kasa") + 1 },
+  ];
+  const d = fixDist(l, "oz", "dvere");
+  if (d < 99 && d > 8) pool.push({ id: "oz-vstup", text: `Ovoce a zelenina blíž ke vstupu (do ${d - 4} políček od dveří, teď ${d})`, dist: d - 4 });
+  return [...pool].sort(() => Math.random() - 0.5).slice(0, 3);
+};
+const reqOk = (l: StoreLayout, r: RemodelReq) => (r.kind && r.min != null ? countKind(l, r.kind) >= r.min : r.dist != null ? fixDist(l, "oz", "dvere") <= r.dist : true);
+const remodelEnd = (r: Remodel) => r.start + r.nights - 1;
+// Vliv na prodej: během přestavby omezený provoz, po dokončení dva týdny „nová prodejna láká“.
+const remodelFactor = (list: Remodel[] | undefined, d: number) => {
+  let f = 1;
+  (list ?? []).forEach((r) => {
+    if (r.state !== "Ohlášeno" && d >= r.start && (r.state === "Probíhá" || (r.doneDay != null && d < r.doneDay))) f *= r.state === "Probíhá" && d > remodelEnd(r) ? 0.92 : 0.85;
+    if (r.state === "Hotovo" && r.doneDay != null && d >= r.doneDay && d < r.doneDay + 14) f *= 1.06;
+  });
+  return f;
+};
+
+function RemodelPage({ list, layout, day, dateOf, staff, onCrew, onOpenMap }: {
+  list: Remodel[]; layout: StoreLayout; day: number; dateOf: (d: number) => string;
+  staff: Employee[]; onCrew: (id: string, night: number, ids: string[]) => void; onOpenMap: () => void;
+}) {
+  const cur = [...list].reverse().find((r) => r.state !== "Hotovo") ?? null;
+  const [night, setNight] = useState<number | null>(null);
+  const done = list.filter((r) => r.state === "Hotovo");
+  const people = staff.filter((e) => e.terminatedDay == null && !e.guestOf && !e.external).sort((a, b) => Number(!!b.role || isManagement(b.id)) - Number(!!a.role || isManagement(a.id)) || a.name.localeCompare(b.name, "cs"));
+  if (!cur) return (
+    <div style={{ marginTop: 22 }}>
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Přestavba prodejny</h2><p>Teď žádná neprobíhá. Centrála ji ohlásí e-mailem a Tomáš ti napíše – pak tu naplánuješ noční party a ve stavěcím režimu mapy splníš nový planogram.</p></div></div>
+        {done.map((r) => <div key={r.id} style={{ borderTop: "1px solid #edf0f4", padding: "7px 0", fontSize: 13 }}>✓ Přestavba {dateOf(r.start)} – {r.doneDay ? dateOf(r.doneDay) : ""} · {r.reqs.map((q) => q.text).join(" · ")}</div>)}
+      </div>
+    </div>
+  );
+  const nights = Array.from({ length: cur.nights }, (_, i) => cur.start + i);
+  const crewOk = (ids: string[]) => ids.length >= REMODEL_CREW && ids.some((id) => { const e = staff.find((x) => x.id === id); return !!e && (!!e.role || isManagement(e.id)); });
+  const sel = night != null ? cur.crews[String(night)] ?? [] : [];
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div className="panel subpage-panel">
+        <div className="panel-heading">
+          <div><h2>Přestavba prodejny · {cur.state === "Ohlášeno" ? `začíná ${weekdayOf(cur.start).toLowerCase()} ${dateOf(cur.start)}` : "probíhá"}</h2>
+            <p>Staví se {cur.nights} {czPlural(cur.nights, "noc", "noci", "nocí")} po zavíračce (21:00–05:00). Na každou noc potřebuješ aspoň {REMODEL_CREW} lidí a jednoho vedoucího – noc se jim zaplatí. Přes den běží omezený provoz (tržby asi −15 %). Po dokončení dva týdny „nová prodejna“ přitahuje zákazníky.</p></div>
+        </div>
+        <h3 style={{ fontSize: 14, margin: "6px 0" }}>1. Nový planogram – udělej v mapě Obchodu (stavěcí režim)</h3>
+        {cur.reqs.map((q) => {
+          const ok = reqOk(layout, q);
+          return <div key={q.id} style={{ display: "flex", gap: 8, padding: "5px 0", fontSize: 13.5 }}><b style={{ color: ok ? "#067647" : "#b42318", width: 18 }}>{ok ? "✓" : "✕"}</b><span>{q.text}</span></div>;
+        })}
+        <button className="skip-button" style={{ marginTop: 6 }} onClick={onOpenMap}>⌂ Otevřít mapu Obchodu</button>
+        <h3 style={{ fontSize: 14, margin: "16px 0 6px" }}>2. Noční party</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 8 }}>
+          {nights.map((n, i) => {
+            const ids = cur.crews[String(n)] ?? [];
+            const did = cur.nightsDone[String(n)];
+            return (
+              <button key={n} onClick={() => setNight(night === n ? null : n)} style={{ textAlign: "left", padding: 10, borderRadius: 10, border: `2px solid ${night === n ? "#2456b8" : did != null ? "#a6e3bd" : crewOk(ids) ? "#d0d5dd" : "#f5b7b1"}`, background: did != null ? "#ecfdf3" : "#fff", cursor: "pointer", font: "inherit" }}>
+                <strong style={{ display: "block" }}>Noc {i + 1} · {weekdayOf(n).toLowerCase()} {dateOf(n)}</strong>
+                <span style={{ fontSize: 13, color: did != null ? "#067647" : crewOk(ids) ? "#344054" : "#b42318" }}>{did != null ? `hotovo ${did} %` : `${ids.length} lidí${crewOk(ids) ? " ✓" : ` – potřeba ${REMODEL_CREW} + vedoucí`}`}</span>
+              </button>
+            );
+          })}
+        </div>
+        {night != null && cur.nightsDone[String(night)] == null && (
+          <div style={{ border: "1px solid #d0d5dd", borderRadius: 10, padding: 10, marginTop: 10 }}>
+            <strong>Parta na noc {dateOf(night)}</strong> <span style={{ fontSize: 13, color: "#667085" }}>· vybráno {sel.length}</span>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 4, marginTop: 8 }}>
+              {people.map((e) => {
+                const on = sel.includes(e.id);
+                const away = e.status === "Nemoc" || e.status === "Dovolená";
+                return (
+                  <label key={e.id} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13, opacity: away ? 0.5 : 1 }}>
+                    <input type="checkbox" checked={on} disabled={away} onChange={() => onCrew(cur.id, night, on ? sel.filter((x) => x !== e.id) : [...sel, e.id])} />
+                    {e.name}{e.role || isManagement(e.id) ? " ★" : ""}{away ? ` (${e.status.toLowerCase()})` : ""}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // Hlavní menu: 8 skupin, každá má své záložky (stránky). Nastavení a terminál jsou dole u profilu.
 type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const NAV_GROUPS: NavGroup[] = [
-  { icon: "▦", label: "Přehled", tabs: [{ label: "Přehled", page: "Přehled" }] },
-  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }] },
+  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Kariéra", page: "Kariéra" }] },
+  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
@@ -12932,6 +13169,9 @@ export default function Home() {
   const [opsTab, setOpsTab] = useState<OpsTab>("Pokladny a fronty");
   const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
   const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
+  const [career, setCareer, careerReady] = usePersisted<Career>("sms-career-v1", EMPTY_CAREER, isRecord);
+  const [remodels, setRemodels, remodelsReady] = usePersisted<Remodel[]>("sms-remodel-v1", [], Array.isArray);
+  const [briefDay, setBriefDay, briefReady] = usePersisted<number>("sms-brief-day-v1", 0, (x) => typeof x === "number");
   const [loans, setLoans] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
@@ -13115,6 +13355,8 @@ export default function Home() {
       case "Report pro Tomáše": return weekdayIndex(day) <= 1 && mondayOf(day) > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === mondayOf(day)) ? 1 : 0;
       case "Porada vedoucích": return (office.tasks ?? []).filter((x) => x.state === "Nesplněno" && x.result !== "zadáno znovu").length;
       case "Převody zboží": return 0;
+      case "Přestavba": { const r = remodels.find((x) => x.state !== "Hotovo"); return r ? Array.from({ length: r.nights }, (_, i) => r.start + i).filter((d) => r.nightsDone[String(d)] == null && (r.crews[String(d)] ?? []).length < REMODEL_CREW).length + (r.state === "Probíhá" && day > remodelEnd(r) ? r.reqs.filter((q) => !reqOk(storeLayout, q)).length : 0) : 0; }
+      case "Kariéra": return !career.promoted && career.xp >= RANKS[RANKS.length - 1].xp ? 1 : 0;
       case "Přecenění": return (office.reprices ?? []).filter((r) => r.state === "Nové" && day >= r.from).length;
       case "Komunikace": return unread;
       case "WhatsApp": return bossUnread + chatUnread;
@@ -15164,8 +15406,164 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady, officeReady, staffReady, productsReady]);
 
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office };
+  /* --- Kariéra manažera --- */
+  const careerRank = rankOf(career);
+  careerRaiseBoost = careerRank >= 1;
+  const careerSeenRef = useRef(0);
+  useEffect(() => {
+    if (!clockReady || !careerReady || !staffReady || !officeReady) return;
+    let c: Career = career.start == null ? { ...career, start: day } : career;
+    const seen = new Set(c.seen);
+    const gains: CareerLog[] = [];
+    const add = (id: string, xp: number, text: string) => { if (seen.has(id) || !xp) return; seen.add(id); gains.push({ day, text, xp }); };
+    const badge = (id: string) => {
+      if (c.badges[id]) return;
+      const b = BADGES.find((x) => x.id === id);
+      if (!b) return;
+      c = { ...c, badges: { ...c.badges, [id]: day } };
+      gains.push({ day, text: `Odznak: ${b.name}`, xp: b.xp });
+      addEvent("🏅", "green", `Nový odznak: ${b.name}`, `+${b.xp} XP · ${b.text}`);
+      setNotice(`🏅 Nový odznak „${b.name}“! +${b.xp} XP`);
+    };
+    const started = c.start ?? day;
+    // Hodnocení od Tomáše, kontroly a audity (jen to, co přišlo po zapnutí kariéry).
+    (ops.evals ?? []).filter((x) => x.day >= started).forEach((x) => {
+      add(`ev-${x.month}`, Math.max(-40, (x.score - 60) * 3), `Hodnocení za ${x.month}. měsíc ${x.score}/100`);
+      if (x.score >= 85) badge("hodnoceni-85");
+      const from = firstDayOf(x.month), to = x.month * MONTH_DAYS;
+      if (x.day >= started && !(ops.insp ?? []).some((q) => q.day >= from && q.day <= to && (q.fine ?? 0) > 0) && to - started >= 20) badge("bez-pokuty");
+    });
+    (ops.insp ?? []).filter((x) => x.day >= started).forEach((x) => {
+      if (x.kind === "Audit" && x.score != null) {
+        add(`in-${x.id}`, x.score >= 85 ? 40 : x.score >= 70 ? 15 : -20, `Audit ${x.score} b.`);
+        if (x.score >= 90) badge("audit-90");
+      } else add(`in-${x.id}`, x.fine ? -30 : 20, `${INSP_INFO[x.kind].name}${x.fine ? ` – pokuta ${money(x.fine)}` : " bez problémů"}`);
+    });
+    // Papírování a lidé.
+    (office.reports ?? []).forEach((r) => {
+      add(`rp-${r.id}`, Math.round(r.quality * (r.late ? 1.5 : 3)), `Týdenní report (pečlivost ${r.quality}/10${r.late ? ", pozdě" : ""})`);
+      if (r.quality >= 10) badge("report-10");
+    });
+    const doneTasks = (office.tasks ?? []).filter((t) => t.state === "Hotovo" && t.result !== "uděleno napomenutí");
+    doneTasks.forEach((t) => add(`tk-${t.id}`, 5, `Úkol z porady splněn (${t.leaderName.split(" ")[0]})`));
+    if (doneTasks.length >= 10) badge("porady-10");
+    staff.forEach((e) => (e.reviews ?? []).forEach((rv) => { add(`rv-${rv.id}`, rv.fair ? 10 : -10, `Pohovor: ${e.name}${rv.fair ? "" : " (nespravedlivé hodnocení)"}`); badge("prvni-pohovor"); }));
+    staff.filter((e) => e.terminatedDay != null && e.terminatedDay >= started && e.resign).forEach((e) => add(`lf-${e.id}`, -15, `Odešel(a) ${e.name}`));
+    remodels.filter((r) => r.state === "Hotovo").forEach((r) => { add(`rm-${r.id}`, 150, "Přestavba prodejny dokončena"); badge("prestavba"); });
+    // Večer: den bez prošlého zboží a obsazenost směn.
+    if (hour >= 21 && !seen.has(`dy-${day}`)) {
+      seen.add(`dy-${day}`);
+      const clean = !products.some((p) => p.shelf > 0 && p.expires < day && !p.rescue);
+      c = { ...c, cleanStreak: clean ? (c.cleanStreak ?? 0) + 1 : 0 };
+      if (clean) gains.push({ day, text: "Den bez prošlého zboží na regále", xp: 5 });
+      if ((c.cleanStreak ?? 0) >= 7) badge("cisty-tyden");
+      const rec = days.find((r) => r.day === day - 1);
+      if (rec) { c = { ...c, staffStreak: (rec.staffFactor || 1) >= 0.97 ? (c.staffStreak ?? 0) + 1 : 0 }; if ((c.staffStreak ?? 0) >= 7) badge("plna-smena"); }
+      const leftRecently = staff.some((e) => e.terminatedDay != null && e.resign && e.terminatedDay > day - 30);
+      if (day - started >= 30 && !leftRecently) badge("tym-drzi");
+    }
+    if (!gains.length && c === career) return;
+    const xp = Math.max(0, c.xp + gains.reduce((n, g) => n + g.xp, 0));
+    c = { ...c, xp, log: [...c.log, ...gains].slice(-80), seen: Array.from(seen).slice(-1500) };
+    // Nová hodnost: gratulace od Tomáše.
+    const nr = rankOf(c);
+    if (nr > (c.lastRank ?? 0)) {
+      c = { ...c, lastRank: nr };
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Gratuluju, Matyáši! Od teď jsi „${RANKS[nr].name}“. ${RANKS[nr].perk}`, stamp, ms: Date.now() + devOffset(), topic: "Kariéra" }].slice(-400));
+      addEvent("🎖", "green", `Nová hodnost: ${RANKS[nr].name}`, RANKS[nr].perk);
+      setNotice(`🎖 Povýšení na „${RANKS[nr].name}“! ${RANKS[nr].perk}`);
+    }
+    if (!c.offered && !c.promoted && c.xp >= RANKS[RANKS.length - 1].xp) {
+      c = { ...c, offered: true };
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: "Matyáši, máš za sebou skvělé výsledky. Chci ti nabídnout místo mého zástupce v oblasti – prodejnu si necháš. Přijmi to v Přehledu → Kariéra.", stamp, ms: Date.now() + devOffset(), topic: "Kariéra" }].slice(-400));
+    }
+    careerSeenRef.current++;
+    setCareer(c);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady, careerReady, staffReady, officeReady, (ops.evals ?? []).length, (ops.insp ?? []).length, (office.reports ?? []).length, (office.tasks ?? []).filter((t) => t.state === "Hotovo").length, staff.reduce((n, e) => n + (e.reviews ?? []).length, 0), remodels.filter((r) => r.state === "Hotovo").length]);
+  const acceptPromotion = () => {
+    if (career.promoted || career.xp < RANKS[RANKS.length - 1].xp) return;
+    setCareer((c) => ({ ...c, promoted: day, lastRank: RANKS.length - 1, log: [...c.log, { day, text: "Přijato povýšení na zástupce oblastního manažera", xp: 0 }] }));
+    pushTx("Příjem", "Bonus od regionu", 30000, "Povýšení manažera prodejny");
+    setCash((x) => x + 30000);
+    setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: "Výborně, vítej v týmu oblasti! 🎉 Posílám prodejně 30 000 Kč jako odměnu pro tým.", stamp, ms: Date.now() + devOffset(), topic: "Kariéra" }].slice(-400));
+    addEvent("🎉", "green", "Povýšení: zástupce oblastního manažera", "Odměna 30 000 Kč pro prodejnu");
+    setNotice("🎉 Gratuluju! Jsi zástupce oblastního manažera.");
+  };
+
+  /* --- Přestavba prodejny --- */
+  const setRemodelCrew = (id: string, night: number, ids: string[]) =>
+    setRemodels((l) => l.map((r) => (r.id === id ? { ...r, crews: { ...r.crews, [String(night)]: ids } } : r)));
+  useEffect(() => {
+    if (!clockReady || !remodelsReady || !storeLayoutReady || !staffReady || !careerReady) return;
+    let list = remodels;
+    const start0 = career.start ?? day;
+    const last = list[list.length - 1];
+    // Ohlášení: první přestavba pár dní po spuštění, další nejdřív za 90 dní.
+    if (!list.some((r) => r.state !== "Hotovo") && hour >= 9 && day >= (last?.doneDay != null ? last.doneDay + REMODEL_GAP : start0 + 3) && (!last || last.doneDay != null)) {
+      const r: Remodel = { id: crypto.randomUUID(), announced: day, start: day + 5, nights: 3, reqs: makeRemodelReqs(storeLayout), crews: {}, nightsDone: {}, state: "Ohlášeno" };
+      list = [...list, r].slice(-6);
+      setMails((l) => [{ ...newMail(crypto.randomUUID(), "Centrála", `Přestavba prodejny od ${dateOf(r.start)}`, "Provozní problém", stamp, "Vysoká", "Nový",
+        `Dobrý den,\n\nvaše prodejna jde na přestavbu podle nového planogramu. Staví se 3 noci po zavíračce od ${weekdayOf(r.start).toLowerCase()} ${dateOf(r.start)}.\n\nPožadavky:\n${r.reqs.map((q) => `• ${q.text}`).join("\n")}\n\nNaplánujte noční party (aspoň ${REMODEL_CREW} lidí a vedoucí na noc) v části Obchod → Přestavba a změny proveďte ve stavěcím režimu mapy.`), needsAction: false }, ...l]);
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Matyáši, centrála schválila přestavbu tvé prodejny – začíná ${dateOf(r.start)}. Naplánuj noční party a nový planogram, ať to stihneme za tři noci.`, stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
+      addEvent("⌂", "gold", "Ohlášena přestavba prodejny", `od ${dateOf(r.start)} · 3 noci`);
+    }
+    list = list.map((r) => {
+      if (r.state === "Hotovo") return r;
+      let x = r;
+      if (x.state === "Ohlášeno" && day >= x.start) x = { ...x, state: "Probíhá" };
+      // Noc přestavby: ve 22:00 dne d nastoupí parta (zaplatí se 8 h).
+      // Zpracují se i noci, kdy hra nebyla otevřená.
+      for (let nd = x.start; nd <= Math.min(remodelEnd(x), day); nd++) {
+      const nk = String(nd);
+      if (x.state !== "Probíhá" || x.nightsDone[nk] != null || (nd === day && hour < 22)) continue;
+      {
+        const crew = (x.crews[nk] ?? []).map((id) => staff.find((e) => e.id === id)).filter((e): e is Employee => !!e && e.terminatedDay == null && e.status !== "Nemoc" && e.status !== "Dovolená");
+        const lead = crew.some((e) => !!e.role || isManagement(e.id));
+        const pct = Math.round(Math.min(100, (crew.length / REMODEL_CREW) * 100 * (lead ? 1 : 0.6)));
+        x = { ...x, nightsDone: { ...x.nightsDone, [nk]: pct } };
+        if (crew.length) setAtt((a) => {
+          const dayRec = { ...(a[nk] ?? {}) };
+          crew.forEach((e) => { const cur = dayRec[e.id]; dayRec[e.id] = cur ? { ...cur, h: cur.h + 8 } : { h: 8, s: "Práce" as const, shift: "Přestavba" }; });
+          return { ...a, [nk]: dayRec };
+        });
+        crew.forEach((e) => logFor(e.id, { tasks: 1 }, "Noc přestavby prodejny"));
+        addEvent("⌂", pct >= 100 ? "green" : "red", `Noc přestavby ${Object.keys(x.nightsDone).length}/${x.nights}`, `${crew.length} lidí${lead ? "" : ", bez vedoucího"} · hotovo ${pct} %`);
+        // Slabá noc = přestavba se protáhne o noc (nejvýš na 5 nocí).
+        if (pct < 80 && x.nights < 5) {
+          x = { ...x, nights: x.nights + 1 };
+          setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Matyáši, v noci na přestavbě bylo málo lidí${lead ? "" : " a chyběl vedoucí"}. Protáhne se to o noc a prodejna pojede déle v omezeném režimu.`, stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
+        }
+      }
+      }
+      // Dokončení: všechny noci odpracované a planogram v mapě splněný.
+      const allNights = Array.from({ length: x.nights }, (_, i) => x.start + i).every((d) => x.nightsDone[String(d)] != null);
+      if (x.state === "Probíhá" && allNights && day > remodelEnd(x) && hour >= 6) {
+        const missing = x.reqs.filter((q) => !reqOk(storeLayout, q));
+        if (!missing.length) {
+          x = { ...x, state: "Hotovo", doneDay: day };
+          setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: "Přestavba hotová, prodejna vypadá skvěle 👏 Díky celému týmu.", stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
+          addEvent("⌂", "green", "Přestavba prodejny dokončena", "Dva týdny bude nová prodejna lákat víc zákazníků");
+        } else if (x.nagDay !== day) {
+          x = { ...x, nagDay: day };
+          setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Noci jsou odpracované, ale v prodejně pořád chybí: ${missing.map((q) => q.text.toLowerCase()).join(", ")}. Dodělej to ve stavěcím režimu, dokud to nebude, jedeme v omezeném provozu.`, stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
+        }
+      }
+      return x;
+    });
+    if (list !== remodels && JSON.stringify(list) !== JSON.stringify(remodels)) setRemodels(list);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady, remodelsReady, storeLayoutReady, staffReady, careerReady, storeLayout]);
+
+  /* --- Můj den: otevře se po prvním přihlášení dne --- */
+  useEffect(() => {
+    if (!clockReady || !briefReady || ({ ...DEFAULT_AUTO, ...autoSettings }).briefing === false) return;
+    if (briefDay !== day) { setBriefDay(day); setActivePage("Můj den"); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockReady, briefReady, day]);
+
+  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career });
+  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career };
   /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
   useEffect(() => {
     if (!storeLayoutReady || !mapStateReady) return;
@@ -15663,6 +16061,7 @@ export default function Home() {
         atTill = new Set(tillNow.called);
         const queueCap = queueCapOf(tillNow);
         let rescueSold = 0;
+        const remodelF = remodelFactor(cur.remodels, dh); // přestavba: omezený provoz / nová prodejna láká
         if (rushCap < 1 && (h === 11 || h === 17)) ev("!", "gold", `Fronty u pokladen – ${sea?.name}`, `Na nápor je potřeba asi ${Math.ceil(rushNeed)} lidí, v prodejně je ${rushCov.present}. Přichází se o ${Math.round((1 - rushCap) * 100)} % tržeb navíc.`, t);
         acc = { ...acc, factorSum: acc.factorSum + factor, factorHours: acc.factorHours + 1 };
         let sold = 0;
@@ -15672,7 +16071,7 @@ export default function Home() {
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p));
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * remodelF * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p));
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -15799,7 +16198,7 @@ export default function Home() {
           })(),
         ];
         const score = items.reduce((n, it) => n + it.pts, 0);
-        const reward = score >= 85 ? 15000 : score >= 75 ? 5000 : 0;
+        const reward = Math.round((score >= 85 ? 15000 : score >= 75 ? 5000 : 0) * (rankOf(cur.career ?? EMPTY_CAREER) >= 3 ? 1.2 : 1));
         const weak = [...items].sort((a, b) => a.pts / a.max - b.pts / b.max).slice(0, 2).filter((it) => it.pts / it.max < 0.7);
         const text = score >= 85
           ? `Hodnocení za ${m}. měsíc: ${score}/100 👏 Výborná práce celé prodejny. Posílám bonus ${money(reward)} pro tým – rozděl ho, jak uznáš za vhodné.`
@@ -17201,6 +17600,94 @@ export default function Home() {
     };
   })();
 
+  /* --- Můj den: obsah briefingu --- */
+  const buildBrief = (): { title: string; sub: string; sections: BriefSection[] } => {
+    const go = (pg: string, extra?: () => void) => () => { extra?.(); setActivePage(pg); };
+    const goOffice = (t: OfficeTab) => () => { setOfficeTab(t); setActivePage("Kancelář"); };
+    const sea = seasonOf(day);
+    const people: BriefItem[] = [];
+    const away = employees.filter((e) => !e.guestOf && (e.status === "Nemoc" || e.status === "Dovolená"));
+    const todayPlan = planOfDay(day);
+    const planned = new Set(todayPlan.flatMap((s) => s.members.map((m) => m.employeeId)));
+    away.filter((e) => planned.has(e.id)).forEach((e) => people.push({ text: `${e.name} má dnes směnu, ale je ${e.status === "Nemoc" ? "nemocný(á)" : "na dovolené"}`, tone: "red", go: go("Plán směn"), goLabel: "Náhrada" }));
+    todayPlan.forEach((sh) => {
+      const cov = coverageOf(sh.members, expectedForDay(employees, leaves, day, loans), needsOf(sh));
+      if (cov.missing.length) people.push({ text: `${sh.name} ${sh.start}–${sh.end}: chybí ${missingText(cov)}`, tone: "red", go: go("Plán směn"), goLabel: "Plán směn" });
+    });
+    const resigns = employees.filter((e) => e.resign?.state === "Podaná");
+    if (resigns.length) people.push({ text: `Výpověď: ${resigns.map((e) => e.name).join(", ")}`, tone: "red", go: go("Zaměstnanci"), goLabel: "Přemluvit" });
+    const dueR = employees.filter(canReview).filter((e) => reviewDueDay(e, reviewStart ?? day) <= day + REVIEW_SOON);
+    if (dueR.length) people.push({ text: `Pohovory k hodnocení: ${dueR.slice(0, 3).map((e) => e.name.split(" ")[0]).join(", ")}${dueR.length > 3 ? "…" : ""}`, tone: dueR.some((e) => reviewDueDay(e, reviewStart ?? day) < day) ? "red" : "gold", go: go("Zaměstnanci"), goLabel: "Zaměstnanci" });
+    const pendL = leaves.filter((l) => l.state === "Čeká").length;
+    if (pendL) people.push({ text: `${pendL} ${czPlural(pendL, "žádost", "žádosti", "žádostí")} o volno čeká`, tone: "gold", go: go("Dovolené"), goLabel: "Dovolené" });
+    if (away.length && !people.length) people.push({ text: `Mimo: ${away.map((e) => `${e.name.split(" ")[0]} (${e.status.toLowerCase()})`).join(", ")}`, tone: "gray" });
+
+    const goods: BriefItem[] = [];
+    const expired = products.filter((p) => p.shelf > 0 && p.expires < day && !p.rescue);
+    const out = products.filter((p) => p.shelf === 0 && p.warehouse === 0 && !p.rescue && !(p.ordered > 0));
+    const low = products.filter((p) => p.warehouse > 0 && nearLow(p) && !stockTasks.some((t) => t.productId === p.id));
+    if (expired.length) goods.push({ text: `Prošlé na regále: ${expired.slice(0, 3).map((p) => p.name).join(", ")}${expired.length > 3 ? ` a ${expired.length - 3} další` : ""}`, tone: "red", go: go("Zásoby a zboží"), goLabel: "Zásoby" });
+    if (out.length) goods.push({ text: `Došlo a nic není objednané: ${out.slice(0, 3).map((p) => p.name).join(", ")}${out.length > 3 ? "…" : ""}`, tone: "red", go: go("Zásoby a zboží"), goLabel: "Objednat" });
+    if (low.length) goods.push({ text: `${low.length} položek dochází na regále`, tone: "gold", go: () => stockActions.restockLow(), goLabel: "Poslat doplnit" });
+    const tags = products.filter((p) => p.shelf > 0 && tagOf(labels, p) !== "ok").length;
+    if (tags) goods.push({ text: `${tags} ${czPlural(tags, "cenovka nesedí", "cenovky nesedí", "cenovek nesedí")} s pokladnou`, tone: "gold", go: go("Obchod"), goLabel: "Mapa" });
+    const inc = products.filter((p) => inboundOf(p).some((x) => x.at > absHour && x.at <= absHour + 24)).length;
+    if (inc) goods.push({ text: `Do 24 h přijede zboží u ${inc} položek`, tone: "gray" });
+    if (isPromoDay(day)) goods.push({ text: "Dnes je akční den – po zavíračce se staví akční zboží", tone: "gold", go: go("Obchod"), goLabel: "Akční ostrov" });
+
+    const paper: BriefItem[] = [];
+    const wk = mondayOf(day);
+    if (weekdayIndex(day) <= 1 && wk > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === wk)) paper.push({ text: weekdayIndex(day) === 0 ? "Dnes poslat týdenní report Tomášovi" : "Týdenní report je po termínu", tone: weekdayIndex(day) === 0 ? "gold" : "red", go: goOffice("Report pro Tomáše"), goLabel: "Napsat" });
+    const sheetsBad = (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length;
+    if (sheetsBad) paper.push({ text: `${sheetsBad} ${czPlural(sheetsBad, "výkaz rozporován", "výkazy rozporovány", "výkazů rozporováno")}`, tone: "red", go: goOffice("Výkazy k podpisu"), goLabel: "Výkazy" });
+    if (day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth)) paper.push({ text: "Konec měsíce – rozešli výkazy k podpisu", tone: "gold", go: goOffice("Výkazy k podpisu"), goLabel: "Rozeslat" });
+    if (monthCloseDue || prevMonthOpen) paper.push({ text: prevMonthOpen ? `Neuzavřený ${curMonth - 1}. měsíc` : `Uzávěrka ${curMonth}. měsíce do ${dateOf(curMonth * MONTH_DAYS)}`, tone: prevMonthOpen ? "red" : "gold", go: go("Uzávěrka měsíce"), goLabel: "Uzávěrka" });
+    const rep = (office.reprices ?? []).filter((r) => r.state === "Nové");
+    rep.forEach((r) => paper.push({ text: day >= r.from ? `Přecenění od ${dateOf(r.from)} – vyměň cenovky a potvrď` : `Přecenění přijde ${dateOf(r.from)} (${r.items.length} položek)`, tone: day >= r.from ? "red" : "gray", go: goOffice("Přecenění"), goLabel: "Přecenění" }));
+    const failed = (office.tasks ?? []).filter((t) => t.state === "Nesplněno" && t.result !== "zadáno znovu").length;
+    if (failed) paper.push({ text: `${failed} nesplněných úkolů z porad`, tone: "red", go: goOffice("Porada vedoucích"), goLabel: "Porady" });
+    const openT = (office.tasks ?? []).filter((t) => t.state === "Zadáno").length;
+    if (openT) paper.push({ text: `${openT} úkolů z porad rozpracovaných`, tone: "gray", go: goOffice("Porada vedoucích"), goLabel: "Porady" });
+    const onWay = (office.transfers ?? []).filter((t) => t.state === "Na cestě" || t.state === "Čeká na odpověď").length;
+    if (onWay) paper.push({ text: `${onWay} ${czPlural(onWay, "převod", "převody", "převodů")} zboží běží`, tone: "gray", go: goOffice("Převody zboží"), goLabel: "Převody" });
+    if (fixesInMonth(curMonth)) paper.push({ text: `${fixesInMonth(curMonth)} korektur docházky čeká`, tone: "gold", go: () => { setActivePage("Plán směn"); setShiftView("fix"); }, goLabel: "Korektury" });
+
+    const store: BriefItem[] = [];
+    equipment.filter((e) => e.broken).forEach((e) => store.push({ text: `Porucha: ${e.name}${e.fixAt != null ? ` (opravuje ${e.fixBy})` : ""}`, tone: e.fixAt != null ? "gold" : "red", go: e.fixAt == null ? () => callService(e.id) : undefined, goLabel: "Servis" }));
+    const rm = remodels.find((r) => r.state !== "Hotovo");
+    if (rm) {
+      const nightsLeft = Array.from({ length: rm.nights }, (_, i) => rm.start + i).filter((d) => rm.nightsDone[String(d)] == null && (rm.crews[String(d)] ?? []).length < REMODEL_CREW).length;
+      store.push({ text: rm.state === "Ohlášeno" ? `Přestavba od ${dateOf(rm.start)}${nightsLeft ? ` – ${nightsLeft} nocí bez party` : ""}` : `Přestavba probíhá – omezený provoz${nightsLeft ? `, ${nightsLeft} nocí bez party` : ""}`, tone: nightsLeft ? "red" : "gold", go: go("Přestavba"), goLabel: "Přestavba" });
+    }
+    if (mapState.bottles >= 85) store.push({ text: "Výkup lahví je skoro plný", tone: "gold", go: go("Obchod"), goLabel: "Mapa" });
+
+    const msgs: BriefItem[] = [];
+    if (unread) msgs.push({ text: `${unread} nepřečtených e-mailů`, tone: "gold", go: go("Komunikace"), goLabel: "E-maily" });
+    if (bossUnread) msgs.push({ text: `${bossUnread} ${czPlural(bossUnread, "zpráva", "zprávy", "zpráv")} od Tomáše`, tone: "red", go: go("WhatsApp"), goLabel: "WhatsApp" });
+    if (chatUnread) msgs.push({ text: `${chatUnread} nepřečtených zpráv na WhatsAppu`, tone: "gold", go: go("WhatsApp"), goLabel: "WhatsApp" });
+    if (openHelp) msgs.push({ text: `${openHelp} žádostí o výpomoc`, tone: "gold", go: go("Výpomoc"), goLabel: "Výpomoc" });
+
+    const r = rankOf(career);
+    const nx = RANKS[r + 1];
+    const me: BriefItem[] = [{ text: `${RANKS[r].name} · ${career.xp} XP${nx ? ` (do další hodnosti ${nx.xp - career.xp} XP)` : ""}`, tone: "green", go: go("Kariéra"), goLabel: "Kariéra" }];
+    const lastGain = career.log.filter((l) => l.day >= day - 1).slice(-2);
+    lastGain.forEach((l) => me.push({ text: `${l.xp >= 0 ? "+" : ""}${l.xp} XP · ${l.text}`, tone: l.xp >= 0 ? "green" : "red" }));
+
+    const shiftsTxt = todayPlan.map((s) => `${s.name.toLowerCase()} ${s.start}–${s.end} (${s.members.length})`).join(", ");
+    return {
+      title: `${hour < 10 ? "Dobré ráno" : hour < 18 ? "Dobrý den" : "Dobrý večer"}, Matyáši!`,
+      sub: `${weekdayOf(day)} ${dateOf(day)}${sea ? ` · ${sea.icon} ${sea.name}` : ""}${isPromoDay(day) ? " · akční den" : ""} · směny: ${shiftsTxt || "žádné"}`,
+      sections: [
+        { icon: "♙", title: "Lidé", items: people },
+        { icon: "▣", title: "Zboží", items: goods },
+        { icon: "✎", title: "Kancelář a termíny", items: paper },
+        { icon: "⌂", title: "Prodejna a vybavení", items: store },
+        { icon: "✉", title: "Zprávy", items: msgs },
+        { icon: "🎖", title: "Moje kariéra", items: me },
+      ],
+    };
+  };
+
   /* --- Lenka: seznam všeho, co je potřeba vyřídit, a její práce --- */
   const empById = new Map(employees.map((e) => [e.id, e]));
   const todoItems: TodoItem[] = [];
@@ -17871,6 +18358,12 @@ export default function Home() {
                   ? "Žádosti o lidi od jiných prodejen a půjčování lidí na tvoje směny."
                   : activePage === "Komunikace"
                   ? "Zprávy z jiných prodejen a od centrály. Odpovídej, přiděluj úkoly a archivuj vyřešené."
+                  : activePage === "Můj den"
+                  ? "Ranní briefing: co dnes hoří, kdo chybí, co dochází, termíny a zprávy – a tlačítka, která tě pošlou to vyřešit."
+                  : activePage === "Kariéra"
+                  ? "Tvoje kariéra manažera: zkušenosti, hodnosti s výhodami, odznaky a povýšení."
+                  : activePage === "Přestavba"
+                  ? "Přestavba prodejny podle nového planogramu od centrály: noční party a změny ve stavěcím režimu mapy."
                   : activePage === "Kancelář"
                   ? "Papírování manažera: výkazy k podpisu, týdenní report pro Tomáše, porady vedoucích s úkoly, převody zboží mezi prodejnami a přecenění od centrály."
                   : activePage === "Provoz"
@@ -17919,6 +18412,12 @@ export default function Home() {
                     lead={bakeryLeadOf(employees)?.name ?? null}
                     bakers={activeShifts.flatMap((s) => s.members).filter((m) => dutyIds.has(m.employeeId) && hasFocus(employees.find((e) => e.id === m.employeeId), "Pekárna")).map((m) => nameOf(m.employeeId))} />}
                   rescue={<RescuePanel rescue={ops.rescue} day={day} dateOf={dateOf} freshName={freshName} />} />
+              ) : activePage === "Můj den" ? (
+                (() => { const b = buildBrief(); return <MyDayPage title={b.title} sub={b.sub} sections={b.sections} autoOpen={autoSettings.briefing !== false} setAutoOpen={(v) => setAutoSettings((x) => ({ ...x, briefing: v }))} />; })()
+              ) : activePage === "Kariéra" ? (
+                <CareerPage career={career} dateOf={dateOf} onAccept={acceptPromotion} />
+              ) : activePage === "Přestavba" ? (
+                <RemodelPage list={remodels} layout={storeLayout} day={day} dateOf={dateOf} staff={staff} onCrew={setRemodelCrew} onOpenMap={() => setActivePage("Obchod")} />
               ) : activePage === "Kancelář" ? (
                 <OfficePage tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
                   tagBad={(id) => { const p = products.find((x) => x.id === id); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; }}
