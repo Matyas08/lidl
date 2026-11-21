@@ -11986,7 +11986,9 @@ function MonthPrint({ mc, dateOf, onClose }: { mc: { month: number; rows: PayRow
   );
 }
 
-function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, onCloseMonth, onDiscipline, onOpenFixes, onOpenPlan, tab, setTab, hideTabs = false }: {
+function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, onCloseMonth, onDiscipline, onOpenFixes, onOpenPlan, tab, setTab, hideTabs = false, sheetBlock, onOpenSheets }: {
+  sheetBlock?: (month: number) => string | null;
+  onOpenSheets?: () => void;
   ops: OpsState;
   day: number;
   hour: number;
@@ -12179,6 +12181,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
         const rows = closed?.rows ?? rowsFor(m);
         const total = closed?.total ?? rows.reduce((n, r) => n + r.total, 0);
         const fixes = openFixesIn(m);
+        const sheetsWhy = sheetBlock ? sheetBlock(m) : null;
         const lastDay = m * MONTH_DAYS;
         const tooEarly = day <= lastDay - MONTH_CLOSE_FROM;
         return (
@@ -12219,12 +12222,14 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
               <strong style={{ flex: "1 1 300px", color: closed ? "#16743a" : fixes ? "#b42318" : "#344054" }}>
                 {closed ? `✓ Uzavřeno ${dateOf(closed.day)} v ${closed.time}${closed.late ? " – po termínu" : ""}`
                   : fixes ? `Nejde uzavřít: ${fixes} ${czPlural(fixes, "otevřená korektura", "otevřené korektury", "otevřených korektur")} docházky v tomto měsíci`
+                  : !tooEarly && sheetsWhy ? `Nejde uzavřít: ${sheetsWhy}`
                   : tooEarly ? `Uzavřít půjde od ${dateOf(lastDay - MONTH_CLOSE_FROM + 1)} (poslední ${MONTH_CLOSE_FROM} dny měsíce)`
                   : day > lastDay ? "Měsíc skončil a není uzavřený – uzavři ho co nejdřív" : `Termín: do konce dne ${dateOf(lastDay)}`}
               </strong>
               {!closed && fixes > 0 && <button className="skip-button" onClick={onOpenFixes}>Otevřít korektury</button>}
+              {!closed && !tooEarly && sheetsWhy && onOpenSheets && <button className="skip-button" onClick={onOpenSheets}>Výkazy k podpisu</button>}
               <button className="skip-button" onClick={() => setPrintM(m)}>🖨 Tisk / PDF</button>
-              {!closed && <button className="start-button" disabled={fixes > 0 || tooEarly} onClick={() => onCloseMonth(m)}>Uzavřít měsíc</button>}
+              {!closed && <button className="start-button" disabled={fixes > 0 || tooEarly || !!sheetsWhy} onClick={() => onCloseMonth(m)}>Uzavřít měsíc</button>}
             </div>
             <div style={{ overflowX: "auto" }}>
               <div style={{ minWidth: 900 }}>
@@ -12352,8 +12357,285 @@ function RescuePanel({ rescue, day, dateOf, freshName }: { rescue: Record<string
   );
 }
 
+/* ---------- Kancelář: papírování (výkazy k podpisu, report pro Tomáše, porady, převody, přecenění) ---------- */
+type Timesheet = { id: string; month: number; empId: string; name: string; hours: number; days: number; state: "Čeká na podpis" | "Podepsáno" | "Rozporováno"; dispute?: { hours: number; day: number; text: string }; sentDay: number; signedDay?: number; note?: string };
+type WeekStats = { revenue: number; writeOffs: number; woPct: number; staff: number; fines: number; insp: number; fixes: number };
+type WeekReport = { id: string; week: number; day: number; time: string; late: boolean; stats: WeekStats; problems: string; plan: string; quality: number };
+type MeetTask = { id: string; meetingId: string; leaderId: string; leaderName: string; text: string; due: number; state: "Zadáno" | "Hotovo" | "Nesplněno"; result?: string; doneDay?: number; doneTime?: string };
+type Meeting = { id: string; day: number; time: string; note?: string };
+type Transfer = { id: string; day: number; time: string; store: string; productId: string; name: string; qty: number; state: "Čeká na odpověď" | "Na cestě" | "Přijato" | "Zamítnuto"; askAbs: number; answerAbs: number; arriveAbs?: number; reason?: string };
+type RepriceItem = { productId: string; name: string; old: number; now: number };
+type Reprice = { id: string; day: number; from: number; items: RepriceItem[]; applied: boolean; state: "Nové" | "Provedeno" | "Pozdě"; doneDay?: number };
+type OfficeState = { start?: number; sheets?: Timesheet[]; reports?: WeekReport[]; meetings?: Meeting[]; tasks?: MeetTask[]; transfers?: Transfer[]; reprices?: Reprice[]; nagged?: number[] };
+const EMPTY_OFFICE: OfficeState = {};
+const OFFICE_TABS = ["Výkazy k podpisu", "Report pro Tomáše", "Porada vedoucích", "Převody zboží", "Přecenění"] as const;
+type OfficeTab = (typeof OFFICE_TABS)[number];
+// Kvalita reportu 0–10: včas, konkrétní problémy, konkrétní plán, čísla v komentáři.
+const reportQuality = (problems: string, plan: string, late: boolean) =>
+  Math.min(10, (late ? 0 : 3) + (problems.trim().length >= 60 ? 3 : problems.trim().length >= 20 ? 1 : 0) + (plan.trim().length >= 60 ? 3 : plan.trim().length >= 20 ? 1 : 0) + (/\d/.test(problems + plan) ? 1 : 0));
+// Pondělí, kterým začíná týden dne d (report se píše v pondělí za předchozí týden).
+const mondayOf = (d: number) => d - weekdayIndex(d);
+// Nová cena po přecenění: zaokrouhlení na ,90.
+const priceNinety = (v: number) => Math.max(4.9, Math.round(v) - 0.1);
+
+function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekStats, onSendSheets, onResolveDispute, onSubmitReport, onSaveMeeting, onTaskAgain, onTaskPenalty, onTransfer, onRepriceLabels, onRepriceConfirm }: {
+  tab: OfficeTab; office: OfficeState; day: number; dateOf: (d: number) => string; products: Product[]; tagBad: (productId: string) => boolean;
+  leaders: { id: string; name: string; onDuty: boolean }[];
+  weekStats: (from: number, to: number) => WeekStats;
+  onSendSheets: (month: number) => void;
+  onResolveDispute: (id: string, accept: boolean) => void;
+  onSubmitReport: (week: number, problems: string, plan: string) => void;
+  onSaveMeeting: (note: string, rows: { leaderId: string; text: string; due: number }[]) => void;
+  onTaskAgain: (id: string) => void;
+  onTaskPenalty: (id: string) => void;
+  onTransfer: (store: string, productId: string, qty: number) => void;
+  onRepriceLabels: (id: string) => void;
+  onRepriceConfirm: (id: string) => void;
+}) {
+  const box = { border: "1px solid #eaecf0", borderRadius: 10, padding: 12, marginBottom: 10, background: "#fff" } as const;
+  const pill = (text: string, bg: string, fg: string) => <span style={{ display: "inline-block", fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 10, background: bg, color: fg, whiteSpace: "nowrap" }}>{text}</span>;
+  // --- Report ---
+  const wk = mondayOf(day);
+  const [problems, setProblems] = useState("");
+  const [plan, setPlan] = useState("");
+  // --- Porada ---
+  const [mNote, setMNote] = useState("");
+  const [rows, setRows] = useState<{ leaderId: string; text: string; due: number }[]>([{ leaderId: leaders[0]?.id ?? "", text: "", due: day + 1 }]);
+  // --- Převody ---
+  const [tStore, setTStore] = useState(Object.keys(STORE_KM)[0]);
+  const [tQ, setTQ] = useState("");
+  const [tProd, setTProd] = useState("");
+  const [tQty, setTQty] = useState("10");
+
+  if (tab === "Výkazy k podpisu") {
+    const m = monthOf(day);
+    const months = Array.from(new Set([m, ...(m > 1 ? [m - 1] : []), ...(office.sheets ?? []).map((s) => s.month)])).sort((a, b) => b - a).slice(0, 4);
+    return (
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Docházkové listy k podpisu</h2><p>Na konci měsíce rozešli každému výkaz hodin. Lidé ho během dne podepíšou, kdo nesouhlasí, napíše proč. Dokud nejsou všechny výkazy podepsané, nejde uzavřít měsíc – a bez uzávěrky se zdrží výplaty.</p></div></div>
+        {months.map((mm) => {
+          const list = (office.sheets ?? []).filter((s) => s.month === mm);
+          const last = mm * MONTH_DAYS;
+          const canSend = day > last - MONTH_CLOSE_FROM;
+          const signed = list.filter((s) => s.state === "Podepsáno").length;
+          return (
+            <div key={mm} style={box}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between" }}>
+                <strong>{mm}. měsíc ({dateOf(firstDayOf(mm))} – {dateOf(last)})</strong>
+                {list.length ? pill(`${signed}/${list.length} podepsáno`, signed === list.length ? "#e8f7ed" : "#fff4e5", signed === list.length ? "#16743a" : "#b54708")
+                  : <button className="start-button" disabled={!canSend} onClick={() => onSendSheets(mm)}>{canSend ? "Rozeslat výkazy k podpisu" : `Rozeslat půjde od ${dateOf(last - MONTH_CLOSE_FROM + 1)}`}</button>}
+              </div>
+              {list.length > 0 && (
+                <div style={{ marginTop: 8 }}>
+                  {list.map((s) => (
+                    <div key={s.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) 90px 80px minmax(0, 3fr)", gap: 10, alignItems: "center", padding: "7px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+                      <strong>{s.name}</strong><span>{hText(s.hours)} h</span><span>{s.days} směn</span>
+                      <span>
+                        {s.state === "Podepsáno" ? <span style={{ color: "#16743a", fontWeight: 600 }}>✓ podepsáno {s.signedDay ? dateOf(s.signedDay) : ""}{s.note ? ` · ${s.note}` : ""}</span>
+                          : s.state === "Rozporováno" && s.dispute ? (
+                            <span style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                              <span style={{ color: "#b42318" }}>✕ nesouhlasí: „{s.dispute.text}“</span>
+                              <button className="start-button" style={{ padding: "4px 10px" }} onClick={() => onResolveDispute(s.id, true)}>Uznat +{s.dispute.hours} h</button>
+                              <button className="skip-button" style={{ padding: "4px 10px" }} onClick={() => onResolveDispute(s.id, false)}>Trvat na výkazu</button>
+                            </span>
+                          ) : <span style={{ color: "#b54708" }}>čeká na podpis</span>}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  if (tab === "Report pro Tomáše") {
+    const reports = office.reports ?? [];
+    const mine = reports.find((r) => r.week === wk);
+    const st = weekStats(wk - 7, wk - 1);
+    const started = (office.start ?? day) <= wk || weekdayIndex(day) === 0;
+    return (
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Týdenní report pro Tomáše</h2><p>Každé pondělí za minulý týden. Čísla se doplní sama, ty napíšeš problémy a plán. Tomáš odpoví a pečlivost reportů se počítá do jeho měsíčního hodnocení (Papírování).</p></div></div>
+        {mine ? (
+          <div style={{ ...box, background: "#ecfdf3" }}>✓ Report za týden {dateOf(wk - 7)} – {dateOf(wk - 1)} odeslán {dateOf(mine.day)} v {mine.time}{mine.late ? " (pozdě)" : ""} · pečlivost {mine.quality}/10</div>
+        ) : !started ? (
+          <div style={box}>První report píšeš v pondělí {dateOf(wk + 7)}.</div>
+        ) : (
+          <div style={box}>
+            <strong>Týden {dateOf(wk - 7)} – {dateOf(wk - 1)}</strong>{weekdayIndex(day) !== 0 ? <span style={{ color: "#b42318", fontSize: 13 }}> · termín byl v pondělí {dateOf(wk)} – pošli co nejdřív</span> : <span style={{ color: "#667085", fontSize: 13 }}> · termín dnes do půlnoci</span>}
+            <div className="coverage" style={{ margin: "10px 0" }}>
+              <div className="coverage-item"><span>Tržby</span><strong>{money(st.revenue)}</strong></div>
+              <div className={`coverage-item ${st.woPct > 2 ? "low" : ""}`}><span>Odpisy</span><strong>{money(st.writeOffs)}</strong><span>{st.woPct.toFixed(1).replace(".", ",")} % z tržeb</span></div>
+              <div className={`coverage-item ${st.staff < 90 ? "low" : ""}`}><span>Obsazení směn</span><strong>{st.staff} %</strong></div>
+              <div className={`coverage-item ${st.fines ? "low" : ""}`}><span>Kontroly</span><strong>{st.insp}</strong><span>{st.fines ? `pokuty ${money(st.fines)}` : "bez pokut"}</span></div>
+              <div className={`coverage-item ${st.fixes ? "low" : ""}`}><span>Korektury docházky</span><strong>{st.fixes}</strong></div>
+            </div>
+            <form className="employee-form" onSubmit={(ev) => { ev.preventDefault(); onSubmitReport(wk, problems, plan); setProblems(""); setPlan(""); }}>
+              <label style={{ gridColumn: "1 / -1" }}>Co nešlo a proč
+                <textarea rows={3} value={problems} onChange={(ev) => setProblems(ev.target.value)} placeholder="např. ve středu chyběli 2 lidi, MOPRO odpisy 1 200 Kč kvůli poruše chlazení" style={{ font: "inherit", padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }} />
+              </label>
+              <label style={{ gridColumn: "1 / -1" }}>Plán na tento týden
+                <textarea rows={3} value={plan} onChange={(ev) => setPlan(ev.target.value)} placeholder="např. akce ve středu – 2 brigádníci navíc, snížit objednávky pečiva o 10 %" style={{ font: "inherit", padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }} />
+              </label>
+              <button className="start-button" type="submit" disabled={problems.trim().length < 5 || plan.trim().length < 5}>Odeslat Tomášovi</button>
+            </form>
+          </div>
+        )}
+        <span style={{ color: "#667085", fontSize: 11, fontWeight: 700, display: "block", margin: "12px 0 4px" }}>ODESLANÉ REPORTY</span>
+        {reports.length === 0 && <div className="empty-employees">Zatím žádný report.</div>}
+        {[...reports].reverse().slice(0, 12).map((r) => (
+          <div key={r.id} style={{ borderTop: "1px solid #edf0f4", padding: "7px 0", fontSize: 13 }}>
+            <strong>{dateOf(r.week - 7)} – {dateOf(r.week - 1)}</strong> · odesláno {dateOf(r.day)} {r.time}{r.late ? <span style={{ color: "#b42318" }}> · pozdě</span> : ""} · pečlivost <b style={{ color: r.quality >= 7 ? "#067647" : r.quality >= 4 ? "#b54708" : "#b42318" }}>{r.quality}/10</b>
+            <div style={{ color: "#475467" }}>Problémy: {r.problems}</div>
+            <div style={{ color: "#475467" }}>Plán: {r.plan}</div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (tab === "Porada vedoucích") {
+    const tasks = office.tasks ?? [];
+    const open = tasks.filter((t) => t.state === "Zadáno");
+    const dues = [day, day + 1, day + 2, day + 3, day + 6];
+    const setRow = (i: number, patch: Partial<{ leaderId: string; text: string; due: number }>) => setRows((l) => l.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    return (
+      <>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Nová porada – zápis a úkoly</h2><p>Napiš vedoucím, co mají udělat. Až budou na směně, opravdu to udělají – doplnění, zlevnění, vyhození prošlého, objednávky, servis, přesuny lidí a další, co umí i přes WhatsApp. Ostatní úkoly splní podle sebe a dají vědět na WhatsApp.</p></div></div>
+          <label style={{ display: "block", fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Témata porady (nepovinné)
+            <input value={mNote} onChange={(ev) => setMNote(ev.target.value)} placeholder="např. příprava na Black Friday, odpisy MOPRO" style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit" }} />
+          </label>
+          {rows.map((r, i) => (
+            <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(140px, 1fr) minmax(0, 3fr) 150px 32px", gap: 8, marginBottom: 6 }}>
+              <select value={r.leaderId} onChange={(ev) => setRow(i, { leaderId: ev.target.value })} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
+                {leaders.map((l) => <option key={l.id} value={l.id}>{l.name}{l.onDuty ? " (na směně)" : ""}</option>)}
+              </select>
+              <input value={r.text} onChange={(ev) => setRow(i, { text: ev.target.value })} placeholder="např. doplň MOPRO a zlevni pečivo o 30 %" style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit" }} />
+              <select value={r.due} onChange={(ev) => setRow(i, { due: Number(ev.target.value) })} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
+                {dues.map((d) => <option key={d} value={d}>{d === day ? "dnes" : d === day + 1 ? "zítra" : `do ${weekdayOf(d).toLowerCase()} ${dateOf(d)}`}</option>)}
+              </select>
+              <button className="skip-button" aria-label="Odebrat úkol" disabled={rows.length <= 1} onClick={() => setRows((l) => l.filter((_, j) => j !== i))}>✕</button>
+            </div>
+          ))}
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button className="skip-button" onClick={() => setRows((l) => [...l, { leaderId: leaders[0]?.id ?? "", text: "", due: day + 1 }])}>＋ Další úkol</button>
+            <button className="start-button" disabled={!rows.some((r) => r.leaderId && r.text.trim().length >= 3)} onClick={() => {
+              onSaveMeeting(mNote, rows.filter((r) => r.leaderId && r.text.trim().length >= 3));
+              setMNote(""); setRows([{ leaderId: leaders[0]?.id ?? "", text: "", due: day + 1 }]);
+            }}>Uložit zápis a rozdat úkoly</button>
+          </div>
+        </div>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Úkoly z porad</h2><p>{open.length ? `${open.length} rozpracovaných` : "Všechno splněno"} · nesplněné po termínu můžeš zadat znovu nebo dát napomenutí.</p></div></div>
+          {tasks.length === 0 && <div className="empty-employees">Zatím žádná porada.</div>}
+          {[...tasks].reverse().slice(0, 40).map((t) => (
+            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.3fr) minmax(0, 3fr) 120px minmax(0, 2fr)", gap: 10, alignItems: "center", padding: "8px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+              <strong>{t.leaderName}</strong>
+              <span>{t.text}</span>
+              <span>{t.state === "Hotovo" ? pill("✓ hotovo", "#e8f7ed", "#16743a") : t.state === "Nesplněno" ? pill("nesplněno", "#feeceb", "#b42318") : pill(`do ${t.due === day ? "dnes" : dateOf(t.due)}`, "#fff4e5", "#b54708")}</span>
+              <span style={{ color: "#475467" }}>
+                {t.state === "Hotovo" ? `${t.doneDay ? dateOf(t.doneDay) : ""} ${t.doneTime ?? ""}${t.result ? ` · ${t.result}` : ""}` : t.state === "Nesplněno" ? (
+                  <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button className="skip-button" style={{ padding: "3px 8px" }} onClick={() => onTaskAgain(t.id)}>Zadat znovu</button>
+                    <button className="skip-button" style={{ padding: "3px 8px" }} onClick={() => onTaskPenalty(t.id)}>Napomenutí</button>
+                  </span>
+                ) : t.result ?? "čeká, až bude na směně"}
+              </span>
+            </div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  if (tab === "Převody zboží") {
+    const list = office.transfers ?? [];
+    const q = normCz(tQ.trim());
+    const hits = q.length >= 2 ? products.filter((p) => !p.rescue && normCz(p.name).includes(q)).slice(0, 8) : [];
+    const sel = products.find((p) => p.id === tProd);
+    const qty = Math.max(1, Math.round(Number(tQty) || 0));
+    return (
+      <>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Žádost o převod zboží</h2><p>Když ti něco dojde a závoz je daleko, požádej okolní prodejnu. Odpoví do pár hodin; když souhlasí, zboží přiveze jejich auto (doprava 250 Kč) a přijmeš ho jako běžnou dodávku – i přes Zebru.</p></div></div>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 3fr) 100px auto", gap: 8, alignItems: "end" }}>
+            <label style={{ fontSize: 13, fontWeight: 600 }}>Prodejna
+              <select value={tStore} onChange={(ev) => setTStore(ev.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
+                {Object.entries(STORE_KM).map(([s, km]) => <option key={s} value={s}>{s.replace("Prodejna ", "")} ({km} km)</option>)}
+              </select>
+            </label>
+            <label style={{ fontSize: 13, fontWeight: 600, position: "relative" }}>Zboží
+              <input value={sel && !tQ ? sel.name : tQ} onChange={(ev) => { setTQ(ev.target.value); setTProd(""); }} placeholder="napiš název…" style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit" }} />
+              {hits.length > 0 && !tProd && (
+                <div style={{ position: "absolute", zIndex: 5, left: 0, right: 0, background: "#fff", border: "1px solid #d0d5dd", borderRadius: 8, marginTop: 2 }}>
+                  {hits.map((p) => <button key={p.id} onClick={() => { setTProd(p.id); setTQ(""); }} style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 10px", border: 0, background: "#fff", cursor: "pointer", font: "inherit", fontWeight: 400 }}>{p.name} <span style={{ color: "#667085" }}>· regál {p.shelf}, sklad {p.warehouse}</span></button>)}
+                </div>
+              )}
+            </label>
+            <label style={{ fontSize: 13, fontWeight: 600 }}>Kusů
+              <input type="number" min="1" value={tQty} onChange={(ev) => setTQty(ev.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }} />
+            </label>
+            <button className="start-button" disabled={!sel} onClick={() => { if (sel) { onTransfer(tStore, sel.id, qty); setTProd(""); setTQ(""); setTQty("10"); } }}>Odeslat žádost</button>
+          </div>
+        </div>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Převody</h2></div></div>
+          {list.length === 0 && <div className="empty-employees">Zatím žádný převod.</div>}
+          {[...list].reverse().slice(0, 30).map((t) => (
+            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "100px minmax(0, 2fr) minmax(0, 2fr) 70px minmax(0, 2fr)", gap: 10, alignItems: "center", padding: "8px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+              <span>{dateOf(t.day)} {t.time}</span><span>{t.store.replace("Prodejna ", "")}</span><strong>{t.name}</strong><span>{t.qty} ks</span>
+              <span>{t.state === "Přijato" ? pill("✓ přijato", "#e8f7ed", "#16743a") : t.state === "Zamítnuto" ? <>{pill("zamítnuto", "#feeceb", "#b42318")} <span style={{ color: "#667085" }}>{t.reason}</span></> : t.state === "Na cestě" ? pill(`na cestě · kolem ${pad((t.arriveAbs ?? 0) % 24)}:00`, "#e8efff", "#2456b8") : pill("čeká na odpověď", "#fff4e5", "#b54708")}</span>
+            </div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  // Přecenění
+  const reps = office.reprices ?? [];
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading"><div><h2>Přecenění od centrály</h2><p>Každý čtvrtek přijde seznam změn cen, platí od pondělí. Pokladna začne účtovat novou cenu sama – ty musíš zajistit výměnu cenovek (Zebra → Cenovky, nebo tlačítkem níže) a provedení potvrdit centrále nejpozději den po platnosti.</p></div></div>
+      {reps.length === 0 && <div className="empty-employees">Zatím žádné přecenění. První seznam přijde ve čtvrtek.</div>}
+      {[...reps].reverse().slice(0, 8).map((r) => {
+        const live = r.items.map((it) => ({ it, p: products.find((x) => x.id === it.productId) }));
+        const effective = day >= r.from;
+        return (
+          <div key={r.id} style={box}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between" }}>
+              <div><strong>Přecenění platné od {weekdayOf(r.from).toLowerCase()} {dateOf(r.from)}</strong> <span style={{ color: "#667085", fontSize: 13 }}>· přišlo {dateOf(r.day)} · {r.items.length} položek</span></div>
+              {r.state === "Provedeno" ? pill(`✓ potvrzeno ${r.doneDay ? dateOf(r.doneDay) : ""}`, "#e8f7ed", "#16743a") : r.state === "Pozdě" ? pill("nepotvrzeno včas", "#feeceb", "#b42318") : (
+                <span style={{ display: "flex", gap: 6 }}>
+                  <button className="skip-button" disabled={!effective} onClick={() => onRepriceLabels(r.id)} title={effective ? "" : "Cenovky jde měnit až v den platnosti"}>🏷 Vyměnit cenovky</button>
+                  <button className="start-button" disabled={!effective} onClick={() => onRepriceConfirm(r.id)}>Potvrdit centrále</button>
+                </span>
+              )}
+            </div>
+            <div style={{ marginTop: 8 }}>
+              {live.map(({ it, p }) => {
+                return (
+                  <div key={it.productId} style={{ display: "grid", gridTemplateColumns: "minmax(0, 3fr) 90px 20px 90px minmax(0, 1.5fr)", gap: 8, padding: "5px 0", borderTop: "1px solid #f2f4f7", fontSize: 13, alignItems: "center" }}>
+                    <span>{it.name}</span><span style={{ color: "#667085", textDecoration: "line-through" }}>{money2(it.old)}</span><span>→</span>
+                    <strong style={{ color: it.now < it.old ? "#067647" : "#b42318" }}>{money2(it.now)}</strong>
+                    <span style={{ fontSize: 12, color: "#667085" }}>{!effective ? "čeká na platnost" : !p ? "—" : tagBad(it.productId) ? <span style={{ color: "#b42318" }}>vyměnit cenovku</span> : <span style={{ color: "#067647" }}>✓ cenovka</span>}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // Hlavní menu: 8 skupin, každá má své záložky (stránky). Nastavení a terminál jsou dole u profilu.
-type NavTab = { label: string; page: string; ops?: OpsTab };
+type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const NAV_GROUPS: NavGroup[] = [
   { icon: "▦", label: "Přehled", tabs: [{ label: "Přehled", page: "Přehled" }] },
@@ -12362,6 +12644,7 @@ const NAV_GROUPS: NavGroup[] = [
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
   { icon: "☑", label: "Provoz", tabs: [{ label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Reporty úseků", page: "Reporty" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }] },
+  { icon: "✎", label: "Kancelář", tabs: OFFICE_TABS.map((t) => ({ label: t, page: "Kancelář", office: t })) },
   { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
   { icon: "♧", label: "Statistiky", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }] },
 ];
@@ -12822,10 +13105,15 @@ export default function Home() {
   const prevMonthOpen = curMonth > 1 && day <= firstDayOf(curMonth) + 6 && !(ops.months ?? []).some((x) => x.month === curMonth - 1) && payrolls.some((x) => x.month === curMonth - 1);
   // Menu: aktivní skupina a záložka, odznaky po záložkách.
   const activeGroup = groupOfPage(activePage);
-  const activeTab = activeGroup.tabs.find((t) => t.page === activePage && (!t.ops || t.ops === opsTab)) ?? activeGroup.tabs.find((t) => t.page === activePage);
-  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); setActivePage(t.page); };
+  const activeTab = activeGroup.tabs.find((t) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab)) ?? activeGroup.tabs.find((t) => t.page === activePage);
+  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); setActivePage(t.page); };
   const navBadge = (t: NavTab): number => {
-    switch (t.ops ?? t.page) {
+    switch (t.office ?? t.ops ?? t.page) {
+      case "Výkazy k podpisu": return (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length + (day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth) ? 1 : 0);
+      case "Report pro Tomáše": return weekdayIndex(day) <= 1 && mondayOf(day) > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === mondayOf(day)) ? 1 : 0;
+      case "Porada vedoucích": return (office.tasks ?? []).filter((x) => x.state === "Nesplněno" && x.result !== "zadáno znovu").length;
+      case "Převody zboží": return 0;
+      case "Přecenění": return (office.reprices ?? []).filter((r) => r.state === "Nové" && day >= r.from).length;
       case "Komunikace": return unread;
       case "WhatsApp": return bossUnread + chatUnread;
       case "Výpomoc": return openHelp;
@@ -13418,6 +13706,8 @@ export default function Home() {
     const fx = fixesInMonth(m);
     if (fx) { setNotice(`Měsíc nejde uzavřít – nejdřív oprav ${fx} ${czPlural(fx, "korekturu", "korektury", "korektur")} docházky.`); return; }
     if (day <= m * MONTH_DAYS - MONTH_CLOSE_FROM) { setNotice(`Uzavřít ${m}. měsíc půjde až poslední ${MONTH_CLOSE_FROM} dny.`); return; }
+    const sb = sheetBlock(m);
+    if (sb) { setNotice(`Měsíc nejde uzavřít – ${sb} (Kancelář → Výkazy k podpisu).`); return; }
     const rows = monthRows(m);
     const total = rows.reduce((n, r) => n + r.total, 0);
     setOps((o) => ((o.months ?? []).some((x) => x.month === m) ? o
@@ -14623,8 +14913,259 @@ export default function Home() {
   }, [day]);
 
   /* --- Simulace po každé herní hodině --- */
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart };
+  /* --- Kancelář: papírování --- */
+  const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
+  const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
+  const officeMail = (from: string, subject: string, body: string, priority: Priority = "Normální") =>
+    setMails((l) => [{ ...newMail(crypto.randomUUID(), from, subject, "Provozní problém", stamp, priority, "Nový", body), needsAction: false }, ...l]);
+  const leaderChat = (cid: string, text: string) => {
+    setChats((c) => ({ ...c, [cid]: [...(c[cid] ?? []), { id: crypto.randomUUID(), from: "them" as const, text, stamp, ms: Date.now() + devOffset() }].slice(-300) }));
+    setChatList((l) => (l.includes(cid) ? l : [cid, ...l]));
+  };
+  const meChat = (cid: string, text: string) => {
+    setChats((c) => ({ ...c, [cid]: [...(c[cid] ?? []), { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms: Date.now() + devOffset() }].slice(-300) }));
+    setChatList((l) => (l.includes(cid) ? l : [cid, ...l]));
+  };
+  const weekStats = (from: number, to: number): WeekStats => {
+    const recs = days.filter((r) => r.day >= from && r.day <= to);
+    const revenue = Math.round(recs.reduce((n, r) => n + r.revenue, 0));
+    const writeOffs = Math.round(recs.reduce((n, r) => n + r.writeOffs, 0));
+    const insp = (ops.insp ?? []).filter((x) => x.day >= from && x.day <= to);
+    return {
+      revenue, writeOffs, woPct: revenue ? (writeOffs / revenue) * 100 : 0,
+      staff: recs.length ? Math.round((recs.reduce((n, r) => n + (r.staffFactor || 1), 0) / recs.length) * 100) : 100,
+      fines: insp.reduce((n, x) => n + (x.fine ?? 0), 0), insp: insp.length,
+      fixes: attFixes.filter((f) => f.day >= from && f.day <= to && f.state === "Čeká").length,
+    };
+  };
+  const officeLeaders = chatContacts(staff).filter((c) => c.kind === "lead").map((c) => ({ id: c.id, name: c.name, onDuty: dutyIds.has(c.id) }));
+  const sheetBlock = (m: number): string | null => {
+    const l = (office.sheets ?? []).filter((s) => s.month === m);
+    if (!l.length) return "nejdřív rozešli docházkové listy k podpisu";
+    const open = l.filter((s) => s.state !== "Podepsáno").length;
+    return open ? `${open} ${czPlural(open, "výkaz není podepsaný", "výkazy nejsou podepsané", "výkazů není podepsaných")}` : null;
+  };
+  const sendSheets = (m: number) => {
+    if ((office.sheets ?? []).some((s) => s.month === m)) return;
+    const rows = monthRows(m).filter((r) => r.workDays > 0 || r.hours > 0);
+    const list: Timesheet[] = rows.map((r) => ({ id: crypto.randomUUID(), month: m, empId: r.id, name: r.name, hours: r.hours, days: r.workDays, state: "Čeká na podpis", sentDay: day }));
+    setOffice((o) => ({ ...o, sheets: [...(o.sheets ?? []).filter((s) => s.month >= m - 3), ...list] }));
+    addEvent("✎", "gold", `Výkazy za ${m}. měsíc rozeslány`, `${list.length} lidí – podepisují během dne`);
+    setNotice(`Výkazy za ${m}. měsíc rozeslány k podpisu (${list.length}). Lidé je podepíšou během dne, kdo nesouhlasí, ozve se.`);
+  };
+  const resolveDispute = (id: string, accept: boolean) => {
+    const s = (office.sheets ?? []).find((x) => x.id === id);
+    if (!s || !s.dispute) return;
+    const dsp = s.dispute;
+    if (accept) {
+      setAtt((a) => {
+        const dk = String(dsp.day);
+        const cur = a[dk]?.[s.empId];
+        return { ...a, [dk]: { ...(a[dk] ?? {}), [s.empId]: cur ? { ...cur, h: cur.h + dsp.hours } : { h: dsp.hours, s: "Práce" as const } } };
+      });
+    } else {
+      setStaff((list) => list.map((x) => (x.id === s.empId ? { ...x, performance: Math.max(0, x.performance - 2), history: [...(x.history ?? []), { day, text: `Výkaz za ${s.month}. měsíc podepsal(a) s výhradou (nesouhlasil(a) s hodinami)` }] } : x)));
+    }
+    setOffice((o) => ({ ...o, sheets: (o.sheets ?? []).map((x) => (x.id === id ? { ...x, state: "Podepsáno" as const, signedDay: day, hours: accept ? x.hours + dsp.hours : x.hours, note: accept ? `uznáno +${dsp.hours} h` : "podepsáno s výhradou" } : x)) }));
+    if (chatContacts(staff).some((c) => c.id === s.empId)) meChat(s.empId, accept ? `Ahoj, máš pravdu – ${dsp.hours} h jsem ti do výkazu doplnil. Díky za podpis.` : "Ahoj, podle čipování to sedí tak, jak je ve výkazu. Prosím podepiš to.");
+    setNotice(accept ? `${s.name}: uznáno +${dsp.hours} h, výkaz podepsán.` : `${s.name}: výkaz podepsán s výhradou (výkon −2).`);
+  };
+  const submitReport = (week: number, problems: string, plan: string) => {
+    if ((office.reports ?? []).some((r) => r.week === week)) return;
+    const late = day > week;
+    const st = weekStats(week - 7, week - 1);
+    const quality = reportQuality(problems, plan, late);
+    const rep: WeekReport = { id: crypto.randomUUID(), week, day, time: clock, late, stats: st, problems: problems.trim(), plan: plan.trim(), quality };
+    setOffice((o) => ({ ...o, reports: [...(o.reports ?? []), rep].slice(-30) }));
+    sendToBoss(`Týdenní report za ${dateOf(week - 7)}–${dateOf(week - 1)}: tržby ${money(st.revenue)}, odpisy ${money(st.writeOffs)} (${st.woPct.toFixed(1).replace(".", ",")} %), obsazení směn ${st.staff} %, kontroly ${st.insp}${st.fines ? `, pokuty ${money(st.fines)}` : ""}.\nProblémy: ${problems.trim()}\nPlán: ${plan.trim()}`, "Report");
+    addEvent("✎", quality >= 7 ? "green" : "gold", "Týdenní report odeslán Tomášovi", `pečlivost ${quality}/10${late ? " · pozdě" : ""}`);
+    setNotice(`Report odeslán Tomášovi${late ? " (pozdě)" : ""}. Odpověď najdeš ve WhatsAppu.`);
+  };
+  const saveMeeting = (note: string, rows: { leaderId: string; text: string; due: number }[]) => {
+    const mid = crypto.randomUUID();
+    const tasks: MeetTask[] = rows.map((r) => ({ id: crypto.randomUUID(), meetingId: mid, leaderId: r.leaderId, leaderName: nameOf(r.leaderId), text: r.text.trim(), due: r.due, state: "Zadáno" }));
+    setOffice((o) => ({ ...o, meetings: [...(o.meetings ?? []), { id: mid, day, time: clock, note: note.trim() || undefined }].slice(-40), tasks: [...(o.tasks ?? []), ...tasks].slice(-150) }));
+    tasks.forEach((t) => meChat(t.leaderId, `Z porady pro tebe: ${t.text} (termín ${t.due === day ? "dnes" : t.due === day + 1 ? "zítra" : dateOf(t.due)})`));
+    addEvent("☰", "gold", `Porada vedoucích: ${tasks.length} úkolů`, tasks.map((t) => `${t.leaderName.split(" ")[0]} – ${t.text}`).join(" · ").slice(0, 160));
+    setNotice(`Zápis uložen, ${tasks.length} ${czPlural(tasks.length, "úkol rozdán", "úkoly rozdány", "úkolů rozdáno")}. Vedoucí je udělají, až budou na směně.`);
+  };
+  const taskAgain = (id: string) => {
+    const t = (office.tasks ?? []).find((x) => x.id === id);
+    if (!t) return;
+    setOffice((o) => ({ ...o, tasks: (o.tasks ?? []).map((x) => (x.id === id ? { ...x, state: "Zadáno" as const, due: day + 1, result: "zadáno znovu" } : x)) }));
+    meChat(t.leaderId, `Úkol z porady ještě není hotový: ${t.text}. Prosím do zítřka.`);
+  };
+  const taskPenalty = (id: string) => {
+    const t = (office.tasks ?? []).find((x) => x.id === id);
+    if (!t) return;
+    giveDiscipline(t.leaderId, "Napomenutí", `nesplněný úkol z porady: ${t.text}`);
+    setOffice((o) => ({ ...o, tasks: (o.tasks ?? []).map((x) => (x.id === id ? { ...x, result: "uděleno napomenutí", state: "Hotovo" as const, doneDay: day, doneTime: clock } : x)) }));
+  };
+  const askTransfer = (store: string, productId: string, qty: number) => {
+    const p = products.find((x) => x.id === productId);
+    if (!p) return;
+    let ans = absHour + 1 + Math.floor(Math.random() * 3);
+    if (ans % 24 >= 20 || ans % 24 < 7) ans = (Math.floor(ans / 24) + (ans % 24 >= 20 ? 1 : 0)) * 24 + 8;
+    const tr: Transfer = { id: crypto.randomUUID(), day, time: clock, store, productId, name: p.name, qty, state: "Čeká na odpověď", askAbs: absHour, answerAbs: ans };
+    setOffice((o) => ({ ...o, transfers: [...(o.transfers ?? []), tr].slice(-60) }));
+    addEvent("⇄", "gold", `Žádost o převod: ${p.name}`, `${qty} ks od ${store.replace("Prodejna ", "")}`);
+    setNotice(`Žádost odeslána – ${store.replace("Prodejna ", "")} odpoví do pár hodin.`);
+  };
+  const repriceLabels = (id: string) => {
+    const r = (office.reprices ?? []).find((x) => x.id === id);
+    if (!r) return;
+    const fix: Labels = {};
+    r.items.forEach((it) => { const p = products.find((x) => x.id === it.productId); if (p) fix[p.id] = effPrice(p); });
+    setLabels((l) => ({ ...l, ...fix }));
+    addEvent("🏷", "green", "Přecenění: cenovky vyměněné", `${Object.keys(fix).length} položek`);
+    setNotice(`Cenovky vytištěné a vyměněné (${Object.keys(fix).length}). Teď potvrď přecenění centrále.`);
+  };
+  const repriceConfirm = (id: string) => {
+    const r = (office.reprices ?? []).find((x) => x.id === id);
+    if (!r) return;
+    const bad = r.items.filter((it) => { const p = products.find((x) => x.id === it.productId); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; });
+    if (bad.length) return setNotice(`Ještě nesedí ${bad.length} ${czPlural(bad.length, "cenovka", "cenovky", "cenovek")} (${bad.slice(0, 3).map((x) => x.name).join(", ")}). Vyměň je v Zebře nebo tlačítkem Vyměnit cenovky.`);
+    setOffice((o) => ({ ...o, reprices: (o.reprices ?? []).map((x) => (x.id === id ? { ...x, state: "Provedeno" as const, doneDay: day } : x)) }));
+    addEvent("✓", "green", "Přecenění potvrzeno centrále", `${r.items.length} položek`);
+    setNotice("Přecenění potvrzeno centrále.");
+  };
+  // Každou hodinu: podpisy výkazů, úkoly z porad, odpovědi na převody, přecenění, připomínka reportu.
+  const officeTick = useRef<number | null>(null);
+  useEffect(() => {
+    if (!clockReady || !officeReady || !staffReady || !productsReady) return;
+    const prevT = officeTick.current ?? absHour - 1;
+    officeTick.current = absHour;
+    const n = Math.max(0, Math.min(24, absHour - prevT));
+    if (n === 0) return;
+    let o: OfficeState = office.start == null ? { ...office, start: day } : office;
+    const working = hour >= 6 && hour <= 21;
+    const pHours = (p: number) => 1 - Math.pow(1 - p, n);
+    // 1) Výkazy: lidé podepisují, občas nesouhlasí s hodinami.
+    if (working && (o.sheets ?? []).some((s) => s.state === "Čeká na podpis")) {
+      o = { ...o, sheets: (o.sheets ?? []).map((s) => {
+        if (s.state !== "Čeká na podpis") return s;
+        const e = staff.find((x) => x.id === s.empId);
+        if (!chance(pHours(e && isBrigadnik(e) ? 0.15 : 0.25))) return s;
+        if (!s.note && chance(0.12)) {
+          const worked = Object.keys(att).map(Number).filter((d) => monthOf(d) === s.month && att[String(d)]?.[s.empId]?.s === "Práce");
+          if (worked.length) {
+            const dd = worked[Math.floor(Math.random() * worked.length)];
+            const hrs = chance(0.6) ? 1 : 2;
+            const text = pick([`${dateOf(dd)} jsem zůstal(a) o ${hrs} h déle, ve výkazu to chybí`, `${dateOf(dd)} jsem dělal(a) inventuru regálu po směně, chybí mi ${hrs} h`, `Mám tam o ${hrs} h míň – ${dateOf(dd)} jsem přišel(a) dřív kvůli závozu`]);
+            if (chatContacts(staff).some((c) => c.id === s.empId)) leaderChat(s.empId, `Ahoj, výkaz zatím nepodepíšu: ${text}. Můžeš to prosím opravit?`);
+            addEvent("✎", "red", `Výkaz rozporován: ${s.name}`, text);
+            return { ...s, state: "Rozporováno" as const, dispute: { hours: hrs, day: dd, text } };
+          }
+        }
+        return { ...s, state: "Podepsáno" as const, signedDay: day };
+      }) };
+    }
+    // 2) Úkoly z porad: vedoucí na směně je opravdu udělají.
+    const done2: { t: MeetTask; result: string }[] = [];
+    o = { ...o, tasks: (o.tasks ?? []).map((t) => {
+      if (t.state !== "Zadáno") return t;
+      const onDuty = dutyIds.has(t.leaderId);
+      if (onDuty) {
+        const it = parseChat(t.text, products);
+        const known = it.restock || it.discount || it.writeoff || it.order || it.fix;
+        const tnn = normCz(t.text);
+        const assign = /pokladn|cerstvost|pekar|krabic|attendant|vytk|napomen|pochval|bonus|srazk/.test(tnn);
+        if (known || assign) {
+          const res = runChatOrder(t.leaderId, t.text);
+          const result = res.done.length ? res.done.join("; ") : res.notes.join("; ") || "hotovo";
+          done2.push({ t, result });
+          return { ...t, state: "Hotovo" as const, result, doneDay: day, doneTime: clock };
+        }
+        const e = staff.find((x) => x.id === t.leaderId);
+        if (chance(pHours(0.3 + (e?.performance ?? 70) / 400))) {
+          done2.push({ t, result: "splněno" });
+          return { ...t, state: "Hotovo" as const, result: "splněno", doneDay: day, doneTime: clock };
+        }
+      }
+      if (day > t.due) {
+        addEvent("☰", "red", `Nesplněný úkol z porady: ${t.leaderName}`, t.text);
+        leaderChat(t.leaderId, pick([`Promiň, úkol z porady (${t.text}) jsem nestihl(a). Nebyl jsem na to na směně čas.`, `Ten úkol z porady (${t.text}) nemám hotový, omlouvám se.`]));
+        return { ...t, state: "Nesplněno" as const };
+      }
+      return t;
+    }) };
+    done2.forEach(({ t, result }) => {
+      leaderChat(t.leaderId, result === "splněno" ? pick([`Hotovo ✅ ${t.text}`, `Z porady máš splněno: ${t.text} 👍`, `${t.text} – hotovo.`]) : `Z porady hotovo ✅ ${result}`);
+      logFor(t.leaderId, { tasks: 1 }, `Úkol z porady: ${t.text}`);
+      addEvent("☰", "green", `Úkol z porady splněn: ${t.leaderName}`, `${t.text}${result !== "splněno" ? ` → ${result}` : ""}`.slice(0, 160));
+    });
+    // 3) Převody zboží: odpověď prodejny a příjezd.
+    const prodPatch: { id: string; qty: number; at: number }[] = [];
+    o = { ...o, transfers: (o.transfers ?? []).map((tr) => {
+      if (tr.state === "Čeká na odpověď" && absHour >= tr.answerAbs) {
+        const okT = chance(tr.qty > 40 ? 0.45 : 0.75);
+        const short = tr.store.replace("Prodejna ", "");
+        if (!okT) {
+          const reason = pick(["sami toho máme málo", "nemáme dnes volné auto", "čekáme na vlastní závoz", "vedoucí není na směně, zkuste zítra"]);
+          officeMail(tr.store, `Převod zboží – ${tr.name}`, `Ahoj, ${tr.qty} ks ${tr.name} vám teď poslat nemůžeme – ${reason}. Zkuste jinou prodejnu.`);
+          addEvent("⇄", "red", `Převod zamítnut: ${tr.name}`, `${short} – ${reason}`);
+          return { ...tr, state: "Zamítnuto" as const, reason };
+        }
+        const arr = absHour + 2 + Math.floor(Math.random() * 3);
+        prodPatch.push({ id: tr.productId, qty: tr.qty, at: arr });
+        pushTx("Výdaj", "Doprava", 250, `Převod ${tr.name} z ${short}`);
+        setCash((c) => c - 250);
+        officeMail(tr.store, `Převod zboží – ${tr.name}`, `Ahoj, posíláme ${tr.qty} ks ${tr.name}. Auto u vás bude kolem ${pad(arr % 24)}:00.`);
+        addEvent("⇄", "green", `Převod schválen: ${tr.name}`, `${tr.qty} ks z ${short}, dorazí kolem ${pad(arr % 24)}:00`);
+        return { ...tr, state: "Na cestě" as const, arriveAbs: arr };
+      }
+      if (tr.state === "Na cestě" && tr.arriveAbs != null && absHour >= tr.arriveAbs) {
+        addEvent("⇄", "green", `Převod dorazil: ${tr.name}`, `${tr.qty} ks z ${tr.store.replace("Prodejna ", "")} je ve skladu`);
+        return { ...tr, state: "Přijato" as const };
+      }
+      return tr;
+    }) };
+    if (prodPatch.length) setProducts((cur) => cur.map((p) => {
+      const add = prodPatch.filter((x) => x.id === p.id);
+      return add.length ? withInbound(p, [...inboundOf(p), ...add.map((x) => ({ qty: x.qty, at: x.at }))]) : p;
+    }));
+    // 4) Přecenění: ve čtvrtek přijde seznam, v pondělí začne platit.
+    const reps = o.reprices ?? [];
+    if (weekdayIndex(day) === 3 && hour >= 10 && !reps.some((r) => r.day === day)) {
+      const pool = products.filter((p) => !p.promo && !p.rescue && p.shelf > 0);
+      const picks = [...pool].sort(() => Math.random() - 0.5).slice(0, 5 + Math.floor(Math.random() * 4));
+      const items: RepriceItem[] = picks.map((p) => {
+        const f = chance(0.55) ? 1 - (0.05 + Math.random() * 0.12) : 1 + (0.04 + Math.random() * 0.1);
+        let now = priceNinety(p.price * f);
+        if (Math.abs(now - p.price) < 0.5) now = priceNinety(p.price + (f < 1 ? -1 : 1));
+        return { productId: p.id, name: p.name, old: p.price, now };
+      });
+      if (items.length) {
+        const from = day + 4;
+        o = { ...o, reprices: [...reps, { id: crypto.randomUUID(), day, from, items, applied: false, state: "Nové" as const }].slice(-12) };
+        officeMail("Centrála", `Přecenění platné od ${dateOf(from)}`, `Dobrý den,\n\nod ${weekdayOf(from).toLowerCase()} ${dateOf(from)} platí nové ceny u ${items.length} položek:\n${items.map((it) => `• ${it.name}: ${money2(it.old)} → ${money2(it.now)}`).join("\n")}\n\nPokladny přecení systém sám. Zajistěte výměnu cenovek a provedení potvrďte nejpozději den po platnosti (Kancelář → Přecenění).`, "Vysoká");
+        addEvent("🏷", "gold", "Přecenění od centrály", `${items.length} položek od ${dateOf(from)}`);
+      }
+    }
+    const toApply = (o.reprices ?? []).filter((r) => !r.applied && day >= r.from && hour >= 6);
+    if (toApply.length) {
+      const map = new Map(toApply.flatMap((r) => r.items.map((it) => [it.productId, it.now] as [string, number])));
+      setProducts((cur) => cur.map((p) => (map.has(p.id) ? { ...p, price: map.get(p.id) as number } : p)));
+      o = { ...o, reprices: (o.reprices ?? []).map((r) => (toApply.includes(r) ? { ...r, applied: true } : r)) };
+      addEvent("🏷", "gold", "Přecenění platí – vyměň cenovky", `${map.size} položek má na pokladně novou cenu`);
+    }
+    const late = (o.reprices ?? []).filter((r) => r.state === "Nové" && day > r.from + 1);
+    if (late.length) {
+      o = { ...o, reprices: (o.reprices ?? []).map((r) => (late.includes(r) ? { ...r, state: "Pozdě" as const } : r)) };
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Matyáši, centrála mi hlásí, že jsi nepotvrdil přecenění od ${dateOf(late[0].from)}. Ať jsou cenovky vyměněné a příště to potvrď včas.`, stamp, ms: Date.now() + devOffset(), topic: "Přecenění" }].slice(-400));
+    }
+    // 5) Report: v úterý Tomáš připomene chybějící pondělní report.
+    const wk = mondayOf(day);
+    if (weekdayIndex(day) === 1 && hour >= 9 && wk > (o.start ?? day) && !(o.reports ?? []).some((r) => r.week === wk) && !(o.nagged ?? []).includes(wk)) {
+      o = { ...o, nagged: [...(o.nagged ?? []), wk].slice(-20) };
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: "Matyáši, nemám od tebe pondělní report. Pošli ho prosím ještě dnes (Kancelář → Report pro Tomáše).", stamp, ms: Date.now() + devOffset(), topic: "Report" }].slice(-400));
+    }
+    setOffice(o);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady, officeReady, staffReady, productsReady]);
+
+  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office });
+  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office };
   /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
   useEffect(() => {
     if (!storeLayoutReady || !mapStateReady) return;
@@ -15238,12 +15779,24 @@ export default function Home() {
         const hcMiss = hcDays ? haccpMissing(mapLive.current, to, 23, hcDays) : 0;
         const fixOpen = fixList.filter((x) => x.state === "Čeká" && monthOf(x.day) === m).length;
         const items = [
-          { label: "Tržby proti minulému měsíci", max: 25, pts: !prev.length ? 18 : growth >= 1.03 ? 25 : growth >= 0.97 ? 18 : growth >= 0.9 ? 10 : 4, note: prev.length ? `${growth >= 1 ? "+" : "−"}${Math.abs(Math.round((growth - 1) * 100))} % (⌀ ${money(rev)} denně)` : `⌀ ${money(rev)} denně` },
-          { label: "Odpisy", max: 20, pts: woPct <= 1 ? 20 : woPct <= 2 ? 14 : woPct <= 3.5 ? 8 : 2, note: `${woPct.toFixed(1).replace(".", ",")} % z tržeb` },
+          { label: "Tržby proti minulému měsíci", max: 20, pts: !prev.length ? 14 : growth >= 1.03 ? 20 : growth >= 0.97 ? 14 : growth >= 0.9 ? 8 : 3, note: prev.length ? `${growth >= 1 ? "+" : "−"}${Math.abs(Math.round((growth - 1) * 100))} % (⌀ ${money(rev)} denně)` : `⌀ ${money(rev)} denně` },
+          { label: "Odpisy", max: 15, pts: woPct <= 1 ? 15 : woPct <= 2 ? 10 : woPct <= 3.5 ? 6 : 2, note: `${woPct.toFixed(1).replace(".", ",")} % z tržeb` },
           { label: "Kontroly a pokuty", max: 20, pts: Math.max(0, (auditAvg == null ? 16 : auditAvg >= 85 ? 20 : auditAvg >= 70 ? 13 : 6) - (fines > 0 ? Math.min(12, 4 + Math.round(fines / 10000) * 2) : 0)), note: `${audits.length ? `audit ⌀ ${Math.round(auditAvg ?? 0)}/100` : "bez auditu"}${fines ? ` · pokuty ${money(fines)}` : " · bez pokut"}` },
           { label: "Obsazení směn", max: 15, pts: staffAvg >= 0.97 ? 15 : staffAvg >= 0.9 ? 10 : staffAvg >= 0.8 ? 5 : 1, note: `${Math.round(staffAvg * 100)} % lidí podle plánu` },
           { label: "Deník teplot (HACCP)", max: 10, pts: !hcDays ? 8 : hcMiss <= 4 ? 10 : hcMiss <= 12 ? 6 : 2, note: hcDays ? `${hcMiss ? `chybí ${hcMiss} zápisů` : "kompletní"}` : "zatím se nevedl" },
           { label: "Docházka a korektury", max: 10, pts: fixOpen === 0 ? 10 : fixOpen <= 3 ? 6 : 2, note: fixOpen ? `${fixOpen} neopravených korektur` : "všechno opravené" },
+          (() => {
+            // Papírování: týdenní reporty (pečlivost a včasnost) a potvrzená přecenění.
+            const of = cur.office ?? EMPTY_OFFICE;
+            const weeks: number[] = [];
+            for (let x = from; x <= to; x++) if (weekdayIndex(x) === 0 && x > (of.start ?? to + 1)) weeks.push(x);
+            const reps = (of.reports ?? []).filter((r) => weeks.includes(r.week));
+            const lateRep = (of.reprices ?? []).filter((r) => r.from >= from && r.from <= to && r.state === "Pozdě").length;
+            if (!weeks.length && !lateRep) return { label: "Papírování", max: 10, pts: 8, note: "zatím se nevedlo" };
+            const q = weeks.length ? reps.reduce((n2, r) => n2 + r.quality, 0) / weeks.length : 10;
+            const pts = Math.max(0, Math.round(q) - lateRep * 3);
+            return { label: "Papírování", max: 10, pts, note: `${weeks.length ? `reporty ${reps.length}/${weeks.length}, ⌀ pečlivost ${reps.length ? Math.round(reps.reduce((n2, r) => n2 + r.quality, 0) / reps.length) : 0}/10` : "bez reportů"}${lateRep ? ` · ${lateRep}× přecenění pozdě` : ""}` };
+          })(),
         ];
         const score = items.reduce((n, it) => n + it.pts, 0);
         const reward = score >= 85 ? 15000 : score >= 75 ? 5000 : 0;
@@ -17318,6 +17871,8 @@ export default function Home() {
                   ? "Žádosti o lidi od jiných prodejen a půjčování lidí na tvoje směny."
                   : activePage === "Komunikace"
                   ? "Zprávy z jiných prodejen a od centrály. Odpovídej, přiděluj úkoly a archivuj vyřešené."
+                  : activePage === "Kancelář"
+                  ? "Papírování manažera: výkazy k podpisu, týdenní report pro Tomáše, porady vedoucích s úkoly, převody zboží mezi prodejnami a přecenění od centrály."
                   : activePage === "Provoz"
                   ? "Každodenní práce vedoucích směn: pokladny a fronty, uzávěrka pokladen, předávka směny a kontroly zvenku."
                   : activePage === "Uzávěrka měsíce"
@@ -17364,6 +17919,12 @@ export default function Home() {
                     lead={bakeryLeadOf(employees)?.name ?? null}
                     bakers={activeShifts.flatMap((s) => s.members).filter((m) => dutyIds.has(m.employeeId) && hasFocus(employees.find((e) => e.id === m.employeeId), "Pekárna")).map((m) => nameOf(m.employeeId))} />}
                   rescue={<RescuePanel rescue={ops.rescue} day={day} dateOf={dateOf} freshName={freshName} />} />
+              ) : activePage === "Kancelář" ? (
+                <OfficePage tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
+                  tagBad={(id) => { const p = products.find((x) => x.id === id); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; }}
+                  weekStats={weekStats} onSendSheets={sendSheets} onResolveDispute={resolveDispute} onSubmitReport={submitReport}
+                  onSaveMeeting={saveMeeting} onTaskAgain={taskAgain} onTaskPenalty={taskPenalty} onTransfer={askTransfer}
+                  onRepriceLabels={repriceLabels} onRepriceConfirm={repriceConfirm} />
               ) : activePage === "Provoz" ? (
                 <OpsPage ops={ops} day={day} hour={hour} dateOf={dateOf} rowsFor={monthRows} openFixesIn={fixesInMonth}
                   onNote={handNote} onAck={handAck} onCloseMonth={closeMonth}
@@ -17377,7 +17938,8 @@ export default function Home() {
                   onDiscipline={(id, kind, reason) => giveDiscipline(id, kind, reason)}
                   onOpenFixes={() => { setActivePage("Plán směn"); setShiftView("fix"); }}
                   onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }}
-                  tab="Uzávěrka měsíce" setTab={setOpsTab} hideTabs />
+                  tab="Uzávěrka měsíce" setTab={setOpsTab} hideTabs
+                  sheetBlock={sheetBlock} onOpenSheets={() => { setOfficeTab("Výkazy k podpisu"); setActivePage("Kancelář"); }} />
               ) : activePage === "Obchod" ? (
                 <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState}
                   products={products} equipment={equipment} tasks={stockTasks} workers={mapWorkers}
