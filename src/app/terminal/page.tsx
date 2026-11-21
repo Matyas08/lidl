@@ -423,38 +423,93 @@ function useHardwareScan(onScan: (code: string) => void) {
 }
 
 type DetectorLike = { detect: (src: HTMLVideoElement) => Promise<{ rawValue: string }[]> };
-const cameraSupported = () => typeof window !== "undefined" && "BarcodeDetector" in window && !!navigator.mediaDevices?.getUserMedia;
+// Kamera: v Chrome na Androidu čte kódy vestavěný BarcodeDetector. Jinde (iPhone, počítač, Firefox…) se
+// za běhu načte čtečka ZXing z CDN. Kamera vyžaduje HTTPS (na Vercelu je) a povolení v prohlížeči.
+const hasDetector = () => typeof window !== "undefined" && "BarcodeDetector" in window;
+const cameraSupported = () => typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+const ZXING_URL = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+type ZxReader = {
+  decodeFromConstraints: (c: MediaStreamConstraints, v: HTMLVideoElement, cb: (res: { getText: () => string } | null) => void) => Promise<void>;
+  reset: () => void;
+};
+type ZxLib = { BrowserMultiFormatReader: new () => ZxReader };
+let zxingLoad: Promise<ZxLib> | null = null;
+const loadZxing = (): Promise<ZxLib> => {
+  const w = window as unknown as { ZXing?: ZxLib };
+  if (w.ZXing) return Promise.resolve(w.ZXing);
+  if (!zxingLoad) {
+    zxingLoad = new Promise<ZxLib>((ok, bad) => {
+      const el = document.createElement("script");
+      el.src = ZXING_URL;
+      el.async = true;
+      el.onload = () => (w.ZXing ? ok(w.ZXing) : bad(new Error("ZXing")));
+      el.onerror = () => { zxingLoad = null; bad(new Error("ZXing")); };
+      document.head.appendChild(el);
+    });
+  }
+  return zxingLoad;
+};
 
 function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
   const video = useRef<HTMLVideoElement | null>(null);
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(true);
   useEffect(() => {
     let stream: MediaStream | null = null;
     let timer = 0;
     let alive = true;
+    let reader: ZxReader | null = null;
+    const hit = (code: string) => { if (!alive) return; alive = false; onCode(code); };
+    const fail = (e: unknown) => {
+      const name = (e as { name?: string } | null)?.name || "";
+      setErr(name === "NotAllowedError" ? "Prohlížeč nemá povolenou kameru. Povol ji u adresy stránky (ikona zámku) a zkus to znovu."
+        : name === "NotFoundError" ? "Zařízení nemá kameru. Použij čtečku nebo napiš kód."
+        : location.protocol !== "https:" && location.hostname !== "localhost" ? "Kamera funguje jen přes HTTPS."
+        : "Kameru se nepodařilo spustit. Zkus to znovu, nebo napiš kód ručně.");
+      setBusy(false);
+    };
     (async () => {
       try {
-        const Ctor = (window as unknown as { BarcodeDetector: new (o: { formats: string[] }) => DetectorLike }).BarcodeDetector;
-        const det = new Ctor({ formats: ["ean_13", "ean_8", "code_128", "qr_code"] });
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-        if (!alive || !video.current) return;
-        video.current.srcObject = stream;
-        await video.current.play();
-        timer = window.setInterval(async () => {
-          if (!video.current) return;
-          try {
-            const found = await det.detect(video.current);
-            if (found.length && alive) { alive = false; onCode(found[0].rawValue); }
-          } catch { /* další pokus */ }
-        }, 350);
-      } catch { setErr("Kameru se nepodařilo spustit. Použij fyzickou čtečku nebo zadej kód ručně."); }
+        if (!video.current) return;
+        if (hasDetector()) {
+          const Ctor = (window as unknown as { BarcodeDetector: new (o: { formats: string[] }) => DetectorLike }).BarcodeDetector;
+          const det = new Ctor({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "qr_code"] });
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+          if (!alive || !video.current) return;
+          video.current.srcObject = stream;
+          await video.current.play();
+          setBusy(false);
+          timer = window.setInterval(async () => {
+            if (!video.current || !alive) return;
+            try { const found = await det.detect(video.current); if (found.length) hit(found[0].rawValue); } catch { /* další pokus */ }
+          }, 300);
+        } else {
+          const ZX = await loadZxing();
+          if (!alive || !video.current) return;
+          reader = new ZX.BrowserMultiFormatReader();
+          await reader.decodeFromConstraints({ video: { facingMode: "environment" } }, video.current, (res) => { if (res) hit(res.getText()); });
+          setBusy(false);
+        }
+      } catch (e) {
+        if ((e as { message?: string } | null)?.message === "ZXing") { setErr("Čtečku pro kameru se nepodařilo načíst (chybí internet?). Použij čtečku nebo napiš kód."); setBusy(false); return; }
+        fail(e);
+      }
     })();
-    return () => { alive = false; window.clearInterval(timer); stream?.getTracks().forEach((t) => t.stop()); };
+    return () => {
+      alive = false; window.clearInterval(timer);
+      try { reader?.reset(); } catch { /* nic */ }
+      stream?.getTracks().forEach((t) => t.stop());
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
     <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "#000", zIndex: 50, display: "flex", flexDirection: "column" }}>
-      <video ref={video} playsInline muted style={{ flex: 1, width: "100%", objectFit: "cover" }} />
+      <div style={{ position: "relative", flex: 1, overflow: "hidden" }}>
+        <video ref={video} playsInline muted autoPlay style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+        {!err && <div style={{ position: "absolute", left: "10%", right: "10%", top: "40%", height: "20%", border: "3px solid #22c55e", borderRadius: 12, boxShadow: "0 0 0 2000px rgba(0,0,0,.35)" }} />}
+        {busy && !err && <div style={{ position: "absolute", top: 16, left: 0, right: 0, textAlign: "center", color: "#fff", fontSize: 16, fontWeight: 700 }}>Spouštím kameru…</div>}
+        {!busy && !err && <div style={{ position: "absolute", bottom: 16, left: 0, right: 0, textAlign: "center", color: "#fff", fontSize: 15, fontWeight: 700 }}>Namiř kód do zeleného rámečku</div>}
+      </div>
       {err && <div style={{ color: "#fff", padding: 16, fontSize: 16 }}>{err}</div>}
       <button onClick={onClose} style={{ ...S.btn, margin: 12, background: "#fff", color: "#111" }}>Zavřít kameru</button>
     </div>
@@ -658,7 +713,7 @@ function ProductFinder({ ctx, onPick, filter }: { ctx: Ctx; onPick: (p: Product,
       <span style={S.label}>Naskenuj čtečkou, nebo napiš kód / název</span>
       <div style={{ display: "flex", gap: 8 }}>
         <input style={S.input} value={text} placeholder="EAN nebo název zboží" onKeyDown={onKey} onChange={(e: ChangeEvent<HTMLInputElement>) => setText(e.target.value)} />
-        <button onClick={() => { if (cameraSupported()) setCam(true); else ctx.toast("Čtení kódů kamerou umí Chrome na Androidu. Tady použij čtečku nebo napiš kód.", "bad"); }} style={{ ...S.btn2, width: 60, fontSize: 22, opacity: cameraSupported() ? 1 : 0.5 }} aria-label="Skenovat kamerou">📷</button>
+        <button onClick={() => { if (cameraSupported()) setCam(true); else ctx.toast("Tenhle prohlížeč nepustí stránku ke kameře. Použij čtečku nebo napiš kód.", "bad"); }} style={{ ...S.btn2, width: 60, fontSize: 22 }} aria-label="Skenovat kamerou">📷</button>
       </div>
       {unknown && (
         <div style={{ marginTop: 10, border: `2px solid ${C.amber}`, borderRadius: 10, padding: 10, background: "#fff7ed" }}>
