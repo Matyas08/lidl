@@ -472,6 +472,7 @@ function makeEmployees(): Employee[] {
 const initials = (name: string) => name.split(" ").map((part) => part[0]).slice(0, 2).join("");
 const tone = (status: Status) => (status === "Aktivní" ? "working" : status === "Nemoc" ? "ill" : "off");
 const isPresent = (e?: Employee) => !!e && e.status === "Aktivní";
+const ABS_ICON: Partial<Record<Status, string>> = { "Dovolená": "🏖", "Nemoc": "🤒", "Výpomoc": "⇄", "Volno": "○", "Školení": "🎓" };
 
 /*
  * Úložiště dat – Supabase (sdílené mezi zařízeními) + localStorage jako rychlá záloha.
@@ -1076,7 +1077,12 @@ const PLN_CSS = `
 .pln-cell .num span { font-weight: 600; font-size: 11px; }
 .pln-faces { display: flex; flex-wrap: wrap; gap: 3px; }
 .pln-face { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 9px; font-weight: 800; color: #fff; position: relative; }
-.pln-face.off { opacity: .35; }
+.pln-face.off { opacity: .55; box-shadow: 0 0 0 2px #dc2626; }
+.pln-cell.abs, .pln-cell.abs:hover { background: #fef3f2; border-color: #fda29b; }
+.pln-cell.pend { border-color: #fec84b; }
+.pln-cell .absl, .pln-cal-d .absl { font-size: 11px; font-weight: 700; color: #b42318; background: #fee4e2; border-radius: 6px; padding: 1px 5px; margin-top: 2px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pln-cell .pendl, .pln-cal-d .pendl { font-size: 11px; font-weight: 600; color: #b54708; background: #fef0c7; border-radius: 6px; padding: 1px 5px; margin-top: 2px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pln-dayh em.absh { color: #b42318; font-weight: 700; }
 .pln-face b { position: absolute; right: -3px; top: -3px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #fff; }
 .pln-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: #667085; margin-top: 10px; }
 .pln-legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -1917,9 +1923,23 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
     return st;
   };
   const off = (d: number) => staffOf(d).filter((e) => e.status !== "Aktivní").length;
+  // Kdo je v plánu směny, ale ten den nemůže (dovolená, nemoc, výpomoc jinde…) – ukáže se červeně hned, ne až v ten den.
+  const absentIn = (d: number, sh: Shift) => {
+    const m = new Map(staffOf(d).map((e) => [e.id, e]));
+    return sh.members.map((x) => m.get(x.employeeId)).filter((e): e is Employee => !!e && !isPresent(e));
+  };
+  // Kdo je v plánu a na ten den má podanou (zatím neschválenou) žádost o volno – oranžově.
+  const pendingIn = (d: number, sh: Shift) => sh.members
+    .map((x) => byId.get(x.employeeId))
+    .filter((e): e is Employee => !!e && leaves.some((l) => l.employeeId === e.id && l.state === "Čeká" && d >= l.from && d <= l.to));
+  const absText = (e: Employee) => `${ABS_ICON[e.status] ?? "✕"} ${e.name.split(" ")[0]} – ${e.status.toLowerCase()}`;
+  const absentOfDay = (d: number) => planOfDayLocal(d).flatMap((sh) => absentIn(d, sh));
+  const pendingOfDay = (d: number) => planOfDayLocal(d).flatMap((sh) => pendingIn(d, sh));
   const dayState = (d: number) => {
     const st = staffOf(d);
+    if (absentOfDay(d).length) return "bad";
     const states = planOfDayLocal(d).map((sh) => fillState(coverageOf(sh.members, st, needsOf(sh))));
+    if (pendingOfDay(d).length && !states.includes("bad")) return "warn";
     return states.includes("bad") ? "bad" : states.includes("warn") ? "warn" : states.every((x) => x === "none") ? "none" : "ok";
   };
   // Řádky týdenního přehledu = směny podle názvu (ze šablony + vlastních plánů).
@@ -2131,6 +2151,8 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                         </span>
                       );
                     })}
+                    {absentOfDay(d).map((e) => <span key={e.id} className="absl">{absText(e)}</span>)}
+                    {pendingOfDay(d).map((e) => <span key={e.id} className="pendl">⏳ {e.name.split(" ")[0]} – žádá volno</span>)}
                     {n > 0 && <span className="off">{n} nepřítomno</span>}
                     {(() => {
                       // Brigádníci, kteří by tímto dnem přetáhli nebo se blížili limitu DPP / DPČ.
@@ -2164,6 +2186,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                     <span className={`pln-dot ${dayState(d)}`} style={{ marginRight: 5 }} />
                     {d === day ? "Dnes" : d === day + 1 ? "Zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{dayPlans[String(d)] ? " ✎" : ""}
                     <em>{off(d) ? `${off(d)} nepřítomno` : "všichni k dispozici"}</em>
+                    {absentOfDay(d).length > 0 && <em className="absh">⛔ {absentOfDay(d).length}× v plánu chybí</em>}
                   </th>
                 ))}
               </tr>
@@ -2183,11 +2206,17 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                     const filled = filledTotal(cov);
                     const state = fillState(cov);
                     const color = state === "ok" ? "#16a34a" : state === "warn" ? "#f59e0b" : state === "bad" ? "#dc2626" : "#d0d5dd";
-                    const tips = cov.missing.length ? `Chybí: ${missingText(cov)}` : "Plně obsazeno";
+                    const abs = absentIn(d, sh);
+                    const pend = pendingIn(d, sh);
+                    const tips = [cov.missing.length ? `Chybí: ${missingText(cov)}` : "Plně obsazeno",
+                      ...abs.map((e) => `V plánu, ale nepřijde: ${e.name} (${e.status.toLowerCase()})`),
+                      ...pend.map((e) => `Žádá o volno (čeká na schválení): ${e.name}`)].join("\n");
                     return (
-                      <td key={d} className={`pln-cell ${selDay === d ? "sel" : ""}`} onClick={() => setSel(d)} title={tips}>
+                      <td key={d} className={`pln-cell ${selDay === d ? "sel" : ""} ${abs.length ? "abs" : pend.length ? "pend" : ""}`} onClick={() => setSel(d)} title={tips}>
                         <div className="num">{filled}/{need}<span style={{ color }}>{cov.missing.length ? `−${missingCount(cov)}` : "✓"}</span></div>
                         <div className="bar"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%`, background: color }} /></div>
+                        {abs.map((e) => <div key={e.id} className="absl">{absText(e)}</div>)}
+                        {pend.map((e) => <div key={e.id} className="pendl">⏳ {e.name.split(" ")[0]} – žádá volno</div>)}
                         {!faces && (cov.missing.length ? <div className="miss" title={`Chybí ${missingText(cov)}`}>chybí {missingCount(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
                         {!faces && (() => {
                           const flags = sh.members.filter((m) => restIssueFor(m.employeeId, d, sh, planOfDayLocal, dateOf)).length;
@@ -15207,7 +15236,20 @@ export default function Home() {
     }
     setLeaves((list) => list.map((x) => (x.id === id ? { ...x, state: approve ? "Schváleno" : "Zamítnuto" } : x)));
     addEvent(approve ? "✓" : "×", approve ? "green" : "red", `Volno ${approve ? "schváleno" : "zamítnuto"}`, `${nameOf(l.employeeId)} · den ${l.from}–${l.to}`);
+    if (approve) warnPlannedLeave(l);
     logFor(l.employeeId, {}, `Žádost o volno (den ${l.from}–${l.to}) ${approve ? "schválena" : "zamítnuta"}`);
+  };
+
+  // Po schválení volna: když je člověk v těch dnech už zapsaný ve směně, hned na to upozorní (v plánu je červeně).
+  const warnPlannedLeave = (l: LeaveRequest) => {
+    const hits: string[] = [];
+    for (let d = Math.max(l.from, day); d <= l.to; d++) {
+      const sh = planOfDay(d).find((s) => s.members.some((m) => m.employeeId === l.employeeId));
+      if (sh) hits.push(`${dateOf(d)} (${sh.name})`);
+    }
+    if (!hits.length) return;
+    addEvent("!", "red", `${nameOf(l.employeeId)} je v plánu, ale bude na dovolené`, `Najdi náhradu: ${hits.join(", ")}`);
+    setNotice(`Pozor: ${nameOf(l.employeeId)} je zapsaný(á) ve směně ${hits.join(", ")} – v Plánu směn je to červeně, najdi náhradu.`);
   };
 
   // Automatické schvalování: žádost bez jediného problému (nárok, obsazenost, termín) se schválí sama.
@@ -15228,6 +15270,7 @@ export default function Home() {
     ok.forEach((l) => {
       addEvent("✓", "green", "Volno schváleno automaticky", `${nameOf(l.employeeId)} · ${dateOf(l.from)} – ${dateOf(l.to)}`);
       logFor(l.employeeId, {}, `Žádost o volno (${dateOf(l.from)} – ${dateOf(l.to)}) schválena automaticky`);
+      warnPlannedLeave(l);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leaves, leaveRules.auto, leaveRules.yearDays, leaveRules.brigDays, leaveRules.maxOff, leaveRules.maxPerPos, leaveRules.minNotice, day]);
