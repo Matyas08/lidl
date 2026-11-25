@@ -2020,7 +2020,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
       return r;
     };
     const pickFor = (s: Shift, pos: Position) => st
-      .filter((e) => isPresent(e) && !taken.has(e.id) && e.id !== MANAGER_ID && e.terminatedDay == null)
+      .filter((e) => isPresent(e) && !taken.has(e.id) && e.id !== MANAGER_ID && !(isDeputy(e.id) && d >= deputyFreeFrom()) && e.terminatedDay == null) // od 8. 12. zástupkyně zapisuje manažer sám
       .filter((e) => (pos === "Vedení směny" ? canLead(e) : !e.role && !isManagement(e.id)) && fits(e, s, pos))
       .sort((a, b) => score(s, pos, a) - score(s, pos, b))[0];
     const addTo = (sid: string, e: Employee, pos: Position) => {
@@ -5539,6 +5539,8 @@ const CAMPAIGNS: Campaign[] = [
 ];
 const PROMO_CLEAR_DAYS = 4; // tolik dní po akci běží doprodej, pak jde zbytek do odpisu
 const dayOfDate = (dt: Date) => (GAME_START_MS == null ? 0 : Math.floor((dt.getTime() - GAME_START_MS) / 86400000) + 1);
+// Od 8. 12. 2026 si zástupkyně (Lenka, Markéta) zapisuje do směn manažer sám.
+const deputyFreeFrom = () => dayOfDate(new Date(2026, 11, 8, 12));
 /* ---------- Dohody brigádníků do 31. 12. a jejich prodloužení ---------- */
 // Herní den, na který připadne 31. 12. roku, ve kterém leží den fromDay.
 const yearEndDay = (fromDay: number) => { const x = gameDate(fromDay); return x ? dayOfDate(new Date(x.getFullYear(), 11, 31, 12)) : null; };
@@ -13747,6 +13749,42 @@ export default function Home() {
     setNotice(`Povýšení zapsáno: ${notes.join(" · ")}.`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [staffReady, planReady, dayPlansReady, migReady, staff]);
+
+  // Od 8. 12. si zástupkyně (Lenka, Markéta) zapisuje manažer do směn sám – jednou se smažou z ranních
+  // a odpoledních ve šabloně a v plánech od 8. 12. dál. Dny do 7. 12. zůstanou, jak jsou.
+  useEffect(() => {
+    const KEY = "zastupkyne-bez-smen-od-2026-12-08";
+    if (!clockReady || !planReady || !dayPlansReady || !migReady || GAME_START_MS == null || migDone.includes(KEY)) return;
+    const from = deputyFreeFrom();
+    const isRO = (sh: Shift) => !sh.inventory && /^(ran|odp)/i.test(sh.name.trim());
+    const strip = (list: Shift[]) => {
+      let n = 0;
+      const out = list.map((sh) => {
+        if (!isRO(sh)) return sh;
+        const members = sh.members.filter((m) => !isDeputy(m.employeeId));
+        n += sh.members.length - members.length;
+        return members.length === sh.members.length ? sh : { ...sh, members };
+      });
+      return { out, n };
+    };
+    const t = strip(plan);
+    setDayPlans((dp: Record<string, Shift[]>) => {
+      const next: Record<string, Shift[]> = { ...dp };
+      // Dny do 7. 12. bez vlastního plánu se zafixují podle současné šablony, ať se jim nic nezmění.
+      if (t.n) for (let d = 1; d < from; d++) if (!next[String(d)]) next[String(d)] = plan;
+      Object.entries(dp).forEach(([k, v]) => {
+        if (Number(k) < from) return;
+        const r = strip(v as Shift[]);
+        if (r.n) next[k] = r.out;
+      });
+      return next;
+    });
+    if (t.n) setPlan(t.out);
+    setMigDone((l: string[]) => [...l, KEY]);
+    addEvent("✎", "gold", "Zástupkyně bez automatických směn", "Od 8. 12. jsou Lenka a Markéta odebrané z ranních a odpoledních – zapisuješ si je sám");
+    setNotice("Od 8. 12. jsou Lenka a Markéta odebrané z ranních a odpoledních směn (i ze šablony). Do té doby zůstává vše beze změny.");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockReady, planReady, dayPlansReady, migReady]);
 
   // Vedení směny smí dělat jen vedoucí, zástupce a manažeři – ostatní se automaticky přeřadí (i ve starých datech).
   useEffect(() => {
