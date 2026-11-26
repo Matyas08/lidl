@@ -5852,6 +5852,24 @@ const nextDelivery = (abs: number) => {
   while (t - (24 + DELIVERY_H - ORDER_CUTOFF_H) <= abs) t += 24;
   return t;
 };
+// Závozové dny podle sortimentu (0 = pondělí). Čerstvé (O+Z, pečivo, MOPRO, maso) chodí každý den, ostatní jen v určité dny.
+const ALL_WEEK = [0, 1, 2, 3, 4, 5, 6];
+const DELIVERY_DAYS: Partial<Record<Category, number[]>> = {
+  "TIKO": [1, 4], // út, pá
+  "Trvanlivé a koření": [0, 3], // po, čt
+  "Drogerie": [0, 3], // po, čt
+  "Sladké a slané": [0, 2, 4], // po, st, pá
+  "Nápoje": [1, 3, 5], // út, čt, so
+};
+const deliveryDaysOf = (c: Category) => DELIVERY_DAYS[c] ?? ALL_WEEK;
+const deliversOn = (c: Category, d: number) => deliveryDaysOf(c).includes(weekdayIndex(d));
+const deliveryDaysText = (c: Category) => (deliveryDaysOf(c).length === 7 ? "každý den" : deliveryDaysOf(c).map((i) => DAY_SHORT[i]).join(", "));
+// Nejbližší závoz pro danou kategorii (objednávka musí odejít do 22:00 den před závozem).
+const nextDeliveryFor = (c: Category, abs: number) => {
+  let t = nextDelivery(abs);
+  for (let i = 0; i < 8 && !deliversOn(c, Math.floor(t / 24) + 1); i++) t += 24;
+  return t;
+};
 const inboundOf = (p: Product): Inbound[] =>
   p.inbound ?? (p.ordered > 0 && p.orderAt != null ? [{ qty: p.ordered, at: p.orderAt }] : []);
 const withInbound = (p: Product, list: Inbound[]): Product => ({
@@ -5867,6 +5885,12 @@ const openHoursBetween = (from: number, to: number) => {
   for (let t = from + 1; t <= to; t++) { const h = t % 24; if (h >= OPEN_FROM && h <= OPEN_TO) n++; }
   return n;
 };
+// Prodejní hodiny mezi dvěma okamžiky, den po akčním dni (čt, po) se počítá silněji (+10 %).
+const demandHoursBetween = (from: number, to: number) => {
+  let n = 0;
+  for (let t = from + 1; t <= to; t++) { const h = t % 24; if (h >= OPEN_FROM && h <= OPEN_TO) n += isPromoDay(Math.floor(t / 24)) ? 1.1 : 1; }
+  return n;
+};
 // Kolik kusů je k dispozici (regál bez prošlého + sklad).
 const usableStock = (p: Product, day: number) => (p.expires < day ? 0 : p.shelf) + p.warehouse;
 // Na kolik dní zásoba vydrží (regál + sklad + co je na cestě).
@@ -5874,12 +5898,12 @@ const daysLeft = (p: Product, day: number) => {
   const d = dailySales(p);
   return d > 0 ? (usableStock(p, day) + p.ordered) / d : 99;
 };
-// Doporučené množství: pokrýt prodej do dalšího závozu po tom nejbližším + minimum na regálu.
+// Doporučené množství: pokrýt prodej do dalšího závozu po tom nejbližším (podle závozových dnů sortimentu) + minimum na regálu.
 const recommendQty = (p: Product, abs: number, day: number) => {
   if (p.promo || p.rescue) return 0; // akční zboží posílá jen centrála, tašky s ovocem a zeleninou vznikají na prodejně
-  const T = nextDelivery(abs);
-  const hours = openHoursBetween(abs, T + 24);
-  let demand = p.perHour * hours * 1.1 * seasonOrderFactor(day, p.category) + p.min;
+  const T = nextDeliveryFor(p.category, abs);
+  const T2 = nextDeliveryFor(p.category, T - (24 + DELIVERY_H - ORDER_CUTOFF_H));
+  let demand = p.perHour * demandHoursBetween(abs, T2) * 1.1 * seasonOrderFactor(day, p.category) + p.min;
   // Čerstvé zboží nemá smysl objednávat na déle, než vydrží.
   if (p.shelfLife <= 7 && !isBake(p)) demand = Math.min(demand, p.perHour * openHoursBetween(abs, T + p.shelfLife * 24) + p.min);
   const have = usableStock(p, day) + p.ordered;
@@ -6922,93 +6946,205 @@ function buildReport(l: Leader, emps: Employee[], prods: Product[], wos: WriteOf
 }
 
 /* ---------- Objednávkový list ---------- */
+// Košík: id zboží → množství a kdo ho tam dal ("sys" = návrh systému, id vedoucího = jeho návrh, nic = ty).
+type OrderDraft = Record<string, { qty: number; by?: string }>;
+// Návrh objednávky úseku od vedoucího na směně – ty ho převezmeš do košíku (a upravíš), nebo zamítneš.
+type OrderProposal = {
+  id: string; by: string; byName: string; day: number; at: number; cats: Category[];
+  items: { id: string; qty: number }[]; state: "Čeká" | "Převzato" | "Zamítnuto"; note?: string;
+};
 const ORD_CSS = `
 .ord { margin-top: 14px; display: grid; gap: 14px; }
-.ord-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-.ord-box { background: #fff; border: 1px solid #e7ebf2; border-radius: 16px; padding: 14px 16px; }
+.ord-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.ord-box { background: #fff; border: 1px solid #e7ebf2; border-radius: 16px; padding: 13px 16px; }
 .ord-box span { font-size: 12px; color: #667085; font-weight: 600; }
 .ord-box strong { display: block; font-size: 20px; color: #101828; margin: 3px 0 2px; }
 .ord-box small { font-size: 12px; color: #667085; }
 .ord-box.dark { background: linear-gradient(135deg, #172554, #1e40af); color: #fff; border: 0; }
 .ord-box.dark span, .ord-box.dark small { color: rgba(255,255,255,.8); }
 .ord-box.dark strong { color: #fff; }
-.ord-mode { display: flex; gap: 8px; flex-wrap: wrap; }
-.ord-mode button { flex: 1; min-width: 220px; text-align: left; border: 1.5px solid #e4e7ec; background: #fff; border-radius: 14px; padding: 10px 14px; cursor: pointer; font: inherit; color: #344054; }
-.ord-mode button b { display: block; font-size: 14px; color: #101828; }
-.ord-mode button small { font-size: 12px; color: #667085; }
-.ord-mode button.on { border-color: #2563eb; background: #eff4ff; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
-.ord-mode button.on.exp { border-color: #d97706; background: #fffbeb; box-shadow: 0 0 0 3px rgba(217,119,6,.14); }
-.ord-card { background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; padding: 16px 18px; }
-.ord-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
-.ord-tools .grow { flex: 1; }
-.ord-btn { border: 1px solid #d0d5dd; background: #fff; color: #344054; border-radius: 10px; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.ord-cal { background: #fff; border: 1px solid #e7ebf2; border-radius: 16px; padding: 12px 14px; }
+.ord-cal h3 { margin: 0 0 8px; font-size: 13px; color: #344054; }
+.ord-cal-row { display: grid; grid-template-columns: repeat(7, minmax(96px, 1fr)); gap: 6px; overflow-x: auto; }
+.ord-cal-d { border: 1px solid #eef1f6; border-radius: 12px; padding: 7px 8px; background: #fcfcfd; min-width: 96px; }
+.ord-cal-d.next { border-color: #2563eb; background: #f5f8ff; }
+.ord-cal-d b { display: block; font-size: 12px; color: #101828; }
+.ord-cal-d small { font-size: 11px; color: #667085; }
+.ord-cal-d .ics { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
+.ord-cal-d .ics i { font-style: normal; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; }
+.ord-cal-d .cart { margin-top: 5px; font-size: 11px; font-weight: 700; color: #1d4ed8; }
+.ord-props { display: grid; gap: 8px; }
+.ord-prop { background: #fffcf5; border: 1px solid #fedf89; border-radius: 16px; padding: 12px 14px; }
+.ord-prop-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ord-prop-h .av { width: 34px; height: 34px; border-radius: 50%; background: #f79009; color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 12px; flex: 0 0 34px; }
+.ord-prop-h .who { flex: 1; min-width: 180px; }
+.ord-prop-h .who strong { display: block; font-size: 14px; color: #101828; }
+.ord-prop-h .who small { font-size: 12px; color: #667085; }
+.ord-prop-list { margin-top: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
+.ord-prop-list div { background: #fff; border: 1px solid #f5e1b5; border-radius: 10px; padding: 6px 9px; font-size: 12px; color: #344054; display: flex; justify-content: space-between; gap: 8px; }
+.ord-prop-list div b { color: #101828; white-space: nowrap; }
+.ord-prop-list div em { font-style: normal; color: #98a2b3; white-space: nowrap; }
+.ord-main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+.ord-shop { background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; padding: 14px 16px; min-width: 0; }
+.ord-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.ord-tools input { flex: 1; min-width: 180px; border: 1px solid #d0d5dd; border-radius: 10px; padding: 8px 12px; font: inherit; font-size: 13px; }
+.ord-btn { border: 1px solid #d0d5dd; background: #fff; color: #344054; border-radius: 10px; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .ord-btn:hover { background: #f9fafb; }
 .ord-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+.ord-btn.primary:hover { background: #1d4ed8; }
 .ord-btn.primary.exp { background: #d97706; border-color: #d97706; }
+.ord-btn.ghost { border-color: transparent; color: #667085; }
 .ord-btn:disabled { opacity: .45; cursor: not-allowed; }
 .ord-cats { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
 .ord-cats button { border: 1px solid #e4e7ec; background: #fff; border-radius: 20px; padding: 5px 12px; font: inherit; font-size: 12px; font-weight: 700; color: #475467; cursor: pointer; }
 .ord-cats button.on { background: #101828; color: #fff; border-color: #101828; }
 .ord-cats button i { font-style: normal; margin-left: 5px; background: #fee4e2; color: #b42318; border-radius: 10px; padding: 0 6px; }
-.ord-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.ord-table th { text-align: left; font-size: 11px; color: #667085; text-transform: uppercase; letter-spacing: .05em; padding: 6px 8px; border-bottom: 1px solid #e7ebf2; white-space: nowrap; }
-.ord-table td { padding: 8px; border-bottom: 1px solid #f2f4f7; vertical-align: middle; }
-.ord-table tr.cat td { background: #f8fafc; font-weight: 800; color: #101828; font-size: 12px; padding: 6px 8px; }
-.ord-table tr.has td { background: #f5f8ff; }
-.ord-name strong { display: block; color: #101828; }
-.ord-name small { color: #98a2b3; font-size: 11px; }
-.ord-bar { width: 90px; height: 6px; border-radius: 6px; background: #eef1f6; overflow: hidden; margin-top: 4px; }
-.ord-bar i { display: block; height: 100%; }
-.ord-days { font-weight: 800; border-radius: 8px; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+.ord-cats button i.b { background: #dbeafe; color: #1d4ed8; }
+.ord-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.ord-tile { position: relative; border: 1.5px solid #eaecf0; border-radius: 16px; padding: 11px 12px; background: #fff; display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, box-shadow .15s; }
+.ord-tile:hover { border-color: #c7d2e5; box-shadow: 0 4px 14px rgba(16,24,40,.06); }
+.ord-tile.in { border-color: #2563eb; background: #fbfcff; box-shadow: 0 0 0 3px rgba(37,99,235,.10); }
+.ord-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ord-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; font-weight: 800; flex: 0 0 34px; }
+.ord-days { font-weight: 800; border-radius: 8px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
 .ord-days.bad { background: #fee4e2; color: #b42318; } .ord-days.warn { background: #fef0c7; color: #93370d; } .ord-days.ok { background: #dcfae6; color: #067647; }
-.ord-rec { border: 1px dashed #b2ccff; background: #f5f8ff; color: #1d4ed8; border-radius: 8px; padding: 3px 8px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; white-space: nowrap; }
-.ord-rec:disabled { border-color: #e4e7ec; background: #fff; color: #98a2b3; cursor: default; }
+.ord-tile-name { font-size: 13.5px; font-weight: 700; color: #101828; line-height: 1.25; min-height: 34px; }
+.ord-tile-sub { font-size: 11px; color: #98a2b3; margin-top: -4px; }
+.ord-stock { height: 8px; border-radius: 8px; background: #f2f4f7; overflow: hidden; display: flex; }
+.ord-stock i { display: block; height: 100%; }
+.ord-stock-l { font-size: 11px; color: #667085; display: flex; gap: 8px; flex-wrap: wrap; }
+.ord-stock-l span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 4px; background: var(--c); }
+.ord-deliv { font-size: 11px; color: #475467; background: #f8fafc; border-radius: 8px; padding: 4px 7px; }
+.ord-deliv.later { background: #fffaeb; color: #93370d; }
+.ord-tile-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; padding-top: 4px; }
+.ord-rec { border: 1px dashed #b2ccff; background: #f5f8ff; color: #1d4ed8; border-radius: 8px; padding: 4px 7px; font: inherit; font-size: 11px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.ord-okk { font-size: 11px; font-weight: 700; color: #067647; }
 .ord-qty { display: inline-flex; align-items: center; border: 1px solid #d0d5dd; border-radius: 10px; overflow: hidden; background: #fff; }
 .ord-qty button { border: 0; background: #f9fafb; width: 28px; height: 30px; font-size: 15px; font-weight: 800; cursor: pointer; color: #344054; }
-.ord-qty input { width: 54px; border: 0; text-align: center; font: inherit; font-weight: 800; font-size: 13px; height: 30px; color: #101828; }
-.ord-sum { position: sticky; bottom: 0; z-index: 3; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: #101828; color: #fff; border-radius: 16px; padding: 12px 16px; box-shadow: 0 10px 28px rgba(16,24,40,.25); }
-.ord-sum .grow { flex: 1; min-width: 200px; font-size: 13px; color: rgba(255,255,255,.85); }
-.ord-sum strong { font-size: 18px; color: #fff; }
-.ord-sum .warn { color: #fda29b; font-weight: 700; }
+.ord-qty button:disabled { color: #d0d5dd; cursor: default; }
+.ord-qty input { width: 44px; border: 0; text-align: center; font: inherit; font-weight: 800; font-size: 13px; height: 30px; color: #101828; }
+.ord-by { position: absolute; top: -9px; right: 10px; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 1px 7px; background: #2563eb; color: #fff; }
+.ord-by.sys { background: #7a5af8; } .ord-by.lead { background: #f79009; }
+.ord-full { font-size: 11px; color: #b42318; font-weight: 700; }
+.ord-cart { position: sticky; top: 12px; background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; max-height: calc(100vh - 24px); }
+.ord-cart-h { padding: 12px 14px; border-bottom: 1px solid #eef1f6; }
+.ord-cart-h h3 { margin: 0 0 8px; font-size: 15px; color: #101828; display: flex; justify-content: space-between; align-items: center; }
+.ord-seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #d0d5dd; border-radius: 10px; overflow: hidden; }
+.ord-seg button { border: 0; background: #fff; font: inherit; font-size: 12px; font-weight: 700; color: #475467; padding: 7px 6px; cursor: pointer; text-align: center; }
+.ord-seg button + button { border-left: 1px solid #d0d5dd; }
+.ord-seg button.on { background: #eff4ff; color: #1d4ed8; }
+.ord-seg button.on.exp { background: #fffbeb; color: #b54708; }
+.ord-seg small { display: block; font-weight: 500; font-size: 10.5px; color: #667085; }
+.ord-cart-b { overflow-y: auto; padding: 6px 14px 10px; flex: 1; }
+.ord-cart-g { font-size: 11px; font-weight: 800; color: #475467; text-transform: uppercase; letter-spacing: .04em; padding: 10px 0 4px; display: flex; justify-content: space-between; }
+.ord-line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid #f2f4f7; font-size: 12.5px; }
+.ord-line strong { display: block; color: #101828; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ord-line small { font-size: 11px; color: #98a2b3; }
+.ord-line .pr { font-weight: 700; color: #344054; white-space: nowrap; }
+.ord-x { border: 0; background: transparent; color: #98a2b3; font-size: 16px; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+.ord-x:hover { background: #fee4e2; color: #b42318; }
+.ord-cart-empty { text-align: center; color: #98a2b3; font-size: 13px; padding: 24px 6px; display: grid; gap: 10px; justify-items: center; }
+.ord-cart-f { border-top: 1px solid #eef1f6; padding: 12px 14px; background: #fcfcfd; display: grid; gap: 6px; }
+.ord-cart-f .row { display: flex; justify-content: space-between; font-size: 13px; color: #475467; }
+.ord-cart-f .row.tot { font-size: 16px; font-weight: 800; color: #101828; }
+.ord-cart-f .warn { color: #b42318; font-size: 12px; font-weight: 700; }
+.ord-cart-f .ord-btn.primary { width: 100%; padding: 10px 12px; font-size: 14px; }
+.ord-mini { display: none; }
+@media (max-width: 1100px) {
+  .ord-main { grid-template-columns: 1fr; }
+  .ord-cart { position: static; max-height: none; }
+  .ord-mini { display: flex; position: sticky; bottom: 10px; z-index: 5; gap: 10px; align-items: center; background: #101828; color: #fff; border-radius: 14px; padding: 10px 14px; box-shadow: 0 10px 28px rgba(16,24,40,.25); font-size: 13px; }
+  .ord-mini span { flex: 1; }
+}
 `;
+const CAT_TINT: Partial<Record<Category, [string, string]>> = {
+  "MOPRO": ["#e0f2fe", "#0369a1"], "TIKO": ["#e0e7ff", "#4338ca"], "MASO": ["#fee4e2", "#b42318"],
+  "Ovoce a zelenina": ["#dcfae6", "#067647"], "Pečivo": ["#fef0c7", "#93370d"], "Trvanlivé a koření": ["#f4ebff", "#6941c6"],
+  "Sladké a slané": ["#fce7f6", "#c11574"], "Nápoje": ["#cff9fe", "#0e7090"], "Drogerie": ["#f2f4f7", "#475467"],
+};
+const tintOf = (c: Category): [string, string] => CAT_TINT[c] ?? ["#f2f4f7", "#475467"];
+const initialsOf = (name: string) => name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+type OrderBits = {
+  draft: OrderDraft;
+  setDraft: React.Dispatch<React.SetStateAction<OrderDraft>>;
+  proposals: OrderProposal[];
+  onTake: (id: string) => void;
+  onReject: (id: string) => void;
+};
 
-function OrderPanel({ products, day, absHour, cash, onSend }: {
+function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDraft, proposals, onTake, onReject }: OrderBits & {
   products: Product[];
   day: number;
   absHour: number;
   cash: number;
+  dateOf: (d: number) => string;
   onSend: (lines: { id: string; qty: number }[], express: boolean) => void;
 }) {
-  const [qty, setQty] = useState<Record<string, number>>({});
   const [express, setExpress] = useState(false);
-  const [cat, setCat] = useState<Category | "Vše" | "Dochází">("Dochází");
+  const [cat, setCat] = useState<Category | "Vše" | "Dochází" | "Košík">("Dochází");
+  const [query, setQuery] = useState("");
+  const [openProp, setOpenProp] = useState<string | null>(null);
+  const [info, setInfo] = useState("");
+  const cartRef = useRef<HTMLDivElement | null>(null);
   const T = nextDelivery(absHour);
-  const cutoffIn = T - 8 - absHour; // hodin do uzávěrky (22:00)
+  const cutoffIn = T - (24 + DELIVERY_H - ORDER_CUTOFF_H) - absHour; // hodin do uzávěrky (22:00)
   const room = (p: Product) => Math.max(0, whCap(p) - p.warehouse - p.ordered);
-  const set = (p: Product, n: number) => {
-    const pack = packOf(p);
-    const v = Math.max(0, Math.min(Math.floor(room(p) / pack) * pack || room(p), Math.round(n)));
-    setQty((q) => ({ ...q, [p.id]: v }));
-  };
-  const urgent = (p: Product) => daysLeft(p, day) < 1.5 && room(p) > 0;
-  const list = products.filter((p) => !p.rescue && (cat === "Vše" ? true : cat === "Dochází" ? urgent(p) : p.category === cat));
-  const lines = products.filter((p) => (qty[p.id] ?? 0) > 0).map((p) => ({ p, q: qty[p.id] }));
-  const goods = lines.reduce((n, x) => n + orderCost(x.p, x.q), 0);
-  const fee = express ? expressFee(goods) : 0;
-  const total = goods + fee;
-  const takeRec = (items: Product[]) => setQty((q) => {
-    const next = { ...q };
-    items.forEach((p) => { const r = recommendQty(p, absHour, day); if (r > 0) next[p.id] = r; });
+  const orderable = (p: Product) => !p.rescue && !p.promo;
+  const qtyOf = (p: Product) => draft[p.id]?.qty ?? 0;
+  const clampQ = (p: Product, n: number) => Math.max(0, Math.min(Math.floor(room(p) / packOf(p)) * packOf(p) || room(p), Math.round(n)));
+  const set = (p: Product, n: number, by?: string) => setDraft((d) => {
+    const v = clampQ(p, n);
+    const next = { ...d };
+    if (v <= 0) delete next[p.id]; else next[p.id] = { qty: v, by };
     return next;
   });
-  const cats = CATEGORIES.map((c) => ({ ...c, n: products.filter((p) => p.category === c.name && urgent(p)).length }));
+  const atOf = (p: Product) => (express ? absHour + EXPRESS_HOURS : nextDeliveryFor(p.category, absHour));
+  const urgent = (p: Product) => orderable(p) && daysLeft(p, day) < 1.5 && room(p) > 0;
+  const productOf = (id: string) => products.find((p) => p.id === id);
+
+  const lines = products.filter((p) => qtyOf(p) > 0).map((p) => ({ p, q: qtyOf(p), at: atOf(p), by: draft[p.id]?.by }));
+  const goods = lines.reduce((n, x) => n + orderCost(x.p, x.q), 0);
+  const fee = express && lines.length ? expressFee(goods) : 0;
+  const total = goods + fee;
+  const groups = [...new Set(lines.map((x) => x.at))].sort((a, b) => a - b).map((at) => ({ at, items: lines.filter((x) => x.at === at) }));
+
+  // Návrh systému: doporučené množství všeho, co jede nejbližším závozem (co už máš v košíku sám, nepřepisuje).
+  const prepare = () => {
+    const next = { ...draft };
+    let n = 0;
+    products.forEach((p) => {
+      if (!orderable(p) || (next[p.id] && next[p.id].by !== "sys")) return;
+      if (nextDeliveryFor(p.category, absHour) !== T) return;
+      const r = recommendQty(p, absHour, day);
+      if (r > 0) { next[p.id] = { qty: r, by: "sys" }; n++; }
+    });
+    setDraft(next);
+    setInfo(n ? `✨ Návrh hotový: ${n} položek na závoz ${hourLabel(T, day)}. Projdi košík a uprav, co je potřeba.` : "✓ Na nejbližší závoz není potřeba nic objednávat.");
+    if (n) setCat("Košík");
+  };
+  const clear = () => { setDraft({}); setInfo(""); };
   const send = () => {
     if (!lines.length) return;
     if (total > cash && !window.confirm(`Objednávka (${money(total)}) je vyšší než peníze na účtu (${money(cash)}). Účet půjde do mínusu. Odeslat?`)) return;
     onSend(lines.map((x) => ({ id: x.p.id, qty: x.q })), express);
-    setQty({});
+    setInfo("");
   };
-  const grouped = CATEGORIES.map((c) => ({ c, items: list.filter((p) => p.category === c.name) })).filter((g) => g.items.length);
+
+  const pending = proposals.filter((x) => x.state === "Čeká" && x.day === day);
+  const decidedToday = proposals.filter((x) => x.state !== "Čeká" && x.day === day);
+  const q = query.trim().toLowerCase();
+  const list = products
+    .filter(orderable)
+    .filter((p) => (cat === "Vše" ? true : cat === "Dochází" ? urgent(p) : cat === "Košík" ? qtyOf(p) > 0 : p.category === cat))
+    .filter((p) => !q || p.name.toLowerCase().includes(q))
+    .sort((a, b) => Math.min(30, daysLeft(a, day)) - Math.min(30, daysLeft(b, day)) || a.name.localeCompare(b.name, "cs"));
+  const cats = CATEGORIES.filter((c) => c.name !== "Akční zboží").map((c) => ({ ...c, n: products.filter((p) => p.category === c.name && urgent(p)).length }));
+  const firstDay = Math.floor(T / 24) + 1;
+  const calendar = Array.from({ length: 7 }, (_, i) => firstDay + i).map((d) => ({
+    d, cats: cats.filter((c) => deliversOn(c.name, d)),
+    cart: lines.filter((x) => Math.floor(x.at / 24) + 1 === d && !express).length,
+  }));
+  const byLabel = (by?: string) => (by === "sys" ? { cls: "sys", t: "návrh systému" } : by ? { cls: "lead", t: `od ${proposals.find((x) => x.by === by)?.byName.split(" ")[0] ?? "vedoucího"}` } : { cls: "", t: "ty" });
 
   return (
     <div className="ord">
@@ -7027,7 +7163,7 @@ function OrderPanel({ products, day, absHour, cash, onSend }: {
         <div className="ord-box">
           <span>Na cestě</span>
           <strong>{products.filter((p) => p.ordered > 0).length} položek</strong>
-          <small>{products.reduce((n, p) => n + p.ordered, 0)} ks · {products.some((p) => inboundOf(p).some((x) => x.express)) ? "⚡ i expres" : "běžný závoz"}</small>
+          <small>{products.reduce((n, p) => n + p.ordered, 0)} ks · {products.some((p) => inboundOf(p).some((x) => x.express)) ? "⚡ i expres" : "běžné závozy"}</small>
         </div>
         <div className="ord-box">
           <span>Brzy dojde</span>
@@ -7036,97 +7172,179 @@ function OrderPanel({ products, day, absHour, cash, onSend }: {
         </div>
       </div>
 
-      <div className="ord-mode">
-        <button className={!express ? "on" : ""} onClick={() => setExpress(false)}>
-          <b>▤ Běžná objednávka</b>
-          <small>Dorazí {hourLabel(T, day)} · bez příplatku · objednávej do {ORDER_CUTOFF_H}:00</small>
-        </button>
-        <button className={express ? "on exp" : ""} onClick={() => setExpress(true)}>
-          <b>⚡ Expres</b>
-          <small>Dorazí do {EXPRESS_HOURS} h ({hourLabel(absHour + EXPRESS_HOURS, day)}) · příplatek {Math.round(EXPRESS_SURCHARGE * 100)} %, min. {money(EXPRESS_MIN_FEE)}</small>
-        </button>
-      </div>
-
-      <div className="ord-card">
-        <div className="ord-cats">
-          <button className={cat === "Dochází" ? "on" : ""} onClick={() => setCat("Dochází")}>⚠ Brzy dojde<i>{products.filter(urgent).length}</i></button>
-          <button className={cat === "Vše" ? "on" : ""} onClick={() => setCat("Vše")}>Vše ({products.length})</button>
-          {cats.map((c) => (
-            <button key={c.name} className={cat === c.name ? "on" : ""} onClick={() => setCat(c.name)}>{c.icon} {c.name}{c.n > 0 && <i>{c.n}</i>}</button>
+      <div className="ord-cal">
+        <h3>🚚 Závozy na příští týden <span style={{ fontWeight: 500, color: "#667085" }}>· čerstvé chodí denně, ostatní jen v závozové dny – objednávej do 22:00 den předem</span></h3>
+        <div className="ord-cal-row">
+          {calendar.map((c) => (
+            <div key={c.d} className={`ord-cal-d ${c.d === firstDay ? "next" : ""}`}>
+              <b>{c.d === day ? "Dnes" : c.d === day + 1 ? "Zítra" : WEEKDAYS[weekdayIndex(c.d)]}</b>
+              <small>{DAY_SHORT[weekdayIndex(c.d)]} {dateOf(c.d)} · 6:00</small>
+              <div className="ics">
+                {c.cats.map((x) => { const [bg, fg] = tintOf(x.name); return <i key={x.name} title={x.name} style={{ background: bg, color: fg }}>{x.icon}</i>; })}
+              </div>
+              {c.cart > 0 && <div className="cart">🛒 {c.cart} v košíku</div>}
+            </div>
           ))}
         </div>
-        <div className="ord-tools">
-          <span className="grow" style={{ fontSize: 13, color: "#667085" }}>
-            Doporučení = prodej do dalšího závozu po tom nejbližším + minimum na regálu, zaokrouhleno na balení. Čerstvé jen na tolik dní, kolik vydrží.
-          </span>
-          <button className="ord-btn" onClick={() => takeRec(list)}>✓ Převzít doporučení ({cat === "Vše" ? "vše" : cat === "Dochází" ? "brzy dojde" : cat})</button>
-          <button className="ord-btn" onClick={() => setQty({})} disabled={!lines.length}>Vynulovat</button>
-        </div>
+      </div>
 
-        {list.length === 0 ? (
-          <div className="empty-employees">{cat === "Dochází" ? "✓ Nic nedochází – zásoby vydrží aspoň 1,5 dne." : "Žádné zboží."}</div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table className="ord-table">
-              <thead>
-                <tr><th>Zboží</th><th>Regál</th><th>Sklad / kapacita</th><th>Na cestě</th><th>Prodej / den</th><th>Vydrží</th><th>Doporučeno</th><th>Objednat</th><th style={{ textAlign: "right" }}>Cena</th></tr>
-              </thead>
-              <tbody>
-                {grouped.map(({ c, items }) => [
-                  <tr key={c.name} className="cat"><td colSpan={9}>{c.icon} {c.name}</td></tr>,
-                  ...items.map((p) => {
-                    const dl = daysLeft(p, day);
-                    const rec = recommendQty(p, absHour, day);
-                    const q = qty[p.id] ?? 0;
-                    const pack = packOf(p);
-                    const cap = whCap(p);
-                    const fill = (p.warehouse + p.ordered + q) / cap;
-                    const expired = p.shelf > 0 && p.expires < day;
-                    return (
-                      <tr key={p.id} className={q > 0 ? "has" : ""}>
-                        <td className="ord-name"><strong>{p.name}{isBake(p) ? " – polotovar" : ""}</strong><small>{money(p.price)} · balení {pack} ks · {isBake(p) ? `mražený polotovar, po upečení vydrží ${p.shelfLife} d` : `trvanlivost ${p.shelfLife > 60 ? "dlouhá" : `${p.shelfLife} d`}`}</small></td>
-                        <td>{p.shelf}/{p.max}{expired && <div style={{ color: "#b42318", fontSize: 11, fontWeight: 700 }}>prošlé</div>}</td>
-                        <td>
-                          {p.warehouse} / {cap}
-                          <div className="ord-bar"><i style={{ width: `${Math.min(100, fill * 100)}%`, background: fill > 0.95 ? "#d92d20" : fill > 0.75 ? "#f59e0b" : "#2563eb" }} /></div>
-                        </td>
-                        <td>{p.ordered ? <span title={inboundOf(p).map((x) => `${x.qty} ks · ${hourLabel(x.at, day)}${x.express ? " (expres)" : ""}`).join("\n")}>{p.ordered} ks{inboundOf(p).some((x) => x.express) ? " ⚡" : ""}<div style={{ fontSize: 11, color: "#667085" }}>{p.orderAt != null ? hourLabel(p.orderAt, day) : ""}</div></span> : <span style={{ color: "#98a2b3" }}>–</span>}</td>
-                        <td>{Math.round(dailySales(p))} ks</td>
-                        <td><span className={`ord-days ${dl < 1 ? "bad" : dl < 2 ? "warn" : "ok"}`}>{dl >= 30 ? "30+ d" : `${dl.toFixed(1).replace(".", ",")} d`}</span></td>
-                        <td><button className="ord-rec" disabled={rec === 0} onClick={() => set(p, rec)} title="Kliknutím převezmeš">{rec ? `${rec} ks` : "není třeba"}</button></td>
-                        <td>
-                          <span className="ord-qty">
-                            <button onClick={() => set(p, q - pack)} aria-label="Méně">−</button>
-                            <input value={q || ""} placeholder="0" inputMode="numeric" onChange={(e) => set(p, Number(e.target.value.replace(/\D/g, "")) || 0)} />
-                            <button onClick={() => set(p, q + pack)} aria-label="Více" disabled={room(p) - q < 1}>+</button>
-                          </span>
-                          {room(p) === 0 && <div style={{ fontSize: 11, color: "#b42318", fontWeight: 700 }}>sklad plný</div>}
-                        </td>
-                        <td style={{ textAlign: "right", fontWeight: 700, whiteSpace: "nowrap" }}>{q ? money(orderCost(p, q)) : "–"}</td>
-                      </tr>
-                    );
-                  }),
-                ])}
-              </tbody>
-            </table>
+      {pending.length > 0 && (
+        <div className="ord-props">
+          {pending.map((x) => {
+            const sum = x.items.reduce((n, it) => { const p = productOf(it.id); return n + (p ? orderCost(p, it.qty) : 0); }, 0);
+            const open = openProp === x.id;
+            return (
+              <div key={x.id} className="ord-prop">
+                <div className="ord-prop-h">
+                  <span className="av">{initialsOf(x.byName)}</span>
+                  <div className="who">
+                    <strong>{x.byName} připravil(a) objednávku úseku</strong>
+                    <small>{x.cats.join(", ")} · v {pad(x.at % 24)}:00 · {x.items.length} položek · {money(sum)} · na závoz {hourLabel(T, day)}</small>
+                  </div>
+                  <button className="ord-btn ghost" onClick={() => setOpenProp(open ? null : x.id)}>{open ? "Skrýt" : "Zobrazit položky"}</button>
+                  <button className="ord-btn" onClick={() => onReject(x.id)}>Zamítnout</button>
+                  <button className="ord-btn primary" onClick={() => { onTake(x.id); setCat("Košík"); }}>✓ Převzít do košíku</button>
+                </div>
+                {open && (
+                  <div className="ord-prop-list">
+                    {x.items.map((it) => {
+                      const p = productOf(it.id);
+                      if (!p) return null;
+                      const r = recommendQty(p, absHour, day);
+                      return <div key={it.id}><span>{p.name}</span><span><b>{it.qty} ks</b> <em>· dopor. {r || 0}</em></span></div>;
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="ord-main">
+        <div className="ord-shop">
+          <div className="ord-tools">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="🔍 Hledat zboží…" />
+            <button className="ord-btn primary" onClick={prepare}>✨ Připravit návrh objednávky</button>
           </div>
-        )}
+          {info && <div style={{ fontSize: 13, color: "#344054", background: "#f5f8ff", border: "1px solid #d1e0ff", borderRadius: 10, padding: "8px 12px", marginBottom: 10 }}>{info}</div>}
+          <div className="ord-cats">
+            <button className={cat === "Dochází" ? "on" : ""} onClick={() => setCat("Dochází")}>⚠ Brzy dojde{products.some(urgent) && <i>{products.filter(urgent).length}</i>}</button>
+            <button className={cat === "Košík" ? "on" : ""} onClick={() => setCat("Košík")}>🛒 V košíku{lines.length > 0 && <i className="b">{lines.length}</i>}</button>
+            <button className={cat === "Vše" ? "on" : ""} onClick={() => setCat("Vše")}>Vše</button>
+            {cats.map((c) => (
+              <button key={c.name} className={cat === c.name ? "on" : ""} onClick={() => setCat(c.name)} title={`Závoz: ${deliveryDaysText(c.name)}`}>{c.icon} {c.name}{c.n > 0 && <i>{c.n}</i>}</button>
+            ))}
+          </div>
+          {list.length === 0 ? (
+            <div className="empty-employees">{cat === "Dochází" ? "✓ Nic nedochází – zásoby vydrží aspoň 1,5 dne." : cat === "Košík" ? "Košík je prázdný – přidej zboží nebo klikni na Připravit návrh objednávky." : "Žádné zboží."}</div>
+          ) : (
+            <div className="ord-grid">
+              {list.map((p) => {
+                const dl = daysLeft(p, day);
+                const rec = recommendQty(p, absHour, day);
+                const qn = qtyOf(p);
+                const pack = packOf(p);
+                const capAll = p.max + whCap(p);
+                const pct = (n: number) => `${Math.min(100, (n / capAll) * 100)}%`;
+                const at = atOf(p);
+                const later = !express && at !== T;
+                const [bg, fg] = tintOf(p.category);
+                const b = qn > 0 ? byLabel(draft[p.id]?.by) : null;
+                return (
+                  <div key={p.id} className={`ord-tile ${qn > 0 ? "in" : ""}`}>
+                    {b && <span className={`ord-by ${b.cls}`}>{b.t}</span>}
+                    <div className="ord-tile-top">
+                      <span className="ord-ico" style={{ background: bg, color: fg }}>{CATEGORIES.find((c) => c.name === p.category)?.icon}</span>
+                      <span className={`ord-days ${dl < 1 ? "bad" : dl < 2 ? "warn" : "ok"}`} title="Na kolik dní vydrží regál + sklad + co je na cestě">vydrží {dl >= 30 ? "30+ d" : `${dl.toFixed(1).replace(".", ",")} d`}</span>
+                    </div>
+                    <div className="ord-tile-name">{p.name}{isBake(p) ? " – polotovar" : ""}</div>
+                    <div className="ord-tile-sub">{money(p.price)} · balení {pack} ks · {Math.round(dailySales(p))} ks/den</div>
+                    <div className="ord-stock" title={`Regál ${p.shelf}/${p.max} · sklad ${p.warehouse}/${whCap(p)} · na cestě ${p.ordered} · v košíku ${qn}`}>
+                      <i style={{ width: pct(p.shelf), background: "#475467" }} />
+                      <i style={{ width: pct(p.warehouse), background: "#2563eb" }} />
+                      <i style={{ width: pct(p.ordered), background: "#93c5fd" }} />
+                      <i style={{ width: pct(qn), background: "#12b76a" }} />
+                    </div>
+                    <div className="ord-stock-l">
+                      <span style={{ ["--c" as string]: "#475467" } as React.CSSProperties}>regál {p.shelf}</span>
+                      <span style={{ ["--c" as string]: "#2563eb" } as React.CSSProperties}>sklad {p.warehouse}</span>
+                      {p.ordered > 0 && <span style={{ ["--c" as string]: "#93c5fd" } as React.CSSProperties}>cesta {p.ordered}</span>}
+                    </div>
+                    <div className={`ord-deliv ${later ? "later" : ""}`}>
+                      {express ? `⚡ expres ${hourLabel(at, day)}` : `🚚 ${hourLabel(at, day)}`}{later ? ` · závoz ${deliveryDaysText(p.category)}` : ""}
+                    </div>
+                    <div className="ord-tile-foot">
+                      {rec > 0
+                        ? <button className="ord-rec" onClick={() => set(p, rec, "sys")} title="Kliknutím dáš doporučené množství do košíku">dopor. {rec} ks</button>
+                        : room(p) === 0 ? <span className="ord-full">sklad plný</span> : <span className="ord-okk">✓ stačí</span>}
+                      <span className="ord-qty">
+                        <button onClick={() => set(p, qn - pack)} disabled={qn === 0} aria-label="Méně">−</button>
+                        <input value={qn || ""} placeholder="0" inputMode="numeric" onChange={(e) => set(p, Number(e.target.value.replace(/\D/g, "")) || 0)} />
+                        <button onClick={() => set(p, qn + pack)} disabled={room(p) - qn < 1} aria-label="Více">+</button>
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {decidedToday.length > 0 && (
+            <div style={{ marginTop: 12, fontSize: 12, color: "#667085" }}>
+              Dnešní návrhy vedoucích: {decidedToday.map((x) => `${x.byName.split(" ")[0]} (${x.cats.join(", ")}) – ${x.state.toLowerCase()}`).join(" · ")}
+            </div>
+          )}
+        </div>
+
+        <div className="ord-cart" ref={cartRef}>
+          <div className="ord-cart-h">
+            <h3>🛒 Košík <span style={{ fontSize: 12, color: "#667085", fontWeight: 600 }}>{lines.length ? `${lines.length} položek · ${lines.reduce((n, x) => n + x.q, 0)} ks` : "prázdný"}</span></h3>
+            <div className="ord-seg">
+              <button className={!express ? "on" : ""} onClick={() => setExpress(false)}>▤ Běžná<small>závoz 6:00 · bez příplatku</small></button>
+              <button className={express ? "on exp" : ""} onClick={() => setExpress(true)}>⚡ Expres<small>do {EXPRESS_HOURS} h · +{Math.round(EXPRESS_SURCHARGE * 100)} %</small></button>
+            </div>
+          </div>
+          <div className="ord-cart-b">
+            {!lines.length ? (
+              <div className="ord-cart-empty">
+                Zatím tu nic není. Přidej zboží v dlaždicích, převezmi návrh od vedoucího, nebo si nech připravit návrh.
+                <button className="ord-btn" onClick={prepare}>✨ Připravit návrh</button>
+              </div>
+            ) : groups.map((g) => (
+              <div key={g.at}>
+                <div className="ord-cart-g"><span>{express ? "⚡ Expres" : "🚚 Závoz"} {hourLabel(g.at, day)}</span><span>{money(g.items.reduce((n, x) => n + orderCost(x.p, x.q), 0))}</span></div>
+                {g.items.map((x) => (
+                  <div key={x.p.id} className="ord-line">
+                    <div style={{ minWidth: 0 }}>
+                      <strong title={x.p.name}>{x.p.name}</strong>
+                      <small>{x.q} ks · {byLabel(x.by).t}</small>
+                    </div>
+                    <span className="pr">{money(orderCost(x.p, x.q))}</span>
+                    <button className="ord-x" onClick={() => set(x.p, 0)} title="Odebrat z košíku">×</button>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="ord-cart-f">
+            <div className="row"><span>Zboží</span><span>{money(goods)}</span></div>
+            {express && <div className="row"><span>Příplatek za expres</span><span>{money(fee)}</span></div>}
+            <div className="row tot"><span>Celkem</span><span>{money(total)}</span></div>
+            {total > cash && lines.length > 0 && <div className="warn">Na účtu je jen {money(cash)} – účet půjde do mínusu.</div>}
+            <button className={`ord-btn primary ${express ? "exp" : ""}`} disabled={!lines.length} onClick={send}>
+              {express ? `⚡ Odeslat expres (do ${EXPRESS_HOURS} h)` : groups.length > 1 ? `Odeslat objednávku · ${groups.length} závozy` : `Odeslat objednávku · ${lines.length ? hourLabel(groups[0].at, day) : "závoz"}`}
+            </button>
+            {lines.length > 0 && <button className="ord-btn ghost" onClick={clear}>Vyprázdnit košík</button>}
+          </div>
+        </div>
       </div>
 
-      <div className="ord-sum">
-        <div className="grow">
-          {lines.length ? `${lines.length} položek · ${lines.reduce((n, x) => n + x.q, 0)} ks` : "Zatím nic v objednávce – zadej množství nebo převezmi doporučení."}
-          {express && fee > 0 && <div>Příplatek za expres: {money(fee)}</div>}
-          {total > cash && lines.length > 0 && <div className="warn">Na účtu je jen {money(cash)} – účet půjde do mínusu.</div>}
+      {lines.length > 0 && (
+        <div className="ord-mini">
+          <span>🛒 {lines.length} položek · <b>{money(total)}</b></span>
+          <button className="ord-btn" onClick={() => cartRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}>Košík ↓</button>
         </div>
-        <div style={{ textAlign: "right" }}>
-          <div style={{ fontSize: 12, color: "rgba(255,255,255,.7)" }}>Celkem</div>
-          <strong>{money(total)}</strong>
-        </div>
-        <button className={`ord-btn primary ${express ? "exp" : ""}`} disabled={!lines.length} onClick={send}>
-          {express ? `⚡ Odeslat expres (do ${EXPRESS_HOURS} h)` : `Odeslat objednávku · závoz ${hourLabel(T, day)}`}
-        </button>
-      </div>
+      )}
     </div>
   );
 }
@@ -7453,7 +7671,8 @@ function AwayPanel({ list, dateOf, onConfirm, onOrder }: {
   );
 }
 
-function StockPage({ products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+function StockPage({ order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+  order: OrderBits;
   bakeDay?: React.ReactNode;
   rescue?: React.ReactNode;
   hour: number;
@@ -7516,7 +7735,7 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
         <button className={`speed-button ${view === "bake" ? "selected" : ""}`} onClick={() => setView("bake")}>◐ Pekárna</button>
         <button className={`speed-button ${view === "rescue" ? "selected" : ""}`} onClick={() => setView("rescue")}>🥕 Tašky O+Z</button>
         <button className={`speed-button ${view === "order" ? "selected" : ""}`} onClick={() => setView("order")}>
-          ▤ Objednávka zboží{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
+          ▤ Objednávka zboží{order.proposals.some((x) => x.state === "Čeká" && x.day === day) ? ` · ${order.proposals.filter((x) => x.state === "Čeká" && x.day === day).length} návrh` : ""}{Object.keys(order.draft).length ? ` · 🛒 ${Object.keys(order.draft).length}` : ""}{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
         </button>
         <button className={`speed-button ${view === "incoming" ? "selected" : ""}`} onClick={() => setView("incoming")}>
           🚚 Objednáno · na cestě{incoming.length ? ` (${incoming.length})` : ""}
@@ -7575,7 +7794,7 @@ function StockPage({ products, day, tasks, employees, actions, writeOffs, absHou
           {bakeDay}
           <BakeryPanel products={products} day={day} hour={hour} woList={woList} stats={bakeStats} plan={bakePlan} onApplyPlan={onApplyBakePlan} freshName={freshName} eveningOn={eveningOn} onEvening={onEvening} />
         </>
-      ) : view === "away" ? <AwayPanel list={away} dateOf={dateOf} onConfirm={onConfirmAway} onOrder={actions.order} /> : view === "wo" ? <WriteOffPanel list={woList} day={day} dateOf={dateOf} clock={clock} /> : view === "order" ? <OrderPanel products={products} day={day} absHour={absHour} cash={cash} onSend={actions.placeOrder} /> : (
+      ) : view === "away" ? <AwayPanel list={away} dateOf={dateOf} onConfirm={onConfirmAway} onOrder={actions.order} /> : view === "wo" ? <WriteOffPanel list={woList} day={day} dateOf={dateOf} clock={clock} /> : view === "order" ? <OrderPanel {...order} products={products} day={day} absHour={absHour} cash={cash} dateOf={dateOf} onSend={actions.placeOrder} /> : (
       <div className="panel subpage-panel">
         <div className="panel-heading">
           <div>
@@ -9819,7 +10038,7 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
     { key: "autoLabels", name: "Cenovky mění lidé sami", text: "Zapnuto = když se změní cena (sleva, konec slevy, doprodej akce) nebo přijde nové zboží, volný člověk na ploše vytiskne a vymění cenovky (pár za hodinu, nejdřív ty, kde je na cenovce nižší cena). Vypnuto = měníš je ty přes terminál (Cenovky) nebo v Obchodě u regálu. Špatná cenovka = stížnosti zákazníků, horší prodej a pokuta od ČOI." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
     { key: "awayRestock", name: "Doplňování, když nejsi přihlášený", text: "Zapnuto = když nejsi ve hře, lidé na směně (i na noční) sami doplní a upečou zboží, které skoro dochází, a vyřadí prošlé. Po přihlášení to najdeš v Zásobách → Doplněno bez tebe a jen to odklikneš. Když je prázdný i sklad, zapíšou, co je potřeba objednat." },
-    { key: "autoOrder", name: "Automatické objednávky", text: "Každý večer ve 21:00 (před uzávěrkou) se objedná doporučené množství všeho, co dochází. Zaplatí se hned, dorazí ráno v 6:00. Vypnuto = objednáváš sama v Zásobách → Objednávka zboží." },
+    { key: "autoOrder", name: "Automatické objednávky", text: "Každý večer ve 21:00 (před uzávěrkou) se objedná doporučené množství všeho, co dochází. Zaplatí se hned, dorazí nejbližším závozem podle sortimentu. Vypnuto = objednáváš sám v Zásobách → Objednávka zboží a vedoucí úseků ti během směny připravují návrhy objednávek ke schválení." },
   ];
   return (
     <div style={{ marginTop: 22 }}>
@@ -13331,6 +13550,9 @@ export default function Home() {
     }
   }, [productsReady, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
+  // Objednávka zboží: rozpracovaný košík (zůstane uložený) a návrhy objednávek od vedoucích úseků.
+  const [orderDraft, setOrderDraft] = usePersisted<OrderDraft>("sms-order-draft-v1", {}, isPlainObject);
+  const [orderProps, setOrderProps] = usePersisted<OrderProposal[]>("sms-order-props-v1", [], Array.isArray);
   const [awayRestocks, setAwayRestocks] = usePersisted<AwayRestock[]>("sms-away-restock-v1", [], isAwayRestocks);
   const [equipment, setEquipment] = usePersisted<Equip[]>("sms-equipment-v1", defaultEquip, isEquipList);
   // Obchod – 3D mapa: rozložení prodejny (stavěcí režim) a stav mapy (špína, pucka, výkup lahví, samoobsluha, přejímka).
@@ -14754,6 +14976,69 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMs, clockReady, chatPending.length]);
 
+  // Objednávky úseků: vedoucí na směně (9–19 h) jednou za den projde svůj úsek a připraví návrh objednávky na nejbližší závoz.
+  // Přesnost podle jeho výkonu – lepší vedoucí se trefí blíž doporučení. Napíše ti to na WhatsApp, schválíš to v Objednávce zboží.
+  useEffect(() => {
+    if (!clockReady) return;
+    const S2 = { ...DEFAULT_AUTO, ...autoSettings };
+    if (S2.autoOrder || hour < 9 || hour > 19) return;
+    const T0 = nextDelivery(absHour);
+    const made: OrderProposal[] = [];
+    LEADERS.filter((l) => l.areas.length && dutyIds.has(l.id)).forEach((l) => {
+      if (orderProps.some((x) => x.by === l.id && x.day === day) || !chance(0.35)) return;
+      // Jen úseky, které jedou nejbližším závozem a které dnes ještě nikdo jiný nenavrhl.
+      const cats = l.areas.filter((c) => c !== "Akční zboží" && nextDeliveryFor(c, absHour) === T0
+        && !orderProps.concat(made).some((x) => x.day === day && x.state !== "Zamítnuto" && x.cats.includes(c)));
+      if (!cats.length) return;
+      const perf = employees.find((e) => e.id === l.id)?.performance ?? l.performance;
+      const err = Math.max(0.04, (100 - perf) / 100 * 1.6);
+      const items = products
+        .filter((p) => cats.includes(p.category) && !p.promo && !p.rescue && !orderDraft[p.id])
+        .map((p) => {
+          const rec = recommendQty(p, absHour, day);
+          if (rec <= 0 || Math.random() < err / 3) return null; // slabší vedoucí občas něco přehlédne
+          const pack = packOf(p);
+          const room = Math.max(0, whCap(p) - p.warehouse - p.ordered);
+          const q = Math.min(Math.floor(room / pack) * pack || room, Math.max(pack, Math.round((rec * (1 + (Math.random() * 2 - 1) * err)) / pack) * pack));
+          return q > 0 ? { id: p.id, qty: q } : null;
+        })
+        .filter((x): x is { id: string; qty: number } => !!x);
+      if (!items.length) return;
+      made.push({ id: crypto.randomUUID(), by: l.id, byName: l.name, day, at: absHour, cats, items, state: "Čeká" });
+    });
+    if (!made.length) return;
+    setOrderProps((list) => [...made, ...list].slice(0, 60));
+    const ms = Date.now() + devOffset();
+    const chatOn = S2.chatIncoming !== false;
+    made.forEach((x, i) => {
+      const sum = Math.round(x.items.reduce((n, it) => { const p = products.find((q) => q.id === it.id); return n + (p ? orderCost(p, it.qty) : 0); }, 0));
+      const text = pick([
+        `Připravil(a) jsem objednávku na ${x.cats.join(", ")} na závoz ${hourLabel(T0, day)} – ${x.items.length} položek za ${money(sum)}. Mrkni na to v Objednávce zboží a schval mi to do 22:00 🙂`,
+        `Ahoj, prošel/prošla jsem ${x.cats.join(", ")} a mám hotový návrh objednávky (${x.items.length} položek, ${money(sum)}). Je v Objednávce zboží, potřebuju to schválit do uzávěrky ve 22:00.`,
+      ]);
+      if (chatOn) {
+        setChats((c) => ({ ...c, [x.by]: [...(c[x.by] ?? []), { id: crypto.randomUUID(), from: "them" as const, text, stamp, ms: ms + i }].slice(-300) }));
+        setChatList((l) => (l.includes(x.by) || LEADERS.some((q) => q.id === x.by && !DYN_LEADERS.has(q.id)) ? l : [x.by, ...l]));
+      }
+      addEvent("▤", "gold", `Návrh objednávky: ${x.byName}`, `${x.cats.join(", ")} · ${x.items.length} položek · ${money(sum)}`);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady]);
+  // Převzetí návrhu vedoucího do košíku (jeho množství přepíšou to, co tam bylo) / zamítnutí.
+  const takeProposal = (id: string) => {
+    const x = orderProps.find((q) => q.id === id);
+    if (!x) return;
+    setOrderDraft((d) => { const n = { ...d }; x.items.forEach((it) => { n[it.id] = { qty: it.qty, by: x.by }; }); return n; });
+    setOrderProps((l) => l.map((q) => (q.id === id ? { ...q, state: "Převzato" } : q)));
+    setNotice(`Návrh od ${x.byName} je v košíku (${x.items.length} položek). Uprav, co chceš, a odešli objednávku.`);
+  };
+  const rejectProposal = (id: string) => {
+    const x = orderProps.find((q) => q.id === id);
+    if (!x) return;
+    setOrderProps((l) => l.map((q) => (q.id === id ? { ...q, state: "Zamítnuto" } : q)));
+    setNotice(`Návrh objednávky od ${x.byName} jsi zamítl.`);
+  };
+
   // Kolegové píšou sami: jednou za herní hodinu se podívají, jestli se v prodejně něco nestalo, a napíšou (max. 2 zprávy za hodinu).
   useEffect(() => {
     if (!clockReady) return;
@@ -15061,8 +15346,9 @@ export default function Home() {
   };
   // Odeslání objednávky: zaplatí se hned, běžná přijde v 6:00 (uzávěrka 22:00), expres do 2 h za příplatek.
   const placeOrder = (lines: { id: string; qty: number }[], express: boolean) => {
-    const at = express ? absHour + EXPRESS_HOURS : nextDelivery(absHour);
-    const done: { p: Product; qty: number }[] = [];
+    // Běžná objednávka: každé zboží přijede nejbližším závozem svého sortimentu (čerstvé denně, ostatní v závozové dny).
+    const atOf = (p: Product) => (express ? absHour + EXPRESS_HOURS : nextDeliveryFor(p.category, absHour));
+    const done: { p: Product; qty: number; at: number }[] = [];
     const cut: string[] = [];
     lines.forEach(({ id, qty }) => {
       const p = productOf(id);
@@ -15071,24 +15357,29 @@ export default function Home() {
       const room = Math.max(0, whCap(p) - p.warehouse - p.ordered);
       const q = Math.min(qty, room);
       if (q < qty) cut.push(`${p.name} (jen ${q} ks – sklad)`);
-      if (q > 0) done.push({ p, qty: q });
+      if (q > 0) done.push({ p, qty: q, at: atOf(p) });
     });
     if (!done.length) return setNotice(cut.length ? `Nic se neobjednalo – sklad je plný: ${cut.join(", ")}.` : "Objednávka je prázdná.");
     const goods = Math.round(done.reduce((n, x) => n + orderCost(x.p, x.qty), 0));
     const fee = express ? Math.round(expressFee(goods)) : 0;
     setProducts((list) => list.map((p) => {
       const line = done.find((x) => x.p.id === p.id);
-      return line ? withInbound(p, [...inboundOf(p), { qty: line.qty, at, express: express || undefined }]) : p;
+      return line ? withInbound(p, [...inboundOf(p), { qty: line.qty, at: line.at, express: express || undefined }]) : p;
     }));
+    const ats = [...new Set(done.map((x) => x.at))].sort((a, b) => a - b);
+    const at = ats[0];
+    const when = ats.length > 1 ? `závozy ${ats.map((t) => hourLabel(t, day)).join(", ")}` : `dorazí ${hourLabel(at, day)}`;
     setCash((c) => c - goods - fee);
-    pushTx("Výdaj", "Objednávka zboží", goods, `${express ? "Expres" : "Běžná"} objednávka · ${done.length} položek · ${done.reduce((n, x) => n + x.qty, 0)} ks · dorazí ${hourLabel(at, day)}`);
+    pushTx("Výdaj", "Objednávka zboží", goods, `${express ? "Expres" : "Běžná"} objednávka · ${done.length} položek · ${done.reduce((n, x) => n + x.qty, 0)} ks · ${when}`);
     if (fee) {
       pushTx("Výdaj", "Expresní doprava", fee, `Příplatek za expres (${Math.round(EXPRESS_SURCHARGE * 100)} %, min. ${money(EXPRESS_MIN_FEE)})`);
       setToday((a) => ({ ...a, extra: a.extra + fee }));
     }
     addEvent(express ? "⚡" : "▤", "gold", `${express ? "Expres objednávka" : "Objednávka"}: ${done.length} položek`,
-      `${money(goods + fee)} · dorazí ${hourLabel(at, day)}`);
-    setNotice(`Objednávka odeslána (${done.length} položek, ${money(goods + fee)}). Dorazí ${hourLabel(at, day)}.${cut.length ? ` Zkráceno kvůli místu ve skladu: ${cut.join(", ")}.` : ""}`);
+      `${money(goods + fee)} · ${when}`);
+    // Odeslané položky zmizí z košíku.
+    setOrderDraft((d) => { const n = { ...d }; done.forEach((x) => { delete n[x.p.id]; }); return n; });
+    setNotice(`Objednávka odeslána (${done.length} položek, ${money(goods + fee)}). ${when.charAt(0).toUpperCase()}${when.slice(1)}.${cut.length ? ` Zkráceno kvůli místu ve skladu: ${cut.join(", ")}.` : ""}`);
   };
 
   /* --- Vybavení: oprava Martinem nebo servisem --- */
@@ -17291,18 +17582,17 @@ export default function Home() {
       if (S.autoOrder && h === 21) {
         let count = 0;
         let total = 0;
-        const T = nextDelivery(t);
         prods = prods.map((p) => {
           const qty = recommendQty(p, t, d);
           if (qty <= 0) return p;
           count++;
           total += orderCost(p, qty);
-          return withInbound(p, [...inboundOf(p), { qty, at: T }]);
+          return withInbound(p, [...inboundOf(p), { qty, at: nextDeliveryFor(p.category, t) }]);
         });
         if (count) {
           money_ -= total;
           tx(dh, "Výdaj", "Objednávka zboží", total, `Automatická objednávka · ${count} položek · závoz ${pad(DELIVERY_H)}:00`, `${pad(h)}:00`);
-          ev("▤", "gold", "Automatická objednávka", `${count} položek za ${money(total)} · dorazí v ${pad(DELIVERY_H)}:00`, t);
+          ev("▤", "gold", "Automatická objednávka", `${count} položek za ${money(total)} · dorazí nejbližším závozem (${pad(DELIVERY_H)}:00)`, t);
         }
       }
 
@@ -18598,7 +18888,7 @@ export default function Home() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
+                <StockPage order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}
