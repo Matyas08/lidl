@@ -591,7 +591,9 @@ export type StoreMapProps = {
   promoDay?: boolean; // dnes je akční den (středa, neděle) – staví se akční ostrov
   bakeMess?: BakeMessPin[]; // nepořádek v pekárně (drobky, kleště, rozházené pečivo) – drží page.tsx
   onCleanBakery?: (ids?: string[]) => void; // poslat uklidit pekárnu (bez id = všechno)
+  pallets?: PalletPins; // palety ze závozu a aptzas (drží page.tsx)
 };
+export type PalletPins = { cold: number; dry: number; apt: number; rack: number; moving: number }; // palety k rozvozu (kilka / sklad), aptzasy, položky v regálu aptzasu, právě se veze
 export type BakeMessPin = { id: string; text: string; icon: string; tongs: boolean; hours: number };
 
 type Sel = { type: "room" | "fixture" | "dirt"; id: string } | null;
@@ -757,6 +759,7 @@ export default function StoreMap(props: StoreMapProps) {
   const promoGoods = products.filter((p) => p.category === "Akční zboží" && p.shelf + p.warehouse > 0);
   const [islandOpen, setIslandOpen] = useState(false);
   const firstVykup = layout.fixtures.find((f) => f.kind === "vykup")?.id;
+  const firstPaleta = layout.fixtures.find((f) => f.kind === "paleta")?.id;
   const puckaReady = layout.fixtures.some((f) => f.kind === "pucka") && state.battery >= 15 && state.water < 90 && !charging && !state.jobs.some((j) => j.tool === "pucka");
 
   /* --- značky nad vybavením --- */
@@ -772,7 +775,13 @@ export default function StoreMap(props: StoreMapProps) {
     }
     if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return <Pin tone="amber" text="🏷 postavit akci" />;
     if (f.kind === "mriz" && recvDue) return <Pin tone="amber" text="📦 přejímka" />;
-    if (f.kind === "chladbox") return null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
+    const pp = props.pallets;
+    if (f.kind === "chladbox") return pp && pp.cold ? <Pin tone="amber" text={`❄ ${pp.cold} ${pp.cold === 1 ? "paleta" : pp.cold < 5 ? "palety" : "palet"} k rozvozu`} /> : null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
+    if (f.kind === "paleta" && pp && f.id === firstPaleta) {
+      if (pp.dry) return <Pin tone={hour >= 8 ? "red" : "amber"} text={`📦 ${pp.dry} k rozvozu`} />;
+      if (pp.apt) return <Pin tone="amber" text={`▣ aptzas ${pp.apt}`} />;
+      if (pp.moving) return <Pin tone="blue" text={`↻ veze se ${pp.moving}`} />;
+    }
     if (f.kind === "pecivo" && props.bakeMess?.length) {
       const bm = props.bakeMess;
       return <Pin tone={bm.some((x) => x.tongs || x.hours >= 1) ? "red" : "amber"} text={`🧹 ${bm.some((x) => x.tongs) ? "kleště na zemi" : "nepořádek"}${bm.length > 1 ? ` (${bm.length})` : ""}`} />;
@@ -1186,6 +1195,14 @@ function InfoPanel(p: InfoProps) {
       {f.kind === "pucka" && <PuckaPanel p={p} />}
       {f.kind === "mop" && <Note>Mop, kbelík, cedule „Pozor mokrá podlaha“ a úklidové prostředky. Mopem se dá vytírat, i když je pucka vybitá – jen to trvá dvakrát déle.</Note>}
       {f.kind === "mriz" && <RecvPanel p={p} />}
+      {(f.kind === "paleta" || f.kind === "chladbox") && p.pallets && (
+        <Sect title="Palety a aptzas">
+          <div style={{ fontSize: 13, color: "#344054" }}>
+            K rozvozu: <strong>{p.pallets.cold + p.pallets.dry}</strong> ({p.pallets.cold} v kilce, {p.pallets.dry} ve skladu) · právě se veze {p.pallets.moving} · aptzas {p.pallets.apt} · regál aptzasu {p.pallets.rack} položek
+          </div>
+          <button style={{ ...BTN_SM, marginTop: 8 }} onClick={() => p.onOpenPage("Zásoby a zboží")}>Palety a aptzas</button>
+        </Sect>
+      )}
       {f.kind === "kamion" && <Note>Kamion stojí u rampy mezi 5:00 a 8:00, když přiváží ranní závoz.</Note>}
       {f.kind === "kasa" && <button style={{ ...BTN, marginTop: 8 }} onClick={() => p.onOpenPage("Provoz")}>Otevřít Pokladny a fronty</button>}
       {f.kind === "pec" && <BakePanel p={p} />}
@@ -1239,6 +1256,11 @@ function Overview({ p }: { p: InfoProps }) {
   if (missNow.length) {
     const fx = layout.fixtures.find((f) => f.kind === missNow[0].fix);
     probs.push({ text: `Deník teplot (${slotNow}): chybí ${missNow.map((u) => u.name).join(", ")}`, tone: "amber", go: () => fx && p.setSel({ type: "fixture", id: fx.id }) });
+  }
+  const pp = p.pallets;
+  if (pp && pp.cold + pp.dry) {
+    const fx = layout.fixtures.find((f) => f.kind === (pp.cold ? "chladbox" : "paleta"));
+    probs.push({ text: `Palety k rozvozu: ${pp.cold + pp.dry}${pp.cold ? ` (${pp.cold} v kilce)` : ""}`, tone: p.hour >= 8 ? "red" : "amber", go: () => fx && p.setSel({ type: "fixture", id: fx.id }) });
   }
   const mriz = layout.fixtures.find((f) => f.kind === "mriz");
   if (mriz && p.recvDue) probs.push({ text: "Púčko: ranní dodávka čeká na přejímku", tone: "amber", go: () => p.setSel({ type: "fixture", id: mriz.id }) });

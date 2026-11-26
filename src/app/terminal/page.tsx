@@ -98,7 +98,10 @@ type Equip = { id: string; name: string; kind: string; broken: boolean; fault?: 
 type StockTask = { id: string; productId: string; employeeId: string; qty?: number };
 type Info = { day: number; hour: number; people: Record<string, { brk?: string; till?: boolean }> };
 type BakeDay = { day: number; by: string; auto: boolean; trays: Record<string, number>; done: Record<string, number>; notes: string[] };
-type Ops = { bake?: Record<string, BakeDay>; rescue?: Record<string, { bags: number; sold: number; units: number; by: string }> };
+// Palety a aptzas (zapisuje hra). Terminál posílá úkony pallet / aptzas / aptcount, hra je provede.
+type TPallet = { id: string; no: number; kind: string; day: number; items: { id: string; qty: number }[]; stage: "nová" | "aptzas"; pm?: boolean };
+type TPal = { pallets: TPallet[]; rack: { id: string; productId: string; qty: number; booked: number; day: number; by: string }[]; jobs: { id: string; palletId: string; employeeId: string; truckId: string; startMs: number; durationMs: number }[]; diffs?: { id: string; name: string; how: string; day: number }[] };
+type Ops = { bake?: Record<string, BakeDay>; rescue?: Record<string, { bags: number; sold: number; units: number; by: string }>; pal?: TPal };
 
 type RoleKey = "zam" | "pokl" | "sklad" | "zast" | "ved";
 const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLADNÍ", sklad: "SKLADNÍK", zast: "ZÁSTUPCE VEDOUCÍHO", ved: "VEDOUCÍ PRODEJNY" };
@@ -107,7 +110,8 @@ const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLAD
 type Proof = "scan" | "count" | "photo" | "none";
 type ActType =
   | "scan" | "price" | "restock" | "missing" | "count" | "writeoff" | "expiry" | "discount"
-  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label" | "gap";
+  | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label" | "gap"
+  | "order" | "pallet" | "aptzas" | "aptcount";
 type TAction = {
   id: string; at: number; day: number;
   by: string; byName: string; role: RoleKey;
@@ -132,7 +136,8 @@ const ACT_LABEL: Record<ActType, string> = {
   scan: "Sken zboží", price: "Kontrola ceny", restock: "Doplnění", missing: "Chybějící zboží", count: "Inventura",
   writeoff: "Odpis", expiry: "Kontrola expirace", discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží",
   bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny", fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
-  rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
+  rescue: "Tašky (O+Z / pečivo)", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
+  order: "Do objednávky", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu",
 };
 const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"];
 
@@ -141,7 +146,7 @@ const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácen�
 /* ================================================================== */
 type ModuleKey =
   | "scan" | "price" | "restock" | "inventory" | "expiry" | "writeoff" | "receive" | "tasks" | "chat" | "fault"
-  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels" | "where" | "gaps" | "history" | "haccp";
+  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels" | "where" | "gaps" | "history" | "haccp" | "pallets";
 const ALL: RoleKey[] = ["zam", "pokl", "sklad", "zast", "ved"];
 const FLOOR: RoleKey[] = ["zam", "sklad", "zast", "ved"]; // lidé na ploše (bez pokladních)
 const STOCK: RoleKey[] = ["sklad", "zast", "ved"];
@@ -154,6 +159,7 @@ const MODULES: { key: ModuleKey; label: string; icon: string; roles: RoleKey[] }
   { key: "labels", label: "Cenovky", icon: "🏷", roles: FLOOR },
   { key: "restock", label: "Doplňování", icon: "▤", roles: FLOOR },
   { key: "gaps", label: "Mezery v regálu", icon: "▦", roles: FLOOR },
+  { key: "pallets", label: "Palety a aptzas", icon: "▣", roles: FLOOR },
   { key: "inventory", label: "Inventura", icon: "≡", roles: STOCK },
   { key: "expiry", label: "Trvanlivost", icon: "◷", roles: FLOOR },
   { key: "haccp", label: "Teploty HACCP", icon: "🌡", roles: FLOOR },
@@ -246,7 +252,10 @@ const beep = (ok: boolean) => {
 
 const discPct = (p: Product) => (p.discount ? Math.max(0, Math.min(90, p.discountPct ?? 30)) : 0);
 const priceNow = (p: Product) => p.price * (1 - discPct(p) / 100);
-const isBake = (p: Product) => p.category === "Pečivo";
+// Peče se z mražených polotovarů; rohlíky vozí hotové pekař a tašky s pečivem ze včera se nepečou (stejně jako ve hře).
+const isBake = (p: Product) => p.category === "Pečivo" && p.id !== "roh" && p.id !== "rcz" && p.id !== "rescue-pec";
+const BAKE_LAST = 19 * 60; // poslední pečení v 19:00:00
+const bakeClosed = () => { const d = new Date(nowMs()); return d.getHours() * 60 + d.getMinutes() + (d.getSeconds() > 0 ? 1 : 0) > BAKE_LAST; };
 const daysLeft = (p: Product, day: number) => p.expires - day;
 
 /*
@@ -818,6 +827,7 @@ function ScanScreen({ ctx }: { ctx: Ctx }) {
             {can(ctx.role, "restock") && <Btn kind="ghost" onClick={() => ctx.go("restock")}>Doplnit</Btn>}
             {can(ctx.role, "expiry") && <Btn kind="ghost" onClick={() => ctx.go("expiry")}>Expirace</Btn>}
             {can(ctx.role, "writeoff") && <Btn kind="ghost" onClick={() => ctx.go("writeoff")}>Odepsat</Btn>}
+            {STOCK.includes(ctx.role) && <Btn kind="ghost" onClick={() => { ctx.act("order", "scan", pInfo(p)); ctx.toast("Přidáno do košíku objednávky", "ok"); }}>🛒 Do objednávky</Btn>}
           </div>
         </>
       ) : <Empty text="Namiř čtečku na čárový kód a stiskni boční tlačítko. Uvidíš cenu, zásobu na regále i ve skladu." />}
@@ -888,7 +898,7 @@ function LabelsScreen({ ctx }: { ctx: Ctx }) {
   ctx.actions.filter((a) => a.type === "label" && a.productId && !ctx.snap.applied.includes(a.id)).forEach((a) => pending.set(a.productId as string, a.qty ?? 0));
   const onLabel = (x: Product) => pending.get(x.id) ?? labels[x.id];
   const issue = (x: Product): string | null => {
-    if (x.id === "rescue-oz") return null; // tašky s ovocem a zeleninou mají cenu na tašce
+    if (x.id === "rescue-oz" || x.id === "rescue-pec") return null; // tašky mají cenu na tašce
     const l = onLabel(x);
     if (l == null) return labels.__init && x.promo ? "Chybí cenovka" : null;
     const e = tagPrice(x);
@@ -1321,7 +1331,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
   if (p) return (
     <>
       <ProductCard p={p} day={ctx.day} />
-      {ovenBroken ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Pec je porouchaná – péct nejde. Nahlas závadu.</div> : room === 0 ? (
+      {bakeClosed() ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Po 19:00 se už nepeče – doprodává se, co je na krámě.</div> : ovenBroken ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Pec je porouchaná – péct nejde. Nahlas závadu.</div> : room === 0 ? (
         <div style={{ ...S.card, fontWeight: 700 }}>{p.warehouse === 0 ? "Došel polotovar v mrazáku." : "Regál pečiva je plný."}</div>
       ) : (
         <>
@@ -1338,7 +1348,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
       <div style={S.card}>
         <div style={S.h2}>Pečivo dnes</div>
         <div style={S.small}>Upečeno {baked.reduce((n, a) => n + (a.qty ?? 0), 0)} ks v {baked.length} dávkách{ovenBroken ? " · PEC MIMO PROVOZ" : ""}</div>
-        {plan && <div style={{ ...S.small, marginTop: 6 }}>Plán pečení: {Object.values(plan.trays).reduce((a, b) => a + b, 0)} plechů ve vlnách 7:00 · 10:00 · 13:00 · 16:00 · připravil(a) {plan.by}</div>}
+        {plan && <div style={{ ...S.small, marginTop: 6 }}>Plán pečení: {Object.values(plan.trays).reduce((a, b) => a + b, 0)} plechů ve vlnách 6:00 · 10:00 · 13:00 · 16:00 · 19:00 (poslední) · připravil(a) {plan.by}</div>}
       </div>
       <ProductFinder ctx={ctx} onPick={(x, via) => setSel({ id: x.id, via })} filter={isBake} />
       {list.length === 0 && <Empty text="V sortimentu není žádné pečivo." />}
@@ -1856,6 +1866,10 @@ function describe(a: TAction) {
     case "handover": return a.note || "";
     case "label": return `${a.productName || ""} · nová cenovka ${kc(a.qty ?? 0)}${a.note ? ` (${a.note})` : ""}`;
     case "gap": return `${a.productName || ""} · mezera v regálu${a.qty ? `, chybí ${a.qty} ks` : ""}`;
+    case "order": return `${a.productName || ""} · do košíku objednávky`;
+    case "pallet": return `${a.note || "paleta"} · rozvoz`;
+    case "aptzas": return `${a.reason || "aptzas"} · zadán do regálu aptzasu`;
+    case "aptcount": return `${a.productName || ""} · přepočet v regálu aptzasu`;
     default: return `${a.productName || ""}${q}${a.reason ? ` · ${a.reason}` : ""}${a.note ? ` · ${a.note}` : ""}`;
   }
 }
@@ -1892,7 +1906,7 @@ function ActivityScreen({ ctx }: { ctx: Ctx }) {
           <div style={{ fontSize: 15, marginTop: 4 }}>{describe(a)}</div>
           <div style={{ ...S.small, marginTop: 4 }}>
             {a.byName} ({ROLE_LABEL[a.role].toLowerCase()}) · {a.day === ctx.day ? "dnes" : dateOfDay(ctx.start, a.day)} {hm(a.at)}
-            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["missing", "fault", "inspect", "msg", "price", "gap", "label"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
+            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["missing", "fault", "inspect", "msg", "price", "gap", "label", "order", "pallet", "aptzas", "aptcount"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
           </div>
           {a.photo && <button onClick={() => setPhoto(a.photo || "")} style={{ ...S.btn2, minHeight: 40, marginTop: 8, fontSize: 14 }}>📷 Zobrazit fotku</button>}
         </div>
@@ -2208,6 +2222,113 @@ function CodesScreen({ ctx }: { ctx: Ctx }) {
 }
 
 /* ================================================================== */
+/*  Palety a aptzas (stav drží hra v sms-ops-v1 → pal)                 */
+/* ================================================================== */
+const PK_NAME: Record<string, string> = { MOPRO: "MOPRO", MASO: "Maso", TROSO: "Troso – suché zboží", VODY: "Vody a nápoje", OZ: "Ovoce a zelenina", APTZAS: "Aptzas" };
+const PK_ICON: Record<string, string> = { MOPRO: "❄", MASO: "◆", TROSO: "▥", VODY: "◉", OZ: "✿", APTZAS: "▣" };
+const PK_WHERE: Record<string, string> = { MOPRO: "kilka MOPRO", MASO: "kilka maso", TROSO: "sklad", VODY: "sklad", OZ: "sklad – O+Z", APTZAS: "u regálů" };
+const tPalName = (pl: TPallet) => (pl.kind === "APTZAS" ? `Aptzas ${pl.no}` : pl.stage === "aptzas" ? `${PK_NAME[pl.kind] || pl.kind} · zbytek v kilce` : `${PK_NAME[pl.kind] || pl.kind} · paleta ${pl.no}`);
+function PalletsScreen({ ctx }: { ctx: Ctx }) {
+  const pal = ctx.snap.ops.pal || { pallets: [], rack: [], jobs: [] };
+  const [store, setStore] = useState<string | null>(null);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const name = (id: string) => ctx.products.find((p) => p.id === id)?.name || id;
+  const applied = new Set(ctx.snap.applied);
+  const waiting = (type: ActType, ref: string) => ctx.actions.some((a) => a.type === type && a.ref === ref && !a.sim && !applied.has(a.id));
+  const fresh = pal.pallets.filter((x) => x.stage === "nová").sort((a, b) => a.day - b.day || a.no - b.no);
+  const apt = pal.pallets.filter((x) => x.stage === "aptzas").sort((a, b) => a.day - b.day || a.no - b.no);
+  const job = (id: string) => pal.jobs.find((j) => j.palletId === id);
+  const who = (id: string) => ctx.snap.employees.find((e) => e.id === id)?.name || "kolega";
+  const days = Array.from(new Set(pal.rack.map((r) => r.day))).sort((a, b) => b - a);
+
+  const sp = store ? pal.pallets.find((x) => x.id === store) : undefined;
+  if (sp) return (
+    <>
+      <div style={S.card}>
+        <div style={S.h2}>{PK_ICON[sp.kind]} {tPalName(sp)} → regál aptzasu</div>
+        <div style={S.small}>Spočítej, co na paletě opravdu je, a zadej to. Co zadáš, bude v systému – když se spleteš, stav nebude sedět.</div>
+      </div>
+      {sp.items.map((it) => (
+        <div key={it.id} style={S.card}>
+          <Qty label={name(it.id)} value={counts[it.id] ?? it.qty} onChange={(n) => setCounts((c) => ({ ...c, [it.id]: n }))} />
+        </div>
+      ))}
+      <Btn color={C.green} onClick={() => {
+        const c: Record<string, number> = {};
+        sp.items.forEach((it) => { c[it.id] = counts[it.id] ?? it.qty; });
+        ctx.act("aptzas", "count", { ref: sp.id, note: JSON.stringify(c), reason: tPalName(sp) });
+        ctx.toast("Aptzas zadán do regálu", "ok"); setStore(null); setCounts({});
+      }}>✓ Zadat do regálu aptzasu</Btn>
+      <Btn kind="ghost" onClick={() => { setStore(null); setCounts({}); }}>Zpět</Btn>
+    </>
+  );
+
+  const palCard = (pl: TPallet) => {
+    const j = job(pl.id);
+    const pcs = pl.items.reduce((n, x) => n + x.qty, 0);
+    const mine = j && j.employeeId === ctx.user.id;
+    return (
+      <div key={pl.id} style={{ ...S.card, borderColor: j ? C.blue : pl.stage === "aptzas" ? C.amber : C.line }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ fontSize: 16, fontWeight: 800 }}>{PK_ICON[pl.kind]} {tPalName(pl)}</div>
+          {pl.day < ctx.day && <Pill text="ZE VČERA" bg="#fee2e2" fg="#7f1d1d" />}
+        </div>
+        <div style={S.small}>{dateOfDay(ctx.start, pl.day)} · {PK_WHERE[pl.kind]} · {pl.items.length} druhů · {pcs} ks{pl.pm ? " · odpoledne provezeno" : ""}</div>
+        <div style={{ ...S.small, marginTop: 4 }}>{pl.items.slice(0, 6).map((x) => `${name(x.id)} ${x.qty}`).join(", ")}{pl.items.length > 6 ? "…" : ""}</div>
+        {j ? <div style={{ marginTop: 8, fontWeight: 700, color: C.blue }}>{mine ? "Vezeš ji ty" : `Veze ${who(j.employeeId)}`} · hotovo {hm(j.startMs + j.durationMs)}</div>
+          : waiting("pallet", pl.id) ? <div style={{ marginTop: 8, fontWeight: 700, color: C.amber }}>Čeká na hru…</div>
+          : (
+            <div style={{ display: "grid", gridTemplateColumns: pl.kind === "APTZAS" ? "1fr 1fr" : "1fr", gap: 8, marginTop: 8 }}>
+              <Btn onClick={() => { ctx.act("pallet", "none", { ref: pl.id, note: tPalName(pl) }); ctx.toast("Bereš si paletu – paleťák vybere systém", "ok"); }}>📦 Rozvézt</Btn>
+              {pl.kind === "APTZAS" && <Btn kind="ghost" onClick={() => setStore(pl.id)}>▣ Zadat do regálu</Btn>}
+            </div>
+          )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div style={S.card}>
+        <div style={S.h2}>Palety k rozvozu ({fresh.length})</div>
+        <div style={S.small}>Nejdřív chlazené z kilky (MOPRO, maso). Co se nevejde do regálu, jde na aptzas (max. 2).</div>
+      </div>
+      {fresh.length ? fresh.map(palCard) : <Empty text="Všechny palety jsou rozvezené." />}
+      <div style={S.card}>
+        <div style={S.h2}>Aptzas ({apt.filter((x) => x.kind === "APTZAS").length}/2)</div>
+        <div style={S.small}>Zbytky z ranního rozvozu. Odpoledne provézt znovu, co se nevejde, zadat do regálu aptzasu.</div>
+      </div>
+      {apt.length ? apt.map(palCard) : <Empty text="Žádný aptzas." />}
+      <div style={S.card}>
+        <div style={S.h2}>Regál aptzasu ({pal.rack.length})</div>
+        {!pal.rack.length && <div style={S.small}>Prázdný.</div>}
+        {days.map((d) => (
+          <div key={d} style={{ marginTop: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 800, color: d < ctx.day - 2 ? C.red : C.sub }}>Zadáno {dateOfDay(ctx.start, d)}</div>
+            {pal.rack.filter((r) => r.day === d).map((r) => (
+              <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0", borderBottom: `1px solid ${C.line}` }}>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 700 }}>{name(r.productId)}</div>
+                  <div style={S.small}>v systému {r.booked} ks · zadal(a) {r.by}</div>
+                </div>
+                {waiting("aptcount", r.id) ? <span style={{ ...S.small, color: C.amber, fontWeight: 700 }}>čeká…</span>
+                  : <button onClick={() => { ctx.act("aptcount", "count", { ref: r.id, productId: r.productId, productName: name(r.productId) }); ctx.toast("Přepočítáno", "ok"); }} style={{ ...S.btn2, minHeight: 44, fontSize: 14 }}>Přepočítat</button>}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {(pal.diffs || []).length > 0 && (
+        <div style={{ ...S.card, borderColor: C.red }}>
+          <div style={{ ...S.h2, color: C.red }}>Nesedí stavy</div>
+          {(pal.diffs || []).slice(0, 8).map((x) => <div key={x.id} style={{ ...S.small, marginTop: 4 }}>{dateOfDay(ctx.start, x.day)} · <b>{x.name}</b> – {x.how}</div>)}
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ================================================================== */
 /*  Přihlášení a hlavní obrazovka                                      */
 /* ================================================================== */
 function Login({ staff, onPick, loaded, state }: { staff: Employee[]; onPick: (e: Employee) => void; loaded: boolean; state: SyncState }) {
@@ -2396,6 +2517,7 @@ export default function TerminalPage() {
           {screen === "gaps" && can(role, "gaps") && <GapsScreen ctx={ctx} />}
           {screen === "history" && can(role, "history") && <HistoryScreen ctx={ctx} />}
           {screen === "haccp" && can(role, "haccp") && <HaccpScreen ctx={ctx} />}
+          {screen === "pallets" && can(role, "pallets") && <PalletsScreen ctx={ctx} />}
         </div>
 
         {toast && (
