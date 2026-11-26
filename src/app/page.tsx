@@ -5850,8 +5850,10 @@ const DELIVERY_H = 6;
 const EXPRESS_HOURS = 2;
 const EXPRESS_SURCHARGE = 0.2; // +20 % z ceny zboží
 const EXPRESS_MIN_FEE = 400; // minimální příplatek za expres
-const OPEN_FROM = 8; // prodej běží v hodinách 8–21
-const OPEN_TO = 21;
+const OPEN_FROM = 7; // otevírací doba 7:00–21:00 (prodej v hodinách 7, 8 … 20)
+const OPEN_TO = 21; // zavírací hodina
+const isOpenHour = (h: number) => h >= OPEN_FROM && h < OPEN_TO;
+const OPEN_HOURS = OPEN_TO - OPEN_FROM; // 14 h
 // Nejbližší běžný závoz pro objednávku odeslanou v herní hodině abs.
 const nextDelivery = (abs: number) => {
   let t = Math.floor(abs / 24) * 24 + DELIVERY_H;
@@ -5885,16 +5887,16 @@ const withInbound = (p: Product, list: Inbound[]): Product => ({
 const whCap = (p: Product) => (p.shelfLife <= 7 && !isBake(p) ? p.max * 2 : p.max * 3);
 // Objednává se po baleních / kartonech.
 const packOf = (p: Product) => (p.max >= 150 ? 50 : p.max >= 60 ? 12 : p.max >= 24 ? 6 : 4);
-const dailySales = (p: Product) => p.perHour * (OPEN_TO - OPEN_FROM + 1);
+const dailySales = (p: Product) => p.perHour * OPEN_HOURS;
 const openHoursBetween = (from: number, to: number) => {
   let n = 0;
-  for (let t = from + 1; t <= to; t++) { const h = t % 24; if (h >= OPEN_FROM && h <= OPEN_TO) n++; }
+  for (let t = from + 1; t <= to; t++) { if (isOpenHour(t % 24)) n++; }
   return n;
 };
 // Prodejní hodiny mezi dvěma okamžiky, den po akčním dni (čt, po) se počítá silněji (+10 %).
 const demandHoursBetween = (from: number, to: number) => {
   let n = 0;
-  for (let t = from + 1; t <= to; t++) { const h = t % 24; if (h >= OPEN_FROM && h <= OPEN_TO) n += isPromoDay(Math.floor(t / 24)) ? 1.1 : 1; }
+  for (let t = from + 1; t <= to; t++) { if (isOpenHour(t % 24)) n += isPromoDay(Math.floor(t / 24)) ? 1.1 : 1; }
   return n;
 };
 // Kolik kusů je k dispozici (regál bez prošlého + sklad).
@@ -7677,9 +7679,11 @@ function AwayPanel({ list, dateOf, onConfirm, onOrder }: {
   );
 }
 
-function StockPage({ pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+function StockPage({ bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
   order: OrderBits;
   pecBags?: Record<string, PecBagDay>;
+  bakeMess?: BakeMess[];
+  onCleanBakery?: (ids?: string[]) => void;
   bakeDay?: React.ReactNode;
   rescue?: React.ReactNode;
   hour: number;
@@ -7739,7 +7743,7 @@ function StockPage({ pecBags, order, products, day, tasks, employees, actions, w
       <style>{WO_CSS}</style>
       <div className="time-controls" style={{ margin: "18px 0 0" }}>
         <button className={`speed-button ${view === "stock" ? "selected" : ""}`} onClick={() => setView("stock")}>▥ Zásoby</button>
-        <button className={`speed-button ${view === "bake" ? "selected" : ""}`} onClick={() => setView("bake")}>◐ Pekárna</button>
+        <button className={`speed-button ${view === "bake" ? "selected" : ""}`} onClick={() => setView("bake")}>◐ Pekárna{(bakeMess ?? []).length ? ` · 🧹 ${(bakeMess ?? []).length}` : ""}</button>
         <button className={`speed-button ${view === "rescue" ? "selected" : ""}`} onClick={() => setView("rescue")}>🥕 Tašky O+Z</button>
         <button className={`speed-button ${view === "order" ? "selected" : ""}`} onClick={() => setView("order")}>
           ▤ Objednávka zboží{order.proposals.some((x) => x.state === "Čeká" && x.day === day) ? ` · ${order.proposals.filter((x) => x.state === "Čeká" && x.day === day).length} návrh` : ""}{Object.keys(order.draft).length ? ` · 🛒 ${Object.keys(order.draft).length}` : ""}{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
@@ -7815,6 +7819,27 @@ function StockPage({ pecBags, order, products, day, tasks, employees, actions, w
               </div>
             );
           })()}
+          <div className="panel subpage-panel" style={(bakeMess ?? []).length ? { background: "#fff8f8", borderColor: "#fecaca" } : undefined}>
+            <div className="panel-heading">
+              <div>
+                <h2 style={{ fontSize: 15 }}>🧹 Pořádek v pekárně {(bakeMess ?? []).length ? `· ${(bakeMess ?? []).length} ${czPlural((bakeMess ?? []).length, "věc", "věci", "věcí")} k úklidu` : "· ✓ uklizeno"}</h2>
+                <p>Zákazníci nechávají drobky, kleště na zemi a vrací pečivo do jiných boxů. Uklízí člověk s pekárnou nebo čerstvostí (sám, když je v Nastavení zapnuté samostatné řešení úkolů na mapě). Co visí déle než hodinu, najde audit, hygiena i mystery shopper – kleště na zemi jsou pro hygienu nález.</p>
+              </div>
+              {(bakeMess ?? []).length > 1 && onCleanBakery && <button className="start-button" onClick={() => onCleanBakery()}>🧹 Uklidit vše</button>}
+            </div>
+            {(bakeMess ?? []).map((x) => {
+              const age = absHour - x.since;
+              return (
+                <div className="add-row" key={x.id} style={{ alignItems: "center" }}>
+                  <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
+                    {BAKE_MESS_INFO[x.kind].icon} <strong>{BAKE_MESS_INFO[x.kind].text}</strong>
+                    <small style={{ color: age >= 1 ? "#b42318" : "#667085", marginLeft: 6 }}>{age <= 0 ? "teď" : `${age} h`}{age >= 1 ? " · uvidí to kontrola" : ""}</small>
+                  </span>
+                  {onCleanBakery && <button className="speed-button" onClick={() => onCleanBakery([x.id])}>Uklidit</button>}
+                </div>
+              );
+            })}
+          </div>
           <OvenPanel products={products} tasks={tasks} employees={employees} day={day} actions={actions} />
           {bakeDay}
           <BakeryPanel products={products} day={day} hour={hour} woList={woList} stats={bakeStats} plan={bakePlan} onApplyPlan={onApplyBakePlan} freshName={freshName} eveningOn={eveningOn} onEvening={onEvening} />
@@ -11944,7 +11969,7 @@ const onBreakIn = (s: { start: string; end: string }, x: Member, from: number, t
 
 /* ---------- Pokladny a fronta ---------- */
 // Kolik je zákazníků v danou hodinu (hodina končí v h) – 1 = běžný provoz.
-const TILL_TRAFFIC: Record<number, number> = { 8: 0.6, 9: 0.7, 10: 0.8, 11: 0.9, 12: 1.05, 13: 1.1, 14: 0.95, 15: 0.9, 16: 1.05, 17: 1.25, 18: 1.35, 19: 1.2, 20: 0.9, 21: 0.6, 22: 0.4 };
+const TILL_TRAFFIC: Record<number, number> = { 7: 0.55, 8: 0.6, 9: 0.7, 10: 0.8, 11: 0.9, 12: 1.05, 13: 1.1, 14: 0.95, 15: 0.9, 16: 1.05, 17: 1.25, 18: 1.35, 19: 1.2, 20: 0.9, 21: 0.6, 22: 0.4 };
 const TILL_MAX = 4;
 // Tmavý režim: celá aplikace se barevně převrátí (stránky mají spoustu barev přímo v kódu, takže je to nejspolehlivější cesta).
 // Obrázky, fotky a mapa barev zboží se převrátí zpátky, aby vypadaly normálně. Tisk zůstává světlý (běží mimo aplikaci).
@@ -12039,6 +12064,17 @@ const PEC_BAG_UNTIL = 9; // do 9:00 druhý den, pak se zbytek odepíše
 const PEC_BAG_MIN = 4, PEC_BAG_MAX = 7; // kolik kusů se dá do jedné tašky
 const PEC_NO_BAG = /tvaroh|šunk|sýr|pizza|salám|krém|pudink|smetan|vaj|mas[oa]\b|párk|klobás|nugát|šlehač/i;
 const pecBagBlocked = (p: { name: string }) => PEC_NO_BAG.test(p.name);
+// Pořádek v pekárně: zákazníci nechávají drobky, kleště na zemi a pečivo vrácené do jiných boxů. Uklízí pekař / čerstvost.
+type BakeMessKind = "drobky" | "kleště" | "rozházené";
+type BakeMess = { id: string; kind: BakeMessKind; since: number }; // since = herní hodina (abs)
+const BAKE_MESS_INFO: Record<BakeMessKind, { icon: string; text: string }> = {
+  drobky: { icon: "🍞", text: "Drobky a rozsypané pečivo na podlaze u pekárny" },
+  "kleště": { icon: "🥢", text: "Kleště na zemi / položené v boxu s pečivem" },
+  "rozházené": { icon: "🥐", text: "Rozházené pečivo – zákazníci vrací kusy do jiných boxů" },
+};
+const BAKE_MESS_MAX = 5;
+// Kolik nepořádku v pekárně visí déle než hodinu (pro kontroly).
+const bakeMessStale = (list: BakeMess[] | undefined, abs: number) => (list ?? []).filter((x) => abs - x.since >= 1).length;
 type PecBagDay = { bags: number; units: number; value: number; filled: number; by: string; sold: number; wasted: number; items: string[] };
 const pecBagProduct = (bags: number, price: number, d: number): Product => ({
   id: PEC_BAG_ID, name: PEC_BAG_NAME, category: "Pečivo" as Category, price, shelf: bags, min: 0, max: Math.max(10, bags),
@@ -12048,7 +12084,7 @@ const pecBagProduct = (bags: number, price: number, d: number): Product => ({
 
 /* ---------- Denní plán pečení (připravuje vedoucí pekárny) ---------- */
 const BAKE_WAVES = [
-  { h: 7, label: "7:00", share: 0.4, note: "před otevřením – plné regály na ranní nákup" },
+  { h: 6, label: "6:00", share: 0.4, note: "před otevřením v 7:00 – plné regály na ranní nákup" },
   { h: 10, label: "10:00", share: 0.25, note: "dopolední doplnění" },
   { h: 13, label: "13:00", share: 0.2, note: "po obědě" },
   { h: 16, label: "16:00", share: 0.1, note: "na odpolední špičku – menší, ať večer nezbývá" },
@@ -12133,6 +12169,8 @@ type InspCtx = {
   haccpMiss?: number; // chybějící zápisy v deníku teplot za 3 dny
   tagLow?: { p: Product; label: number }[]; // zboží, kde je na cenovce nižší cena než na pokladně
   dirt?: number; // špína na podlaze, kterou nikdo neuklízí (z mapy Obchodu)
+  bakeMess?: number; // nepořádek v pekárně starší než hodina
+  bakeTongs?: boolean; // kleště na zemi / v pečivu
 };
 const roundK = (n: number) => Math.round(n / 1000) * 1000;
 const runInspection = (kind: InspKind, c: InspCtx): { insp: Inspection; disc?: { employeeId: string; rec: DiscRec }; boss?: string } => {
@@ -12153,12 +12191,12 @@ const runInspection = (kind: InspKind, c: InspCtx): { insp: Inspection; disc?: {
       { label: "Chlazení a teploty", max: 10, ok: coldBroken.length === 0 && (c.haccpMiss ?? 0) <= 2, note: coldBroken.length ? `nefunguje: ${coldBroken.map((e) => e.name).join(", ")}` : (c.haccpMiss ?? 0) > 2 ? `v deníku teplot chybí ${c.haccpMiss} zápisů` : "teploty v normě, deník vyplněný" },
       { label: "Pokladny a fronta", max: 15, ok: missingTills === 0 && (c.tillDay?.hours.filter((x) => x.open < x.need).length ?? 0) <= 1, note: missingTills ? `teď chybí ${missingTills} otevřená pokladna, fronta ~${c.till?.queue} lidí` : `fronty v pořádku${c.tillDay ? `, dnes ${c.tillDay.hours.filter((x) => x.open < x.need).length} h s chybějící pokladnou` : ""}` },
       { label: "Obsazení směny", max: 10, ok: cov.missing.length === 0, note: cov.missing.length ? `chybí ${missingText(cov)}` : `${cov.present} lidí, obsazeno` },
-      { label: "Čistota a pořádek", max: 10, ok: c.dirt != null ? c.dirt <= 1 : Math.random() < 0.5 + 0.45 * Math.min(1, c.factor), note: "" },
+      { label: "Čistota a pořádek", max: 10, ok: (c.bakeMess ?? 0) === 0 && (c.dirt != null ? c.dirt <= 1 : Math.random() < 0.5 + 0.45 * Math.min(1, c.factor)), note: "" },
       { label: "Sklad a únikové cesty", max: 5, ok: Math.random() < 0.85, note: "" },
       { label: "Předávka směny", max: 5, ok: yHand.length > 0 && yHand.every((x) => x.author !== "—"), note: yHand.length ? `včera ${yHand.length}× předávka` : "včera žádná předávka" },
     ];
     items.forEach((it) => {
-      if (it.label === "Čistota a pořádek") it.note = it.ok ? "uklizeno" : "nepořádek u regálů a vratných lahví";
+      if (it.label === "Čistota a pořádek") it.note = it.ok ? "uklizeno" : (c.bakeMess ?? 0) > 0 ? "nepořádek v pekárně – drobky, kleště, rozházené pečivo" : "nepořádek u regálů a vratných lahví";
       if (it.label === "Sklad a únikové cesty") it.note = it.ok ? "volné" : "palety v únikové cestě ve skladu";
       it.pts = it.ok ? it.max : it.label === "Plné regály" && out.length <= 5 ? Math.round((it.max ?? 0) / 2) : 0;
     });
@@ -12187,12 +12225,13 @@ const runInspection = (kind: InspKind, c: InspCtx): { insp: Inspection; disc?: {
   }
   if (kind === "Hygiena") {
     const meat = expired.filter((p) => p.category === "MASO" || p.category === "MOPRO");
-    const dirty = c.dirt != null ? c.dirt >= 2 || Math.random() < 0.06 : Math.random() < (c.factor < 0.8 ? 0.3 : 0.12);
+    const dirty = (c.bakeMess ?? 0) >= 2 || (c.dirt != null ? c.dirt >= 2 || Math.random() < 0.06 : Math.random() < (c.factor < 0.8 ? 0.3 : 0.12));
     const items: InspItem[] = [
+      { label: "Pekárna – hygiena prodeje pečiva", ok: !c.bakeTongs, note: c.bakeTongs ? "kleště ležely na zemi / v pečivu – zákazníci berou pečivo rukama" : "kleště na místě, pečivo zakryté" },
       { label: "Deník teplot (HACCP)", ok: (c.haccpMiss ?? 0) <= 2, note: (c.haccpMiss ?? 0) > 2 ? `za poslední 3 dny chybí ${c.haccpMiss} zápisů teplot` : "vedený řádně" },
       { label: "Chladicí a mrazicí zařízení", ok: coldBroken.length === 0, note: coldBroken.length ? `nefunguje: ${coldBroken.map((e) => e.name).join(", ")}` : "teploty v normě" },
       { label: "Maso a mléčné výrobky v datu", ok: meat.length === 0, note: meat.length ? `po datu: ${names(meat)}` : "v pořádku" },
-      { label: "Čistota prodejny a zázemí", ok: !dirty, note: dirty ? "znečištěné chladicí vitríny a podlaha u pečiva" : "v pořádku" },
+      { label: "Čistota prodejny a zázemí", ok: !dirty, note: dirty ? ((c.bakeMess ?? 0) >= 2 ? "drobky a rozsypané pečivo na podlaze u pekárny" : "znečištěné chladicí vitríny a podlaha u pečiva") : "v pořádku" },
     ];
     const bad = items.filter((it) => !it.ok).length;
     const fine = bad ? roundK(8000 + bad * 8000 + Math.random() * 10000) : 0;
@@ -12223,11 +12262,11 @@ const runInspection = (kind: InspKind, c: InspCtx): { insp: Inspection; disc?: {
     { label: "Čekání u pokladny", ok: missingTills === 0, note: c.till ? `fronta ~${c.till.queue} lidí, čekání ~${c.till.wait} min` : "pokladna zavřená" },
     { label: "Dostupnost zboží", ok: out.length <= 3, note: out.length ? `${out.length} prázdných regálů` : "vše na regálech" },
     { label: "Čerstvost", ok: expired.length === 0, note: expired.length ? `${expired.length}× prošlé zboží` : "v pořádku" },
-    { label: "Čistota", ok: Math.random() < 0.55 + 0.4 * Math.min(1, c.factor), note: "" },
+    { label: "Čistota", ok: (c.bakeMess ?? 0) === 0 && Math.random() < 0.55 + 0.4 * Math.min(1, c.factor), note: "" },
     { label: "Ochota personálu", ok: Math.random() < 0.6 + 0.35 * Math.min(1, c.factor), note: "" },
   ];
   items.forEach((it) => {
-    if (it.label === "Čistota") it.note = it.ok ? "čisto" : "špinavé vozíky a podlaha u vchodu";
+    if (it.label === "Čistota") it.note = it.ok ? "čisto" : (c.bakeMess ?? 0) > 0 ? "nepořádek v pekárně – drobky, kleště na zemi" : "špinavé vozíky a podlaha u vchodu";
     if (it.label === "Ochota personálu") it.note = it.ok ? "poradili, usmívali se" : "na dotaz odbyt(a) „to nevím“";
   });
   const score = Math.max(20, Math.min(100, items.filter((it) => it.ok).length * 20 - Math.round(Math.random() * 8)));
@@ -12257,6 +12296,7 @@ type OpsState = {
   bake?: Record<string, BakeDay>;
   rescue?: Record<string, RescueDay>;
   pecBags?: Record<string, PecBagDay>; // tašky s pečivem ze včera – klíč = den, kdy se zabalily
+  bakeMess?: BakeMess[]; // nepořádek v pekárně, který ještě nikdo neuklidil
 };
 const EMPTY_OPS: OpsState = {};
 const keepDays = <T,>(rec: Record<string, T> | undefined, fromDay: number): Record<string, T> =>
@@ -12415,7 +12455,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
                 <button className="skip-button" onClick={onOpenPlan}>Plán směn</button>
               </>
             ) : (
-              <span style={{ fontSize: 14, color: "#475467" }}>{hour >= 8 && hour <= 21 ? "Stav pokladen se spočítá na konci hodiny." : "Prodejna je zavřená – pokladny se otevírají v 7:00."}</span>
+              <span style={{ fontSize: 14, color: "#475467" }}>{isOpenHour(hour) ? "Stav pokladen se spočítá na konci hodiny." : "Prodejna je zavřená – pokladny se otevírají v 7:00."}</span>
             )}
           </div>
 
@@ -15070,6 +15110,17 @@ export default function Home() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady]);
+  // Pekárna: ruční úklid – pošle člověka s pekárnou / čerstvostí na směně, jinak to uklidíš sám.
+  const cleanBakery = (ids?: string[]) => {
+    const list = (ops.bakeMess ?? []).filter((x) => !ids || ids.includes(x.id));
+    if (!list.length) return;
+    const on = activeShifts.flatMap((sh) => sh.members).filter((m) => dutyIds.has(m.employeeId));
+    const who = on.find((m) => hasFocus(employees.find((e) => e.id === m.employeeId), "Pekárna")) ?? on.find((m) => m.fresh) ?? on[0];
+    const name = who ? nameOf(who.employeeId) : "Matyáš Tibitanzl";
+    setOps((o) => ({ ...o, bakeMess: (o.bakeMess ?? []).filter((x) => !list.some((y) => y.id === x.id)) }));
+    addEvent("🧹", "green", "Pekárna uklizena", `${name} · ${list.map((x) => BAKE_MESS_INFO[x.kind].text.toLowerCase()).join(", ")}`);
+    setNotice(`${name} uklidil(a) pekárnu (${list.length} ${czPlural(list.length, "věc", "věci", "věcí")}).`);
+  };
   // Převzetí návrhu vedoucího do košíku (jeho množství přepíšou to, co tam bylo) / zamítnutí.
   const takeProposal = (id: string) => {
     const x = orderProps.find((q) => q.id === id);
@@ -16596,7 +16647,7 @@ export default function Home() {
       });
 
       const sea = seasonOf(dh);
-      if (h >= 8 && h <= 21 && seasonOpenAt(sea, h)) {
+      if (isOpenHour(h) && seasonOpenAt(sea, h)) {
         const tb = trainSalesBoost(duty.map(({ x }) => x), cur.trainings, res);
         const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqList) * tb.all;
         // Nápor: víc zákazníků obslouží jen víc lidí. Bez posily se část poptávky ztratí ve frontách.
@@ -16690,7 +16741,7 @@ export default function Home() {
       }
       // Krádeže: občas někdo něco ukradne (hlavně alkohol, drogerie, sladkosti a dražší akční zboží).
       // Většinu nikdo nevidí – ukáže se až jako manko při inventuře. Attendant na ploše zloděje chytí častěji.
-      if (h > OPEN_FROM && h <= OPEN_TO && !seasonOf(dh)?.closed && chance(0.045 * k * (TILL_TRAFFIC[h - 1] ?? 0.8))) {
+      if (isOpenHour(h - 1) && !seasonOf(dh)?.closed && chance(0.045 * k * (TILL_TRAFFIC[h - 1] ?? 0.8))) {
         const hot = prods.filter((p) => p.shelf > 0 && !p.rescue && (/piv|vín|víno|sekt|rum|vodk|alko/i.test(p.name) || p.category === "Drogerie" || p.category === "Sladké a slané" || (p.promo && p.price >= 150)));
         if (hot.length) {
           const p = pick(hot);
@@ -16765,7 +16816,7 @@ export default function Home() {
         ev("★", score >= 75 ? "green" : score >= 60 ? "gold" : "red", `Hodnocení za ${m}. měsíc: ${score}/100`, reward ? `Bonus od regionu ${money(reward)}` : score < 60 ? "Písemná výtka od Tomáše" : "Bez bonusu", t);
       }
       // Stížnost zákazníka: na cenovce byla nižší cena, než kolik zaplatil.
-      if (h >= OPEN_FROM && h <= OPEN_TO) {
+      if (isOpenHour(h)) {
         const lows = prods.filter((p) => p.shelf > 0 && tagOf(labelsNext, p) === "low");
         if (lows.length && chance(Math.min(0.35, 0.08 * lows.length) * (k / 2))) {
           const p = pick(lows);
@@ -17038,6 +17089,7 @@ export default function Home() {
             rescue: O.rescue?.[String(dh)], hand: O.hand ?? [], factor: staffFactor(shiftsNow, team),
             haccpMiss: haccpMissing(mapLive.current, dh, h),
             tagLow: prods.filter((p) => p.shelf > 0 && tagOf(labelsNext, p) === "low").map((p) => ({ p, label: labelsNext[p.id] ?? 0 })), dirt: mapLive.current.dirt.filter((x) => !mapLive.current.jobs.some((j) => j.target === x.id)).length,
+            bakeMess: bakeMessStale(O.bakeMess, t), bakeTongs: (O.bakeMess ?? []).some((x) => x.kind === "kleště" && t - x.since >= 1),
           });
           O = { ...O, insp: [r.insp, ...list].slice(0, 120) };
           const fine = r.insp.fine ?? 0;
@@ -17146,6 +17198,31 @@ export default function Home() {
         }
       }
 
+      // Pořádek v pekárně: během provozu přibývá nepořádek (víc při náporu), lidé na pekárně / čerstvosti ho sami uklízejí.
+      if (!sea?.closed) {
+        let mess = O.bakeMess ?? [];
+        if (isOpenHour(h) && mess.length < BAKE_MESS_MAX && chance(Math.min(0.7, 0.32 * (TILL_TRAFFIC[h] ?? 0.8) * (isPromoDay(dh) ? 1.25 : 1) * (k / 2)))) {
+          const kinds: BakeMessKind[] = ["drobky", "drobky", "rozházené", "rozházené", "kleště"];
+          mess = [...mess, { id: crypto.randomUUID(), kind: pick(kinds), since: t }];
+        }
+        if (mess.length && S.mapAuto !== false) {
+          const cleaner = duty.find(({ x }) => hasFocus(byId.get(x.employeeId), "Pekárna") && !atTill.has(x.employeeId))
+            ?? duty.find(({ x }) => x.fresh && !atTill.has(x.employeeId))
+            ?? (h === OPEN_TO ? duty[0] : undefined); // po zavíračce uklidí, kdo zavírá
+          if (cleaner) {
+            const ce = byId.get(cleaner.x.employeeId);
+            const pCl = h === OPEN_TO ? 1 : hasFocus(ce, "Pekárna") ? 0.65 : 0.45;
+            const done = mess.filter((x) => x.since < t || h === OPEN_TO).filter(() => chance(pCl)).slice(0, h === OPEN_TO ? 99 : 2);
+            if (done.length) {
+              mess = mess.filter((x) => !done.includes(x));
+              done.forEach((x, i) => simNew.push(simAct(ce, dh, h * 60 + 12 + i * 3, "check", termProof(ce), { ref: "pekarna", note: `Pekárna: uklizeno – ${BAKE_MESS_INFO[x.kind].text.toLowerCase()}` })));
+            }
+          }
+        }
+        // Visí to přes 2 hodiny → upozornění (u každé věci jednou).
+        mess.filter((x) => t - x.since === 2).forEach((x) => ev("🧹", "red", "Nepořádek v pekárně", `${BAKE_MESS_INFO[x.kind].text} – visí 2 h. Pošli někoho uklidit (Zboží → Pekárna)${x.kind === "kleště" ? " – kleště na zemi jsou problém pro hygienu" : ""}.`, t));
+        O = { ...O, bakeMess: mess };
+      }
       // Po posledním pečení (19:00) se už jen doprodává – prázdné místo (FA) v pekárně do zavíračky je chyba plánu pečení.
       if (h > BAKE_LAST_H && h <= OPEN_TO && !sea?.closed) {
         const fa = prods.filter((p) => isPecivo(p) && (p.shelf === 0 || p.expires < d));
@@ -17353,7 +17430,7 @@ export default function Home() {
             const id = promoId(run, i);
             if (d < promoArrive(run, i) || d > run.until - 2 || promoSeen.includes(id)) return;
             const sellDays = run.until - Math.max(d, run.from) + 1;
-            const qty = Math.max(shelfCap, Math.ceil(perHour * 0.6 * (OPEN_TO - OPEN_FROM + 1) * sellDays * 1.05));
+            const qty = Math.max(shelfCap, Math.ceil(perHour * 0.6 * OPEN_HOURS * sellDays * 1.05));
             if (S.mails && !promoSeen.some((x) => x.startsWith(prefix))) {
               mailList = [{
                 ...newMail(crypto.randomUUID(), "Centrála", `Akční zboží: ${run.c.name} – rozpis závozů`, "Provozní problém", autoStamp, "Normální", "Nový",
@@ -17621,7 +17698,7 @@ export default function Home() {
       }
 
       // Během provozu se občas něco poškodí, zkazí nebo vrátí zákazník – zapíše se jako odpis s důvodem.
-      if (h >= 8 && h <= 21 && duty.length && chance(0.05 * k)) {
+      if (isOpenHour(h) && duty.length && chance(0.05 * k)) {
         const pool = prods.filter((p) => p.shelf > 2 && p.expires >= d);
         const p = pool.length ? pick(pool) : undefined;
         if (p) {
@@ -19032,7 +19109,7 @@ export default function Home() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
+                <StockPage bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}
