@@ -206,7 +206,7 @@ const DIRT_COOL: Record<DirtKind, number> = { "rozbité": 120, "rozlité": 60, "
 export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour: number, now: number, intensity: 1 | 2 | 3 = 2, traffic = 1): MapState {
   const key = `${day}-${hour}`;
   if (s.tick === key) return s;
-  const open = hour >= 8 && hour < 21;
+  const open = hour >= 7 && hour < 21; // otevírací doba 7:00–21:00
   const month = new Date(now).getMonth(); // hra běží v reálném čase
   const winter = month >= 9 || month <= 2;
   const weekend = [0, 6].includes(new Date(now).getDay());
@@ -589,7 +589,10 @@ export type StoreMapProps = {
   tags?: Record<string, string>; // zboží se špatnou nebo chybějící cenovkou (productId → co je špatně)
   onLabel?: (id: string) => void; // vytisknout a vyměnit cenovku
   promoDay?: boolean; // dnes je akční den (středa, neděle) – staví se akční ostrov
+  bakeMess?: BakeMessPin[]; // nepořádek v pekárně (drobky, kleště, rozházené pečivo) – drží page.tsx
+  onCleanBakery?: (ids?: string[]) => void; // poslat uklidit pekárnu (bez id = všechno)
 };
+export type BakeMessPin = { id: string; text: string; icon: string; tongs: boolean; hours: number };
 
 type Sel = { type: "room" | "fixture" | "dirt"; id: string } | null;
 type Drag = { kind: "pan"; sx: number; sy: number; px: number; py: number; moved: boolean }
@@ -770,6 +773,10 @@ export default function StoreMap(props: StoreMapProps) {
     if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return <Pin tone="amber" text="🏷 postavit akci" />;
     if (f.kind === "mriz" && recvDue) return <Pin tone="amber" text="📦 přejímka" />;
     if (f.kind === "chladbox") return null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
+    if (f.kind === "pecivo" && props.bakeMess?.length) {
+      const bm = props.bakeMess;
+      return <Pin tone={bm.some((x) => x.tongs || x.hours >= 1) ? "red" : "amber"} text={`🧹 ${bm.some((x) => x.tongs) ? "kleště na zemi" : "nepořádek"}${bm.length > 1 ? ` (${bm.length})` : ""}`} />;
+    }
     const hu = HACCP_UNITS.find((u) => u.fix === f.kind);
     if (hu && !haccpOk(hu, haccpTemp(hu, equipment.some((e) => e.id === hu.equip && e.broken), now))) return <Pin tone="red" text="🌡 teplota!" />;
     const list = productsOf(f);
@@ -918,6 +925,7 @@ export default function StoreMap(props: StoreMapProps) {
         <Chip tone="green" text={shoppers ? `Zákazníci: ${shoppers}${queueTotal ? ` · fronta ${queueTotal}` : ""}` : "Zavřeno – bez zákazníků"} />
         <Chip tone={props.auto ? "green" : "amber"} text={props.auto ? "Automatika: lidé řeší sami" : "Automatika vypnutá"} />
         <Chip tone={dirtN >= 4 ? "red" : dirtN ? "amber" : "green"} text={dirtN ? `Špína na podlaze: ${dirtN}` : "Podlaha čistá"} />
+        {(props.bakeMess?.length ?? 0) > 0 && <Chip tone={props.bakeMess!.some((x) => x.tongs || x.hours >= 1) ? "red" : "amber"} text={`Pekárna: ${props.bakeMess!.length}× nepořádek`} />}
         <Chip tone={state.battery < 15 ? "red" : "green"} text={`Pucka ${Math.round(state.battery)} %${charging ? " ⚡" : ""}`} />
         <Chip tone={state.bottles >= 100 ? "red" : state.bottles >= 85 ? "amber" : "green"} text={`Výkup ${Math.round(state.bottles)} %`} />
         {state.sco.length > 0 && <Chip tone="amber" text={`Samoobsluha: ${state.sco.length}`} />}
@@ -1159,7 +1167,7 @@ function InfoPanel(p: InfoProps) {
     mopro: "Chlazené mléčné výrobky podél stěny. Hlídej teplotu a data spotřeby.",
     maso: "Chlazený pult s masem a uzeninami.",
     oz: "Ovoce a zelenina hned za vchodem. Ráno kontrola čerstvosti, horší kusy jdou do tašek.",
-    pecivo: "Regál s pečivem z pekárny – co dojde, peče se v pekárně.",
+    pecivo: "Regál s pečivem z pekárny – co dojde, peče se v pekárně (poslední pečení v 19:00, pak se jen doprodává). Rohlíky vozí pekař hotové.",
     mrazak: "Mrazák pro TIKO a mražené pečivo. Při poruše hrozí velký odpis.",
     chladbox: "Chladicí box ve skladu – zásoby MOPRA a masa.",
     akce: "Akční zboží ze středy a neděle. Staví se po zavíračce.",
@@ -1181,6 +1189,7 @@ function InfoPanel(p: InfoProps) {
       {f.kind === "kamion" && <Note>Kamion stojí u rampy mezi 5:00 a 8:00, když přiváží ranní závoz.</Note>}
       {f.kind === "kasa" && <button style={{ ...BTN, marginTop: 8 }} onClick={() => p.onOpenPage("Provoz")}>Otevřít Pokladny a fronty</button>}
       {f.kind === "pec" && <BakePanel p={p} />}
+      {(f.kind === "pecivo" || f.kind === "pec") && <BakeMessPanel p={p} />}
       {f.kind === "dvere" && <MatPanel p={p} />}
       {(f.kind === "trezor" || f.kind === "stul" || f.kind === "tiskarna") && layout.rooms.some((r) => r.kind === "kancelar" && inside(f.x + f.w / 2, f.y + f.d / 2, r)) && (
         <Sect title="Kancelář">
@@ -1219,6 +1228,8 @@ function Overview({ p }: { p: InfoProps }) {
     if (bad.length) probs.push({ text: `${f.name}: ${bad.length} ${bad.length === 1 ? "cenovka nesedí" : "cenovek nesedí"} (${bad.slice(0, 2).map((x) => x.name).join(", ")}${bad.length > 2 ? "…" : ""})`, tone: bad.some((x) => /nižší/.test(p.tags![x.id])) ? "red" : "amber", go: () => p.setSel({ type: "fixture", id: f.id }) });
   });
   state.dirt.forEach((d) => probs.push({ text: `${DIRT_INFO[d.kind].label}`, tone: d.kind === "rozbité" || d.kind === "rozlité" ? "red" : "amber", go: () => p.setSel({ type: "dirt", id: d.id }) }));
+  const pecF = layout.fixtures.find((f) => f.kind === "pecivo") ?? layout.fixtures.find((f) => f.kind === "pec");
+  (p.bakeMess ?? []).forEach((x) => probs.push({ text: `Pekárna: ${x.text.charAt(0).toLowerCase()}${x.text.slice(1)}`, tone: x.tongs || x.hours >= 1 ? "red" : "amber", go: () => pecF && p.setSel({ type: "fixture", id: pecF.id }) }));
   const sco = layout.fixtures.find((f) => f.kind === "sco");
   if (sco && state.sco.length) probs.push({ text: `Samoobsluha: ${state.sco.length}× čeká na obsluhu`, tone: "amber", go: () => p.setSel({ type: "fixture", id: sco.id }) });
   const vyk = layout.fixtures.find((f) => f.kind === "vykup");
@@ -1332,12 +1343,12 @@ function RoomPanel({ r, p }: { r: MapRoom; p: InfoProps }) {
   }
   if (r.kind === "tomra") return <><H title={r.name} sub="Úklidová místnost: pucka, mop a pás z výkupu lahví." /><PuckaPanel p={p} /><BottlesPanel p={p} />{fixtureLinks}</>;
   if (r.kind === "pucko") return <><H title={r.name} sub="Část skladu za mříží – sem kamioňák vyloží palety, dál do prodejny nesmí." /><RecvPanel p={p} />{fixtureLinks}</>;
-  if (r.kind === "pekarna") return <><H title={r.name} sub="Pece, plán pečení a mrazák pro TIKO a mražené pečivo." /><BakePanel p={p} />{fixtureLinks}</>;
+  if (r.kind === "pekarna") return <><H title={r.name} sub="Pece, plán pečení a mrazák pro TIKO a mražené pečivo." /><BakePanel p={p} /><BakeMessPanel p={p} />{fixtureLinks}</>;
   if (r.kind === "vestibul") return <><H title={r.name} sub="Vchod do prodejny, vozíky a výkup lahví." /><MatPanel p={p} /><BottlesPanel p={p} />{fixtureLinks}</>;
   const dirt = state.dirt.filter((d) => d.roomId === r.id);
   return (
     <>
-      <H title={r.name} sub={`Otevřeno 8:00–21:00 · teď je ${String(hour).padStart(2, "0")}:00`} />
+      <H title={r.name} sub={`Otevřeno 7:00–21:00 · teď je ${String(hour).padStart(2, "0")}:00`} />
       <Sect title={`Špína na podlaze (${dirt.length})`}>
         {dirt.length ? dirt.map((d) => (
           <button key={d.id} style={{ ...BTN_SM, display: "block", marginBottom: 5 }} onClick={() => p.setSel({ type: "dirt", id: d.id })}>{DIRT_INFO[d.kind].label}{p.jobOn(d.id) ? " · uklízí se" : ""}</button>
@@ -1412,6 +1423,26 @@ function RecvPanel({ p }: { p: InfoProps }) {
             <WorkerPick workers={p.freeWorkers} prefer={(w) => /vedení|vedouc/i.test(w.position)} label="Udělat přejímku" onGo={(id) => p.startJob("recv", String(p.day), id, 10)} />
           </>
         ) : <Note>{p.state.recvDay === p.day ? "Dnešní přejímka je hotová." : "Dodávka ještě nepřijela (závoz chodí v 6:00)."}</Note>}
+    </Sect>
+  );
+}
+
+function BakeMessPanel({ p }: { p: InfoProps }) {
+  const list = p.bakeMess ?? [];
+  return (
+    <Sect title={`Pořádek v pekárně (${list.length})`}>
+      {list.length ? (
+        <>
+          {list.map((x) => (
+            <div key={x.id} style={{ display: "flex", alignItems: "center", gap: 6, border: `1px solid ${x.tongs || x.hours >= 1 ? "#fda29b" : "#fedf89"}`, background: x.tongs || x.hours >= 1 ? "#fff5f4" : "#fffcf0", borderRadius: 8, padding: "6px 8px", marginBottom: 6 }}>
+              <span style={{ flex: 1, fontSize: 12.5, color: "#344054" }}>{x.icon} {x.text}<span style={{ color: "#98a2b3" }}> · {x.hours <= 0 ? "teď" : `${x.hours} h`}</span></span>
+              {p.onCleanBakery && <button style={BTN_SM} onClick={() => p.onCleanBakery!([x.id])}>Uklidit</button>}
+            </div>
+          ))}
+          {list.length > 1 && p.onCleanBakery && <button style={BTN_SM} onClick={() => p.onCleanBakery!()}>🧹 Uklidit vše</button>}
+          <Note>Uklízí člověk s pekárnou nebo čerstvostí. Co visí déle než hodinu, najde audit, hygiena i mystery shopper.</Note>
+        </>
+      ) : <Note>V pekárně je uklizeno – kleště na místě, pečivo srovnané.</Note>}
     </Sect>
   );
 }

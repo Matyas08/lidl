@@ -19147,6 +19147,8 @@ export default function Home() {
                   sheetBlock={sheetBlock} onOpenSheets={() => { setOfficeTab("Výkazy k podpisu"); setActivePage("Kancelář"); }} />
               ) : activePage === "Obchod" ? (
                 <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState}
+                  bakeMess={(ops.bakeMess ?? []).map((x) => ({ id: x.id, text: BAKE_MESS_INFO[x.kind].text, icon: BAKE_MESS_INFO[x.kind].icon, tongs: x.kind === "kleště", hours: Math.max(0, absHour - x.since) }))}
+                  onCleanBakery={cleanBakery}
                   products={products} equipment={equipment} tasks={stockTasks} workers={mapWorkers}
                   day={day} hour={hour} nowMin={nowMin} nameOf={nameOf}
                   onRestock={(id) => stockActions.restock(id)} onRestockMany={restockMany} onWriteOff={(id) => stockActions.writeOff(id)}
