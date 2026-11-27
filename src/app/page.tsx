@@ -10218,7 +10218,6 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
     { key: "eveningDiscount", name: "Večerní sleva pečiva", text: "Zapnuto = v 19:00 zlevní člověk na čerstvosti pečivo, které ten den končí. Cena neklesne pod nákupní cenu + 2 Kč (u zboží do 10 Kč stačí, aby nebylo ve ztrátě). Když na směně nikdo čerstvost nemá, sleva neproběhne a dostaneš upozornění." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
     { key: "mapAuto", name: "Úkoly na mapě Obchodu řeší lidé sami", text: "Zapnuto = když se v Obchodě objeví rozbité nebo rozlité zboží, špína, plný vak ve výkupu lahví, mokrá rohož nebo problém na samoobsluze, po pár minutách to sám vezme volný člověk ze směny (pokladní zůstávají na pokladně, kdo má pauzu, toho nikdo neruší, najednou jdou nejvýš 2 lidé). Vybitou pucku dá někdo nabíjet. Vypnuto = posíláš lidi ručně z mapy." },
-    { key: "autoLabels", name: "Cenovky mění lidé sami", text: "Zapnuto = když se změní cena (sleva, konec slevy, doprodej akce) nebo přijde nové zboží, volný člověk na ploše vytiskne a vymění cenovky (pár za hodinu, nejdřív ty, kde je na cenovce nižší cena). Vypnuto = měníš je ty přes terminál (Cenovky) nebo v Obchodě u regálu. Špatná cenovka = stížnosti zákazníků, horší prodej a pokuta od ČOI." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
     { key: "awayRestock", name: "Doplňování, když nejsi přihlášený", text: "Zapnuto = když nejsi ve hře, lidé na směně (i na noční) sami doplní a upečou zboží, které skoro dochází, a vyřadí prošlé. Po přihlášení to najdeš v Zásobách → Doplněno bez tebe a jen to odklikneš. Když je prázdný i sklad, zapíšou, co je potřeba objednat." },
     { key: "autoOrder", name: "Automatické objednávky", text: "Každý večer ve 21:00 (před uzávěrkou) se objedná doporučené množství všeho, co dochází. Zaplatí se hned, dorazí nejbližším závozem podle sortimentu. Vypnuto = objednáváš sám v Zásobách → Objednávka zboží a vedoucí úseků ti během směny připravují návrhy objednávek ke schválení." },
@@ -13991,6 +13990,14 @@ export default function Home() {
     setLabels({ __init: 1, ...Object.fromEntries(products.map((p) => [p.id, effPrice(p)])) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labelsReady, productsReady]);
+  // Cenovky se přepisují samy: jakmile se změní cena (sleva, zrušení slevy, přecenění, nové akční zboží), cenovka ji hned ukáže.
+  useEffect(() => {
+    if (!labelsReady || !productsReady || !labels.__init) return;
+    const fix: Labels = {};
+    products.forEach((p) => { if (tagOf(labels, p) !== "ok") fix[p.id] = effPrice(p); });
+    if (Object.keys(fix).length) setLabels((l) => ({ ...l, ...fix }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [labelsReady, productsReady, products, labels]);
   // Rozšířený sortiment: chybějící položky z katalogu se přidají (plné regály, zásoba ve skladu).
   useEffect(() => {
     if (!productsReady) return;
@@ -17121,6 +17128,8 @@ export default function Home() {
         let hourRevenue = 0;
         let hourCost = 0;
         let promoCost = 0;
+        // Cenovky se přepisují samy podle ceny na pokladně (sleva, konec slevy, přecenění, nové zboží).
+        prods.forEach((p) => { if (tagOf(labelsNext, p) !== "ok") { const v = effPrice(p); labelsNext = { ...labelsNext, [p.id]: v }; labelFix[p.id] = v; } });
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
@@ -17173,24 +17182,8 @@ export default function Home() {
         }
         if (factor < 0.6 && factor > 0) ev("!", "red", "Zákazníci odcházejí", `Kvůli chybějícím lidem jen ${Math.round(factor * 100)} % běžných tržeb`, t);
       }
-      // Cenovky: lidé na ploše sami tisknou a mění cenovky (nejdřív ty, kde je na cenovce nižší cena – hrozí pokuta ČOI).
-      if (h >= 7 && h <= 21 && duty.length && S.autoLabels !== false) {
-        const order: Record<TagState, number> = { low: 0, missing: 1, high: 2, ok: 9 };
-        const todo = prods.filter((p) => p.shelf > 0 && tagOf(labelsNext, p) !== "ok").sort((a, b) => order[tagOf(labelsNext, a)] - order[tagOf(labelsNext, b)]);
-        if (todo.length) {
-          const busyIds = new Set([...tasks.map((x) => x.employeeId), ...mapLive.current.jobs.map((j) => j.employeeId)]);
-          const who = duty.map(({ x }) => x).find((x) => !busyIds.has(x.employeeId) && x.position !== "Hlavní pokladní" && !atTill.has(x.employeeId));
-          const e = who ? byId.get(who.employeeId) : undefined;
-          if (e) {
-            todo.slice(0, 3 + Math.floor(Math.random() * 3)).forEach((p, i) => {
-              const v = effPrice(p);
-              labelsNext = { ...labelsNext, [p.id]: v };
-              labelFix[p.id] = v;
-              simNew.push(simAct(e, dh, ((h - 1 + 24) % 24) * 60 + 10 + i * 9, "label", termProof(e), { productId: p.id, productName: p.name, qty: v }));
-            });
-          }
-        }
-      }
+      // Cenovky: přepisují se samy podle aktuální ceny (není potřeba je měnit ručně).
+      prods.forEach((p) => { if (tagOf(labelsNext, p) !== "ok") { const v = effPrice(p); labelsNext = { ...labelsNext, [p.id]: v }; labelFix[p.id] = v; } });
       // Krádeže: občas někdo něco ukradne (hlavně alkohol, drogerie, sladkosti a dražší akční zboží).
       // Většinu nikdo nevidí – ukáže se až jako manko při inventuře. Attendant na ploše zloděje chytí častěji.
       if (isOpenHour(h - 1) && !seasonOf(dh)?.closed && chance(0.045 * k * (TILL_TRAFFIC[h - 1] ?? 0.8))) {
