@@ -14910,10 +14910,13 @@ export default function Home() {
   };
   // Zástupkyně (Lenka, Markéta) jsou v práci podle plánu směn jako ostatní.
   const chatOnDuty = (id: string) => dutyIds.has(id);
+  // Sleva/zrušení slevy zadané ručně se rovnou propíše i na cenovku u regálu (není potřeba ji měnit zvlášť).
+  const tagPrice = (id: string, price: number) => setLabels((l) => ({ ...l, [id]: Math.round(price * 100) / 100 }));
   const applyDiscount = (id: string, pct: number) => {
     const p = productOf(id);
     if (!p) return;
     patchProduct(id, { discount: true, discountPct: pct });
+    tagPrice(id, p.price * (1 - pct / 100));
     addEvent("Kč", "gold", `Zlevněno: ${p.name} −${pct} %`, `${money2(p.price)} → ${money2(p.price * (1 - pct / 100))}`);
   };
   // Vedoucí si zprávu „převezme“: když je na směně, opravdu to v prodejně udělá.
@@ -16046,13 +16049,15 @@ export default function Home() {
       const v = Math.max(0, Math.min(90, Math.round(pct)));
       if (v === 0) {
         patchProduct(id, { discount: false, discountPct: undefined });
-        addEvent("Kč", "gold", `Sleva zrušena: ${p.name}`, `Zpět na ${money2(p.price)}`);
-        return setNotice(`${p.name}: sleva zrušena.`);
+        tagPrice(id, p.price);
+        addEvent("Kč", "gold", `Sleva zrušena: ${p.name}`, `Zpět na ${money2(p.price)} · cenovka vyměněná`);
+        return setNotice(`${p.name}: sleva zrušena, cenovka je zpět na ${money2(p.price)}.`);
       }
       patchProduct(id, { discount: true, discountPct: v });
+      tagPrice(id, p.price * (1 - v / 100));
       const newPrice = p.price * (1 - v / 100);
       addEvent("Kč", "gold", `Zlevněno: ${p.name} −${v} %`, `${money2(p.price)} → ${money2(newPrice)} · prodej cca ${discBoost(v).toFixed(1)}×`);
-      setNotice(`${p.name}: sleva −${v} % (${money2(newPrice)}). Lidé ho budou brát zhruba ${discBoost(v).toFixed(1)}× víc.`);
+      setNotice(`${p.name}: sleva −${v} % (${money2(newPrice)}), cenovka se přepsala sama. Lidé ho budou brát zhruba ${discBoost(v).toFixed(1)}× víc.`);
     },
   };
 
@@ -16753,7 +16758,11 @@ export default function Home() {
       } else if (a.type === "issue") {
         if (p) addEvent("📱", "gold", `Výdej: ${p.name}`, `${Math.min(Math.round(a.qty ?? 0), p.warehouse)} ks · ${a.reason ?? ""} · ${who}`);
       } else if (a.type === "discount") {
-        if (p) addEvent("📱", "gold", (a.qty ?? 0) > 0 ? `Zlevněno: ${p.name} −${a.qty} %` : `Sleva zrušena: ${p.name}`, `${who} · ${a.reason ?? ""}`);
+        if (p) {
+          const q = Math.min(90, Math.max(0, Math.round(a.qty ?? 0)));
+          termLabels[p.id] = Math.round(p.price * (1 - q / 100) * 100) / 100; // sleva ze Zebry = rovnou nová cenovka
+          addEvent("📱", "gold", q > 0 ? `Zlevněno: ${p.name} −${q} %` : `Sleva zrušena: ${p.name}`, `${who} · ${a.reason ?? ""}`);
+        }
       } else if (a.type === "missing") {
         addEvent("📱", "red", `Chybí zboží: ${a.productName ?? ""}`, `Není na regále ani ve skladu · hlásí ${who}`);
         if (p && p.warehouse === 0 && !p.ordered) addToCart(p, undefined, a.byName);
