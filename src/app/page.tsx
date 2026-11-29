@@ -92,7 +92,7 @@ const positionsFor = (e?: { contract: Contract; role?: string; focus?: Focus[]; 
     ? POSITIONS.filter((p) => p.name === "Inventura" || (p.name === "Inventura vedení" && (canLead(e) || (!!e?.id && isManagement(e.id)) || current === p.name)))
     : POSITIONS.filter((p) => !INV_POS.includes(p.name) &&
     (p.name !== "Vedení směny" || canLead(e)) &&
-    (p.name !== "Manažer prodejny" || e?.id === MANAGER_ID || current === p.name) &&
+    (p.name !== "Manažer prodejny" || isStoreMgrId(e?.id) || current === p.name) &&
     (p.name !== "Pekař" || hasFocus(e, "Pekárna") || current === "Pekař") &&
     (p.name !== "Bez pozice" || current === "Bez pozice") &&
     (!shift || !isMidShift(shift) || !MID_EXCLUDED.includes(p.name) || current === p.name));
@@ -103,7 +103,7 @@ const fixLeadership = (list: Shift[], byId: Map<string, Employee>): Shift[] => {
     ...s,
     members: s.members.map((m) => {
       if (m.position === "Manažer prodejny") {
-        if (m.employeeId === MANAGER_ID) return m;
+        if (isStoreMgrId(m.employeeId)) return m;
         changed = true;
         return { ...m, position: (canLead(byId.get(m.employeeId)) ? "Vedení směny" : "Krabicování / doplňování") as Position };
       }
@@ -134,10 +134,12 @@ type Position =
 
 // Manažer prodejny se do směny dává na vlastní pozici – počítá se jako vedení směny (když tam není, nic nechybí).
 const isLeadPos = (p: string) => p === "Vedení směny" || p === "Manažer prodejny";
+// Na pozici Manažer prodejny smí jen vedení prodejny: Matyáš a zástupkyně manažera Lenka a Markéta.
+const isStoreMgrId = (id?: string) => id === MANAGER_ID || id === LENKA_ID || id === MARKETA_ID;
 // Pozice, které jde na směně vybrat, a kolik jich je potřeba na ranní / odpolední.
 // „Odbíhá na pokladnu“ (pokladny 2–4) a „Specialista čerstvosti“ (jeden z vedení) se volí zaškrtnutím u člověka.
 const POSITIONS: { name: Position; need: number; short: string; icon: string; hint: string }[] = [
-  { name: "Manažer prodejny", need: 0, short: "Manažer", icon: "♛", hint: "jen manažer prodejny – počítá se jako vedení směny, když tu není, nic nechybí" },
+  { name: "Manažer prodejny", need: 0, short: "Manažer", icon: "♛", hint: "manažer prodejny a zástupkyně manažera – počítá se jako vedení směny, když tu nikdo není, nic nechybí" },
   { name: "Vedení směny", need: 2, short: "Vedení", icon: "★", hint: "vedoucí, zástupci, manažeři" },
   { name: "Hlavní pokladní", need: 1, short: "Pokladna 1", icon: "₭", hint: "hlavní pokladna č. 1" },
   { name: "Pekař", need: 1, short: "Pekárna", icon: "◒", hint: "pečení a regál pečiva" },
@@ -881,7 +883,7 @@ function MoveRow({ shifts, employees, onMove }: {
       </select>
       <button
         className="start-button"
-        disabled={!current || current.x.position === to || (to === "Vedení směny" && !canLead(byId.get(current.x.employeeId))) || (to === "Manažer prodejny" && current.x.employeeId !== MANAGER_ID) || (to === "Pekař" && !hasFocus(byId.get(current.x.employeeId), "Pekárna"))}
+        disabled={!current || current.x.position === to || (to === "Vedení směny" && !canLead(byId.get(current.x.employeeId))) || (to === "Manažer prodejny" && !isStoreMgrId(current.x.employeeId)) || (to === "Pekař" && !hasFocus(byId.get(current.x.employeeId), "Pekárna"))}
         onClick={() => current && onMove(current.shiftId, current.x.employeeId, to)}
       >
         ⇄ Přesunout
@@ -2660,7 +2662,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
   // Kdo připadá v úvahu na pozici: na vedení jen vedoucí/zástupci/manažeři (i z jiné směny – přesunou se).
   const candidatesFor = (s: Shift, pos: Position | null) => {
-    if (pos === "Manažer prodejny") return employees.filter((e) => e.id === MANAGER_ID && e.status === "Aktivní" && !s.members.some((m) => m.employeeId === e.id));
+    if (pos === "Manažer prodejny") return employees.filter((e) => isStoreMgrId(e.id) && e.status === "Aktivní" && !s.members.some((m) => m.employeeId === e.id));
     if (pos === "Vedení směny") {
       return employees
         .filter((e) => e.status === "Aktivní" && canLead(e) && !s.members.some((m) => m.employeeId === e.id))
@@ -2756,7 +2758,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       <div className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
         <i>+</i>
         <select value="" aria-label={label} onChange={(ev) => { const [id, late] = ev.target.value.split("@"); if (id) add(s, id, pos, late || undefined); }}>
-          <option value="">{ok.length ? label : pos === "Manažer prodejny" ? "Manažer ten den není k dispozici" : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
+          <option value="">{ok.length ? label : pos === "Manažer prodejny" ? "Nikdo z vedení prodejny není volný" : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
           {lead ? (
             <>
               {ok.some((e) => !e.external) && <optgroup label="Vedoucí, zástupci, manažeři">{ok.filter((e) => !e.external).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
@@ -3149,7 +3151,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                           <>
                             {Array.from({ length: empty }, (_, i) => <SlotPicker key={i} s={s} pos={p.name} label={`Obsadit: ${p.short}…`} />)}
                             {n === 0 && p.name === "Brigádník" && <SlotPicker s={s} pos="Brigádník" label="Přidat brigádníka…" />}
-                            {p.name === "Manažer prodejny" && people.length === 0 && <SlotPicker s={s} pos="Manažer prodejny" label="Přidat manažera…" />}
+                            {p.name === "Manažer prodejny" && (people.length === 0 ? <SlotPicker s={s} pos="Manažer prodejny" label="Přidat manažera / zástupkyni…" /> : <SlotPicker s={s} pos="Manažer prodejny" label="Přidat dalšího z vedení prodejny…" mini />)}
                             {n > 0 && empty === 0 && <SlotPicker s={s} pos={p.name} label={`Přidat navíc: ${p.short}…`} mini />}
                           </>, p.name);
                       })}
@@ -5441,6 +5443,7 @@ type Product = {
   discountPct?: number; // o kolik % (když chybí, platí původních 30 %)
   promo?: { key: string; name: string; from: number; until: number }; // akční zboží: ke které akci patří a od kdy do kdy se prodává
   rescue?: boolean; // tašky s ovocem a zeleninou (food waste) – vznikají při ranní kontrole, neobjednávají se
+  novinka?: number; // nové zboží po přestavbě: herní den, kdy se dostalo do regálu (14 dní se ukazuje jako novinka)
 };
 // Sleva: efektivní procento a o kolik víc lidí zboží kupuje (čím větší sleva, tím víc, ale s klesajícím účinkem).
 const discPct = (p: { discount: boolean; discountPct?: number }) => (p.discount ? Math.max(0, Math.min(90, p.discountPct ?? 30)) : 0);
@@ -5689,6 +5692,27 @@ const freshStart = (p: Product): Product => ({
   discount: false,
 });
 const initialProducts = (): Product[] => sampleProducts().map(freshStart);
+// Nové zboží, které přijde po dokončené přestavbě. Než ho rozložíš do dílů regálu (Obchod → Stavěcí režim → regál →
+// NOVÉ ZBOŽÍ 📦), čeká ve skladu bokem – neprodává se, nedoplňuje ani neobjednává.
+const NEW_GOODS = (): Product[] => [
+  P("n-kus", "Kuskus 500 g", "Trvanlivé a koření", 34.9, 0, 4, 20, 0, 0.4, 365, 300),
+  P("n-bul", "Bulgur 500 g", "Trvanlivé a koření", 39.9, 0, 4, 18, 0, 0.3, 365, 300),
+  P("n-pes", "Pesto bazalkové 190 g", "Trvanlivé a koření", 59.9, 0, 4, 18, 0, 0.4, 365, 250),
+  P("n-kok", "Kokosové mléko 400 ml", "Trvanlivé a koření", 44.9, 0, 4, 20, 0, 0.3, 720, 500),
+  P("n-sri", "Sriracha chilli omáčka", "Trvanlivé a koření", 69.9, 0, 3, 14, 0, 0.2, 365, 300),
+  P("n-ara", "Arašídové máslo 350 g", "Trvanlivé a koření", 79.9, 0, 3, 14, 0, 0.3, 365, 300),
+  P("n-gra", "Granola s ořechy 400 g", "Trvanlivé a koření", 69.9, 0, 4, 18, 0, 0.4, 270, 200),
+  P("n-pro", "Proteinová tyčinka", "Sladké a slané", 34.9, 0, 8, 40, 0, 1.2, 270, 200),
+  P("n-rch", "Rýžové chlebíčky 100 g", "Sladké a slané", 24.9, 0, 5, 24, 0, 0.6, 270, 200),
+  P("n-kes", "Kešu ořechy 150 g", "Sladké a slané", 79.9, 0, 3, 14, 0, 0.3, 270, 200),
+  P("n-tor", "Tortilla chipsy 200 g", "Sladké a slané", 39.9, 0, 5, 24, 0, 0.7, 180, 120),
+  P("n-kom", "Kombucha zázvor 0,33 l", "Nápoje", 39.9, 0, 6, 24, 0, 0.6, 180, 150),
+  P("n-kav", "Ledová káva latte 230 ml", "Nápoje", 29.9, 0, 8, 30, 0, 0.9, 180, 150),
+  P("n-ovn", "Ovesný nápoj 1 l", "Nápoje", 44.9, 0, 5, 24, 0, 0.6, 270, 200),
+  P("n-kap", "Kapsle do myčky 30 ks", "Drogerie", 189.9, 0, 3, 12, 0, 0.2, 999, 900),
+  P("n-hyd", "Hydratační krém na ruce", "Drogerie", 49.9, 0, 3, 14, 0, 0.3, 720, 600),
+];
+type NewGoods = { seeded: string[]; items: Product[] }; // seeded = přestavby, po kterých už nové zboží přišlo
 // Pečivo se na prodejně peče z mražených polotovarů – „sklad“ = polotovar v mrazáku.
 // Výjimka: rohlíky vozí každé ráno hotové pekař – nepečou se, jen se doplňují, a co zůstane i vzadu, je druhý den „ze včera“.
 const BAKER_IDS = new Set(["roh", "rcz"]);
@@ -13965,6 +13989,7 @@ export default function Home() {
   const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
   const [career, setCareer, careerReady] = usePersisted<Career>("sms-career-v1", EMPTY_CAREER, isRecord);
   const [remodels, setRemodels, remodelsReady] = usePersisted<Remodel[]>("sms-remodel-v1", [], Array.isArray);
+  const [newGoods, setNewGoods, newGoodsReady] = usePersisted<NewGoods>("sms-new-goods-v1", { seeded: [], items: [] }, (x) => isRecord(x) && Array.isArray((x as NewGoods).items) && Array.isArray((x as NewGoods).seeded));
   const [briefDay, setBriefDay, briefReady] = usePersisted<number>("sms-brief-day-v1", 0, (x) => typeof x === "number");
   const [loans, setLoans, loansReady] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
@@ -16601,6 +16626,33 @@ export default function Home() {
   };
 
   /* --- Přestavba prodejny --- */
+  // Po dokončené přestavbě přijde nové zboží. Čeká bokem, dokud ho nerozložíš do dílů regálu (NOVÉ ZBOŽÍ 📦).
+  useEffect(() => {
+    if (!newGoodsReady || !remodelsReady || !productsReady || !clockReady) return;
+    const done = remodels.filter((r) => r.state === "Hotovo" && !newGoods.seeded.includes(r.id));
+    if (!done.length) return;
+    const have = new Set([...products.map((p) => p.id), ...newGoods.items.map((p) => p.id)]);
+    const fresh = NEW_GOODS().filter((p) => !have.has(p.id)).map((p) => ({ ...p, shelf: 0, warehouse: Math.round(p.max * 1.5), expires: day + p.shelfLife }));
+    setNewGoods((g) => ({ seeded: [...g.seeded, ...done.map((r) => r.id)], items: [...g.items, ...fresh.filter((p) => !g.items.some((x) => x.id === p.id))] }));
+    if (fresh.length) {
+      addEvent("📦", "gold", `Nové zboží po přestavbě: ${fresh.length} položek`, `${fresh.slice(0, 4).map((p) => p.name).join(", ")}… · rozlož ho v Obchod → Stavěcí režim → regál → NOVÉ ZBOŽÍ 📦`);
+      setNotice(`Po přestavbě přišlo ${fresh.length} nových položek (${fresh.slice(0, 3).map((p) => p.name).join(", ")}…). Leží ve skladu – rozlož je do regálů v Obchod → Stavěcí režim → klikni na regál → NOVÉ ZBOŽÍ 📦. Dokud nejsou v regálu, neprodávají se.`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newGoodsReady, remodelsReady, productsReady, clockReady, remodels]);
+  // Nové zboží rozložené do dílu regálu se stane běžným sortimentem: lidé ho doplní ze skladu a začne se prodávat.
+  useEffect(() => {
+    if (!newGoodsReady || !productsReady || !storeLayoutReady || !newGoods.items.length) return;
+    const placed = new Set(storeLayout.fixtures.flatMap((f) => (f.dily ?? []).flatMap((d) => d.ids)));
+    const go = newGoods.items.filter((p) => placed.has(p.id));
+    if (!go.length) return;
+    setProducts((list) => [...list, ...go.filter((p) => !list.some((x) => x.id === p.id)).map((p) => ({ ...p, novinka: day, expires: day + p.shelfLife }))]);
+    setNewGoods((g) => ({ ...g, items: g.items.filter((p) => !placed.has(p.id)) }));
+    const where = (id: string) => storeLayout.fixtures.find((f) => (f.dily ?? []).some((d) => d.ids.includes(id)))?.name ?? "regál";
+    addEvent("🆕", "green", `Novinka v regálu: ${go.map((p) => p.name).join(", ")}`, go.map((p) => `${p.name} → ${where(p.id)}`).join(" · "));
+    setNotice(`${go.map((p) => p.name).join(", ")} ${go.length === 1 ? "je" : "jsou"} v regálu – lidé ${go.length === 1 ? "ho" : "je"} doplní ze skladu a začne se prodávat.${newGoods.items.length - go.length > 0 ? ` Zbývá rozložit ${newGoods.items.length - go.length} novinek.` : " Všechno nové zboží je rozložené 👍"}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeLayout, newGoods.items, newGoodsReady, productsReady, storeLayoutReady]);
   const setRemodelCrew = (id: string, night: number, ids: string[]) =>
     setRemodels((l) => l.map((r) => (r.id === id ? { ...r, crews: { ...r.crews, [String(night)]: ids } } : r)));
   useEffect(() => {
@@ -19803,7 +19855,7 @@ export default function Home() {
                   tab="Uzávěrka měsíce" setTab={setOpsTab} hideTabs
                   sheetBlock={sheetBlock} onOpenSheets={() => { setOfficeTab("Výkazy k podpisu"); setActivePage("Kancelář"); }} />
               ) : activePage === "Obchod" ? (
-                <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState}
+                <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState} newGoods={newGoods.items}
                   bakeMess={(ops.bakeMess ?? []).map((x) => ({ id: x.id, text: BAKE_MESS_INFO[x.kind].text, icon: BAKE_MESS_INFO[x.kind].icon, tongs: x.kind === "kleště", hours: Math.max(0, absHour - x.since) }))}
                   onCleanBakery={cleanBakery}
                   pallets={{ cold: palState.pallets.filter((x) => x.stage === "nová" && x.kind !== "APTZAS" && PAL_INFO[x.kind].cold && !palState.jobs.some((j) => j.palletId === x.id)).length,
