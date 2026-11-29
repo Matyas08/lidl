@@ -92,6 +92,7 @@ const positionsFor = (e?: { contract: Contract; role?: string; focus?: Focus[]; 
     ? POSITIONS.filter((p) => p.name === "Inventura" || (p.name === "Inventura vedení" && (canLead(e) || (!!e?.id && isManagement(e.id)) || current === p.name)))
     : POSITIONS.filter((p) => !INV_POS.includes(p.name) &&
     (p.name !== "Vedení směny" || canLead(e)) &&
+    (p.name !== "Manažer prodejny" || e?.id === MANAGER_ID || current === p.name) &&
     (p.name !== "Pekař" || hasFocus(e, "Pekárna") || current === "Pekař") &&
     (p.name !== "Bez pozice" || current === "Bez pozice") &&
     (!shift || !isMidShift(shift) || !MID_EXCLUDED.includes(p.name) || current === p.name));
@@ -101,6 +102,11 @@ const fixLeadership = (list: Shift[], byId: Map<string, Employee>): Shift[] => {
   const next = list.map((s) => ({
     ...s,
     members: s.members.map((m) => {
+      if (m.position === "Manažer prodejny") {
+        if (m.employeeId === MANAGER_ID) return m;
+        changed = true;
+        return { ...m, position: (canLead(byId.get(m.employeeId)) ? "Vedení směny" : "Krabicování / doplňování") as Position };
+      }
       if (m.position !== "Vedení směny") return m;
       const e = byId.get(m.employeeId);
       if (!e || canLead(e)) return m;
@@ -112,6 +118,7 @@ const fixLeadership = (list: Shift[], byId: Map<string, Employee>): Shift[] => {
 };
 
 type Position =
+  | "Manažer prodejny"
   | "Vedení směny"
   | "Hlavní pokladní"
   | "Pekař"
@@ -125,9 +132,12 @@ type Position =
   | "Skladník"
   | "Specialista čerstvosti";
 
+// Manažer prodejny se do směny dává na vlastní pozici – počítá se jako vedení směny (když tam není, nic nechybí).
+const isLeadPos = (p: string) => p === "Vedení směny" || p === "Manažer prodejny";
 // Pozice, které jde na směně vybrat, a kolik jich je potřeba na ranní / odpolední.
 // „Odbíhá na pokladnu“ (pokladny 2–4) a „Specialista čerstvosti“ (jeden z vedení) se volí zaškrtnutím u člověka.
 const POSITIONS: { name: Position; need: number; short: string; icon: string; hint: string }[] = [
+  { name: "Manažer prodejny", need: 0, short: "Manažer", icon: "♛", hint: "jen manažer prodejny – počítá se jako vedení směny, když tu není, nic nechybí" },
   { name: "Vedení směny", need: 2, short: "Vedení", icon: "★", hint: "vedoucí, zástupci, manažeři" },
   { name: "Hlavní pokladní", need: 1, short: "Pokladna 1", icon: "₭", hint: "hlavní pokladna č. 1" },
   { name: "Pekař", need: 1, short: "Pekárna", icon: "◒", hint: "pečení a regál pečiva" },
@@ -241,7 +251,8 @@ const coverageOf = (members: Member[], employees: Employee[], needs: Needs): Cov
   const present = members.filter((x) => isPresent(byId.get(x.employeeId)));
   const rows = POSITIONS.map(({ name }) => ({
     name,
-    count: present.filter((x) => x.position === name).length,
+    // Manažer prodejny se počítá i do vedení směny.
+    count: present.filter((x) => x.position === name || (name === "Vedení směny" && x.position === "Manažer prodejny")).length,
     need: needOf(needs, name),
   }));
   const cash = present.filter((x) => x.position !== "Hlavní pokladní" && x.coversCash).length;
@@ -784,7 +795,7 @@ const lvlOf = (employeeId: string, section: TrainSection) => trainLevel(employee
 const trainSalesBoost = (members: Member[], trainings: Training[], results: Results) => {
   const lv = (id: string, sec: TrainSection) => trainLevel(id, sec, trainings, results);
   const cash = Math.min(0.12, members.filter((m) => m.position === "Hlavní pokladní" || m.coversCash).reduce((n, m) => n + lv(m.employeeId, "Pokladna") * 0.04, 0));
-  const lead = Math.min(0.06, members.filter((m) => m.position === "Vedení směny").reduce((n, m) => n + lv(m.employeeId, "Vedení směny") * 0.02, 0));
+  const lead = Math.min(0.06, members.filter((m) => isLeadPos(m.position)).reduce((n, m) => n + lv(m.employeeId, "Vedení směny") * 0.02, 0));
   const fresh = Math.min(0.12, Math.max(0, ...members.filter((m) => m.fresh).map((m) => lv(m.employeeId, "Čerstvost") * 0.04)));
   return { all: 1 + cash + lead, fresh: 1 + fresh };
 };
@@ -870,7 +881,7 @@ function MoveRow({ shifts, employees, onMove }: {
       </select>
       <button
         className="start-button"
-        disabled={!current || current.x.position === to || (to === "Vedení směny" && !canLead(byId.get(current.x.employeeId))) || (to === "Pekař" && !hasFocus(byId.get(current.x.employeeId), "Pekárna"))}
+        disabled={!current || current.x.position === to || (to === "Vedení směny" && !canLead(byId.get(current.x.employeeId))) || (to === "Manažer prodejny" && current.x.employeeId !== MANAGER_ID) || (to === "Pekař" && !hasFocus(byId.get(current.x.employeeId), "Pekárna"))}
         onClick={() => current && onMove(current.shiftId, current.x.employeeId, to)}
       >
         ⇄ Přesunout
@@ -1335,6 +1346,7 @@ const PLN_CSS = `
 `;
 
 const PLN_SWATCH: Record<string, string> = {
+  "Manažer prodejny": "#1e3a8a",
   "Vedení směny": "#1d4ed8", "Hlavní pokladní": "#7c3aed", "Pekař": "#c2410c", "Krabicování / doplňování": "#0f766e",
   "Attendant": "#475467", "Brigádník": "#b45309", "Bez pozice": "#98a2b3",
 };
@@ -2050,7 +2062,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
       }
       // Specialista čerstvosti a odbíhání na pokladny 2–4.
       if (needs.fresh > 0 && !isMidShift(cur()) && !cur().members.some((m) => m.fresh)) {
-        const f = cur().members.find((m) => m.position !== "Hlavní pokladní" && m.position !== "Vedení směny" && hasFocus(stById.get(m.employeeId), "Čerstvost"));
+        const f = cur().members.find((m) => m.position !== "Hlavní pokladní" && !isLeadPos(m.position) && hasFocus(stById.get(m.employeeId), "Čerstvost"));
         if (f) pl = pl.map((s) => (s.id === s0.id ? { ...s, members: s.members.map((m) => (m.employeeId === f.employeeId ? { ...m, fresh: true } : m)) } : s));
       }
       let cash = cur().members.filter((m) => m.position !== "Hlavní pokladní" && m.coversCash).length;
@@ -2648,6 +2660,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
   // Kdo připadá v úvahu na pozici: na vedení jen vedoucí/zástupci/manažeři (i z jiné směny – přesunou se).
   const candidatesFor = (s: Shift, pos: Position | null) => {
+    if (pos === "Manažer prodejny") return employees.filter((e) => e.id === MANAGER_ID && e.status === "Aktivní" && !s.members.some((m) => m.employeeId === e.id));
     if (pos === "Vedení směny") {
       return employees
         .filter((e) => e.status === "Aktivní" && canLead(e) && !s.members.some((m) => m.employeeId === e.id))
@@ -2734,7 +2747,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const list = [...candidatesFor(s, pos)].sort((a, b) => Number(offDay(a)) - Number(offDay(b)));
     const ok = list.filter((e) => !blocked(e, s));
     const no = list.filter((e) => blocked(e, s));
-    const lead = pos === "Vedení směny";
+    const lead = pos === "Vedení směny" || pos === "Manažer prodejny";
     const text = (e: Employee) => {
       const other = shiftOfMember(e.id);
       return `${e.external ? "EXT · " : ""}${e.name} · ${lead && e.role ? e.role : e.contract}${e.external ? " · externista" : e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
@@ -2743,7 +2756,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       <div className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
         <i>+</i>
         <select value="" aria-label={label} onChange={(ev) => { const [id, late] = ev.target.value.split("@"); if (id) add(s, id, pos, late || undefined); }}>
-          <option value="">{ok.length ? label : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
+          <option value="">{ok.length ? label : pos === "Manažer prodejny" ? "Manažer ten den není k dispozici" : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
           {lead ? (
             <>
               {ok.some((e) => !e.external) && <optgroup label="Vedoucí, zástupci, manažeři">{ok.filter((e) => !e.external).map((e) => <option key={e.id} value={e.id}>{text(e)}</option>)}</optgroup>}
@@ -3129,12 +3142,14 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                         const n = row?.need ?? 0;
                         const count = row?.count ?? 0;
                         if (p.name === "Bez pozice" && people.length === 0) return null;
-                        if (n === 0 && people.length === 0 && p.name !== "Brigádník") return null;
-                        const empty = Math.max(0, n - people.length);
+                        if (n === 0 && people.length === 0 && p.name !== "Brigádník" && p.name !== "Manažer prodejny") return null;
+                        // Manažer prodejny zabírá místo ve vedení směny.
+                        const empty = Math.max(0, n - people.length - (p.name === "Vedení směny" ? s.members.filter((m) => m.position === "Manažer prodejny").length : 0));
                         return posRow(p.name, p.icon, PLN_SWATCH[p.name] ?? "#667085", p.name, p.hint, n === 0 ? String(count) : `${count}/${n}`, count < n, people,
                           <>
                             {Array.from({ length: empty }, (_, i) => <SlotPicker key={i} s={s} pos={p.name} label={`Obsadit: ${p.short}…`} />)}
                             {n === 0 && p.name === "Brigádník" && <SlotPicker s={s} pos="Brigádník" label="Přidat brigádníka…" />}
+                            {p.name === "Manažer prodejny" && people.length === 0 && <SlotPicker s={s} pos="Manažer prodejny" label="Přidat manažera…" />}
                             {n > 0 && empty === 0 && <SlotPicker s={s} pos={p.name} label={`Přidat navíc: ${p.short}…`} mini />}
                           </>, p.name);
                       })}
@@ -7364,6 +7379,7 @@ type PalUi = {
   onGo: (palletId: string, empId: string, truckId?: string) => boolean;
   onStore: (palletId: string, by: string) => void;
   onRecount: (entryId: string, by: string) => void;
+  onRecountAll?: (by: string) => void;
   nameOf: (id: string) => string;
   nowMs: number;
 };
@@ -7464,7 +7480,19 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
       </div>
 
       <div className="panel subpage-panel">
-        <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>Regál aptzasu ({pal.rack.length} položek)</h2><p>Zadané přes Zebru – kdy se to tam dalo a kdo to zadal. Když stav v systému nesedí se skutečností, ukáže se to při doplňování nebo po přepočítání.</p></div></div>
+        <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>Regál aptzasu ({pal.rack.length} položek)</h2><p>Zadané přes Zebru – kdy se to tam dalo a kdo to zadal. Když stav v systému nesedí se skutečností, ukáže se to při doplňování nebo po přepočítání.</p></div>
+          {pal.rack.length > 0 && ui.onRecountAll && <button className="speed-button" onClick={() => ui.onRecountAll?.("Matyáš Tibitanzl")}>▣ Přepočítat celý regál</button>}
+        </div>
+        {(() => {
+          const ck = (pal.checks ?? [])[0];
+          if (!ck || ck.day < day - 1) return null;
+          return (
+            <div style={{ marginBottom: 10, padding: "10px 12px", borderRadius: 10, border: `1px solid ${ck.ok ? "#75e0a7" : "#fda29b"}`, background: ck.ok ? "#ecfdf3" : "#fef3f2", color: ck.ok ? "#067647" : "#b42318", fontSize: 13.5 }}>
+              <strong>{ck.ok ? "✓ Aptzas sedí" : `⚠ Aptzas nesedí u ${ck.bad.length} ${czPlural(ck.bad.length, "položky", "položek", "položek")}`}</strong> · {ck.what} · {ck.total} {czPlural(ck.total, "položka", "položky", "položek")} · {ck.by} · {dateOf(ck.day)} {new Date(ck.at).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}
+              {!ck.ok && <div style={{ color: "#344054", marginTop: 4 }}>{ck.bad.slice(0, 6).map((b) => `${b.name}: v systému ${b.booked}, napočítáno ${b.counted} ks`).join(" · ")}</div>}
+            </div>
+          );
+        })()}
         {!pal.rack.length && <div className="empty-employees">Regál aptzasu je prázdný.</div>}
         {rackDays.map((d) => (
           <div key={d} style={{ marginBottom: 10 }}>
@@ -12139,7 +12167,7 @@ const tillFor = (shifts: Shift[], byId: Map<string, Employee>, h: number, traffi
   let called = cover.slice(0, Math.max(0, need - mains.length));
   // Když by nikdo neseděl na pokladně, sedne si tam vedoucí směny.
   if (!mains.length && !called.length) {
-    const lead = people.find(({ x }) => x.position === "Vedení směny" && !brkIds.has(x.employeeId));
+    const lead = people.find(({ x }) => isLeadPos(x.position) && !brkIds.has(x.employeeId));
     if (lead) called = [lead];
   }
   const open = mains.length + called.length;
@@ -12255,7 +12283,9 @@ const PAL_SMALL_MAX = 24; // malý paleťák uveze jen menší a lehkou paletu (
 const PAL_BATT_USE = 15, PAL_BATT_MIN = 20, PAL_BATT_CHARGE = 20; // % baterie elektrického paleťáku
 type PalJob = { id: string; palletId: string; employeeId: string; truckId: string; startMs: number; durationMs: number };
 type PalDiff = { id: string; productId: string; name: string; booked: number; real: number; day: number; how: string };
-type PalState = { pallets: Pallet[]; rack: RackEntry[]; jobs: PalJob[]; battery?: Record<string, number>; diffs?: PalDiff[]; seq?: Record<string, number> };
+// Kontrola aptzasu (zadání do regálu nebo přepočet): sedí / nesedí – ukáže se jako oznámení ve hře i v Zebře.
+type PalCheck = { id: string; day: number; at: number; by: string; what: string; total: number; ok: boolean; bad: { name: string; booked: number; counted: number }[] };
+type PalState = { pallets: Pallet[]; rack: RackEntry[]; jobs: PalJob[]; battery?: Record<string, number>; diffs?: PalDiff[]; seq?: Record<string, number>; checks?: PalCheck[] };
 const EMPTY_PAL: PalState = { pallets: [], rack: [], jobs: [] };
 const palOf = (o: { pal?: PalState }): PalState => ({ ...EMPTY_PAL, ...(o.pal ?? {}) });
 const cartonsOf = (p: Product | undefined, qty: number) => (p ? Math.ceil(qty / packOf(p)) : Math.ceil(qty / 6));
@@ -13936,7 +13966,7 @@ export default function Home() {
   const [career, setCareer, careerReady] = usePersisted<Career>("sms-career-v1", EMPTY_CAREER, isRecord);
   const [remodels, setRemodels, remodelsReady] = usePersisted<Remodel[]>("sms-remodel-v1", [], Array.isArray);
   const [briefDay, setBriefDay, briefReady] = usePersisted<number>("sms-brief-day-v1", 0, (x) => typeof x === "number");
-  const [loans, setLoans] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
+  const [loans, setLoans, loansReady] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
   const [bossMsgs, setBossMsgs] = usePersisted<BossMsg[]>("sms-boss-chat-v1", [], isBossMsgs);
@@ -14025,7 +14055,7 @@ export default function Home() {
   const [reports, setReports] = usePersisted<ReportRec[]>("sms-reports-v1", [], isReports);
   const [reportReqs, setReportReqs] = usePersisted<ReportReq[]>("sms-report-reqs-v1", [], isReportReqs);
   const logWriteOff = (rec: WriteOffRec) => setWriteoffs((list) => [rec, ...list].slice(0, 3000));
-  const [leaves, setLeaves] = usePersisted<LeaveRequest[]>("sms-leaves-v1", initialLeaves, Array.isArray);
+  const [leaves, setLeaves, leavesReady] = usePersisted<LeaveRequest[]>("sms-leaves-v1", initialLeaves, Array.isArray);
   const [leaveRulesRaw, setLeaveRules] = usePersisted<LeaveRules>("sms-leave-rules-v1", DEFAULT_LEAVE_RULES, isLeaveRules);
   const leaveRules = { ...DEFAULT_LEAVE_RULES, ...leaveRulesRaw };
   const [tasksDone, setTasksDone] = usePersisted<Record<string, number>>("sms-tasks-done-v1", {}, isRecord);
@@ -14115,6 +14145,34 @@ export default function Home() {
   // Provoz: fronta teď, nepotvrzené předávky, uzávěrka měsíce.
   const tillLive = ops.till && ops.till.day === day && ops.till.h === hour ? ops.till : null;
   const tillMissing = tillLive ? Math.max(0, tillLive.need - tillLive.open) : 0;
+  // Když chybí pokladní a někomu na směně zaškrtneš ₭, bere se hned, že už na pokladnu odběhl:
+  // upozornění se sníží nebo zhasne a fronta se zkrátí (nečeká se na konec hodiny).
+  const tillKey = activeShifts.flatMap((s) => s.members.filter((x) => x.coversCash && x.position !== "Hlavní pokladní" && dutyIds.has(x.employeeId)).map((x) => x.employeeId)).sort().join(",");
+  useEffect(() => {
+    if (!tillKey) return;
+    setOps((o) => {
+      const t = o.till;
+      if (!t || t.day !== day || t.h !== hour || t.open >= t.need) return o;
+      const from = ((hour - 1 + 24) % 24) * 60, to = from + 60;
+      const ids = t.ids ?? [];
+      const fresh = activeShifts.flatMap((s) => s.members
+        .filter((x) => x.coversCash && x.position !== "Hlavní pokladní" && dutyIds.has(x.employeeId) && !ids.includes(x.employeeId) && !onBreakIn(s, x, from, to))
+        .map((x) => x.employeeId));
+      const add = Array.from(new Set(fresh)).slice(0, t.need - t.open);
+      if (!add.length) return o;
+      const open = t.open + add.length;
+      const missing = Math.max(0, t.need - open);
+      const queue = Math.max(1, Math.min(t.queue, Math.round(2 + missing * 3 + (open === 0 ? 4 : 0))));
+      const wait = Math.round(queue * 1.4 + (missing ? 2 : 0));
+      const names = [...t.names, ...add.map((id) => employees.find((e) => e.id === id)?.name ?? "?")];
+      const till = { ...t, open, queue, wait, names, ids: [...ids, ...add] };
+      const dk = String(day);
+      const td = o.tills?.[dk];
+      const tills = td ? { ...o.tills, [dk]: { ...td, hours: td.hours.map((x) => (x.h === hour ? { ...x, open, queue, wait, names, ids: till.ids } : x)) } } : o.tills;
+      return { ...o, till, tills };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tillKey, day, hour]);
   const handOpen = (ops.hand ?? []).filter((x) => !x.ackBy && x.day >= day - 1).length;
   const curMonth = monthOf(day);
   const monthCloseDue = !(ops.months ?? []).some((x) => x.month === curMonth) && day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM;
@@ -14572,6 +14630,52 @@ export default function Home() {
     return pl;
   };
   const helpEmployees = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
+
+  // Kdo má na daný den dovolenou, nemoc nebo výpomoc na jiné prodejně, sám vypadne ze směn toho dne – dnes i ve všech
+  // dnech dopředu. Hned po schválení dovolené / ohlášení nemoci je tak v plánu vidět díra a dá se obsadit včas.
+  useEffect(() => {
+    if (!clockReady || !planReady || !staffReady || !dayPlansReady || !leavesReady || !loansReady) return;
+    const absentOn = (e: Employee, d: number): string | null => {
+      if (loans.some((l) => l.employeeId === e.id && l.day === d)) return "výpomoc jinde";
+      if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return "dovolená";
+      if (e.status === "Nemoc" && d <= Math.max(day, e.sickUntil ?? day)) return "nemoc";
+      if (d === day && (e.status === "Dovolená" || e.status === "Výpomoc")) return e.status === "Dovolená" ? "dovolená" : "výpomoc jinde";
+      return null;
+    };
+    const byIdA = new Map(employees.map((e) => [e.id, e]));
+    const removed: { d: number; id: string; why: string; shift: string }[] = [];
+    const changes: Record<string, Set<string>> = {};
+    for (let d = day; d < day + PLAN_HORIZON; d++) {
+      const base = dayPlans[String(d)] ?? plan;
+      base.forEach((sh) => sh.members.forEach((x) => {
+        const e = byIdA.get(x.employeeId);
+        const why = e ? absentOn(e, d) : null;
+        if (!why) return;
+        (changes[String(d)] = changes[String(d)] ?? new Set()).add(x.employeeId);
+        removed.push({ d, id: x.employeeId, why, shift: sh.name });
+      }));
+    }
+    if (!removed.length) return;
+    setDayPlans((dp) => {
+      const next = { ...dp };
+      Object.entries(changes).forEach(([k, ids]) => {
+        next[k] = (dp[k] ?? plan).map((sh) => (sh.members.some((x) => ids.has(x.employeeId)) ? { ...sh, members: sh.members.filter((x) => !ids.has(x.employeeId)) } : sh));
+      });
+      return next;
+    });
+    // Upozornění: kdo vypadl a odkud (nejbližší dny první).
+    const byPerson = new Map<string, { why: string; where: string[] }>();
+    removed.sort((a, b) => a.d - b.d).forEach((r) => {
+      const cur = byPerson.get(r.id) ?? { why: r.why, where: [] };
+      cur.where.push(`${r.shift.toLowerCase()} ${r.d === day ? "dnes" : r.d === day + 1 ? "zítra" : dateOf(r.d)}`);
+      byPerson.set(r.id, cur);
+    });
+    const lines = Array.from(byPerson.entries()).map(([id, v]) => `${byIdA.get(id)?.name ?? "?"} (${v.why}) – ${v.where.slice(0, 4).join(", ")}${v.where.length > 4 ? ` a další ${v.where.length - 4}` : ""}`);
+    const soon = removed.filter((r) => r.d <= day + 1).length;
+    addEvent("✕", soon ? "red" : "gold", "Nepřítomní vyřazeni ze směn", `${lines.join(" · ")}. Místa po nich jsou volná – obsaď je v Docházce.`);
+    setNotice(`Ze směn jsem vyřadil(a) lidi, kteří ten den nemůžou: ${lines.join("; ")}. ${soon ? "Týká se to i dneška / zítřka – " : ""}obsaď volná místa v Docházce.`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, plan, dayPlans, staff, leaves, loans, clockReady, planReady, staffReady, dayPlansReady, leavesReady, loansReady]);
   const sendHelp = (mailId: string, ids: string[]) => {
     const m = mails.find((x) => x.id === mailId);
     if (!m?.help) return;
@@ -14773,7 +14877,7 @@ export default function Home() {
   // Poslat na pokladnu nejlepšího volného člověka ze směny (zaškrtne mu ₭).
   const cashHelper = () => {
     const c = activeShifts.flatMap((s) => s.members.map((x) => ({ s, x, e: employees.find((e) => e.id === x.employeeId) })))
-      .filter(({ x, e }) => isPresent(e) && dutyIds.has(x.employeeId) && !x.coversCash && !["Hlavní pokladní", "Vedení směny", "Pekař"].includes(x.position))
+      .filter(({ x, e }) => isPresent(e) && dutyIds.has(x.employeeId) && !x.coversCash && !["Hlavní pokladní", "Vedení směny", "Manažer prodejny", "Pekař"].includes(x.position))
       .sort((a, b) => (b.e?.skills?.pokladna ?? 3) - (a.e?.skills?.pokladna ?? 3))[0];
     return c ? { shiftId: c.s.id, id: c.x.employeeId, name: c.e?.name ?? "" } : null;
   };
@@ -14995,7 +15099,7 @@ export default function Home() {
         if (/pekar|pekarn|pece/.test(tn)) facts.push(`na pekárně: ${by(({ m }) => m.position === "Pekař") || "nikdo"}`);
         if (/krabic|doplnuj/.test(tn)) facts.push(`na krabicování / doplňování: ${by(({ m }) => m.position === "Krabicování / doplňování") || "nikdo"}`);
         if (/attendant/.test(tn)) facts.push(`attendant: ${by(({ m }) => m.position === "Attendant") || "nikdo"}`);
-        if (/vede|vedeni|vedouci/.test(tn)) facts.push(`vedení směny: ${by(({ m }) => m.position === "Vedení směny") || "nikdo"}`);
+        if (/vede|vedeni|vedouci/.test(tn)) facts.push(`vedení směny: ${by(({ m }) => isLeadPos(m.position)) || "nikdo"}`);
         if (/na smene|je v praci|jsou v praci|kdo je tady|kdo tu je|kdo dela|kdo pracuje/.test(tn)) facts.push(`na směně je: ${activeShifts.map((sh) => `${sh.name} – ${sh.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).map((m) => `${nameOf(m.employeeId)} (${m.position})`).join(", ") || "nikdo"}`).join("; ")}`);
         if (/chybi|nemoc|nemocn|dovolen|neni tu|nikdo neprisel|kdo neni/.test(tn) && !/zbozi|regal|sklad/.test(tn)) {
           const away = employees.filter((e) => !e.guestOf && ["Nemoc", "Dovolená"].includes(e.status));
@@ -15510,23 +15614,40 @@ export default function Home() {
     if (!quiet) setNotice(`${nameOf(empId)} veze ${palName(pl)} (${tr.name}) – hotovo asi za ${mins} min.`);
     return true;
   };
+  // Výsledek kontroly aptzasu – uloží se (Zebra ho ukáže) a vyskočí jako oznámení.
+  const palCheck = (what: string, by: string, total: number, bad: PalCheck["bad"]) => {
+    const ck: PalCheck = { id: crypto.randomUUID(), day, at: Date.now() + devOffset(), by, what, total, ok: bad.length === 0, bad };
+    setOps((o) => { const q = palOf(o); return { ...o, pal: { ...q, checks: [ck, ...(q.checks ?? [])].slice(0, 20) } }; });
+    const list = bad.slice(0, 4).map((b) => `${b.name} (v systému ${b.booked}, napočítáno ${b.counted})`).join(", ");
+    addEvent("▣", ck.ok ? "green" : "red", ck.ok ? `✓ Aptzas sedí – ${what}` : `⚠ Aptzas nesedí – ${what}`, ck.ok ? `${by} · ${total} ${czPlural(total, "položka", "položky", "položek")}, všechno sedí` : `${by} · nesedí ${bad.length} z ${total}: ${list}${bad.length > 4 ? "…" : ""}`);
+    setNotice(ck.ok ? `✓ Aptzas sedí – ${what}: všech ${total} ${czPlural(total, "položka sedí", "položky sedí", "položek sedí")} (${by}).` : `⚠ Aptzas nesedí – ${what}: ${list}${bad.length > 4 ? "…" : ""}. Stav v systému je přepsaný na napočítaný počet.`);
+  };
   const storeAptzas = (palletId: string, by: string, counts?: Record<string, number>) => {
     const pl = palOf(ops).pallets.find((x) => x.id === palletId);
     if (!pl) return;
     setOps((o) => ({ ...o, pal: palStoreAptzas(palOf(o), palletId, day, by, counts) }));
-    const off = counts ? pl.items.filter((it) => (counts[it.id] ?? it.qty) !== it.qty).length : 0;
-    addEvent("▣", "gold", `${palName(pl)} zadán do regálu aptzasu`, `${by} · ${pl.items.length} položek${off ? ` · u ${off} položek zadán jiný počet, než na paletě je` : ""}`);
-    setNotice(`${palName(pl)} je zadaný v regálu aptzasu (${pl.items.length} položek).`);
+    const items = pl.items.filter((it) => it.qty > 0);
+    const bad = items.filter((it) => counts && (counts[it.id] ?? it.qty) !== it.qty)
+      .map((it) => ({ name: products.find((p) => p.id === it.id)?.name ?? it.id, booked: it.qty, counted: Math.max(0, Math.round(counts?.[it.id] ?? it.qty)) }));
+    palCheck(`${palName(pl)} zadán do regálu`, by, items.length, bad);
   };
   // Přepočítání položky v regálu aptzasu: stav v systému se srovná se skutečností.
-  const recountRack = (entryId: string, by: string) => {
-    const r = palOf(ops).rack.find((x) => x.id === entryId);
-    if (!r) return;
-    const name = products.find((p) => p.id === r.productId)?.name ?? r.productId;
-    setOps((o) => { const q = palOf(o); return { ...o, pal: { ...q, rack: q.rack.map((x) => (x.id === entryId ? { ...x, booked: x.qty } : x)), diffs: r.booked !== r.qty ? [{ id: crypto.randomUUID(), productId: r.productId, name, booked: r.booked, real: r.qty, day, how: `přepočítal(a) ${by}: v systému ${r.booked} ks, skutečně ${r.qty} ks – opraveno` }, ...(q.diffs ?? [])].slice(0, 40) : q.diffs } }; });
-    addEvent("▣", r.booked === r.qty ? "green" : "gold", `Aptzas přepočítán: ${name}`, r.booked === r.qty ? `${by} · sedí (${r.qty} ks)` : `${by} · v systému ${r.booked}, skutečně ${r.qty} ks – opraveno`);
-    setNotice(r.booked === r.qty ? `${name}: stav sedí (${r.qty} ks).` : `${name}: v systému bylo ${r.booked} ks, ve skutečnosti ${r.qty} ks – opraveno.`);
+  // counts = co člověk napočítal (id záznamu → kusy); bez počtu se bere skutečný stav v regálu.
+  const recountEntries = (counts: Record<string, number | undefined>, by: string, what?: string) => {
+    const rack = palOf(ops).rack.filter((x) => x.id in counts);
+    if (!rack.length) return;
+    const res = rack.map((r) => ({ r, c: Math.max(0, Math.round(counts[r.id] ?? r.qty)), name: products.find((p) => p.id === r.productId)?.name ?? r.productId }));
+    setOps((o) => {
+      const q = palOf(o);
+      const fixes = res.filter((x) => x.c !== x.r.booked).map((x) => ({ id: crypto.randomUUID(), productId: x.r.productId, name: x.name, booked: x.r.booked, real: x.c, day, how: `přepočítal(a) ${by}: v systému ${x.r.booked} ks, napočítáno ${x.c} ks – opraveno` }));
+      return { ...o, pal: { ...q, rack: q.rack.map((x) => { const f = res.find((y) => y.r.id === x.id); return f ? { ...x, booked: f.c } : x; }), diffs: fixes.length ? [...fixes, ...(q.diffs ?? [])].slice(0, 40) : q.diffs } };
+    });
+    palCheck(what ?? (res.length === 1 ? `přepočet ${res[0].name}` : `přepočet regálu (${res.length} položek)`), by, res.length,
+      res.filter((x) => x.c !== x.r.booked).map((x) => ({ name: x.name, booked: x.r.booked, counted: x.c })));
   };
+  const recountRack = (entryId: string, by: string, counted?: number) => recountEntries({ [entryId]: counted }, by);
+  const recountAllRack = (by: string, counts?: Record<string, number>) =>
+    recountEntries(counts ?? Object.fromEntries(palOf(ops).rack.map((r) => [r.id, undefined])), by, "přepočet celého regálu aptzasu");
   const cleanBakery = (ids?: string[]) => {
     const list = (ops.bakeMess ?? []).filter((x) => !ids || ids.includes(x.id));
     if (!list.length) return;
@@ -16820,7 +16941,12 @@ export default function Home() {
         try { counts = a.note ? (JSON.parse(a.note) as Record<string, number>) : undefined; } catch { counts = undefined; }
         palActs.push(() => storeAptzas(a.ref as string, `${a.byName} (Zebra)`, counts));
       } else if (a.type === "aptcount" && a.ref) {
-        palActs.push(() => recountRack(a.ref as string, `${a.byName} (Zebra)`));
+        // ref „all“ = přepočet celého regálu (note = JSON id záznamu → napočítáno), jinak jedna položka (qty = napočítáno).
+        if (a.ref === "all") {
+          let counts: Record<string, number> | undefined;
+          try { counts = a.note ? (JSON.parse(a.note) as Record<string, number>) : undefined; } catch { counts = undefined; }
+          palActs.push(() => recountAllRack(`${a.byName} (Zebra)`, counts));
+        } else palActs.push(() => recountRack(a.ref as string, `${a.byName} (Zebra)`, a.qty));
       } else if (a.type === "msg") {
         mail(`Zpráva z terminálu – ${a.byName}`, `${a.note ?? ""}\n\nOdpovědět můžeš v terminálu v části Komunikace.`, "Normální");
       }
@@ -17293,7 +17419,7 @@ export default function Home() {
       });
       if (deliveredLines.length) {
         // Terminál: příjem závozu skenuje skladník / krabicování (jinak vedoucí).
-        const rcv = duty.map(({ x }) => x).find((x) => ["Krabicování / doplňování", "Skladník", "Brigádník"].includes(x.position)) ?? duty.find(({ x }) => x.position === "Vedení směny")?.x;
+        const rcv = duty.map(({ x }) => x).find((x) => ["Krabicování / doplňování", "Skladník", "Brigádník"].includes(x.position)) ?? duty.find(({ x }) => isLeadPos(x.position))?.x;
         const re = rcv ? byId.get(rcv.employeeId) : undefined;
         deliveredLines.filter((x) => x.qty > 0).slice(0, 25).forEach((x, i) => {
           const pr = prods.find((p2) => p2.name === x.name);
@@ -17373,6 +17499,8 @@ export default function Home() {
                 if (counts[it.id] !== it.qty) wrong++;
               });
               ps = palStoreAptzas(ps, pl.id, d, ze?.name ?? "Směna", counts);
+              const badA = pl.items.filter((it) => it.qty > 0 && counts[it.id] !== it.qty).map((it) => ({ name: prods.find((p) => p.id === it.id)?.name ?? it.id, booked: it.qty, counted: counts[it.id] }));
+              ps = { ...ps, checks: [{ id: crypto.randomUUID(), day: d, at: Date.now() + devOffset(), by: ze?.name ?? "Směna", what: `${palName(pl)} zadán do regálu`, total: pl.items.filter((it) => it.qty > 0).length, ok: !badA.length, bad: badA }, ...(ps.checks ?? [])].slice(0, 20) };
               simNew.push(simAct(ze, dh, h * 60 + 5 + i * 3, "check", "count", { ref: "aptzas", note: `${palName(pl)} zadán do regálu aptzasu (${pl.items.length} položek)` }));
             });
             const unsent = rest.filter((pl) => pl.stage === "nová");
@@ -17558,11 +17686,11 @@ export default function Home() {
       // Terminál: běžné kontroly během dne, jak je dělají lidé na směně.
       if (!sea?.closed && duty.length) {
         const w0 = ((h - 1 + 24) % 24) * 60;
-        const lead = duty.find(({ x }) => x.position === "Vedení směny");
+        const lead = duty.find(({ x }) => isLeadPos(x.position));
         const le = lead ? byId.get(lead.x.employeeId) : undefined;
         const fresh = duty.find(({ x }) => x.fresh);
         const fe = fresh ? byId.get(fresh.x.employeeId) : le;
-        const floor = duty.filter(({ x }) => !["Hlavní pokladní", "Vedení směny"].includes(x.position));
+        const floor = duty.filter(({ x }) => !["Hlavní pokladní", "Vedení směny", "Manažer prodejny"].includes(x.position));
         const anyFloor = floor.length ? byId.get(pick(floor).x.employeeId) : le;
         const cashier = duty.find(({ x }) => x.position === "Hlavní pokladní");
         const ce = cashier ? byId.get(cashier.x.employeeId) : undefined;
@@ -17637,14 +17765,14 @@ export default function Home() {
       {
         const todayPlan = planFor(dh).filter((s) => !s.inventory && s.members.length > 0);
         todayPlan.forEach((s) => {
-          if (isOvernight(s) || isMidShift(s) || !s.members.some((x) => x.position === "Vedení směny")) return;
+          if (isOvernight(s) || isMidShift(s) || !s.members.some((x) => isLeadPos(x.position))) return;
           const end = toMin(s.end);
           if (Math.ceil(end / 60) !== h) return;
           if ((O.hand ?? []).some((x) => x.day === dh && x.from === s.name)) return;
           const sameDay = todayPlan.filter((x) => x.id !== s.id && !isMidShift(x) && shiftCovers(x, end)).sort((a, b) => toMin(b.end) - toMin(a.end))[0];
           const next = sameDay ?? planFor(dh + 1).filter((x) => !x.inventory && x.members.length > 0 && !isMidShift(x)).sort((a, b) => toMin(a.start) - toMin(b.start))[0];
           if (!next) return;
-          const authorM = s.members.find((x) => x.position === "Vedení směny" && isPresent(byId.get(x.employeeId)));
+          const authorM = s.members.find((x) => isLeadPos(x.position) && isPresent(byId.get(x.employeeId)));
           const author = authorM ? byId.get(authorM.employeeId)?.name ?? "—" : "—";
           const nm = (l: Product[]) => l.slice(0, 5).map((p) => p.name).join(", ") + (l.length > 5 ? ` a ${l.length - 5} dalších` : "");
           const lines: string[] = [];
@@ -17680,7 +17808,7 @@ export default function Home() {
           O = {
             ...O, hand: (O.hand ?? []).map((x) => {
               if (x.ackBy || x.toDay > dh) return x;
-              const lead = duty.find(({ x: m, shift }) => shift === x.to && m.position === "Vedení směny");
+              const lead = duty.find(({ x: m, shift }) => shift === x.to && isLeadPos(m.position));
               return lead ? { ...x, ackBy: byId.get(lead.x.employeeId)?.name ?? "vedoucí směny", ackAt: `${pad(h)}:${pad(5 + Math.floor(Math.random() * 20))}` } : x;
             }),
           };
@@ -17694,7 +17822,7 @@ export default function Home() {
         if (td && Object.keys(td.emp).length && !(O.closes ?? []).some((c) => c.day === dh)) {
           // Přepočítává vedoucí poslední (zavírací) směny.
           const closing = planFor(dh).filter((s) => !s.inventory && !isOvernight(s) && s.members.length > 0).sort((a, b) => toMin(b.end) - toMin(a.end))[0];
-          const leadM = closing?.members.find((x) => x.position === "Vedení směny" && isPresent(byId.get(x.employeeId)));
+          const leadM = closing?.members.find((x) => isLeadPos(x.position) && isPresent(byId.get(x.employeeId)));
           const by = leadM ? byId.get(leadM.employeeId)?.name ?? "Vedoucí směny" : "hlavní pokladní (na směně nebyl vedoucí)";
           const totalH = Object.values(td.emp).reduce((a, b) => a + b, 0);
           const rows: CashRow[] = Object.entries(td.emp).map(([id, hrs]) => {
@@ -19009,7 +19137,7 @@ export default function Home() {
       const people = activeShifts.flatMap((s) => s.members.filter((m) => isPresent(empById.get(m.employeeId))).map((m) => ({ s, m })));
       const surplus = people.find(({ m }) => {
         const r = shiftCov.rows.find((x) => x.name === m.position);
-        return m.position !== pos && m.position !== "Vedení směny" && !!r && r.count > r.need &&
+        return m.position !== pos && !isLeadPos(m.position) && !!r && r.count > r.need &&
           (pos !== "Vedení směny" || canLead(empById.get(m.employeeId))) &&
           (pos !== "Pekař" || hasFocus(empById.get(m.employeeId), "Pekárna"));
       });
@@ -19028,7 +19156,7 @@ export default function Home() {
     }
     if (kind === "cash") {
       const c = activeShifts.flatMap((s) => s.members.map((m) => ({ s, m })))
-        .find(({ m }) => isPresent(empById.get(m.employeeId)) && m.position !== "Hlavní pokladní" && m.position !== "Vedení směny" && !m.coversCash);
+        .find(({ m }) => isPresent(empById.get(m.employeeId)) && m.position !== "Hlavní pokladní" && !isLeadPos(m.position) && !m.coversCash);
       if (c) { assignCash(c.s.id, c.m.employeeId); return lenkaSay(`Určila ${nameOf(c.m.employeeId)} na druhou pokladnu`); }
       return lenkaSay("Na druhou pokladnu nemá koho určit");
     }
@@ -19638,7 +19766,7 @@ export default function Home() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: recountRack, nameOf, nowMs: nowMs ?? Date.now() }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
+                <StockPage palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now() }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}

@@ -100,7 +100,9 @@ type Info = { day: number; hour: number; people: Record<string, { brk?: string; 
 type BakeDay = { day: number; by: string; auto: boolean; trays: Record<string, number>; done: Record<string, number>; notes: string[] };
 // Palety a aptzas (zapisuje hra). Terminál posílá úkony pallet / aptzas / aptcount, hra je provede.
 type TPallet = { id: string; no: number; kind: string; day: number; items: { id: string; qty: number }[]; stage: "nová" | "aptzas"; pm?: boolean };
-type TPal = { pallets: TPallet[]; rack: { id: string; productId: string; qty: number; booked: number; day: number; by: string }[]; jobs: { id: string; palletId: string; employeeId: string; truckId: string; startMs: number; durationMs: number }[]; diffs?: { id: string; name: string; how: string; day: number }[] };
+// Výsledek kontroly aptzasu (zadání do regálu nebo přepočet) – zapisuje hra, terminál ho ukáže jako oznámení.
+type TPalCheck = { id: string; day: number; at: number; by: string; what: string; total: number; ok: boolean; bad: { name: string; booked: number; counted: number }[] };
+type TPal = { pallets: TPallet[]; rack: { id: string; productId: string; qty: number; booked: number; day: number; by: string }[]; jobs: { id: string; palletId: string; employeeId: string; truckId: string; startMs: number; durationMs: number }[]; diffs?: { id: string; name: string; how: string; day: number }[]; checks?: TPalCheck[] };
 type Ops = { bake?: Record<string, BakeDay>; rescue?: Record<string, { bags: number; sold: number; units: number; by: string }>; pal?: TPal };
 
 type RoleKey = "zam" | "pokl" | "sklad" | "zast" | "ved";
@@ -1869,7 +1871,7 @@ function describe(a: TAction) {
     case "order": return `${a.productName || ""} · do košíku objednávky`;
     case "pallet": return `${a.note || "paleta"} · rozvoz`;
     case "aptzas": return `${a.reason || "aptzas"} · zadán do regálu aptzasu`;
-    case "aptcount": return `${a.productName || ""} · přepočet v regálu aptzasu`;
+    case "aptcount": return a.ref === "all" ? "celý regál aptzasu · přepočet" : `${a.productName || ""} · přepočet v regálu aptzasu${a.qty != null ? ` – napočítáno ${a.qty} ks` : ""}`;
     default: return `${a.productName || ""}${q}${a.reason ? ` · ${a.reason}` : ""}${a.note ? ` · ${a.note}` : ""}`;
   }
 }
@@ -2232,6 +2234,8 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
   const pal = ctx.snap.ops.pal || { pallets: [], rack: [], jobs: [] };
   const [store, setStore] = useState<string | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
+  // Přepočet regálu aptzasu: „all“ = celý regál, jinak id jedné položky.
+  const [recount, setRecount] = useState<string | null>(null);
   const name = (id: string) => ctx.products.find((p) => p.id === id)?.name || id;
   const applied = new Set(ctx.snap.applied);
   const waiting = (type: ActType, ref: string) => ctx.actions.some((a) => a.type === type && a.ref === ref && !a.sim && !applied.has(a.id));
@@ -2240,6 +2244,45 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
   const job = (id: string) => pal.jobs.find((j) => j.palletId === id);
   const who = (id: string) => ctx.snap.employees.find((e) => e.id === id)?.name || "kolega";
   const days = Array.from(new Set(pal.rack.map((r) => r.day))).sort((a, b) => b - a);
+
+  const lastCheck = (pal.checks || [])[0];
+  const pendingCheck = ctx.actions.some((a) => (a.type === "aptzas" || a.type === "aptcount") && !a.sim && !applied.has(a.id));
+  const checkBanner = pendingCheck ? (
+    <div style={{ ...S.card, borderColor: C.amber, background: "#fff7ed", fontWeight: 700, color: "#7c2d12" }}>Kontroluji aptzas… výsledek za chvilku</div>
+  ) : lastCheck && lastCheck.day >= ctx.day - 1 ? (
+    <div style={{ ...S.card, borderColor: lastCheck.ok ? "#86efac" : "#fca5a5", background: lastCheck.ok ? "#dcfce7" : "#fee2e2" }}>
+      <div style={{ fontSize: 18, fontWeight: 900, color: lastCheck.ok ? "#14532d" : "#7f1d1d" }}>{lastCheck.ok ? "✓ Aptzas sedí" : `⚠ Nesedí ${lastCheck.bad.length} z ${lastCheck.total}`}</div>
+      <div style={S.small}>{lastCheck.what} · {lastCheck.by} · {dateOfDay(ctx.start, lastCheck.day)} {hm(lastCheck.at)}</div>
+      {!lastCheck.ok && lastCheck.bad.slice(0, 6).map((b, i) => <div key={i} style={{ fontSize: 14, marginTop: 4 }}><b>{b.name}</b>: v systému {b.booked}, napočítáno {b.counted} ks</div>)}
+    </div>
+  ) : null;
+
+  const recList = recount === "all" ? pal.rack : pal.rack.filter((r) => r.id === recount);
+  if (recount && recList.length) return (
+    <>
+      <div style={S.card}>
+        <div style={S.h2}>▣ {recount === "all" ? `Přepočet celého regálu aptzasu (${recList.length})` : "Přepočet položky v regálu aptzasu"}</div>
+        <div style={S.small}>Spočítej, co v regálu opravdu je, a zadej to. Po odeslání ti Zebra hned řekne, jestli stav sedí se systémem.</div>
+      </div>
+      {recList.map((r) => (
+        <div key={r.id} style={S.card}>
+          <Qty label={`${name(r.productId)} · zadáno ${dateOfDay(ctx.start, r.day)}`} value={counts[r.id] ?? r.qty} onChange={(n) => setCounts((c) => ({ ...c, [r.id]: n }))} />
+        </div>
+      ))}
+      <Btn color={C.green} onClick={() => {
+        if (recount === "all") {
+          const c: Record<string, number> = {};
+          recList.forEach((r) => { c[r.id] = counts[r.id] ?? r.qty; });
+          ctx.act("aptcount", "count", { ref: "all", note: JSON.stringify(c), reason: "celý regál aptzasu" });
+        } else {
+          const r = recList[0];
+          ctx.act("aptcount", "count", { ref: r.id, productId: r.productId, productName: name(r.productId), qty: counts[r.id] ?? r.qty });
+        }
+        ctx.toast("Odesláno – kontroluji stav", "ok"); setRecount(null); setCounts({});
+      }}>✓ Odeslat přepočet</Btn>
+      <Btn kind="ghost" onClick={() => { setRecount(null); setCounts({}); }}>Zpět</Btn>
+    </>
+  );
 
   const sp = store ? pal.pallets.find((x) => x.id === store) : undefined;
   if (sp) return (
@@ -2257,7 +2300,7 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
         const c: Record<string, number> = {};
         sp.items.forEach((it) => { c[it.id] = counts[it.id] ?? it.qty; });
         ctx.act("aptzas", "count", { ref: sp.id, note: JSON.stringify(c), reason: tPalName(sp) });
-        ctx.toast("Aptzas zadán do regálu", "ok"); setStore(null); setCounts({});
+        ctx.toast("Aptzas zadán – kontroluji počty", "ok"); setStore(null); setCounts({});
       }}>✓ Zadat do regálu aptzasu</Btn>
       <Btn kind="ghost" onClick={() => { setStore(null); setCounts({}); }}>Zpět</Btn>
     </>
@@ -2289,6 +2332,7 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
 
   return (
     <>
+      {checkBanner}
       <div style={S.card}>
         <div style={S.h2}>Palety k rozvozu ({fresh.length})</div>
         <div style={S.small}>Nejdřív chlazené z kilky (MOPRO, maso). Co se nevejde do regálu, jde na aptzas (max. 2).</div>
@@ -2302,6 +2346,9 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
       <div style={S.card}>
         <div style={S.h2}>Regál aptzasu ({pal.rack.length})</div>
         {!pal.rack.length && <div style={S.small}>Prázdný.</div>}
+        {pal.rack.length > 0 && (waiting("aptcount", "all")
+          ? <div style={{ ...S.small, color: C.amber, fontWeight: 700, marginTop: 6 }}>Přepočet celého regálu čeká na hru…</div>
+          : <Btn kind="ghost" onClick={() => { setCounts({}); setRecount("all"); }} style={{ width: "100%", marginTop: 8 }}>▣ Přepočítat celý regál</Btn>)}
         {days.map((d) => (
           <div key={d} style={{ marginTop: 8 }}>
             <div style={{ fontSize: 13, fontWeight: 800, color: d < ctx.day - 2 ? C.red : C.sub }}>Zadáno {dateOfDay(ctx.start, d)}</div>
@@ -2312,7 +2359,7 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
                   <div style={S.small}>v systému {r.booked} ks · zadal(a) {r.by}</div>
                 </div>
                 {waiting("aptcount", r.id) ? <span style={{ ...S.small, color: C.amber, fontWeight: 700 }}>čeká…</span>
-                  : <button onClick={() => { ctx.act("aptcount", "count", { ref: r.id, productId: r.productId, productName: name(r.productId) }); ctx.toast("Přepočítáno", "ok"); }} style={{ ...S.btn2, minHeight: 44, fontSize: 14 }}>Přepočítat</button>}
+                  : <button onClick={() => { setCounts({}); setRecount(r.id); }} style={{ ...S.btn2, minHeight: 44, fontSize: 14 }}>Přepočítat</button>}
               </div>
             ))}
           </div>
@@ -2364,6 +2411,9 @@ export default function TerminalPage() {
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   const [scanned, setScanned] = useState<{ code: string; n: number } | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
+  // Oznámení o výsledku kontroly aptzasu (vyskočí, jakmile ho hra zpracuje).
+  const [checkPop, setCheckPop] = useState<TPalCheck | null>(null);
+  const seenCheck = useRef<string | null | undefined>(undefined);
   // Aktuální čas se čte až v prohlížeči (v useEffect) – při sestavení webu (prerender) se Date.now() volat nesmí.
   const [now, setNow] = useState<number | null>(null);
   const scanN = useRef(0);
@@ -2402,6 +2452,18 @@ export default function TerminalPage() {
     if (!pending.length) return snap.products;
     return snap.products.map((p) => pending.filter((a) => a.productId === p.id).reduce((cur, a) => applyStock(cur, a, day), p));
   }, [snap.products, snap.applied, actions, day]);
+
+  // Nová kontrola aptzasu → oznámení (staré kontroly z doby před otevřením terminálu se nehlásí).
+  const latestCheck = (snap.ops.pal?.checks || [])[0] || null;
+  useEffect(() => {
+    if (!loaded) return;
+    const id = latestCheck ? latestCheck.id : null;
+    if (seenCheck.current === undefined) { seenCheck.current = id; return; }
+    if (!latestCheck || id === seenCheck.current) return;
+    seenCheck.current = id;
+    if (user && (latestCheck.by.indexOf(user.name) === 0 || isLead(roleOf(user)))) { setCheckPop(latestCheck); beep(latestCheck.ok); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, latestCheck && latestCheck.id]);
 
   // Úkony celého týmu: co zapsal kdokoli na terminálu + práce zaměstnanců ze simulace.
   const teamActions = useMemo(() => {
@@ -2520,6 +2582,19 @@ export default function TerminalPage() {
           {screen === "pallets" && can(role, "pallets") && <PalletsScreen ctx={ctx} />}
         </div>
 
+        {checkPop && (
+          <div onClick={() => setCheckPop(null)} style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(15,23,42,.55)", zIndex: 70, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+            <div onClick={(e: { stopPropagation: () => void }) => e.stopPropagation()} style={{ ...S.card, width: "100%", maxWidth: 440, borderWidth: 3, borderColor: checkPop.ok ? C.green : C.red }}>
+              <div style={{ fontSize: 44, textAlign: "center" }}>{checkPop.ok ? "✓" : "⚠"}</div>
+              <div style={{ fontSize: 24, fontWeight: 900, textAlign: "center", color: checkPop.ok ? C.green : C.red }}>{checkPop.ok ? "Aptzas sedí" : "Aptzas nesedí"}</div>
+              <div style={{ ...S.small, textAlign: "center", marginTop: 4 }}>{checkPop.what} · {checkPop.total} {checkPop.total === 1 ? "položka" : checkPop.total < 5 ? "položky" : "položek"} · {checkPop.by}</div>
+              {checkPop.ok
+                ? <div style={{ fontSize: 15, textAlign: "center", marginTop: 10 }}>Napočítané kusy odpovídají stavu v systému.</div>
+                : <div style={{ marginTop: 10 }}>{checkPop.bad.slice(0, 8).map((b, i) => <div key={i} style={{ fontSize: 15, padding: "4px 0", borderTop: `1px solid ${C.line}` }}><b>{b.name}</b>: v systému {b.booked}, napočítáno {b.counted} ks</div>)}<div style={{ ...S.small, marginTop: 6 }}>Stav v systému je přepsaný na napočítaný počet.</div></div>}
+              <Btn onClick={() => setCheckPop(null)} color={checkPop.ok ? C.green : C.red} style={{ width: "100%", marginTop: 12 }}>OK</Btn>
+            </div>
+          </div>
+        )}
         {toast && (
           <div style={{ position: "fixed", left: 0, right: 0, bottom: 14, display: "flex", justifyContent: "center", zIndex: 60, pointerEvents: "none" }}>
             <div style={{ background: toast.tone === "ok" ? C.green : C.red, color: "#fff", fontSize: 17, fontWeight: 800, padding: "12px 18px", borderRadius: 12, maxWidth: 440 }}>{toast.text}</div>
