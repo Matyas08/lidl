@@ -7338,7 +7338,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
           )}
           {decidedToday.length > 0 && (
             <div style={{ marginTop: 12, fontSize: 12, color: "#667085" }}>
-              Dnešní návrhy vedoucích: {decidedToday.map((x) => `${x.byName.split(" ")[0]} (${x.cats.join(", ")}) – ${x.state.toLowerCase()}`).join(" · ")}
+              Dnešní návrhy vedoucích: {decidedToday.map((x) => `${x.byName.split(" ")[0]} (${x.cats.join(", ")}) – ${x.note ?? x.state.toLowerCase()}`).join(" · ")}
             </div>
           )}
         </div>
@@ -15577,10 +15577,13 @@ export default function Home() {
     if (S2.autoOrder || hour < 9 || hour > 19) return;
     const T0 = nextDelivery(absHour);
     const made: OrderProposal[] = [];
+    // Úsek, který už máš rozpracovaný v košíku nebo už odeslaný na nejbližší závoz, vedoucí neřeší – objednal(a) jsi ho sám.
+    const handledByMe = (c: Category) => products.some((p) => p.category === c
+      && (!!orderDraft[p.id] || inboundOf(p).some((x) => !x.express && x.at === T0)));
     LEADERS.filter((l) => l.areas.length && dutyIds.has(l.id)).forEach((l) => {
       if (orderProps.some((x) => x.by === l.id && x.day === day) || !chance(0.35)) return;
-      // Jen úseky, které jedou nejbližším závozem a které dnes ještě nikdo jiný nenavrhl.
-      const cats = l.areas.filter((c) => c !== "Akční zboží" && nextDeliveryFor(c, absHour) === T0
+      // Jen úseky, které jedou nejbližším závozem, které jsi neobjednal sám a které dnes ještě nikdo jiný nenavrhl.
+      const cats = l.areas.filter((c) => c !== "Akční zboží" && nextDeliveryFor(c, absHour) === T0 && !handledByMe(c)
         && !orderProps.concat(made).some((x) => x.day === day && x.state !== "Zamítnuto" && x.cats.includes(c)));
       if (!cats.length) return;
       const perf = employees.find((e) => e.id === l.id)?.performance ?? l.performance;
@@ -16038,6 +16041,12 @@ export default function Home() {
       `${money(goods + fee)} · ${when}`);
     // Odeslané položky zmizí z košíku.
     setOrderDraft((d) => { const n = { ...d }; done.forEach((x) => { delete n[x.p.id]; }); return n; });
+    // Čekající návrhy vedoucích na úseky, které jsi právě objednal sám, už nejsou potřeba.
+    if (!express) {
+      const sentCats = new Set(done.map((x) => x.p.category));
+      setOrderProps((l) => l.map((q) => (q.state === "Čeká" && q.day === day && q.cats.every((c) => sentCats.has(c))
+        ? { ...q, state: "Zamítnuto", note: "objednal(a) jsi sám" } : q)));
+    }
     setNotice(`Objednávka odeslána (${done.length} položek, ${money(goods + fee)}). ${when.charAt(0).toUpperCase()}${when.slice(1)}.${cut.length ? ` Zkráceno kvůli místu ve skladu: ${cut.join(", ")}.` : ""}`);
   };
 
