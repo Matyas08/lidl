@@ -2684,6 +2684,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   const add = (s: Shift, employeeId: string, pos: Position | null, late?: string) => {
     const e = byId.get(employeeId);
     if (!e) return;
+    if (planDay !== null && !isPresent(e) && e.status !== "Školení") return setNotice(`${e.name} ten den nemůže (${e.status.toLowerCase()}) – do směny ho/ji nejde zapsat.`);
     const limit = brigCheck?.(e, s).issue ?? null;
     if (limit) return setNotice(`${e.name} na tuto směnu nemůže: ${limit}.`);
     const rest = late ? null : restIssue?.(e.id, s) ?? null;
@@ -13620,7 +13621,8 @@ const remodelFactor = (list: Remodel[] | undefined, d: number) => {
   return f;
 };
 
-function RemodelPage({ list, layout, day, dateOf, staff, onCrew, onOpenMap }: {
+function RemodelPage({ list, layout, day, dateOf, staff, staffOn, onCrew, onOpenMap }: {
+  staffOn?: (d: number) => Employee[]; // jak bude tým vypadat v den noci (dovolená, nemoc, výpomoc)
   list: Remodel[]; layout: StoreLayout; day: number; dateOf: (d: number) => string;
   staff: Employee[]; onCrew: (id: string, night: number, ids: string[]) => void; onOpenMap: () => void;
 }) {
@@ -13671,11 +13673,12 @@ function RemodelPage({ list, layout, day, dateOf, staff, onCrew, onOpenMap }: {
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 4, marginTop: 8 }}>
               {people.map((e) => {
                 const on = sel.includes(e.id);
-                const away = e.status === "Nemoc" || e.status === "Dovolená";
+                const st = (staffOn ? staffOn(night).find((x) => x.id === e.id) : null) ?? e;
+                const away = st.status === "Nemoc" || st.status === "Dovolená" || st.status === "Výpomoc";
                 return (
                   <label key={e.id} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13, opacity: away ? 0.5 : 1 }}>
-                    <input type="checkbox" checked={on} disabled={away} onChange={() => onCrew(cur.id, night, on ? sel.filter((x) => x !== e.id) : [...sel, e.id])} />
-                    {e.name}{e.role || isManagement(e.id) ? " ★" : ""}{away ? ` (${e.status.toLowerCase()})` : ""}
+                    <input type="checkbox" checked={on} disabled={away && !on} onChange={() => onCrew(cur.id, night, on ? sel.filter((x) => x !== e.id) : [...sel, e.id])} />
+                    {e.name}{e.role || isManagement(e.id) ? " ★" : ""}{away ? ` (${st.status === "Výpomoc" ? "výpomoc jinde" : st.status.toLowerCase()})` : ""}
                   </label>
                 );
               })}
@@ -14656,51 +14659,78 @@ export default function Home() {
   };
   const helpEmployees = (d: number) => (d === day ? employees : expectedForDay(employees, leaves, d, loans));
 
-  // Kdo má na daný den dovolenou, nemoc nebo výpomoc na jiné prodejně, sám vypadne ze směn toho dne – dnes i ve všech
-  // dnech dopředu. Hned po schválení dovolené / ohlášení nemoci je tak v plánu vidět díra a dá se obsadit včas.
+  // Kdo má na daný den dovolenou, nemoc nebo výpomoc na jiné prodejně, sám vypadne ze směn toho dne – hned dopředu
+  // na všechny dny (i z nočních part přestavby), ne až v ten den. Směny, které už začaly nebo skončily, se nemění.
   useEffect(() => {
-    if (!clockReady || !planReady || !staffReady || !dayPlansReady || !leavesReady || !loansReady) return;
+    if (!clockReady || !planReady || !staffReady || !dayPlansReady || !leavesReady || !loansReady || !remodelsReady) return;
     const absentOn = (e: Employee, d: number): string | null => {
       if (loans.some((l) => l.employeeId === e.id && l.day === d)) return "výpomoc jinde";
       if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return "dovolená";
       if (e.status === "Nemoc" && d <= Math.max(day, e.sickUntil ?? day)) return "nemoc";
-      if (d === day && (e.status === "Dovolená" || e.status === "Výpomoc")) return e.status === "Dovolená" ? "dovolená" : "výpomoc jinde";
-      return null;
+      if (d === day) return e.status === "Dovolená" ? "dovolená" : e.status === "Výpomoc" ? "výpomoc jinde" : null;
+      // Dovolená nastavená ručně (bez žádosti) platí, dokud ji nezměníš – tedy i na další dny.
+      return expectedForDay([e], leaves, d, loans)[0]?.status === "Dovolená" ? "dovolená" : null;
     };
     const byIdA = new Map(employees.map((e) => [e.id, e]));
     const removed: { d: number; id: string; why: string; shift: string }[] = [];
     const changes: Record<string, Set<string>> = {};
     for (let d = day; d < day + PLAN_HORIZON; d++) {
       const base = dayPlans[String(d)] ?? plan;
-      base.forEach((sh) => sh.members.forEach((x) => {
-        const e = byIdA.get(x.employeeId);
-        const why = e ? absentOn(e, d) : null;
-        if (!why) return;
-        (changes[String(d)] = changes[String(d)] ?? new Set()).add(x.employeeId);
-        removed.push({ d, id: x.employeeId, why, shift: sh.name });
-      }));
+      base.forEach((sh) => {
+        if (d === day && toMin(sh.start) <= nowMin) return; // už běží / skončila – zpětně nic neměnit
+        sh.members.forEach((x) => {
+          const e = byIdA.get(x.employeeId);
+          const why = e ? absentOn(e, d) : null;
+          if (!why) return;
+          (changes[String(d)] = changes[String(d)] ?? new Set()).add(x.employeeId);
+          removed.push({ d, id: x.employeeId, why, shift: sh.name });
+        });
+      });
     }
-    if (!removed.length) return;
-    setDayPlans((dp) => {
+    // Noční party přestavby (nastupují ve 22:00).
+    const crewOut: { rid: string; d: number; id: string; why: string }[] = [];
+    remodels.forEach((r) => {
+      if (r.state === "Hotovo") return;
+      Object.entries(r.crews).forEach(([k, ids]) => {
+        const d = Number(k);
+        if (d < day || r.nightsDone[k] != null || (d === day && hour >= 22)) return;
+        ids.forEach((id) => {
+          const e = byIdA.get(id);
+          const why = e ? absentOn(e, d) : null;
+          if (why) crewOut.push({ rid: r.id, d, id, why });
+        });
+      });
+    });
+    if (!removed.length && !crewOut.length) return;
+    if (removed.length) setDayPlans((dp) => {
       const next = { ...dp };
       Object.entries(changes).forEach(([k, ids]) => {
-        next[k] = (dp[k] ?? plan).map((sh) => (sh.members.some((x) => ids.has(x.employeeId)) ? { ...sh, members: sh.members.filter((x) => !ids.has(x.employeeId)) } : sh));
+        const d = Number(k);
+        next[k] = (dp[k] ?? plan).map((sh) => (!(d === day && toMin(sh.start) <= nowMin) && sh.members.some((x) => ids.has(x.employeeId)) ? { ...sh, members: sh.members.filter((x) => !ids.has(x.employeeId)) } : sh));
       });
       return next;
     });
+    if (crewOut.length) setRemodels((l) => l.map((r) => {
+      const mine = crewOut.filter((c) => c.rid === r.id);
+      if (!mine.length) return r;
+      const crews = { ...r.crews };
+      mine.forEach((c) => { crews[String(c.d)] = (crews[String(c.d)] ?? []).filter((id) => id !== c.id); });
+      return { ...r, crews };
+    }));
     // Upozornění: kdo vypadl a odkud (nejbližší dny první).
+    const all = [...removed, ...crewOut.map((c) => ({ d: c.d, id: c.id, why: c.why, shift: "Noční parta" }))].sort((a, b) => a.d - b.d);
     const byPerson = new Map<string, { why: string; where: string[] }>();
-    removed.sort((a, b) => a.d - b.d).forEach((r) => {
+    all.forEach((r) => {
       const cur = byPerson.get(r.id) ?? { why: r.why, where: [] };
-      cur.where.push(`${r.shift.toLowerCase()} ${r.d === day ? "dnes" : r.d === day + 1 ? "zítra" : dateOf(r.d)}`);
+      cur.where.push(`${r.d === day ? "dnes" : r.d === day + 1 ? "zítra" : `${DAY_SHORT[weekdayIndex(r.d)].toLowerCase()} ${dateOf(r.d)}`} ${r.shift.toLowerCase()}`);
       byPerson.set(r.id, cur);
     });
     const lines = Array.from(byPerson.entries()).map(([id, v]) => `${byIdA.get(id)?.name ?? "?"} (${v.why}) – ${v.where.slice(0, 4).join(", ")}${v.where.length > 4 ? ` a další ${v.where.length - 4}` : ""}`);
-    const soon = removed.filter((r) => r.d <= day + 1).length;
-    addEvent("✕", soon ? "red" : "gold", "Nepřítomní vyřazeni ze směn", `${lines.join(" · ")}. Místa po nich jsou volná – obsaď je v Docházce.`);
-    setNotice(`Ze směn jsem vyřadil(a) lidi, kteří ten den nemůžou: ${lines.join("; ")}. ${soon ? "Týká se to i dneška / zítřka – " : ""}obsaď volná místa v Docházce.`);
+    const soon = all.some((r) => r.d <= day + 1);
+    addEvent("✕", soon ? "red" : "gold", "Nepřítomní vyřazeni ze směn dopředu", `${lines.join(" · ")}. Místa po nich jsou volná – obsaď je v Docházce.`);
+    setNotice(`Vyřazeno ze směn dopředu: ${lines.join("; ")}. Doplň volná místa v Docházce.`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [day, plan, dayPlans, staff, leaves, loans, clockReady, planReady, staffReady, dayPlansReady, leavesReady, loansReady]);
+  }, [day, hour, plan, dayPlans, staff, leaves, loans, remodels, clockReady, planReady, staffReady, dayPlansReady, leavesReady, loansReady, remodelsReady]);
   const sendHelp = (mailId: string, ids: string[]) => {
     const m = mails.find((x) => x.id === mailId);
     if (!m?.help) return;
@@ -19841,7 +19871,7 @@ export default function Home() {
               ) : activePage === "Kariéra" ? (
                 <CareerPage career={career} dateOf={dateOf} onAccept={acceptPromotion} />
               ) : activePage === "Přestavba" ? (
-                <RemodelPage list={remodels} layout={storeLayout} day={day} dateOf={dateOf} staff={staff} onCrew={setRemodelCrew} onOpenMap={() => setActivePage("Obchod")} />
+                <RemodelPage list={remodels} layout={storeLayout} day={day} dateOf={dateOf} staff={staff} staffOn={(d) => (d === day ? staff : expectedForDay(staff, leaves, d, loans))} onCrew={setRemodelCrew} onOpenMap={() => setActivePage("Obchod")} />
               ) : activePage === "Kancelář" ? (
                 <OfficePage tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
                   tagBad={(id) => { const p = products.find((x) => x.id === id); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; }}
