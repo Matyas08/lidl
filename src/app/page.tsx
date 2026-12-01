@@ -13621,13 +13621,15 @@ const remodelFactor = (list: Remodel[] | undefined, d: number) => {
   return f;
 };
 
-function RemodelPage({ list, layout, day, dateOf, staff, staffOn, onCrew, onOpenMap }: {
+function RemodelPage({ list, layout, day, dateOf, staff, staffOn, onCrew, onOpenMap, onEnd }: {
+  onEnd?: (id: string) => void; // ruční ukončení probíhající přestavby
   staffOn?: (d: number) => Employee[]; // jak bude tým vypadat v den noci (dovolená, nemoc, výpomoc)
   list: Remodel[]; layout: StoreLayout; day: number; dateOf: (d: number) => string;
   staff: Employee[]; onCrew: (id: string, night: number, ids: string[]) => void; onOpenMap: () => void;
 }) {
   const cur = [...list].reverse().find((r) => r.state !== "Hotovo") ?? null;
   const [night, setNight] = useState<number | null>(null);
+  const [ending, setEnding] = useState(false);
   const done = list.filter((r) => r.state === "Hotovo");
   const people = staff.filter((e) => e.terminatedDay == null && !e.guestOf && !e.external).sort((a, b) => Number(!!b.role || isManagement(b.id)) - Number(!!a.role || isManagement(a.id)) || a.name.localeCompare(b.name, "cs"));
   if (!cur) return (
@@ -13653,7 +13655,15 @@ function RemodelPage({ list, layout, day, dateOf, staff, staffOn, onCrew, onOpen
           const ok = reqOk(layout, q);
           return <div key={q.id} style={{ display: "flex", gap: 8, padding: "5px 0", fontSize: 13.5 }}><b style={{ color: ok ? "#067647" : "#b42318", width: 18 }}>{ok ? "✓" : "✕"}</b><span>{q.text}</span></div>;
         })}
-        <button className="skip-button" style={{ marginTop: 6 }} onClick={onOpenMap}>⌂ Otevřít mapu Obchodu</button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
+          <button className="skip-button" onClick={onOpenMap}>⌂ Otevřít mapu Obchodu</button>
+          {onEnd && (!ending
+            ? <button className="skip-button" onClick={() => setEnding(true)}>✕ Ukončit přestavbu</button>
+            : <>
+                <button className="skip-button" style={{ borderColor: "#b42318", color: "#b42318" }} onClick={() => { setEnding(false); onEnd(cur.id); }}>Opravdu ukončit</button>
+                <button className="skip-button" onClick={() => setEnding(false)}>Zpět</button>
+              </>)}
+        </div>
         <h3 style={{ fontSize: 14, margin: "16px 0 6px" }}>2. Noční party</h3>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 8 }}>
           {nights.map((n, i) => {
@@ -16692,6 +16702,12 @@ export default function Home() {
     setNotice(`${go.map((p) => p.name).join(", ")} ${go.length === 1 ? "je" : "jsou"} v regálu – lidé ${go.length === 1 ? "ho" : "je"} doplní ze skladu a začne se prodávat.${newGoods.items.length - go.length > 0 ? ` Zbývá rozložit ${newGoods.items.length - go.length} novinek.` : " Všechno nové zboží je rozložené 👍"}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeLayout, newGoods.items, newGoodsReady, productsReady, storeLayoutReady]);
+  // Ruční ukončení: přestavba se uzavře dnešním dnem, zbylé noci se už neodpracují a omezený provoz končí.
+  const endRemodel = (id: string) => {
+    setRemodels((l) => l.map((r) => (r.id === id && r.state !== "Hotovo" ? { ...r, state: "Hotovo" as const, doneDay: day, crews: Object.fromEntries(Object.entries(r.crews).filter(([k]) => r.nightsDone[k] != null)) } : r)));
+    addEvent("⌂", "gold", "Přestavba ukončena", "Ukončeno ručně – zbylé noční party zrušeny");
+    setNotice("Přestavba je ukončená – zbylé noční party jsou zrušené a prodejna jede zase v normálním provozu.");
+  };
   const setRemodelCrew = (id: string, night: number, ids: string[]) =>
     setRemodels((l) => l.map((r) => (r.id === id ? { ...r, crews: { ...r.crews, [String(night)]: ids } } : r)));
   useEffect(() => {
@@ -19871,7 +19887,7 @@ export default function Home() {
               ) : activePage === "Kariéra" ? (
                 <CareerPage career={career} dateOf={dateOf} onAccept={acceptPromotion} />
               ) : activePage === "Přestavba" ? (
-                <RemodelPage list={remodels} layout={storeLayout} day={day} dateOf={dateOf} staff={staff} staffOn={(d) => (d === day ? staff : expectedForDay(staff, leaves, d, loans))} onCrew={setRemodelCrew} onOpenMap={() => setActivePage("Obchod")} />
+                <RemodelPage list={remodels} layout={storeLayout} day={day} dateOf={dateOf} staff={staff} staffOn={(d) => (d === day ? staff : expectedForDay(staff, leaves, d, loans))} onCrew={setRemodelCrew} onEnd={endRemodel} onOpenMap={() => setActivePage("Obchod")} />
               ) : activePage === "Kancelář" ? (
                 <OfficePage tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
                   tagBad={(id) => { const p = products.find((x) => x.id === id); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; }}
