@@ -11423,7 +11423,82 @@ const WA_CSS = `
 `;
 const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#1d4ed8", "#be123c", "#047857", "#4338ca"];
 
-function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup, onTake, lead: leadAll, mgr, onSendLead }: {
+/* --- Chat bubliny jako v Messengeru: kdo ti napsal, svítí kolečko; klik = malé okno s chatem --- */
+type HeadMsg = { id: string; mine: boolean; who?: string; text: string; ms: number; sys?: boolean };
+function ChatHeads({ heads, nameOf, avatarOf, msgsOf, unreadOf, onOpen, onSend, onDismiss, onFull }: {
+  heads: string[];
+  nameOf: (id: string) => string;
+  avatarOf: (id: string) => { bg: string; label: string };
+  msgsOf: (id: string) => HeadMsg[];
+  unreadOf: (id: string) => number;
+  onOpen: (id: string) => void;
+  onSend: (id: string, text: string) => void;
+  onDismiss: (id: string) => void;
+  onFull: (id: string) => void;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const box = useRef<HTMLDivElement | null>(null);
+  const msgs = open ? msgsOf(open) : [];
+  const lastMs = msgs.length ? msgs[msgs.length - 1].ms : 0;
+  useEffect(() => { if (open) onOpen(open); /* přečteno */ }, [open, lastMs]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [open, msgs.length]);
+  useEffect(() => { if (open && !heads.includes(open)) setOpen(null); }, [heads, open]);
+  if (!heads.length) return null;
+  const send = () => { const v = text.trim(); if (!v || !open) return; onSend(open, v); setText(""); };
+  const isGrp = (id: string) => id.startsWith("grp-");
+  const time = (ms: number) => new Date(ms).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" });
+  return (
+    <>
+      <div style={{ position: "fixed", right: 14, bottom: 90, zIndex: 9000, display: "flex", flexDirection: "column-reverse", gap: 10, alignItems: "center" }}>
+        {heads.slice(0, 5).map((id) => {
+          const a = avatarOf(id);
+          const n = unreadOf(id);
+          return (
+            <div key={id} style={{ position: "relative" }}>
+              <button title={nameOf(id)} onClick={() => setOpen((o) => (o === id ? null : id))}
+                style={{ width: 56, height: 56, borderRadius: "50%", border: open === id ? "3px solid #25d366" : "2px solid #fff", background: a.bg, color: "#fff", fontWeight: 800, fontSize: a.label.length > 2 ? 22 : 18, boxShadow: "0 4px 14px rgba(0,0,0,.3)", cursor: "pointer", display: "grid", placeItems: "center" }}>
+                {a.label}
+              </button>
+              {n > 0 && <span style={{ position: "absolute", top: -2, right: -2, minWidth: 20, height: 20, borderRadius: 10, background: "#ef4444", color: "#fff", fontSize: 12, fontWeight: 800, display: "grid", placeItems: "center", padding: "0 5px", border: "2px solid #fff" }}>{n}</span>}
+              <button title="Zavřít bublinu" onClick={() => { if (open === id) setOpen(null); onDismiss(id); }}
+                style={{ position: "absolute", bottom: -4, left: -4, width: 20, height: 20, borderRadius: "50%", border: "1px solid #d0d5dd", background: "#fff", color: "#475467", fontSize: 12, lineHeight: "16px", cursor: "pointer", padding: 0 }}>×</button>
+            </div>
+          );
+        })}
+      </div>
+      {open && (
+        <div style={{ position: "fixed", right: 82, bottom: 24, zIndex: 9001, width: "min(360px, calc(100vw - 100px))", height: "min(480px, 70vh)", background: "#efeae2", borderRadius: 14, boxShadow: "0 10px 40px rgba(0,0,0,.35)", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", background: "#075e54", color: "#fff" }}>
+            <span style={{ width: 30, height: 30, borderRadius: "50%", background: avatarOf(open).bg, display: "grid", placeItems: "center", fontSize: 13, fontWeight: 800 }}>{avatarOf(open).label}</span>
+            <strong style={{ flex: 1, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{nameOf(open)}</strong>
+            <button onClick={() => { onFull(open); setOpen(null); }} title="Otevřít ve WhatsAppu" style={{ background: "transparent", border: "1px solid rgba(255,255,255,.5)", color: "#fff", borderRadius: 6, fontSize: 12, padding: "3px 7px", cursor: "pointer" }}>Otevřít</button>
+            <button onClick={() => setOpen(null)} title="Zmenšit" style={{ background: "transparent", border: 0, color: "#fff", fontSize: 20, cursor: "pointer", lineHeight: 1 }}>–</button>
+          </div>
+          <div ref={box} style={{ flex: 1, overflowY: "auto", padding: 10, display: "flex", flexDirection: "column", gap: 5 }}>
+            {!msgs.length && <div style={{ color: "#667085", fontSize: 13, textAlign: "center", marginTop: 20 }}>Zatím žádné zprávy.</div>}
+            {msgs.slice(-40).map((m) => m.sys ? (
+              <div key={m.id} style={{ alignSelf: "center", background: "#fff8c5", color: "#54656f", fontSize: 11, padding: "3px 8px", borderRadius: 7 }}>{m.text}</div>
+            ) : (
+              <div key={m.id} style={{ alignSelf: m.mine ? "flex-end" : "flex-start", maxWidth: "82%", background: m.mine ? "#d9fdd3" : "#fff", borderRadius: 8, padding: "6px 9px", fontSize: 13.5, boxShadow: "0 1px 0.5px rgba(11,20,26,.13)", color: "#111b21" }}>
+                {isGrp(open) && !m.mine && m.who && <b style={{ display: "block", fontSize: 11.5, color: "#0f766e" }}>{m.who}</b>}
+                <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>
+                <small style={{ display: "block", textAlign: "right", fontSize: 10, color: "#667781" }}>{time(m.ms)}</small>
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 6, padding: 8, background: "#f0f2f5" }}>
+            <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") send(); }} placeholder="Napiš zprávu"
+              style={{ flex: 1, border: 0, borderRadius: 18, padding: "8px 12px", fontSize: 14, outline: "none", background: "#fff", color: "#111b21" }} />
+            <button onClick={send} style={{ width: 38, height: 38, borderRadius: "50%", border: 0, background: "#00a884", color: "#fff", fontSize: 16, cursor: "pointer" }}>➤</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup, onTake, lead: leadAll, mgr, onSendLead, openReq }: {
   group: GroupInfo;
   lead: LeadGroupInfo;
   mgr: LeadGroupInfo;
@@ -11446,8 +11521,10 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   onRemove: (contactId: string) => void;
   onOpen: (contactId: string) => void;
   stamp: string;
+  openReq?: string | null;
 }) {
-  const [open, setOpen] = useState<string>(BOSS_CHAT);
+  const [open, setOpen] = useState<string>(openReq ?? BOSS_CHAT);
+  useEffect(() => { if (openReq) setOpen(openReq); }, [openReq]);
   const [picking, setPicking] = useState(false);
   const [q, setQ] = useState("");
   const [text, setText] = useState("");
@@ -14398,6 +14475,16 @@ export default function Home() {
   const unread = mails.filter((x) => !x.sent && !x.archived && !x.read && !x.help).length;
   const bossUnread = bossMsgs.filter((m) => m.from === "boss" && m.ms > bossSeen).length;
   const chatUnread = Object.entries(chats).reduce((n, [id, list]) => n + list.filter((m) => m.from === "them" && m.ms > (chatSeen[id] ?? 0)).length, 0);
+  // Chat bubliny (Messenger): kdo napsal a nemáš to přečtené, ukáže se kolečko; × ho schová do další zprávy.
+  const [headsKeep, setHeadsKeep] = useState<string[]>([]);
+  const [headsHidden, setHeadsHidden] = useState<Record<string, number>>({});
+  const [waOpenReq, setWaOpenReq] = useState<string | null>(null);
+  const headLastMs = (id: string) => id === BOSS_CHAT ? Math.max(0, ...bossMsgs.map((m) => m.ms)) : Math.max(0, ...(chats[id] ?? []).map((m) => m.ms));
+  const headUnread = (id: string) => id === BOSS_CHAT ? bossUnread : (chats[id] ?? []).filter((m) => m.from === "them" && !m.sys && m.ms > (chatSeen[id] ?? 0)).length;
+  const headIds = (() => {
+    const ids = [BOSS_CHAT, ...Object.keys(chats)].filter((id) => headUnread(id) > 0 || headsKeep.includes(id));
+    return Array.from(new Set(ids)).filter((id) => headLastMs(id) > (headsHidden[id] ?? 0)).sort((a, b) => headLastMs(b) - headLastMs(a));
+  })();
   const openHelp = mails.filter((x) => x.help && !x.help.sent && x.status !== "Vyřešený").length;
   const trainingAlerts = staff.filter((e) => inOnboarding(e) && !e.onboarding?.trainerId).length + trainerApps.filter((a) => a.state === "Čeká").length;
   const stamp = `Den ${day} · ${clock}`;
@@ -20847,7 +20934,7 @@ export default function Home() {
                     else if (lastMs > (chatSeen[id] ?? 0)) setChatSeen((x) => ({ ...x, [id]: lastMs }));
                   }}
                   stamp={stamp} aiStatus={aiStatus} group={groupInfo()} onSendGroup={sendGroup} onTake={confirmTake}
-                  lead={leadInfo()} mgr={mgrInfo()} onSendLead={sendLeadGroup} />
+                  lead={leadInfo()} mgr={mgrInfo()} onSendLead={sendLeadGroup} openReq={waOpenReq} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
@@ -20872,6 +20959,30 @@ export default function Home() {
           )}
         </div>
       </section>
+      {activePage !== "WhatsApp" && (
+        <ChatHeads heads={headIds}
+          nameOf={(id) => id === BOSS_CHAT ? BOSS_NAME : id === BRIG_GROUP ? "Brigádníci" : id === LEAD_GROUP ? "Vedení" : id === MGR_GROUP ? "Manažeři" : nameOf(id)}
+          avatarOf={(id) => id === BOSS_CHAT ? { bg: "#b45309", label: "TB" } : id === BRIG_GROUP ? { bg: "#16a34a", label: "👥" } : id === LEAD_GROUP ? { bg: "#1d4ed8", label: "★" } : id === MGR_GROUP ? { bg: "#7c3aed", label: "♛" }
+            : { bg: WA_COLORS[Math.abs([...id].reduce((n, ch) => n + ch.charCodeAt(0), 0)) % WA_COLORS.length], label: initials(nameOf(id)).toUpperCase() }}
+          msgsOf={(id) => id === BOSS_CHAT
+            ? bossMsgs.map((m) => ({ id: m.id, mine: m.from === "me", text: m.text, ms: m.ms }))
+            : (chats[id] ?? []).map((m) => ({ id: m.id, mine: m.from === "me", who: m.who ? nameOf(m.who) : undefined, text: m.text, ms: m.ms, sys: m.sys }))}
+          unreadOf={headUnread}
+          onOpen={(id) => {
+            setHeadsKeep((k) => (k.includes(id) ? k : [...k, id]));
+            const lastMs = headLastMs(id);
+            if (id === BOSS_CHAT) { if (lastMs > bossSeen) setBossSeen(lastMs); }
+            else if (lastMs > (chatSeen[id] ?? 0)) setChatSeen((x) => ({ ...x, [id]: lastMs }));
+          }}
+          onSend={(id, text) => {
+            if (id === BOSS_CHAT) sendToBoss(text);
+            else if (id === BRIG_GROUP) sendGroup(text);
+            else if (id === LEAD_GROUP || id === MGR_GROUP) sendLeadGroup(text, id);
+            else sendChat(id, text);
+          }}
+          onDismiss={(id) => { setHeadsKeep((k) => k.filter((x) => x !== id)); setHeadsHidden((h) => ({ ...h, [id]: headLastMs(id) })); }}
+          onFull={(id) => { setWaOpenReq(id); setActivePage("WhatsApp"); }} />
+      )}
     </main>
   );
 }
