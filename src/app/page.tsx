@@ -11423,6 +11423,118 @@ const WA_CSS = `
 `;
 const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#1d4ed8", "#be123c", "#047857", "#4338ca"];
 
+/* --- Dokumenty: složky s dokumenty, které se skládají z aktuálních dat hry (vždy aktuální, jdou vytisknout) --- */
+type DocRow = { e: Employee; end: number; group: "pokracuje" | "hpp" | "konci" | "nevi"; answer: string; why: string };
+const renewalRows = (employees: Employee[]): DocRow[] => employees
+  .filter((e) => e.terminatedDay == null && isBrigadnik(e) && !e.external && !e.guestOf && contractEndOf(e) != null)
+  .map((e) => {
+    const end = contractEndOf(e)!;
+    const rn = renewalOf(e);
+    const answer = !rn?.answer ? "Zatím neodpověděl(a)" : rn.answer === "ano" ? "Chce pokračovat" : rn.answer === "hpp" ? "Chce pokračovat, do budoucna HPP" : "Nechce pokračovat";
+    const group: DocRow["group"] = rn?.decision === "Neprodlužuji" || rn?.answer === "ne" ? "konci" : rn?.answer === "hpp" ? "hpp" : rn?.answer === "ano" ? "pokracuje" : "nevi";
+    const why = rn?.decision === "Neprodlužuji" ? `Smlouvu neprodlužuješ (potvrzeno${rn.decidedDay ? ` ${fullDate(rn.decidedDay)}` : ""})${rn.reason ? ` · sám/sama: „${rn.reason}“` : ""}`
+      : rn?.reason ? `„${rn.reason}“` : group === "nevi" ? "Dohoda se sama prodlouží, pokud nepotvrdíš „neprodlužuji“" : "";
+    return { e, end, group, answer, why };
+  })
+  .sort((a, b) => a.e.name.localeCompare(b.e.name, "cs"));
+const DOC_GROUPS: { key: DocRow["group"]; title: string; color: string; note: string }[] = [
+  { key: "pokracuje", title: "Pokračují po Novém roce", color: "#067647", note: "Odpověděli, že chtějí pokračovat – dohoda se prodlouží do dalšího 31. 12." },
+  { key: "hpp", title: "Pokračují – do budoucna chtějí HPP", color: "#1d4ed8", note: "Chtějí pokračovat a zajímá je hlavní pracovní poměr." },
+  { key: "konci", title: "Končí", color: "#b42318", note: "Sami nechtějí pokračovat, nebo jsi potvrdil „smlouvu neprodlužuji“." },
+  { key: "nevi", title: "Zatím bez odpovědi", color: "#b54708", note: "Ještě neodpověděli – zeptej se jich na WhatsAppu." },
+];
+type DocFolder = { id: string; name: string; icon: string; docs: { id: string; name: string; note: string }[] };
+const DOC_FOLDERS: DocFolder[] = [
+  { id: "brig", name: "Brigádníci", icon: "🗀", docs: [{ id: "renewal", name: "Kdo pokračuje po Novém roce", note: "Prodloužení dohod (DPP / DPČ) – kdo zůstává a kdo končí" }] },
+];
+function DocumentsPage({ employees, day }: { employees: Employee[]; day: number }) {
+  const [folder, setFolder] = useState<string | null>(null);
+  const [doc, setDoc] = useState<string | null>(null);
+  const f = DOC_FOLDERS.find((x) => x.id === folder);
+  const rows = renewalRows(employees);
+  const year = (() => { const d = gameDate(day); return d ? d.getFullYear() + 1 : ""; })();
+  const docHtml = () => {
+    const sec = DOC_GROUPS.map((g) => {
+      const list = rows.filter((r) => r.group === g.key);
+      return `<h2 style="color:${g.color}">${g.title} (${list.length})</h2><p class="n">${g.note}</p>${list.length ? `<table><tr><th>Jméno</th><th>Smlouva</th><th>Dohoda do</th><th>Odpověď</th><th>Poznámka</th></tr>${list.map((r) => `<tr><td>${r.e.name}</td><td>${r.e.contract}</td><td>${fullDate(r.end)}</td><td>${r.answer}</td><td>${r.why}</td></tr>`).join("")}</table>` : `<p class="n">Nikdo.</p>`}`;
+    }).join("");
+    return `<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><title>Kdo pokračuje po Novém roce</title><style>body{font-family:Arial,sans-serif;margin:32px;color:#101828}h1{margin:0 0 4px}h2{font-size:17px;margin:22px 0 4px}.n{color:#667085;font-size:13px;margin:0 0 8px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid #d0d5dd;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f2f4f7}.sig{margin-top:40px;display:flex;justify-content:space-between;font-size:13px}</style></head><body>
+<h1>Brigádníci – kdo pokračuje po Novém roce ${year}</h1><p class="n">Prodejna ${MY_STORE} · stav k ${fullDate(day)} · celkem ${rows.length} brigádníků · pokračuje ${rows.filter((r) => r.group === "pokracuje" || r.group === "hpp").length} · končí ${rows.filter((r) => r.group === "konci").length} · bez odpovědi ${rows.filter((r) => r.group === "nevi").length}</p>${sec}
+<div class="sig"><span>Vypracoval: Matyáš Tibitanzl, manažer prodejny</span><span>Podpis: ____________________</span></div></body></html>`;
+  };
+  const print = () => { const w = window.open("", "_blank"); if (!w) return; w.document.write(docHtml()); w.document.close(); w.focus(); w.print(); };
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading">
+        <div>
+          <h2>{!f ? "Dokumenty" : !doc ? `Dokumenty › ${f.name}` : `${f.name} › ${f.docs.find((d) => d.id === doc)?.name}`}</h2>
+          <p>{!f ? "Složky s dokumenty prodejny. Dokumenty se skládají z aktuálních dat, takže jsou vždy čerstvé a jdou vytisknout." : !doc ? f.docs.length + " " + czPlural(f.docs.length, "dokument", "dokumenty", "dokumentů") : `Stav k ${fullDate(day)} – aktualizuje se samo`}</p>
+        </div>
+        {f && <button className="skip-button" onClick={() => (doc ? setDoc(null) : setFolder(null))}>← Zpět</button>}
+        {doc && <button className="start-button" onClick={print}>🖨 Tisk / PDF</button>}
+      </div>
+      {!f && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 12 }}>
+          {DOC_FOLDERS.map((x) => (
+            <button key={x.id} onClick={() => setFolder(x.id)} style={{ textAlign: "left", border: "1px solid #e4e7ec", borderRadius: 12, padding: 14, background: "#fffbeb", cursor: "pointer", font: "inherit" }}>
+              <div style={{ fontSize: 34 }}>📁</div>
+              <strong style={{ display: "block", fontSize: 15 }}>{x.name}</strong>
+              <small style={{ color: "#667085" }}>{x.docs.length} {czPlural(x.docs.length, "dokument", "dokumenty", "dokumentů")}</small>
+            </button>
+          ))}
+        </div>
+      )}
+      {f && !doc && (
+        <div style={{ display: "grid", gap: 8 }}>
+          {f.docs.map((d) => (
+            <button key={d.id} onClick={() => setDoc(d.id)} style={{ display: "flex", gap: 12, alignItems: "center", textAlign: "left", border: "1px solid #e4e7ec", borderRadius: 10, padding: "10px 14px", background: "#fff", cursor: "pointer", font: "inherit" }}>
+              <span style={{ fontSize: 26 }}>📄</span>
+              <span><strong style={{ display: "block" }}>{d.name}</strong><small style={{ color: "#667085" }}>{d.note}</small></span>
+            </button>
+          ))}
+        </div>
+      )}
+      {f && doc === "renewal" && (
+        <div>
+          <div className="coverage" style={{ marginBottom: 14 }}>
+            {DOC_GROUPS.map((g) => (
+              <div key={g.key} className="coverage-item"><span>{g.title}</span><strong style={{ color: g.color }}>{rows.filter((r) => r.group === g.key).length}</strong></div>
+            ))}
+          </div>
+          {!rows.length && <p style={{ color: "#667085" }}>Zatím tu nejsou žádní brigádníci s dohodou.</p>}
+          {DOC_GROUPS.map((g) => {
+            const list = rows.filter((r) => r.group === g.key);
+            return (
+              <div key={g.key} style={{ marginBottom: 18 }}>
+                <h3 style={{ color: g.color, margin: "0 0 2px" }}>{g.title} ({list.length})</h3>
+                <p style={{ color: "#667085", fontSize: 13, margin: "0 0 8px" }}>{g.note}</p>
+                {list.length ? (
+                  <div style={{ overflowX: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                      <thead><tr>{["Jméno", "Smlouva", "Dohoda do", "Odpověď", "Poznámka"].map((h) => <th key={h} style={{ textAlign: "left", borderBottom: "2px solid #e4e7ec", padding: "6px 8px" }}>{h}</th>)}</tr></thead>
+                      <tbody>
+                        {list.map((r) => (
+                          <tr key={r.e.id}>
+                            <td style={{ borderBottom: "1px solid #f2f4f7", padding: "6px 8px", fontWeight: 600 }}>{r.e.name}</td>
+                            <td style={{ borderBottom: "1px solid #f2f4f7", padding: "6px 8px" }}>{r.e.contract}</td>
+                            <td style={{ borderBottom: "1px solid #f2f4f7", padding: "6px 8px" }}>{fullDate(r.end)}</td>
+                            <td style={{ borderBottom: "1px solid #f2f4f7", padding: "6px 8px" }}>{r.answer}</td>
+                            <td style={{ borderBottom: "1px solid #f2f4f7", padding: "6px 8px", color: "#475467" }}>{r.why}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : <p style={{ color: "#98a2b3", fontSize: 13 }}>Nikdo.</p>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* --- Chat bubliny jako v Messengeru: kdo ti napsal, svítí kolečko; klik = malé okno s chatem --- */
 type HeadMsg = { id: string; mine: boolean; who?: string; text: string; ms: number; sys?: boolean };
 function ChatHeads({ heads, nameOf, avatarOf, msgsOf, unreadOf, onOpen, onSend, onDismiss, onFull }: {
@@ -13931,6 +14043,7 @@ const NAV_GROUPS: NavGroup[] = [
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
   { icon: "☑", label: "Provoz", tabs: [{ label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Reporty úseků", page: "Reporty" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }] },
   { icon: "✎", label: "Kancelář", tabs: OFFICE_TABS.map((t) => ({ label: t, page: "Kancelář", office: t })) },
+  { icon: "🗀", label: "Dokumenty", tabs: [{ label: "Dokumenty", page: "Dokumenty" }] },
   { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
   { icon: "♧", label: "Statistiky", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }] },
 ];
@@ -20923,6 +21036,8 @@ export default function Home() {
                     <InspectionList list={ops.insp ?? []} dateOf={dateOf} limit={8} />
                   </div>
                 </>
+              ) : activePage === "Dokumenty" ? (
+                <DocumentsPage employees={employees} day={day} />
               ) : activePage === "WhatsApp" ? (
                 <WhatsAppPage contacts={chatContacts(staff)} onDutyOf={chatOnDuty} list={chatList} chats={chats} pending={chatPending} seen={chatSeen}
                   bossMsgs={bossMsgs} bossPending={bossPending} bossUnread={bossUnread} onSendBoss={sendToBoss} onSend={sendChat}
