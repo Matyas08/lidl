@@ -22,6 +22,7 @@ type Employee = {
   hiredDay?: number;
   terminatedDay?: number; // ukončený pracovní poměr – zůstává v historii
   sickUntil?: number; // automatická nemoc: do kterého dne
+  sickFrom?: number; // nemoc nahlášená dopředu (např. „zítra nepřijdu“) – od kterého dne; do té doby je člověk Aktivní
   guestOf?: string; // půjčený člověk z jiné prodejny
   external?: boolean; // externista (není náš zaměstnanec) – např. oblastní manažer Tomáš Buřič
   trainer?: boolean; // schválená role trenéra (vedení je trenérem vždy)
@@ -1377,6 +1378,7 @@ function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number
     if (loans.some((l) => l.employeeId === e.id && l.day === d)) return { ...e, status: "Výpomoc" as Status };
     if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return { ...e, status: "Dovolená" as Status };
     if (e.status === "Nemoc" && (e.sickUntil == null || e.sickUntil >= d)) return e;
+    if (e.sickFrom != null && d >= e.sickFrom && d <= (e.sickUntil ?? e.sickFrom)) return { ...e, status: "Nemoc" as Status };
     if (e.status === "Dovolená") {
       // Dovolená ze schválené žádosti platí jen v jejích dnech – po jejím konci je člověk zase k dispozici.
       // Bez konce zůstává jen dovolená nastavená ručně (bez žádosti).
@@ -3813,7 +3815,8 @@ type HireData = { name: string; contract: Contract; amount: number; position: Po
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
-function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview }: {
+function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence }: {
+  onAbsence: (id: string, kind: "Nemoc" | "Dovolená", from: number, to: number) => void;
   reviewStart: number;
   onReview: (employeeId: string, r: { rating: number; goal?: string; note?: string; raise: number }) => void;
   onDiscipline: (employeeId: string, kind: DiscKind, reason: string, amount?: number) => void;
@@ -3883,7 +3886,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   const hourly = employees.filter((e) => e.contract !== "HPP").length;
   const shiftOf = (id: string) => plan.find((s) => s.members.some((x) => x.employeeId === id))?.name ?? "—";
   const setStatus = (id: string, status: Status) =>
-    setEmployees((list) => list.map((e) => (e.id === id ? { ...e, status } : e)));
+    setEmployees((list) => list.map((e) => (e.id === id ? { ...e, status, ...(status === "Aktivní" ? { sickUntil: undefined, sickFrom: undefined } : {}) } : e)));
 
   const dismiss = (employee: Employee) => {
     if (!window.confirm(`Opravdu chceš ukončit pracovní poměr se zaměstnancem ${employee.name}? Zůstane v historii mezd a docházky.`)) return;
@@ -3903,6 +3906,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
         onBack={() => setProfileId(null)}
         onDismiss={() => dismiss(profile)}
         onStatus={(s) => setStatus(profile.id, s)}
+        onAbsence={(kind, from, to) => onAbsence(profile.id, kind, from, to)}
         onUpdate={(change, note) => onUpdate(profile.id, change, note)}
         day={day}
         att={att}
@@ -4648,7 +4652,8 @@ function DisciplinePanel({ employee, day, dateOf, onGive }: {
   );
 }
 
-function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining, onDiscipline, dateOf, reviewStart, onReview }: {
+function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining, onDiscipline, dateOf, reviewStart, onReview, onAbsence }: {
+  onAbsence: (kind: "Nemoc" | "Dovolená", from: number, to: number) => void;
   reviewStart: number;
   onReview: (r: { rating: number; goal?: string; note?: string; raise: number }) => void;
   onDiscipline: (kind: DiscKind, reason: string, amount?: number) => void;
@@ -4678,6 +4683,8 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
   const [editPosition, setEditPosition] = useState<Position>(employee.position ?? member?.position ?? "Krabicování / doplňování");
   const [editRole, setEditRole] = useState<string>(employee.role ?? "");
   const [showContract, setShowContract] = useState(false);
+  // Nemoc / dovolená zadaná ručně: od–do, aby člověk vypadl ze směn hned na všechny ty dny.
+  const [absDraft, setAbsDraft] = useState<{ kind: "Nemoc" | "Dovolená"; from: number; to: number } | null>(null);
 
   const saveJob = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -4742,9 +4749,34 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
 
         <div className="coverage">
           <div className="coverage-item"><span>Docházka</span>
-            <select className={`status-select ${tone(employee.status)}`} value={employee.status} onChange={(e) => onStatus(e.target.value as Status)}>
+            <select className={`status-select ${tone(employee.status)}`} value={absDraft?.kind ?? employee.status} onChange={(e) => {
+              const v = e.target.value as Status;
+              if (v === "Nemoc" || v === "Dovolená") setAbsDraft({ kind: v, from: day, to: day });
+              else { setAbsDraft(null); onStatus(v); }
+            }}>
               {STATUSES.map((s) => <option key={s}>{s}</option>)}
             </select>
+            {employee.sickFrom != null && !absDraft && <span style={{ color: "#b42318", fontWeight: 600 }}>Nemoc od {dateOf(employee.sickFrom)} do {dateOf(employee.sickUntil ?? employee.sickFrom)}</span>}
+            {employee.status === "Nemoc" && employee.sickUntil != null && !absDraft && <span>do {dateOf(employee.sickUntil)}</span>}
+            {absDraft && (
+              <div style={{ display: "grid", gap: 6, marginTop: 6 }}>
+                <label style={{ fontSize: 12 }}>Od{" "}
+                  <select value={absDraft.from} onChange={(e) => { const f = Number(e.target.value); setAbsDraft({ ...absDraft, from: f, to: Math.max(f, absDraft.to) }); }}>
+                    {Array.from({ length: 60 }, (_, i) => day + i).map((d) => <option key={d} value={d}>{d === day ? "dnes" : d === day + 1 ? "zítra" : dateOf(d)}</option>)}
+                  </select>
+                </label>
+                <label style={{ fontSize: 12 }}>Do{" "}
+                  <select value={absDraft.to} onChange={(e) => setAbsDraft({ ...absDraft, to: Number(e.target.value) })}>
+                    {Array.from({ length: 60 }, (_, i) => absDraft.from + i).map((d) => <option key={d} value={d}>{d === day ? "dnes" : d === day + 1 ? "zítra" : dateOf(d)}</option>)}
+                  </select>
+                </label>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button className="start-button" onClick={() => { onAbsence(absDraft.kind, absDraft.from, absDraft.to); setAbsDraft(null); }}>Uložit {absDraft.kind.toLowerCase()}</button>
+                  <button className="text-button" onClick={() => setAbsDraft(null)}>Zrušit</button>
+                </div>
+                <small style={{ color: "#667085" }}>Ze všech směn v těchto dnech vypadne hned po uložení.</small>
+              </div>
+            )}
           </div>
           <div className={`coverage-item ${shift ? "" : "low"}`}><span>Směna</span><strong>{shift ? shift.name : "Nezařazen(a)"}</strong><span>{shift ? `${shift.start}–${shift.end}` : "Přidej v Plánu směn"}</span></div>
           <div className="coverage-item"><span>Úkol na směně</span><strong>{member?.position ?? "—"}</strong><span>{member?.coversCash && member.position !== "Hlavní pokladní" ? "Odbíhá na pokladnu" : ""}</span></div>
@@ -9974,6 +10006,7 @@ type AutoSettings = {
   selfTraining: boolean; // školení si dělají sami během směn (bez posílání)
   homeTraining: boolean; // ve volnu si školení dělají sami doma
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
+  deputyAuto?: boolean; // zástupkyně na směně řeší provoz samy (díry ve směnách, report, předávky, výpomoc, nábor brigádníků, školení, porady)
   autoLabels?: boolean; // lidé na směně sami tisknou a mění cenovky
   mapAuto?: boolean; // lidé na směně sami řeší úkoly z mapy Obchodu (špína, výkup lahví, samoobsluha, rohož)
   briefing?: boolean; // po prvním přihlášení dne se otevře „Můj den“
@@ -10000,8 +10033,26 @@ const LEAVE_FROM = 7, LEAVE_TO = 21; // žádosti o volno od 7:00 do 21:00
 const sickDayP = (e: Employee, k: number) => (isBrigadnik(e) ? 0.012 : 0.022) * k;
 const LEAVE_DAY_P = 0.055; // denní šance na žádost o volno (× intenzita, × sezóna)
 const LEAVE_MAX_WAITING = 14;
-function makeSickness(e: Employee, d: number, shift: Shift | undefined, stampText: string, t: number) {
+function makeSickness(e: Employee, d: number, shift: Shift | undefined, stampText: string, t: number, ahead = false) {
   const roll = Math.random();
+  // ahead = hlásí se večer dopředu: „zítra nepřijdu“ (nemoc začíná dnem d).
+  if (ahead) {
+    const days = 1 + Math.floor(Math.random() * 4);
+    const until = d + days - 1;
+    const why = pick(["večer mi začala horečka, zítra ráno jdu k lékaři", "je mi od odpoledne hrozně špatně, zítra to nezvládnu", "onemocnělo mi dítě, zítra s ním musím zůstat doma", "bolí mě v krku a mám teplotu, jdu zítra k doktorovi"]);
+    const mail: Mail = {
+      ...newMail(crypto.randomUUID(), "Zaměstnanec", `Omluvenka na zítra – ${e.name}`, "Personální požadavek", stampText, "Vysoká", "Nový",
+        `Dobrý den, ${why}. ${shift ? `Zítra na směnu ${shift.name.toLowerCase()} ${shift.start}–${shift.end} nepřijdu` : "Zítra do práce nepřijdu"}${days > 1 ? `, počítám, že budu mimo do dne ${until}` : ""}. Dávám vědět dopředu, ať máte čas najít náhradu. Omlouvám se.`),
+      from: e.name, auto: true, dueAt: t + 10, deadline: `Do zítřejší směny najít náhradu`,
+    };
+    return {
+      emp: { ...e, sickFrom: d, sickUntil: until },
+      title: `Nemoc od zítřka: ${e.name}`,
+      text: `Nahlásil(a) dopředu – mimo ${days === 1 ? "zítra" : `od zítřka do dne ${until}`}${shift ? ` · vyřazen(a) ze směny ${shift.name}` : ""}`,
+      log: `${stampText} · Nemoc nahlášená dopředu (${d}–${until})`,
+      mail,
+    };
+  }
   const kind = roll < 0.55 ? { title: "Nemoc", days: 2 + Math.floor(Math.random() * 5), text: "je mi špatně, byl(a) jsem u lékaře a mám neschopenku" }
     : roll < 0.75 ? { title: "Ošetřování dítěte", days: 2 + Math.floor(Math.random() * 3), text: "onemocnělo mi dítě a musím s ním zůstat doma, mám ošetřovačku" }
     : roll < 0.85 ? { title: "Úraz", days: 5 + Math.floor(Math.random() * 6), text: "stal se mi úraz, jsem po ošetření a mám neschopenku" }
@@ -10266,6 +10317,7 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
     { key: "sickness", name: "Nemoci a omluvenky", text: "Ráno před směnou může někdo onemocnět – pošle omluvenku a na pár dní vypadne. Musíš za něj najít náhradu." },
     { key: "homeTraining", name: "Školení doma ve volnu", text: "Zapnuto = kdo nemá směnu (volno), si přes den sám doma projde kus školení, nemusíš ho posílat. Nemocní ne." },
     { key: "selfTraining", name: "Školení si dělají sami", text: "Vypnuto = školení dělají jen ti, které pošleš do zázemí z jejich profilu. Zapnuto = během směn si je postupně dělají i sami." },
+    { key: "deputyAuto", name: "Zástupkyně řídí provoz samy", text: "Zapnuto = když je Lenka nebo Markéta na směně, řeší věci jako ty: díry ve směnách (dají tam nejvhodnějšího – HPP s volnými hodinami, jinak brigádníka, a když nikdo nemůže, napíšou do skupiny Brigádníci), v pondělí ve 21:00 pošlou Tomášovi report, když jsi ho nenapsal, kontrolují předávky, vyřizují výpomoc, poruchy, prošlé zboží a stavy aptzasu, dělají pohovory s brigádníky, hlídají školení a rozdávají úkoly vedoucím. Každá věc ti přidá XP do kariéry. Co udělaly, píšou do skupiny Vedení." },
     { key: "chatIncoming", name: "Zprávy od kolegů na WhatsApp", text: "Zapnuto = Lenka, vedoucí i zaměstnanci ti sami píšou: co v jejich úseku došlo nebo končí, kdo chybí na směně, porucha, nemoc, výpověď, shrnutí směny, poděkování – a občas i jen tak: rada, nápad, postřeh od zákazníků nebo pokec. Na zprávu můžeš rovnou odpovědět (např. „jo, doplň to“) a vedoucí to udělá." },
     { key: "resignations", name: "Výpovědi zaměstnanců", text: "Zapnuto = zaměstnanci můžou sami podat výpověď – častěji po výtkách a srážkách, zamítnutém volnu nebo přetížení, občas i jen tak. Najdeš je v Zaměstnanci → Personální oddělení a v Prioritách dne, kde je můžeš zkusit přemluvit." },
     { key: "eveningDiscount", name: "Večerní sleva pečiva", text: "Zapnuto = v 19:00 zlevní člověk na čerstvosti pečivo, které ten den končí. Cena neklesne pod nákupní cenu + 2 Kč (u zboží do 10 Kč stačí, aby nebylo ve ztrátě). Když na směně nikdo čerstvost nemá, sleva neproběhne a dostaneš upozornění." },
@@ -11207,10 +11259,24 @@ function BossPage({ msgs, pending, onSend, hour, stamp, stats }: {
 
 /* ---------- WhatsApp: chat s Tomášem, Lenkou a vedoucími (kteří podle zpráv opravdu jednají) ---------- */
 
-type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[]; who?: string; take?: { day: number; shiftId: string; position: Position } }; // who = kdo zprávu napsal (jen ve skupině), take = hlásí se o směnu a čeká na zapsání do rozpisu
+type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[]; who?: string; take?: { day: number; shiftId: string; position: Position }; sys?: boolean }; // sys = systémové oznámení ve skupině („X se připojil(a)“) // who = kdo zprávu napsal (jen ve skupině), take = hlásí se o směnu a čeká na zapsání do rozpisu
 // Skupina „Brigádníci“: nabídneš volnou směnu a kdo může, vezme si ji (zapíše se do plánu).
 const BRIG_GROUP = "grp-brigadnici";
-type GroupPending = { id: string; dueMs: number; who: string; text: string; ai?: string; nobody?: string; part?: string; take?: { day: number; shiftId: string; position: Position }; renew?: Renewal };
+// Skupina „Vedení“: zástupkyně a všichni vedoucí (noví se přidají sami). Neformální – tykání, řeší se tu cokoli k provozu,
+// vedoucí si píšou i mezi sebou a po zavíračce vedoucí odpolední pošle zpětnou vazbu (co se stihlo, co nefunguje, co má ranní).
+const LEAD_GROUP = "grp-vedeni";
+// Skupina „Manažeři“: jen ty, Lenka a Markéta – sem zástupkyně hlásí důležité věci, které za tebe vyřešily (směny, report, výpomoc, servis, nábor…).
+const MGR_GROUP = "grp-manazeri";
+type LeadGroupState = { init?: boolean; since?: number; joined: string[]; fb?: Record<string, number>; talkAt?: number; mgrInit?: boolean };
+// Zpráva do skupiny Vedení, která teprve přijde (odpověď, rozhovor, zpětná vazba). prompt = zadání pro AI, text = záložní znění.
+type LeadPending = { id: string; dueMs: number; who: string; text: string; prompt?: string; user?: string; order?: boolean; noCtx?: boolean; atMs?: number; minLen?: number; grp?: string }; // grp = skupina (výchozí Vedení)
+type LeadGroupInfo = { members: { id: string; name: string; role: string }[]; typing: string | null };
+// Záznam toho, co se během dne dělo (z událostí) – podklad pro večerní zpětnou vazbu. m = minuta dne.
+type ShiftLogItem = { d: number; m: number; icon: string; title: string; text: string };
+// Zástupkyně (Lenka, Markéta) řídí provoz, když jsou na směně – co udělaly (každá věc = XP do tvé kariéry).
+type DeputyAct = { id: string; day: number; time: string; who: string; kind: string; text: string; xp: number };
+type DeputyState = { acts: DeputyAct[]; keys: Record<string, number> };
+type GroupPending = { id: string; dueMs: number; who: string; text: string; ai?: string; nobody?: string; part?: string; take?: { day: number; shiftId: string; position: Position }; renew?: Renewal; auto?: string }; // auto = zástupkyně, která směnu nabídla – přihlášeného zapíše sama
 type GroupInfo = {
   members: { id: string; name: string }[];
   typing: string | null;
@@ -11357,8 +11423,11 @@ const WA_CSS = `
 `;
 const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#1d4ed8", "#be123c", "#047857", "#4338ca"];
 
-function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup, onTake }: {
+function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup, onTake, lead: leadAll, mgr, onSendLead }: {
   group: GroupInfo;
+  lead: LeadGroupInfo;
+  mgr: LeadGroupInfo;
+  onSendLead: (text: string, grp: string) => void;
   onSendGroup: (text: string, offer?: { day: number; shiftId: string; count: number }) => void;
   onTake: (msgId: string) => void;
   aiStatus: string | null;
@@ -11398,28 +11467,38 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   const unreadOf = (id: string) => msgsOf(id).filter((m) => m.from === "them" && m.ms > (seen[id] ?? 0)).length;
   const isBoss = open === BOSS_CHAT;
   const isGroup = open === BRIG_GROUP;
+  const isMgrG = open === MGR_GROUP;
+  const isLeadG = open === LEAD_GROUP || isMgrG;
+  const lead = isMgrG ? mgr : leadAll;
+  const anyGroup = isGroup || isLeadG;
   const cur = byId.get(open);
   const curMsgs = isBoss ? bossMsgs.map((m) => ({ id: m.id, from: m.from === "me" ? "me" as const : "them" as const, text: m.text, stamp: m.stamp, ms: m.ms, topic: m.topic, done: undefined as string[] | undefined, who: undefined as string | undefined, take: undefined as ChatMsg["take"] })) : msgsOf(open).map((m) => ({ ...m, topic: undefined as string | undefined }));
-  const typing = isBoss ? bossPending.length > 0 : isGroup ? group.typing != null : pending.some((p) => p.contactId === open);
+  const typing = isBoss ? bossPending.length > 0 : isGroup ? group.typing != null : isLeadG ? lead.typing != null : pending.some((p) => p.contactId === open);
   // Skupina: jména členů a nabídka volné směny (den + směna).
-  const grpName = (id?: string) => group.members.find((x) => x.id === id)?.name ?? byId.get(id ?? "")?.name ?? "Brigádník";
+  const grpName = (id?: string) => group.members.find((x) => x.id === id)?.name ?? leadAll.members.find((x) => x.id === id)?.name ?? mgr.members.find((x) => x.id === id)?.name ?? byId.get(id ?? "")?.name ?? (isLeadG ? "Vedoucí" : "Brigádník");
   const offD = group.days.find((d) => d.day === offDay) ?? group.days[0];
   const offS = offD?.shifts.find((x) => x.id === offShift) ?? offD?.shifts[0];
   const lastGrp = last(BRIG_GROUP);
   const grpUnread = unreadOf(BRIG_GROUP);
+  const lastLead = last(LEAD_GROUP);
+  const leadUnread = unreadOf(LEAD_GROUP);
+  const lastMgr = last(MGR_GROUP);
+  const mgrUnread = unreadOf(MGR_GROUP);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [open, curMsgs.length, typing]);
   useEffect(() => { onOpen(open); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [open, curMsgs.length]);
   const colorOf = (id: string) => WA_COLORS[Math.abs([...id].reduce((n, ch) => n + ch.charCodeAt(0), 0)) % WA_COLORS.length];
   const send = () => {
     const v = text.trim();
     if (!v) return;
-    if (isBoss) onSendBoss(v, topic); else if (isGroup) onSendGroup(v); else onSend(open, v);
+    if (isBoss) onSendBoss(v, topic); else if (isGroup) onSendGroup(v); else if (isLeadG) onSendLead(v, open); else onSend(open, v);
     setText("");
     setTopic(undefined);
   };
   const avatar = (id: string) => id === BOSS_CHAT
     ? <img className="wa-av" src={BOSS_PHOTO} alt="" />
     : id === BRIG_GROUP ? <div className="wa-av" style={{ background: "#16a34a", fontSize: 19 }}>👥</div>
+    : id === LEAD_GROUP ? <div className="wa-av" style={{ background: "#1d4ed8", fontSize: 19 }}>★</div>
+    : id === MGR_GROUP ? <div className="wa-av" style={{ background: "#7c3aed", fontSize: 19 }}>♛</div>
     : <div className="wa-av" style={{ background: colorOf(id) }}>{initials(byId.get(id)?.name ?? "?")}<i className={onDutyOf(id) ? "on" : ""} /></div>;
   const timeOf = (ms?: number) => (ms ? new Date(ms).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" }) : "");
   const lastBoss = bossMsgs[bossMsgs.length - 1];
@@ -11467,6 +11546,22 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
             </div>
             {grpUnread > 0 && <span className="wa-badge">{grpUnread}</span>}
           </div>
+          <div className={`wa-item ${isLeadG ? "on" : ""}`} onClick={() => setOpen(LEAD_GROUP)}>
+            {avatar(LEAD_GROUP)}
+            <div className="wa-meta">
+              <strong>Vedení <small>{timeOf(lastLead?.ms)}</small></strong>
+              <span>{lastLead ? (lastLead.sys ? lastLead.text : `${lastLead.from === "me" ? "Ty" : grpName(lastLead.who).split(" ")[0]}: ${lastLead.text}`) : `Skupina · ${lead.members.length + 1} členů`}</span>
+            </div>
+            {leadUnread > 0 && <span className="wa-badge">{leadUnread}</span>}
+          </div>
+          <div className={`wa-item ${isMgrG ? "on" : ""}`} onClick={() => setOpen(MGR_GROUP)}>
+            {avatar(MGR_GROUP)}
+            <div className="wa-meta">
+              <strong>Manažeři <small>{timeOf(lastMgr?.ms)}</small></strong>
+              <span>{lastMgr ? (lastMgr.sys ? lastMgr.text : `${lastMgr.from === "me" ? "Ty" : grpName(lastMgr.who).split(" ")[0]}: ${lastMgr.text}`) : `Skupina · ${mgr.members.length + 1} členové`}</span>
+            </div>
+            {mgrUnread > 0 && <span className="wa-badge">{mgrUnread}</span>}
+          </div>
           <div style={{ padding: "8px 14px 4px", fontSize: 11, fontWeight: 700, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em" }}>Vedení</div>
           {leads.map((c) => {
             const l = last(c.id);
@@ -11508,11 +11603,11 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
         <div className="wa-chat-h">
           {avatar(open)}
           <div>
-            <strong>{isBoss ? BOSS_NAME : isGroup ? "Brigádníci" : cur?.name}</strong>
-            <small>{isBoss ? `${BOSS_ROLE} · odpovídá do minuty` : isGroup ? (group.members.length ? `Ty, ${group.members.map((x) => x.name.split(" ")[0]).join(", ")}` : "Skupina · zatím bez brigádníků") : `${cur?.role} · ${onDutyOf(open) ? "🟢 na směně – hned to vyřeší" : "není v práci – odpoví později"}`}</small>
+            <strong>{isBoss ? BOSS_NAME : isGroup ? "Brigádníci" : isMgrG ? "Manažeři" : isLeadG ? "Vedení" : cur?.name}</strong>
+            <small>{isBoss ? `${BOSS_ROLE} · odpovídá do minuty` : isGroup ? (group.members.length ? `Ty, ${group.members.map((x) => x.name.split(" ")[0]).join(", ")}` : "Skupina · zatím bez brigádníků") : isLeadG ? `Ty, ${lead.members.map((x) => x.name.split(" ")[0]).join(", ")}` : `${cur?.role} · ${onDutyOf(open) ? "🟢 na směně – hned to vyřeší" : "není v práci – odpoví později"}`}</small>
           </div>
         </div>
-        {!isBoss && !isGroup && aiStatus && (
+        {!isBoss && !isGroup && !isLeadG && aiStatus && (
           <div style={{ background: "#fffaeb", borderBottom: "1px solid #fedf89", color: "#93370d", fontSize: 12, padding: "6px 16px" }}>
             ⚠ AI teď neodpovídá: {aiStatus} Úkoly (doplnit, zlevnit, vyhodit, objednat) se i tak provedou.
           </div>
@@ -11522,6 +11617,10 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
             <div className="wa-empty">
               {isBoss
                 ? "Napiš Tomášovi – hlas problémy na prodejně, žádej o schválení nebo pomoc s lidmi."
+                : isMgrG
+                  ? "Skupina jen pro tebe, Lenku a Markétu. Sem ti zástupkyně píšou důležité věci, které za tebe vyřešily – doplněné směny, report pro Tomáše, výpomoc, servis, pohovory s brigádníky, předávky. Školení, poruchy a prošlé zboží / aptzas píšou do Vedení. Můžeš jim sem i psát."
+                : isLeadG
+                  ? "Skupina celého vedení – Lenka, Markéta a vedoucí směn. Piš sem cokoli k provozu („Kdo zítra zavírá?“, „Lucko, doplň banány“). Vedoucí si tu píšou i mezi sebou a každý večer po zavíračce sem vedoucí odpolední pošle zpětnou vazbu pro ranní."
                 : isGroup
                   ? (group.members.length
                     ? "Napiš sem třeba „Mám volnou odpolední směnu ve středu, kdo si ji vezme?“ – kdo z brigádníků může, ozve se a zapíše se do plánu. Den a směnu můžeš taky vybrat dole přes „Nabídnout skupině“."
@@ -11531,7 +11630,9 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
                   : `Napiš ${cur?.name.split(" ")[0]} třeba „Koukám, že chybí zboží u masa“, „Zlevni jogurty o 40 %“, „Vyhoď prošlé pečivo“ nebo „Objednej mléko“. Když je na směně, sám to převezme a zařídí.`}
             </div>
           )}
-          {curMsgs.map((m) => (
+          {curMsgs.map((m) => "sys" in m && m.sys ? (
+            <div key={m.id} style={{ alignSelf: "center", background: "#fff8c5", color: "#54656f", fontSize: 12, padding: "4px 10px", borderRadius: 8, margin: "2px auto", boxShadow: "0 1px 0.5px rgba(11,20,26,.13)", maxWidth: "85%", textAlign: "center" }}>{m.text}</div>
+          ) : (
             <div key={m.id} className={`wa-b ${m.from}`} style={m.take ? { position: "relative", paddingRight: 34 } : undefined}>
               {isGroup && m.take && (
                 <>
@@ -11546,14 +11647,14 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
                 </>
               )}
               {m.topic && <b style={{ display: "block", fontSize: 11, color: "#16a34a" }}>{m.topic}</b>}
-              {isGroup && m.from === "them" && <b style={{ display: "block", fontSize: 12, color: colorOf(m.who ?? "") }}>{grpName(m.who)}</b>}
-              {m.text}
+              {anyGroup && m.from === "them" && <b style={{ display: "block", fontSize: 12, color: colorOf(m.who ?? "") }}>{grpName(m.who)}</b>}
+              <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>
               {m.done && m.done.length > 0 && <div className="wa-done">✓ {m.done.join(" · ")}</div>}
               {isGroup && m.take && <div className="wa-done" style={{ color: "#b54708" }}>Čeká na zapsání – klikni na ⋮ a „Zapsat do rozpisu směn“</div>}
               <small>{m.stamp ? m.stamp.split(" · ").pop() : timeOf(m.ms)}{m.from === "me" ? " ✓✓" : ""}</small>
             </div>
           ))}
-          {typing && <div className="wa-typing">{isBoss ? BOSS_NAME : isGroup ? group.typing : cur?.name.split(" ")[0]} píše…</div>}
+          {typing && <div className="wa-typing">{isBoss ? BOSS_NAME : isGroup ? group.typing : isLeadG ? lead.typing : cur?.name.split(" ")[0]} píše…</div>}
         </div>
         {isBoss && (
           <div className="wa-topics">
@@ -11586,7 +11687,7 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
           </div>
         )}
         <div className="wa-in">
-          <textarea value={text} rows={1} placeholder={isGroup ? "Napiš do skupiny, např. „Mám volnou odpolední ve středu“" : "Napiš zprávu"} onChange={(e) => setText(e.target.value)}
+          <textarea value={text} rows={1} placeholder={isGroup ? "Napiš do skupiny, např. „Mám volnou odpolední ve středu“" : isMgrG ? "Napiš Lence a Markétě" : isLeadG ? "Napiš vedení, např. „Kdo zítra zavírá?“" : "Napiš zprávu"} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
           <button onClick={send} disabled={!text.trim()} title="Odeslat">➤</button>
         </div>
@@ -12310,7 +12411,7 @@ type PalJob = { id: string; palletId: string; employeeId: string; truckId: strin
 type PalDiff = { id: string; productId: string; name: string; booked: number; real: number; day: number; how: string };
 // Kontrola aptzasu (zadání do regálu nebo přepočet): sedí / nesedí – ukáže se jako oznámení ve hře i v Zebře.
 type PalCheck = { id: string; day: number; at: number; by: string; what: string; total: number; ok: boolean; bad: { name: string; booked: number; counted: number }[] };
-type PalState = { pallets: Pallet[]; rack: RackEntry[]; jobs: PalJob[]; battery?: Record<string, number>; diffs?: PalDiff[]; seq?: Record<string, number>; checks?: PalCheck[] };
+type PalState = { pallets: Pallet[]; rack: RackEntry[]; jobs: PalJob[]; battery?: Record<string, number>; diffs?: PalDiff[]; seq?: Record<string, number>; checks?: PalCheck[]; wh?: Record<string, number> }; // wh = poslední známý stav skladu u zboží, které je na aptzasu
 const EMPTY_PAL: PalState = { pallets: [], rack: [], jobs: [] };
 const palOf = (o: { pal?: PalState }): PalState => ({ ...EMPTY_PAL, ...(o.pal ?? {}) });
 const cartonsOf = (p: Product | undefined, qty: number) => (p ? Math.ceil(qty / packOf(p)) : Math.ceil(qty / 6));
@@ -12424,9 +12525,42 @@ const palReconcile = (s: PalState, prods: Product[], day: number): { s: PalState
   let rack = s.rack;
   let pallets = s.pallets;
   let changed = false;
+  // Doplňování (po kusech, Zebra, pečení…) bere zboží NEJDŘÍV Z APTZASU: o kolik ubylo ve skladu od minula,
+  // tolik se ubere z regálu aptzasu a z aptzasů (nejstarší první). Teprve když tam nic není, bere se ze zbytku skladu.
+  const prevWh = s.wh ?? {};
+  const aptHas = new Set<string>();
+  rack.forEach((r) => { if (r.qty > 0) aptHas.add(r.productId); });
+  pallets.forEach((pl) => { if (pl.stage === "aptzas") pl.items.forEach((it) => { if (it.qty > 0) aptHas.add(it.id); }); });
+  aptHas.forEach((pid) => {
+    const p = prods.find((x) => x.id === pid);
+    const before = prevWh[pid];
+    if (!p || before == null) return;
+    let use = before - p.warehouse;
+    if (use <= 0) return;
+    changed = true;
+    rack = [...rack].sort((a, b) => a.day - b.day).map((r) => {
+      if (use <= 0 || r.productId !== pid || r.qty <= 0) return r;
+      const t = Math.min(r.qty, use);
+      use -= t;
+      if (r.booked < t) {
+        diffs.push({ id: crypto.randomUUID(), productId: pid, name: p.name, booked: r.booked, real: r.qty, day, how: `z regálu aptzasu se vzalo ${t} ks, v systému bylo jen ${r.booked} ks – zadáno málo (zadal(a) ${r.by})` });
+        return { ...r, qty: r.qty - t, booked: Math.max(0, r.qty - t) };
+      }
+      return { ...r, qty: r.qty - t, booked: r.booked - t };
+    });
+    pallets = [...pallets].sort((a, b) => a.day - b.day || a.no - b.no).map((pl) => {
+      if (use <= 0 || pl.stage !== "aptzas" || !pl.items.some((x) => x.id === pid)) return pl;
+      return { ...pl, items: pl.items.map((it) => { if (it.id !== pid || use <= 0) return it; const t = Math.min(it.qty, use); use -= t; return { ...it, qty: it.qty - t }; }).filter((x) => x.qty > 0) };
+    });
+  });
   const tracked = new Map<string, number>();
   rack.forEach((r) => tracked.set(r.productId, (tracked.get(r.productId) ?? 0) + r.qty));
   pallets.forEach((pl) => pl.items.forEach((it) => tracked.set(it.id, (tracked.get(it.id) ?? 0) + it.qty)));
+  // Nový „poslední známý stav skladu“ – jen u zboží, které ještě leží na aptzasu nebo na paletách.
+  const wh: Record<string, number> = {};
+  tracked.forEach((have, pid) => { const p = prods.find((x) => x.id === pid); if (p && have > 0) wh[pid] = p.warehouse; });
+  const whKeys = Object.keys(wh);
+  if (whKeys.length !== Object.keys(prevWh).length || whKeys.some((k) => prevWh[k] !== wh[k])) changed = true;
   tracked.forEach((have, pid) => {
     const p = prods.find((x) => x.id === pid);
     let over = have - (p ? p.warehouse : 0);
@@ -12469,7 +12603,7 @@ const palReconcile = (s: PalState, prods: Product[], day: number): { s: PalState
   });
   pallets = pallets.filter((pl) => pl.items.length > 0 || s.jobs.some((j) => j.palletId === pl.id));
   if (!changed && pallets.length === s.pallets.length) return { s, diffs };
-  return { s: { ...s, rack, pallets, diffs: [...diffs, ...(s.diffs ?? [])].slice(0, 40) }, diffs };
+  return { s: { ...s, rack, pallets, wh, diffs: [...diffs, ...(s.diffs ?? [])].slice(0, 40) }, diffs };
 };
 // Rozvezení palety: co se vejde do regálu, jde do regálu; zbytek zůstane (→ aptzas / u aptzasu na večer).
 const palUnload = (pl: Pallet, prods: Product[], day: number): { prods: Product[]; left: PalItem[]; moved: number } => {
@@ -12495,6 +12629,15 @@ const palFinish = (s: PalState, job: PalJob, prods: Product[], day: number, who:
   if (tr?.kind === "elektrický") st = { ...st, battery: { ...(st.battery ?? {}), [tr.id]: Math.max(0, (st.battery?.[tr.id] ?? 100) - PAL_BATT_USE) } };
   if (!pl) return { s: st, prods, moved: 0, left: 0, rack: 0, pl };
   const u = palUnload(pl, prods, day);
+  // Co se rozvezlo z této palety, už ze skladu ubylo – nebrat to znovu z aptzasu.
+  if (st.wh) {
+    const wh = { ...st.wh };
+    pl.items.forEach((it) => {
+      const a = prods.find((p) => p.id === it.id), b = u.prods.find((p) => p.id === it.id);
+      if (a && b && wh[it.id] != null) wh[it.id] -= a.warehouse - b.warehouse;
+    });
+    st = { ...st, wh };
+  }
   st = { ...st, pallets: st.pallets.filter((x) => x.id !== pl.id) };
   let rack = 0;
   if (pl.stage === "nová" && pl.kind !== "APTZAS") { const r = palToAptzas(st, u.left, pl.kind, u.prods, day, who); st = r.s; rack = r.rack; }
@@ -13178,7 +13321,7 @@ function RescuePanel({ rescue, day, dateOf, freshName }: { rescue: Record<string
 /* ---------- Kancelář: papírování (výkazy k podpisu, report pro Tomáše, porady, převody, přecenění) ---------- */
 type Timesheet = { id: string; month: number; empId: string; name: string; hours: number; days: number; state: "Čeká na podpis" | "Podepsáno" | "Rozporováno"; dispute?: { hours: number; day: number; text: string }; sentDay: number; signedDay?: number; note?: string };
 type WeekStats = { revenue: number; writeOffs: number; woPct: number; staff: number; fines: number; insp: number; fixes: number };
-type WeekReport = { id: string; week: number; day: number; time: string; late: boolean; stats: WeekStats; problems: string; plan: string; quality: number };
+type WeekReport = { id: string; week: number; day: number; time: string; late: boolean; stats: WeekStats; problems: string; plan: string; quality: number; by?: string }; // by = napsala zástupkyně
 type MeetTask = { id: string; meetingId: string; leaderId: string; leaderName: string; text: string; due: number; state: "Zadáno" | "Hotovo" | "Nesplněno"; result?: string; doneDay?: number; doneTime?: string };
 type Meeting = { id: string; day: number; time: string; note?: string };
 type Transfer = { id: string; day: number; time: string; store: string; productId: string; name: string; qty: number; state: "Čeká na odpověď" | "Na cestě" | "Přijato" | "Zamítnuto"; askAbs: number; answerAbs: number; arriveAbs?: number; reason?: string };
@@ -14014,7 +14157,7 @@ export default function Home() {
   const bossInflight = useRef<Set<string>>(new Set());
   const [bossSeen, setBossSeen] = usePersisted<number>("sms-boss-seen-v1", 0, (x) => typeof x === "number");
   // WhatsApp s Lenkou a vedoucími.
-  const [chats, setChats] = usePersisted<Record<string, ChatMsg[]>>("sms-chats-v1", {}, isPlainObject);
+  const [chats, setChats, chatsReady] = usePersisted<Record<string, ChatMsg[]>>("sms-chats-v1", {}, isPlainObject);
   const [chatPending, setChatPending] = usePersisted<ChatPending[]>("sms-chat-pending-v1", [], Array.isArray);
   const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [], Array.isArray);
   const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
@@ -14024,6 +14167,15 @@ export default function Home() {
   // Skupina Brigádníci: odpovědi, které teprve „přijdou“ (včetně toho, kdo si vezme nabídnutou směnu).
   const [grpPending, setGrpPending] = usePersisted<GroupPending[]>("sms-group-pending-v1", [], Array.isArray);
   const grpInflight = useRef<Set<string>>(new Set());
+  // Skupina „Vedení“: členové, kdo už se připojil, odeslané zpětné vazby, zprávy na cestě.
+  const [leadGrp, setLeadGrp, leadGrpReady] = usePersisted<LeadGroupState>("sms-lead-group-v1", { joined: [] }, isPlainObject);
+  const [leadPending, setLeadPending] = usePersisted<LeadPending[]>("sms-lead-pending-v1", [], Array.isArray);
+  const leadInflight = useRef<Set<string>>(new Set());
+  const [shiftLog, setShiftLog] = usePersisted<ShiftLogItem[]>("sms-shift-log-v1", [], Array.isArray);
+  const [deputy, setDeputy, deputyReady] = usePersisted<DeputyState>("sms-deputy-v1", { acts: [], keys: {} }, isPlainObject);
+  // Záznam toho, co zástupkyně udělala (→ XP do kariéry, událost).
+  const deputyLog = (who: string, kind: string, text: string, xp: number) =>
+    setDeputy((d) => ({ ...d, acts: [...(d.acts ?? []), { id: crypto.randomUUID(), day, time: clock, who, kind, text, xp }].slice(-300) }));
   const [aiStatus, setAiStatus] = useState<string | null>(null); // proč AI neodpovídá (null = funguje)
   const [sessions, setSessions] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
   const [lenkaQueue, setLenkaQueue] = usePersisted<string[]>("sms-lenka-queue-v1", [], Array.isArray);
@@ -14252,8 +14404,14 @@ export default function Home() {
   const absHour = (day - 1) * 24 + hour;
   const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? "Zaměstnanec";
 
-  const addEvent = (icon: string, tone: GameEvent["tone"], title: string, text: string) =>
+  // Záznam dne pro večerní zpětnou vazbu ve skupině Vedení (drží se jen dnešek a včerejšek).
+  const logShift = (items: ShiftLogItem[]) => {
+    if (items.length) setShiftLog((l) => [...l, ...items].filter((x) => x.d >= day - 1).slice(-600));
+  };
+  const addEvent = (icon: string, tone: GameEvent["tone"], title: string, text: string) => {
     setEvents((list) => [{ id: crypto.randomUUID(), icon, tone, title, text, time: clock }, ...list].slice(0, 30));
+    logShift([{ d: day, m: nowMin, icon, title, text }]);
+  };
   const logFor = (id: string, change: Partial<Omit<EmpStats, "log">>, entry?: string) =>
     setStats((all) => addStats(all, id, change, entry ? `${stamp} · ${entry}` : undefined));
 
@@ -14676,8 +14834,19 @@ export default function Home() {
     const absentOn = (e: Employee, d: number): string | null => {
       if (loans.some((l) => l.employeeId === e.id && l.day === d)) return "výpomoc jinde";
       if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return "dovolená";
-      if (e.status === "Nemoc" && d <= Math.max(day, e.sickUntil ?? day)) return "nemoc";
-      if (d === day) return e.status === "Dovolená" ? "dovolená" : e.status === "Výpomoc" ? "výpomoc jinde" : null;
+      if (e.sickFrom != null && d >= e.sickFrom && d <= (e.sickUntil ?? e.sickFrom)) return "nemoc";
+      // Pozor na „starý“ stav z minulého dne: ráno po otevření hry má člověk ještě stav Nemoc / Dovolená / Výpomoc
+      // ze včerejška, než ho hodinová smyčka (5:00) a hlídání dovolených přepnou zpět na Aktivní. Proto se řídíme
+      // daty (konec nemoci, žádosti o dovolenou, výpomoci), ne jen stavem – jinak by ráno vypadl z dnešních směn.
+      if (e.status === "Nemoc") {
+        if (e.sickUntil != null ? d <= e.sickUntil : d === day) return "nemoc";
+        return null;
+      }
+      if (d === day) {
+        // Ruční dovolená (bez žádosti) platí; po skončené žádosti ne. Výpomoc se pozná jen podle záznamu (výše), stav „Výpomoc“ může být včerejší.
+        if (e.status === "Dovolená" && !leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno")) return "dovolená";
+        return null;
+      }
       // Dovolená nastavená ručně (bez žádosti) platí, dokud ji nezměníš – tedy i na další dny.
       return expectedForDay([e], leaves, d, loans)[0]?.status === "Dovolená" ? "dovolená" : null;
     };
@@ -14741,7 +14910,7 @@ export default function Home() {
     setNotice(`Vyřazeno ze směn dopředu: ${lines.join("; ")}. Doplň volná místa v Docházce.`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [day, hour, plan, dayPlans, staff, leaves, loans, remodels, clockReady, planReady, staffReady, dayPlansReady, leavesReady, loansReady, remodelsReady]);
-  const sendHelp = (mailId: string, ids: string[]) => {
+  const sendHelp = (mailId: string, ids: string[], by?: string) => {
     const m = mails.find((x) => x.id === mailId);
     if (!m?.help) return;
     const h = m.help;
@@ -14759,8 +14928,8 @@ export default function Home() {
       ...x, help: { ...h, sent: ids }, status: "Vyřešený" as MailStatus, archived: true, read: true,
       note: `${x.note ? `${x.note}\n` : ""}${text}.`, history: [...x.history, `${stamp} · ${text}`],
     } : x)));
-    addEvent(ids.length ? "♙" : "×", ids.length >= h.count ? "green" : "gold", `Výpomoc – ${h.store}`, text);
-    setNotice(`${h.store}: ${text}.${ids.length && ids.length < h.count ? ` Chtěli ${h.count}, poslal(a) jsi méně – i to jim pomůže.` : ""}`);
+    addEvent(ids.length ? "♙" : "×", ids.length >= h.count ? "green" : "gold", `Výpomoc – ${h.store}${by ? ` (vyřídila ${by.split(" ")[0]})` : ""}`, text);
+    if (!by) setNotice(`${h.store}: ${text}.${ids.length && ids.length < h.count ? ` Chtěli ${h.count}, poslal(a) jsi méně – i to jim pomůže.` : ""}`);
   };
   // V den výpomoci je člověk na jiné prodejně (stav „Výpomoc“), potom se vrací.
   useEffect(() => {
@@ -15376,9 +15545,11 @@ export default function Home() {
       return e.contract === "DPP" ? `už bych přetáhl(a) limit ${DPP_YEAR_LIMIT} hodin na DPP` : `přetáhl(a) bych limit ${DPC_WEEK_LIMIT} hodin týdně na DPČ`;
     return null;
   };
-  const sendGroup = (text: string, offer?: { day: number; shiftId: string; count: number }) => {
+  const sendGroup = (text: string, offer?: { day: number; shiftId: string; count: number }, asWho?: string) => {
     const ms = Date.now() + devOffset();
-    setChats((c) => ({ ...c, [BRIG_GROUP]: [...(c[BRIG_GROUP] ?? []), { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms }].slice(-300) }));
+    setChats((c) => ({ ...c, [BRIG_GROUP]: [...(c[BRIG_GROUP] ?? []), asWho
+      ? { id: crypto.randomUUID(), from: "them" as const, who: asWho, text, stamp, ms }
+      : { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms }].slice(-300) }));
     const members = brigMembers();
     if (!members.length) return;
     const queue: GroupPending[] = [];
@@ -15433,7 +15604,7 @@ export default function Home() {
           const allowed = positionsFor(taker, undefined, sh).map((p) => p.name);
           const gi = gaps.findIndex((p) => allowed.includes(p));
           const position: Position = gi >= 0 ? gaps.splice(gi, 1)[0] : "Brigádník";
-          push({ who: taker.id, take: { day: d, shiftId: sh.id, position }, text: i === 0
+          push({ who: taker.id, take: { day: d, shiftId: sh.id, position }, auto: asWho, text: i === 0
             ? pick(["Já si ji vezmu 🙋", `Můžu já! ${capFirst(label)} ${sh.name.toLowerCase()} beru 👍`, "Já můžu, napiš mě tam prosím 🙂", `Vezmu si to, ${label} se mi hodí.`])
             : pick(["Já můžu taky 🙋", "Přidám se, napiš mě tam taky 🙂", `Já taky, ${label} můžu 👍`, "Taky to beru."]) });
         });
@@ -15464,6 +15635,23 @@ export default function Home() {
         // Brigádník se jen přihlásí – do rozpisu ho zapíšeš ty přes ⋮ u jeho zprávy.
         const sh = planOfDay(item.take.day).find((s) => s.id === item.take!.shiftId);
         if (!sh || offerIssue(e, item.take.day, sh)) return post("Tak nakonec to nepůjde, promiň – mezitím se mi to změnilo 🙁");
+        if (item.auto) {
+          // Směnu nabídla zástupkyně – přihlášeného rovnou zapíše a poděkuje (jen kolik jich bylo potřeba).
+          const dep = staff.find((x) => x.id === item.auto);
+          const tk = item.take;
+          const stD = tk.day === day ? employees : expectedForDay(employees, leaves, tk.day, loans);
+          const stillMissing = missingCount(coverageOf(sh.members, stD, needsOf(sh))) > 0;
+          post(item.text, stillMissing ? undefined : tk);
+          if (!stillMissing || !dep) return;
+          setDayPlans((dp) => ({ ...dp, [String(tk.day)]: (dp[String(tk.day)] ?? plan).map((s) => (s.id === tk.shiftId
+            ? { ...s, members: [...s.members.filter((x) => x.employeeId !== e.id), { employeeId: e.id, position: tk.position, coversCash: false }] } : s)) }));
+          const where = `${weekdayOf(tk.day)} ${dateOf(tk.day)} · ${sh.name} ${sh.start}–${sh.end}`;
+          setChats((c) => ({ ...c, [BRIG_GROUP]: [...(c[BRIG_GROUP] ?? []), { id: crypto.randomUUID(), from: "them" as const, who: dep.id, text: pick([`Super, díky ${e.name.split(" ")[0]}! Zapsala jsem tě 👍`, `Díky moc, ${e.name.split(" ")[0]}, už tě mám v rozpisu 🙂`, `Paráda, zapsáno 👌 Díky!`]), stamp, ms: Date.now() + devOffset() + 50, done: [`Zapsala ${dep.name.split(" ")[0]}: ${where} · ${tk.position}`] }].slice(-300) }));
+          logFor(e.id, {}, `Vzal(a) si volnou směnu ze skupiny Brigádníci (zapsala ${dep.name}): ${where}`);
+          addEvent("✓", "green", `Volná směna obsazena (${dep.name.split(" ")[0]})`, `${e.name} – ${where} (${tk.position})`);
+          deputyLog(dep.id, "smena", `Obsadila volnou směnu přes skupinu Brigádníci: ${e.name} – ${where}`, 6);
+          return;
+        }
         return post(item.text, item.take);
       }
       if (item.part) addEvent("!", "gold", "Směna obsazena jen částečně", `${item.part}. Zbytek zkus přes Výpomoc nebo napiš do plánu ručně.`);
@@ -15533,6 +15721,680 @@ export default function Home() {
             .map((s) => ({ id: s.id, name: s.name, time: `${s.start}–${s.end}`, missing: missingCount(coverageOf(s.members, st, needsOf(s))) })),
         };
       }).filter((x) => x.shifts.length > 0),
+    };
+  };
+  // Nemoc / dovolená zadaná ručně v profilu (od–do): ze směn v těch dnech člověk vypadne hned (hlídání nepřítomných).
+  const setAbsence = (id: string, kind: "Nemoc" | "Dovolená", from: number, to: number) => {
+    const e = staff.find((x) => x.id === id);
+    if (!e) return;
+    const range = from === to ? (from === day ? "dnes" : from === day + 1 ? "zítra" : dateOf(from)) : `${dateOf(from)}–${dateOf(to)}`;
+    if (kind === "Nemoc") {
+      setStaff((list) => list.map((x) => x.id !== id ? x
+        : from <= day ? { ...x, status: "Nemoc" as Status, sickUntil: to, sickFrom: undefined }
+        : { ...x, sickFrom: from, sickUntil: to }));
+    } else {
+      setLeaves((list) => [...list, { id: crypto.randomUUID(), employeeId: id, from, to, reason: "Zadáno ručně v profilu", state: "Schváleno" }]);
+    }
+    logFor(id, {}, `${stamp} · ${kind} ${range} (zadáno ručně)`);
+    setNotice(`${e.name}: ${kind.toLowerCase()} ${range} – ze směn v těchto dnech vypadne hned.`);
+  };
+
+  /* --- Skupina „Vedení“ (WhatsApp): zástupkyně a vedoucí, neformálně, tykání --- */
+  // Členové = Lenka, Markéta a všichni vedoucí (i nově přijatí nebo povýšení s funkcí). Manažer (ty) je tam vždy.
+  const leadMembers = () => chatContacts(staff).filter((c) => c.kind === "lead");
+  const leadAI = (c: ChatContact, onDuty: boolean, grp = LEAD_GROUP) => [
+    `Jsi ${c.name}, ${c.role.toLowerCase()} v supermarketu (prodejna ${MY_STORE}).${c.about ? ` Na starost: ${c.about}.` : ""} Povaha: ${c.personality}.`,
+    grp === MGR_GROUP
+      ? "Jsi ve WhatsApp skupině „Manažeři“ – jste v ní jen tři: manažer prodejny Matyáš a dvě zástupkyně (Lenka, Markéta). Píšete si sem důležité věci k řízení prodejny (směny, report, výpomoc, nábor, předávky). Tykáte si, neformálně a stručně jako kolegové, ale věcně – co se stalo a co je potřeba. Klidně emoji. Žádné vykání, žádné „Dobrý den“, bez podpisu a bez uvozovek. Piš česky."
+      : "Jsi ve WhatsApp skupině „Vedení“ – je v ní manažer prodejny Matyáš, zástupkyně manažera (Lenka, Markéta) a vedoucí směn. Skupina je NEFORMÁLNÍ: všichni si tykáte, píšete jako kamarádi z práce – krátce, hovorově, klidně „hele…“, oslovení křestním jménem a rovnou co má kdo udělat (např. „Luci, hele, projdi ovoce, chybí banány 🍌“), emoji klidně. Žádné vykání, žádné „Dobrý den“ ani „Vážení kolegové“, žádné dlouhé věty, bez podpisu a bez uvozovek. Piš česky.",
+    onDuty ? "Teď jsi v práci na směně." : "Teď nejsi v práci (píšeš z domu nebo z volna).",
+  ];
+  const queueLead = (items: Omit<LeadPending, "id">[]) => {
+    if (items.length) setLeadPending((l) => [...l, ...items.map((x) => ({ ...x, id: crypto.randomUUID() }))]);
+  };
+  const postLeadSys = (texts: string[], grp = LEAD_GROUP) => {
+    const ms = Date.now() + devOffset();
+    setChats((c) => ({ ...c, [grp]: [...(c[grp] ?? []), ...texts.map((text, i) => ({ id: crypto.randomUUID(), from: "them" as const, text, stamp, ms: ms + i, sys: true }))].slice(-400) }));
+  };
+  // Skupina Manažeři: založí se jednou (ty + Lenka + Markéta).
+  useEffect(() => {
+    if (!staffReady || !leadGrpReady || !chatsReady || !clockReady || leadGrp.mgrInit) return;
+    const mem = mgrMembers();
+    postLeadSys([`Matyáš Tibitanzl vytvořil skupinu „Manažeři“`, ...mem.map((c) => `${c.name} se připojil(a)`)], MGR_GROUP);
+    const w = mem.find((c) => c.id === LENKA_ID) ?? mem[0];
+    if (w) queueLead([{ who: w.id, grp: MGR_GROUP, dueMs: Date.now() + devOffset() + 15000, text: "Super 👍 Sem ti budu psát, co jsem za tebe vyřešila – směny, report, servis a tak.",
+      prompt: "Matyáš právě založil skupinu jen pro vás tři (manažer + dvě zástupkyně). Napiš krátkou první reakci (1–2 věty) – že sem budete psát důležité věci, co za něj vyřešíte." }]);
+    setLeadGrp((g) => ({ ...g, mgrInit: true }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffReady, leadGrpReady, chatsReady, clockReady, leadGrp.mgrInit]);
+  // Kdo přibyl / odešel: „X se připojil(a)“, nový člen pozdraví a někdo ho přivítá.
+  useEffect(() => {
+    if (!staffReady || !leadGrpReady || !chatsReady || !clockReady) return;
+    const mem = leadMembers();
+    const ids = mem.map((c) => c.id);
+    const joined = leadGrp.joined ?? [];
+    const added = mem.filter((c) => !joined.includes(c.id));
+    const gone = joined.filter((id) => !ids.includes(id));
+    if (leadGrp.init && !added.length && !gone.length) return;
+    const now = Date.now() + devOffset();
+    const welcomer = (not: string[]) => {
+      const pool = mem.filter((c) => !not.includes(c.id));
+      return pool.find((c) => isDeputy(c.id) && chatOnDuty(c.id)) ?? pool.find((c) => chatOnDuty(c.id)) ?? pool.find((c) => isDeputy(c.id)) ?? pool[0];
+    };
+    if (!leadGrp.init) {
+      postLeadSys([`Matyáš Tibitanzl vytvořil skupinu „Vedení“`, ...mem.map((c) => `${c.name} se připojil(a)`)]);
+      const w = welcomer([]);
+      if (w) queueLead([{ who: w.id, dueMs: now + 12000, text: "Super, konečně máme skupinu 👍 Sem budeme házet všechno k provozu, ať to nelítá po soukromých zprávách.",
+        prompt: "Matyáš právě založil tuhle skupinu a přidal do ní celé vedení. Napiš krátkou první reakci (1–2 věty) – že je to fajn a že sem budete psát věci k provozu." }]);
+      setLeadGrp((g) => ({ ...g, init: true, since: day, joined: ids }));
+      addEvent("👥", "green", "WhatsApp: skupina Vedení", `Členové: ${mem.map((c) => c.name.split(" ")[0]).join(", ") || "zatím nikdo"}`);
+      return;
+    }
+    postLeadSys([...gone.map((id) => `${staff.find((e) => e.id === id)?.name ?? "Kolega"} opustil(a) skupinu`), ...added.map((c) => `${c.name} se připojil(a)`)]);
+    const q: Omit<LeadPending, "id">[] = [];
+    added.forEach((c, i) => {
+      const at = now + 15000 + i * 40000;
+      q.push({ who: c.id, dueMs: at, text: `Ahoj všichni 👋 Díky za přidání, těším se na spolupráci!`,
+        prompt: `Právě tě přidali do skupiny vedení (${c.role.toLowerCase()}). Pozdrav ostatní jednou krátkou zprávou (1–2 věty), jsi nový/á nebo čerstvě povýšený/á.` });
+      const w = welcomer([c.id]);
+      if (w) q.push({ who: w.id, dueMs: at + 25000 + Math.random() * 30000, text: `Vítej, ${c.name.split(" ")[0]} 🙂 Kdyby cokoli, piš sem.`,
+        prompt: `Do skupiny se právě připojil(a) ${c.name} (${c.role.toLowerCase()}). Krátce ho/ji přivítej (1 věta), oslov křestním jménem.` });
+    });
+    queueLead(q);
+    setLeadGrp((g) => ({ ...g, joined: ids }));
+    added.forEach((c) => addEvent("👥", "green", `Skupina Vedení: ${c.name} se připojil(a)`, c.role));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffReady, leadGrpReady, chatsReady, clockReady, staff, leadGrp.init]);
+
+  // Tvoje zpráva do skupiny: odpoví ten, koho jmenuješ / komu úsek patří / kdo je na směně (a když je to úkol, udělá ho),
+  // občas se přidá ještě někdo další.
+  const mgrMembers = () => chatContacts(staff).filter((c) => isDeputy(c.id));
+  const sendLeadGroup = (text: string, grp = LEAD_GROUP) => {
+    const ms = Date.now() + devOffset();
+    setChats((c) => ({ ...c, [grp]: [...(c[grp] ?? []), { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms }].slice(-400) }));
+    const mem = grp === MGR_GROUP ? mgrMembers() : leadMembers();
+    if (!mem.length) return;
+    const tn = normCz(text);
+    const it = parseChat(text, products);
+    const action = it.restock || it.discount || it.writeoff || it.order || it.fix;
+    const stem = (w: string) => w.slice(0, Math.max(4, w.length - 2));
+    const named = mem.filter((c) => { const f = normCz(c.name).split(" ")[0]; return f.length >= 3 && new RegExp(`\\b${stem(f)}`).test(tn); });
+    const on = mem.filter((c) => chatOnDuty(c.id));
+    const mine = (c: ChatContact) => c.areas.some((a) => it.cats.includes(a));
+    const first = named[0]
+      ?? (action ? on.find(mine) ?? on.find((c) => isDeputy(c.id)) ?? on[0] ?? mem.find(mine) : undefined)
+      ?? (on.length ? pick(on) : pick(mem));
+    const at1 = ms + (chatOnDuty(first.id) ? 8000 + Math.random() * 15000 : 40000 + Math.random() * 80000);
+    const q: Omit<LeadPending, "id">[] = [{ who: first.id, dueMs: at1, text: "👍", user: text, order: true, grp,
+      prompt: "Matyáš napsal zprávu do skupiny (je to poslední zpráva). Odpověz mu ty – krátce, 1–3 věty. Když chce, ať se něco udělá, a ty jsi to udělal(a), řekni co konkrétně." }];
+    const others = mem.filter((c) => c.id !== first.id);
+    if (others.length && (named.length > 1 || chance(action ? 0.3 : 0.55))) {
+      const o = named[1] ?? (others.filter((c) => chatOnDuty(c.id)).length ? pick(others.filter((c) => chatOnDuty(c.id))) : pick(others));
+      q.push({ who: o.id, dueMs: at1 + 15000 + Math.random() * 30000, text: pick(["👍", "Jasně 👌", "Ok, beru na vědomí.", "Souhlas 👍"]), user: text, grp,
+        prompt: "Do skupiny napsal Matyáš a už mu odpověděl kolega/kolegyně (viz poslední zprávy). Přidej se jednou krátkou reakcí (1 věta) – doplň něco ze svého úseku, souhlas, nebo krátký vtip. Nic, co už bylo řečeno, neopakuj a neslibuj nic, co nejde." });
+    }
+    queueLead(q);
+  };
+
+  // Doručení zpráv do skupiny Vedení (AI, jinak záložní text). Když jde o úkol a dotyčný je na směně, opravdu ho udělá.
+  useEffect(() => {
+    if (!clockReady || nowMs === null || !leadPending.length) return;
+    const due = leadPending.filter((x) => x.dueMs <= nowMs && !leadInflight.current.has(x.id)).sort((a, b) => a.dueMs - b.dueMs);
+    if (!due.length) return;
+    const contacts = chatContacts(staff);
+    due.forEach((item, i) => {
+      leadInflight.current.add(item.id);
+      const c = contacts.find((x) => x.id === item.who);
+      const post = (text: string, done?: string[]) => {
+        setLeadPending((l) => l.filter((x) => x.id !== item.id));
+        leadInflight.current.delete(item.id);
+        if (!c || !text.trim()) return;
+        const clean = text.trim().replace(/^["„“]+|["„“]+$/g, "");
+        const st = item.atMs ? `Den ${day - 1} · ${new Date(item.atMs).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}` : stamp;
+        const g = item.grp ?? LEAD_GROUP;
+        setChats((ch) => ({ ...ch, [g]: [...(ch[g] ?? []), { id: crypto.randomUUID(), from: "them" as const, who: c.id, text: clean, stamp: st, ms: item.atMs ?? Date.now() + devOffset() + i, done }].slice(-400) }));
+        addEvent("✆", "gold", `WhatsApp · ${g === MGR_GROUP ? "Manažeři" : "Vedení"}: ${c.name}`, clean.length > 90 ? `${clean.slice(0, 90)}…` : clean);
+      };
+      if (!c) return post("");
+      const res = item.order ? runChatOrder(c.id, item.user ?? "") : null;
+      const hist = (chats[item.grp ?? LEAD_GROUP] ?? []).filter((m) => !m.sys).slice(-10)
+        .map((m) => `${m.from === "me" ? "Matyáš" : nameOf(m.who ?? "")}: ${m.text}`).join("\n");
+      const system = [
+        ...leadAI(c, res ? res.onDuty : chatOnDuty(c.id), item.grp ?? LEAD_GROUP),
+        res?.done.length ? `Na základě Matyášovy zprávy jsi právě udělal(a) tohle – zmiň to konkrétně a nic dalšího si nevymýšlej: ${res.done.join("; ")}.` : "",
+        res && !res.done.length && res.notes.length ? `Fakta a poznámky ze systému (drž se jich přesně): ${res.notes.join("; ")}.` : "",
+        res && !res.onDuty && /dopln|zlevn|vyhod|objedn|oprav/.test(normCz(item.user ?? "")) ? "Úkol jsi teď udělat nemohl(a), protože nejsi v práci – řekni to a navrhni, ať to vezme někdo, kdo je na směně." : "",
+        item.prompt ?? "",
+        hist ? `Poslední zprávy ve skupině (od nejstarší):\n${hist}` : "",
+        item.noCtx ? "" : `Stav prodejny (fakta nevymýšlej, používej jen tato; tržby a peníze do skupiny nepiš, pokud se na ně nikdo neptá):\n${storeContext()}`,
+      ].filter(Boolean).join("\n");
+      const fallback = res && (res.done.length || res.notes.length || !res.onDuty) ? res.reply : item.text;
+      askAI(system, [{ role: "user", content: item.user ?? "Napiš zprávu do skupiny." }])
+        .then((ai) => post(ai && ai.trim().length >= (item.minLen ?? 1) ? ai : fallback, res?.done.length ? res.done : undefined));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, clockReady, leadPending.length]);
+
+  // Po zavíračce: vedoucí odpolední (zavírací) směny pošle do skupiny zpětnou vazbu – co se stihlo, co nefunguje, co má ranní.
+  // Bez čísel (tržby, zákazníci…). Když hra večer neběžela, pošle se dodatečně (se včerejším časem), nic se nevynechá.
+  const leadFeedback = (d: number): { who: ChatContact; text: string; facts: string; close: Shift; replyBy?: ChatContact } | null => {
+    const shifts = planOfDay(d).filter((s) => !s.inventory && !isMidShift(s) && !isOvernight(s) && s.members.length > 0);
+    if (!shifts.length) return null;
+    const close = [...shifts].sort((a, b) => toMin(b.end) - toMin(a.end) || toMin(b.start) - toMin(a.start))[0];
+    const contacts = leadMembers();
+    const staffD = d === day ? employees : expectedForDay(employees, leaves, d, loans);
+    const here = (id: string) => { const e = staffD.find((x) => x.id === id); return !!e && (d === day ? isPresent(e) : e.status === "Aktivní"); };
+    const inClose = close.members.filter((m) => m.employeeId !== MANAGER_ID && here(m.employeeId));
+    const ho = (ops.hand ?? []).find((x) => x.day === d && x.from === close.name);
+    const byName = ho && ho.author !== "—" ? contacts.find((c) => c.name === ho.author) : undefined;
+    const who = byName
+      ?? contacts.find((c) => inClose.some((m) => m.employeeId === c.id && isLeadPos(m.position)))
+      ?? contacts.find((c) => inClose.some((m) => m.employeeId === c.id))
+      // Nikdo z vedení na zavírací směně – napíše ten z vedení, kdo ten den končil nejpozději.
+      ?? [...shifts].sort((a, b) => toMin(b.end) - toMin(a.end)).map((s) => contacts.find((c) => s.members.some((m) => m.employeeId === c.id && here(c.id)))).find(Boolean);
+    if (!who) return null;
+    const startM = toMin(close.start);
+    const log = shiftLog.filter((x) => x.d === d && x.m >= startM && x.icon !== "✆" && x.icon !== "👥");
+    const uniq = (l: string[]) => Array.from(new Set(l.map((x) => x.trim()).filter(Boolean)));
+    const listN = (l: string[], n = 6) => `${l.slice(0, n).join(", ")}${l.length > n ? " a další" : ""}`;
+    const grab = (re: RegExp) => uniq(log.map((x) => x.title.match(re)?.[1] ?? ""));
+    const noMoney = (t: string) => (/Kč|\d+\s?%|tržb/i.test(t) ? "" : t);
+    const done: string[] = [];
+    const restocked = grab(/^Doplněno:\s*(.+)$/);
+    if (restocked.length) done.push(`doplněno do regálů: ${listN(restocked)}`);
+    if (log.some((x) => /^Rozvezeno:/.test(x.title))) done.push(`rozvezené palety: ${listN(grab(/^Rozvezeno:\s*(.+)$/), 4)}`);
+    const baked = grab(/^Upečeno:\s*(.+)$/);
+    if (baked.length) done.push(`dopečeno: ${listN(baked)}`);
+    const cleaned = uniq(log.filter((x) => x.icon === "🧹" || /uklid|uklizen|vytřen|vytřel|úklid|vytír|zametl|zameten/i.test(`${x.title} ${x.text}`)).map((x) => x.title));
+    if (cleaned.length) done.push(`úklid: ${listN(cleaned.map((t) => t.toLowerCase()), 5)}`);
+    const wasted = grab(/^Odpis:\s*(.+)$/);
+    if (wasted.length) done.push(`vyhozené prošlé / poškozené: ${listN(wasted)}`);
+    const disc = uniq(log.map((x) => x.title.match(/^Zlevněno:\s*(.+?)\s*−/)?.[1] ?? ""));
+    if (disc.length) done.push(`zlevněno (končí trvanlivost): ${listN(disc)}`);
+    const bags = grab(/^Do tašek:\s*(.+)$/);
+    if (bags.length) done.push(`zabaleno do tašek: ${listN(bags)}`);
+    const tasks = uniq(log.filter((x) => /Úkol z porady splněn|Úkol přidělen|Předávka|Akční ostrov|ostrov postaven|akci postav/i.test(x.title) && !/^Předávka směny/.test(x.title)).map((x) => noMoney(`${x.title}${x.text ? ` (${x.text})` : ""}`) || x.title));
+    if (tasks.length) done.push(`úkoly: ${listN(tasks, 5)}`);
+    const moves = uniq(log.filter((x) => /přesunut|jde do zázemí|Náhrada povolána/i.test(x.title)).map((x) => x.title));
+    if (moves.length) done.push(`přesuny lidí: ${listN(moves, 4)}`);
+    const checks = uniq(log.filter((x) => /^Kontrola|HACCP|Aptzas sedí|Aptzas nesedí|Stav nesedí|cenovk/i.test(x.title)).map((x) => noMoney(x.title)));
+    if (checks.length) done.push(`kontroly a hlášky: ${listN(checks, 4)}`);
+    const unfinished = uniq(log.filter((x) => /Nesplněný úkol/.test(x.title)).map((x) => `${x.title}${x.text ? ` – ${x.text}` : ""}`));
+    // Co nefunguje / co se rozbilo.
+    const broke: string[] = [];
+    equipment.filter((q) => q.broken).forEach((q) => broke.push(`${q.name}${q.fault ? ` – ${q.fault}` : ""}${q.fixAt != null ? ` (oprava už běží${q.fixBy ? `, ${q.fixBy}` : ""})` : " – nikdo to zatím neopravuje, je potřeba zavolat servis"}`));
+    uniq(log.filter((x) => /^(Porucha|Závada)|nefunguje|porouch/i.test(x.title) && !equipment.some((q) => q.broken && x.title.includes(q.name))).map((x) => noMoney(x.title))).forEach((t) => broke.push(`${t} (během směny)`));
+    uniq(log.filter((x) => /opraven|Martin opravuje|Objednán servis/i.test(x.title)).map((x) => x.title)).forEach((t) => done.push(t.toLowerCase()));
+    // Co má udělat ranní směna.
+    const morning: string[] = [];
+    (ho?.auto ?? []).filter((l) => !/Kč|Fronty u pokladen|e-mail|Porucha/i.test(l)).forEach((l) => morning.push(l));
+    if (!ho) {
+      const nm = (l: Product[]) => listN(l.map((p) => p.name), 5);
+      const expired = products.filter((p) => levelOf(p, day) === "expired");
+      const outYes = products.filter((p) => !p.rescue && p.shelf === 0 && p.warehouse > 0);
+      const outNo = products.filter((p) => !p.rescue && !p.promo && p.shelf === 0 && p.warehouse === 0);
+      if (expired.length) morning.push(`prošlé na regálu – vyřadit: ${nm(expired)}`);
+      if (outYes.length) morning.push(`prázdné regály, zboží je ve skladu – doplnit: ${nm(outYes)}`);
+      if (outNo.length) morning.push(`došlo a není ve skladu – ${outNo.some((p) => p.ordered > 0) ? "část je objednaná, zkontrolovat závoz" : "objednat"}: ${nm(outNo)}`);
+    }
+    const soon = products.filter((p) => levelOf(p, day) === "soon" && !p.discount);
+    if (soon.length) morning.push(`končí trvanlivost – ráno zkontrolovat a zlevnit: ${listN(soon.map((p) => p.name), 5)}`);
+    const pal = palOf(ops);
+    const apt = pal.pallets.filter((x) => x.stage === "aptzas");
+    if (apt.length) morning.push(`na aptzasu zůstalo zboží (${apt.length === 1 ? "jedna paleta" : `${apt.length} palety`}) – provézt a zbytek zadat přes Zebru`);
+    const newPal = pal.pallets.filter((x) => x.stage === "nová");
+    if (newPal.length) morning.push(`nerozvezené palety ze závozu: ${listN(newPal.map((x) => palName(x)), 4)}`);
+    if ((ops.bakeMess ?? []).length) morning.push(`v pekárně zůstal nepořádek: ${uniq((ops.bakeMess ?? []).map((x) => BAKE_MESS_INFO[x.kind].text.toLowerCase())).join(", ")}`);
+    if (mapState.dirt.length) morning.push(`v obchodě zůstalo neuklizeno: ${listN(uniq(mapState.dirt.map((x) => String(x.kind))), 5)}`);
+    const fixesD = attFixes.filter((f) => f.state === "Čeká" && f.day === d);
+    if (fixesD.length) morning.push(`docházka – zapomněli si čipnout: ${listN(uniq(fixesD.map((f) => `${nameOf(f.employeeId)} (${f.kind})`)), 4)} → do korektur`);
+    if (unfinished.length) morning.push(`nesplněné úkoly z porady: ${listN(unfinished, 3)}`);
+    const nd = d + 1;
+    if (isPromoDay(nd)) morning.push("zítra je akční den – ráno přijde akční zboží, připravit místo a ostrov");
+    const nPlan = planOfDay(nd).filter((s) => !s.inventory && !isMidShift(s) && s.members.length > 0).sort((a, b) => toMin(a.start) - toMin(b.start));
+    const mShift = nPlan[0];
+    if (mShift) {
+      const cov = coverageOf(mShift.members, expectedForDay(employees, leaves, nd, loans), needsOf(mShift));
+      if (cov.missing.length) morning.push(`na ranní (${mShift.start}) zatím chybí ${missingText(cov)}`);
+    }
+    const replyBy = mShift ? contacts.find((c) => c.id !== who.id && mShift.members.some((m) => m.employeeId === c.id && isLeadPos(m.position))) : undefined;
+    const facts = [
+      `Směna: ${close.name} ${close.start}–${close.end}, den ${weekdayOf(d)} ${dateOf(d)}.`,
+      `CO SE STIHLO:\n${done.length ? done.map((x) => `- ${x}`).join("\n") : "- nic zvláštního se nedělo, běžný provoz"}`,
+      `CO NEFUNGUJE / CO SE ROZBILO:\n${broke.length ? broke.map((x) => `- ${x}`).join("\n") : "- nic, všechno funguje"}`,
+      `PRO RANNÍ SMĚNU:\n${morning.length ? morning.map((x) => `- ${x}`).join("\n") : "- nic extra, může jet normálně"}`,
+    ].join("\n");
+    const cap1 = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+    const text = [
+      pick(["Zavřeno 🔒 Odpolední za námi, tady shrnutí:", "Tak zavřeno 🔒 Krátce za odpolední:", "Ahoj, zavřeno 🔒 Jak to dneska šlo:"]),
+      done.length ? `✅ Stihli jsme:\n${done.map((x) => `– ${cap1(x)}`).join("\n")}` : "✅ Klidná směna, běžný provoz.",
+      broke.length ? `⚠️ Nefunguje:\n${broke.map((x) => `– ${cap1(x)}`).join("\n")}` : "⚠️ Všechno funguje 👍",
+      morning.length ? `☀️ Pro ranní:\n${morning.map((x) => `– ${cap1(x)}`).join("\n")}` : "☀️ Ranní může jet normálně, nic nehoří.",
+    ].join("\n\n");
+    return { who, text, facts, close, replyBy };
+  };
+  useEffect(() => {
+    if (!clockReady || !leadGrpReady || !chatsReady || !planReady || !dayPlansReady || !staffReady || !leadGrp.init) return;
+    const sent = leadGrp.fb ?? {};
+    const since = leadGrp.since ?? day;
+    const mark: Record<string, number> = {};
+    const q: Omit<LeadPending, "id">[] = [];
+    const now = Date.now() + devOffset();
+    [day - 1, day].forEach((d) => {
+      if (d < since || sent[String(d)] != null) return;
+      const sea = seasonOf(d);
+      if (sea?.closed) { mark[String(d)] = day; return; }
+      const close = planOfDay(d).filter((s) => !s.inventory && !isMidShift(s) && !isOvernight(s) && s.members.length > 0).sort((a, b) => toMin(b.end) - toMin(a.end))[0];
+      const sendAt = Math.max(Math.ceil((close ? toMin(close.end) : OPEN_TO * 60) / 60) * 60, OPEN_TO * 60) + 5;
+      if (d === day && nowMin < sendAt) return;
+      mark[String(d)] = day;
+      const fb = leadFeedback(d);
+      if (!fb) {
+        addEvent("!", "gold", "Skupina Vedení: bez zpětné vazby", `${weekdayOf(d)} ${dateOf(d)} nebyl na odpolední nikdo z vedení – zpětnou vazbu neměl kdo napsat`);
+        return;
+      }
+      // Když hra večer neběžela, zpráva dostane večerní čas (jako by přišla včas).
+      const late = d < day;
+      const atMs = late ? now - ((nowMin + 1440 - (sendAt + 5 + Math.floor(Math.random() * 20))) * 60000) : undefined;
+      q.push({ who: fb.who.id, dueMs: late ? now : now + 20000 + Math.random() * 40000, atMs, text: fb.text, noCtx: true, minLen: 60, user: fb.facts,
+        prompt: [
+          `Je večer po zavíračce a ty jsi měl(a) na starosti zavírací (odpolední) směnu ${fb.close.name} ${fb.close.start}–${fb.close.end}. Napiš do skupiny zpětnou vazbu za směnu pro Matyáše a ostatní – hlavně pro ranní směnu, až přijde do práce.`,
+          "ŽÁDNÁ ČÍSLA o výkonu: nepiš tržby, peníze, počty zákazníků ani procenta. Piš lidsky, co se stihlo (doplňování, úklid, pečení, rozdané a splněné úkoly), co nefunguje nebo se rozbilo a co má udělat ranní směna.",
+          "Použij VÝHRADNĚ body ze zprávy (to jsou fakta ze systému) – nic si nevymýšlej, ale ŽÁDNÝ bod nevynechej. Formát: krátký úvod (např. že je zavřeno) a pak tři části s řádky začínajícími pomlčkou: ✅ co se stihlo, ⚠️ co nefunguje, ☀️ pro ranní. Neformálně, tykání, jako kolega kolegům.",
+        ].join("\n") });
+      if (fb.replyBy) q.push({ who: fb.replyBy.id, dueMs: late ? now + 30000 + Math.random() * 40000 : now + 90000 + Math.random() * 120000, text: pick(["Díky, ráno to vezmu 👍", "Super, díky za info, ráno se na to vrhnu 💪", "Díky! Beru, ráno to dořešíme 👌"]),
+        noCtx: true, user: fb.facts, prompt: "Kolega/kolegyně právě poslal(a) do skupiny zpětnou vazbu z odpolední (viz poslední zprávy). Ty zítra vedeš ranní směnu. Odpověz jednou krátkou větou – poděkuj a potvrď, že to ráno převezmeš; klidně zmiň jednu konkrétní věc z jeho/jejího seznamu." });
+      addEvent("✎", "green", "Skupina Vedení: zpětná vazba z odpolední", `${fb.who.name} · ${weekdayOf(d)} ${dateOf(d)}`);
+    });
+    if (!Object.keys(mark).length) return;
+    queueLead(q);
+    setLeadGrp((g) => ({ ...g, fb: Object.fromEntries(Object.entries({ ...(g.fb ?? {}), ...mark }).filter(([k]) => Number(k) >= day - 7)) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, hour, Math.floor(minute / 5), clockReady, leadGrpReady, chatsReady, planReady, dayPlansReady, staffReady, leadGrp.init]);
+
+  // Vedoucí si během dne píšou i mezi sebou: něco se rozbilo, chybí lidi, dochází zboží, zítra akce… nebo jen tak.
+  useEffect(() => {
+    if (!clockReady || !leadGrp.init || hour < 7 || hour > 20) return;
+    const S2 = { ...DEFAULT_AUTO, ...autoSettings };
+    if (S2.chatIncoming === false) return;
+    if (leadGrp.talkAt != null && absHour - leadGrp.talkAt < 3) return;
+    const mem = leadMembers();
+    const on = mem.filter((c) => chatOnDuty(c.id));
+    if (mem.length < 2 || !on.length || !chance(0.35)) return;
+    const starter = pick(on);
+    const first = (c: ChatContact) => c.name.split(" ")[0];
+    const topics: string[] = [];
+    equipment.filter((q) => q.broken).forEach((q) => topics.push(`${q.name} nefunguje (${q.fault ?? "porucha"})${q.fixAt != null ? ", oprava už běží" : ", zatím ho nikdo neopravuje"} – dej vědět ostatním / zeptej se, jestli o tom ví`));
+    activeShifts.forEach((sh) => { const cov = coverageOf(sh.members, employees, needsOf(sh)); if (cov.missing.length) topics.push(`na ${sh.name.toLowerCase()} směně chybí ${missingText(cov)} – postěžuj si nebo se zeptej, jestli by někdo nevěděl o záskoku`); });
+    const mineOut = products.filter((p) => starter.areas.includes(p.category) && levelOf(p, day) === "out" && p.warehouse === 0);
+    if (mineOut.length) topics.push(`ve tvém úseku došlo a není ani ve skladu: ${mineOut.slice(0, 3).map((p) => p.name).join(", ")} – napiš to ostatním`);
+    const dirty = mapState.dirt.filter((x) => Date.now() + devOffset() - x.since > 30 * 60000);
+    if (dirty.length >= 2) topics.push("v obchodě se hromadí nepořádek a nikdo to nestíhá – požádej, ať se lidi při doplňování podívají i na podlahu");
+    if (hour >= 12 && isPromoDay(day + 1)) topics.push("zítra je akční den – připomeň, ať odpolední připraví místo na akční zboží a ostrov");
+    if (hour >= 13) {
+      const m = planOfDay(day + 1).filter((s) => !s.inventory && !isMidShift(s) && s.members.length > 0).sort((a, b) => toMin(a.start) - toMin(b.start))[0];
+      const cov = m ? coverageOf(m.members, expectedForDay(employees, leaves, day + 1, loans), needsOf(m)) : null;
+      if (m && cov?.missing.length) topics.push(`na zítřejší ranní zatím chybí ${missingText(cov)} – zeptej se, jestli někdo neví o někom, kdo by mohl`);
+    }
+    if ((ops.bakeMess ?? []).length) topics.push("v pekárně je nepořádek (drobky, kleště, rozházené pečivo) – připomeň, ať to někdo uklidí");
+    const casual = [
+      "připomeň ostatním, ať se nezapomínají zapisovat teploty do HACCP deníku",
+      "pochval někoho z lidí na směně, kdo dneska makal (jméno vezmi z dnešního plánu)",
+      "zeptej se, kdo bude o víkendu zavírat",
+      "postěžuj si s nadsázkou, že kávovar ve svačinárně zase zlobí",
+      "napiš, že dneska je to v obchodě v pohodě a lidi jsou fajn",
+      "navrhni, ať se zítra ráno projdou regály s čelováním, ať to vypadá hezky",
+      "zeptej se, jestli někdo neví, kdy přijde další závoz",
+    ];
+    const seed = topics.length && chance(0.75) ? pick(topics) : pick(casual);
+    const now = Date.now() + devOffset();
+    const others = mem.filter((c) => c.id !== starter.id);
+    const r1 = others.filter((c) => chatOnDuty(c.id)).length && chance(0.7) ? pick(others.filter((c) => chatOnDuty(c.id))) : pick(others);
+    const q: Omit<LeadPending, "id">[] = [
+      { who: starter.id, dueMs: now + 3000, text: `Hele lidi, ${seed.split(" – ")[0]}.`,
+        prompt: `Píšeš SÁM OD SEBE do skupiny ostatním z vedení (Matyáš to taky čte). Téma (drž se ho, napiš to po svém, 1–2 věty): ${seed}.` },
+      { who: r1.id, dueMs: now + 35000 + Math.random() * 50000, text: pick(["Jo, mrknu na to 👍", "Díky za info 👌", "Jasně, beru.", "To je fakt, řeknu to lidem."]),
+        prompt: `Ve skupině napsal(a) ${first(starter)} zprávu (viz poslední zprávy). Odpověz mu/jí jednou krátkou zprávou (1–2 věty) jako kolega – reaguj věcně nebo s humorem, nic si nevymýšlej.` },
+    ];
+    const r2pool = others.filter((c) => c.id !== r1.id);
+    if (r2pool.length && chance(0.35)) q.push({ who: pick(r2pool).id, dueMs: now + 100000 + Math.random() * 60000, text: pick(["👍", "Souhlas.", "😄", "Taky to vidím."]),
+      prompt: "Ve skupině se o něčem baví kolegové (viz poslední zprávy). Přidej se krátkou reakcí (max 1 věta), klidně jen souhlas nebo vtip." });
+    queueLead(q);
+    setLeadGrp((g) => ({ ...g, talkAt: absHour }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady]);
+  /* --- Zástupkyně (Lenka, Markéta) řídí provoz, když jsou na směně – stejně jako ty --- */
+  // Díry ve směnách, report pro Tomáše, předávky, výpomoc, průšvihy, odpisy a stavy, nábor brigádníků, školení a porady.
+  // Co udělají, napíšou do skupiny Vedení a každá věc ti přidá XP do kariéry.
+  const depOnDuty = () => DEPUTY_IDS.map((id) => staff.find((e) => e.id === id))
+    .filter((e): e is Employee => !!e && e.terminatedDay == null && dutyIds.has(e.id) && isPresent(e));
+  const hhmm = (m: number) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
+  useEffect(() => {
+    if (!clockReady || !deputyReady || !staffReady || !planReady || !dayPlansReady || !officeReady || !productsReady || !leavesReady || !loansReady || !leadGrp.init) return;
+    if ({ ...DEFAULT_AUTO, ...autoSettings }.deputyAuto === false) return;
+    const deps = depOnDuty();
+    if (!deps.length) return;
+    const keys: Record<string, number> = { ...(deputy.keys ?? {}) };
+    const has = (k: string) => keys[k] != null;
+    const mark = (k: string) => { keys[k] = absHour; };
+    const acts: DeputyAct[] = [];
+    const posts: { who: string; text: string; prompt: string; grp: string }[] = [];
+    const first = (e: Employee) => e.name.split(" ")[0];
+    const did = (who: Employee, kind: string, text: string, xp: number) => acts.push({ id: crypto.randomUUID(), day, time: clock, who: who.id, kind, text, xp });
+    // Důležité věci (co by jinak řešil manažer) → skupina Manažeři; úkoly pro vedoucí a nábor vedoucích → Vedení.
+    const say = (who: Employee, text: string, about: string, grp = MGR_GROUP) => posts.push({ who: who.id, text, grp,
+      prompt: `Právě jsi jako zástupkyně manažera sama vyřešila věc za Matyáše a dáváš mu vědět. Co přesně se stalo (drž se jen tohohle, nic nepřidávej): ${about}. Napiš to po svém, krátce (1–3 věty), neformálně, věcně.` });
+    const dep = (i = 0) => deps[i % deps.length];
+    const byIdS = new Map(staff.map((e) => [e.id, e]));
+
+    // 1) Někdo chybí → do směny nejvhodnější člověk: HPP s hodinami v pořádku (nejméně hodin), jinak brigádník;
+    //    když nikdo nemůže, napíše do skupiny Brigádníci.
+    {
+      const patches: { d: number; shiftId: string; m: Member }[] = [];
+      const extra = new Map<number, Map<string, Member[]>>(); // přidaní během tohoto kola
+      const inDay = (d: number, id: string) => planOfDay(d).some((s) => s.members.some((m) => m.employeeId === id)) || Array.from(extra.get(d)?.values() ?? []).some((l) => l.some((m) => m.employeeId === id));
+      const weekHrs = (e: Employee, d: number) => {
+        let h = 0;
+        for (let k = mondayOf(d); k < mondayOf(d) + 7; k++) {
+          if (!dayPlans[String(k)] && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(k))) continue;
+          const s2 = planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
+          const me = s2?.members.find((m) => m.employeeId === e.id);
+          if (s2 && me) h += memberHours(s2, me);
+        }
+        return h;
+      };
+      const lines: string[] = [];
+      const asks: { d: number; s: Shift; n: number }[] = [];
+      [day, day + 1, day + 2].forEach((d) => {
+        const st = d === day ? employees : expectedForDay(employees, leaves, d, loans);
+        planOfDay(d).filter((s) => !s.inventory && s.members.length > 0).forEach((s0) => {
+          if (d === day && !isOvernight(s0) && nowMin >= toMin(s0.end) - 120) return;
+          let late: string | undefined;
+          if (d === day && nowMin >= toMin(s0.start) && !isOvernight(s0)) {
+            const fromMin = Math.ceil((nowMin + 45) / 30) * 30;
+            if (toMin(s0.end) - fromMin < 180) return;
+            late = hhmm(fromMin);
+          }
+          const added = () => extra.get(d)?.get(s0.id) ?? [];
+          const cur = (): Shift => ({ ...s0, members: [...s0.members, ...added()] });
+          const covNow = () => coverageOf(cur().members, st, needsOf(s0));
+          if (!covNow().missing.length) return;
+          const len = shiftHours(s0);
+          const pickFor = (pos: Position, alt?: Position) => st
+            .filter((e) => isPresent(e) && e.terminatedDay == null && e.id !== MANAGER_ID && !isDeputy(e.id) && !e.guestOf && !e.external && (e.hiredDay ?? 1) <= d)
+            .filter((e) => (pos === "Vedení směny" ? canLead(e) : !e.role && !isManagement(e.id)))
+            .filter((e) => !inDay(d, e.id) && !offerIssue(e, d, cur()))
+            .map((e) => {
+              const ok = positionsFor(e, undefined, s0).map((p) => p.name);
+              const as = ok.includes(pos) ? pos : alt && ok.includes(alt) ? alt : null;
+              return { e, as, wk: weekHrs(e, d) };
+            })
+            .filter((x): x is { e: Employee; as: Position; wk: number } => !!x.as && (isBrigadnik(x.e) || x.wk + len <= 40)) // HPP: hodiny v pořádku (max 40 h týdně)
+            .sort((a, b) => Number(isBrigadnik(a.e)) - Number(isBrigadnik(b.e)) || a.wk - b.wk || b.e.performance - a.e.performance)[0];
+          const put = (x: { e: Employee; as: Position }) => {
+            const m: Member = { employeeId: x.e.id, position: x.as, coversCash: false, ...(late ? { from: late, to: s0.end } : {}) };
+            const dm = extra.get(d) ?? new Map<string, Member[]>();
+            dm.set(s0.id, [...(dm.get(s0.id) ?? []), m]);
+            extra.set(d, dm);
+            patches.push({ d, shiftId: s0.id, m });
+            lines.push(`${x.e.name} → ${offerDayLabel(d)} ${s0.name.toLowerCase()}${late ? ` (od ${late})` : ""}, ${x.as.toLowerCase()}`);
+            logFor(x.e.id, {}, `${first(dep())} tě zapsala na směnu: ${offerDayLabel(d)} ${s0.name} ${late ?? s0.start}–${s0.end} (${x.as})`);
+          };
+          const tried = new Set<string>();
+          for (let guard = 0; guard < 12; guard++) {
+            const row = covNow().missing.find((x) => !!x.position && x.position !== "Brigádník" && !tried.has(x.position));
+            if (!row?.position) break;
+            const x = pickFor(row.position as Position);
+            if (!x) { tried.add(row.position); continue; }
+            put(x);
+          }
+          const headcount = () => covNow().missing.filter((x) => !x.position && x.label !== "pokladny 2–4");
+          for (let guard = 0; guard < 12; guard++) {
+            if (!headcount().length) break;
+            const x = pickFor("Attendant", "Brigádník") ?? pickFor("Krabicování / doplňování", "Brigádník");
+            if (!x) break;
+            put(x);
+          }
+          const left = covNow().missing.filter((x) => x.label !== "pokladny 2–4").reduce((n, x) => n + x.count, 0);
+          const key = `ask-${d}-${s0.id}`;
+          if (left > 0 && !has(key) && brigMembers().length) { mark(key); asks.push({ d, s: s0, n: left }); }
+        });
+      });
+      if (patches.length) {
+        const who = dep();
+        setDayPlans((dp) => {
+          const next = { ...dp };
+          patches.forEach(({ d, shiftId, m }) => {
+            next[String(d)] = (next[String(d)] ?? plan).map((s) => (s.id === shiftId ? { ...s, members: [...s.members.filter((x) => x.employeeId !== m.employeeId), m] } : s));
+          });
+          return next;
+        });
+        addEvent("♙", "green", `${first(who)} doplnila směny`, lines.join(" · ").slice(0, 200));
+        did(who, "smena", `Doplnila do směn: ${lines.join("; ")}`.slice(0, 160), 4 * patches.length);
+        say(who, `Doplnila jsem směny 👍 ${lines.join(", ")}.`, `chyběli lidé, tak jsi do směn zapsala: ${lines.join("; ")} (vybrala jsi podle toho, kdo má nejméně hodin – přednost HPP, když mají hodiny v pořádku, jinak brigádník)`);
+      }
+      asks.forEach(({ d, s, n }, i) => {
+        const who = dep(i);
+        const text = `Ahoj, potřebuju na ${offerDayLabel(d)} ${s.name.toLowerCase()} ${s.start}–${s.end} ještě ${n === 1 ? "jednoho člověka" : `${n} lidi`}. Kdo může? 🙏`;
+        sendGroup(text, { day: d, shiftId: s.id, count: n }, who.id);
+        did(who, "smena", `Napsala do skupiny Brigádníci: ${offerDayLabel(d)} ${s.name} – chybí ${n}`, 3);
+        say(who, `Na ${offerDayLabel(d)} ${s.name.toLowerCase()} pořád chybí ${n}, nikdo volný není – napsala jsem do skupiny brigádníků.`, `na směně ${offerDayLabel(d)} ${s.name} ${s.start}–${s.end} chybí ${n} lidí a nikdo z HPP ani brigádníků nemohl (odpočinek, limity hodin, volno), tak jsi napsala do WhatsApp skupiny Brigádníci, kdo může`);
+      });
+    }
+
+    // 2) Report pro Tomáše: když ho do pondělí 21:00 nenapíšeš, pošle ho zástupkyně.
+    {
+      const wk = mondayOf(day);
+      if (weekdayIndex(day) === 0 && hour >= 21 && wk > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === wk) && !has(`rep-${wk}`)) {
+        mark(`rep-${wk}`);
+        const who = dep();
+        const st = weekStats(wk - 7, wk - 1);
+        const broken = equipment.filter((q) => q.broken).map((q) => q.name);
+        const outN = products.filter((p) => !p.rescue && p.shelf === 0).length;
+        const problems = [
+          st.woPct > 2 ? `Odpisy ${st.woPct.toFixed(1).replace(".", ",")} % – hlavně čerstvé zboží, je potřeba dřív zlevňovat.` : `Odpisy ${st.woPct.toFixed(1).replace(".", ",")} % jsou v normě.`,
+          st.staff < 97 ? `Obsazení směn jen ${st.staff} % – chyběli lidé (nemoci, volna).` : `Směny obsazené na ${st.staff} %.`,
+          st.fines ? `Z kontrol pokuty ${money(st.fines)}.` : st.insp ? `${st.insp} ${czPlural(st.insp, "kontrola", "kontroly", "kontrol")} bez pokuty.` : "",
+          broken.length ? `Porucha: ${broken.join(", ")}.` : "",
+          outN ? `Prázdných regálů teď ${outN}.` : "",
+        ].filter(Boolean).join(" ");
+        const planTxt = [
+          st.woPct > 2 ? "Každý den v 17:00 kontrola trvanlivosti a včasné zlevnění, méně objednávat u čerstvého." : "Držet odpisy pod 2 % – kontrola trvanlivosti ráno i večer.",
+          st.staff < 97 ? "Doplnit brigádníky přes skupinu a mít 2 lidi v záloze na víkend." : "Udržet obsazení, plán na 2 týdny dopředu.",
+          broken.length ? `Dořešit servis (${broken.join(", ")}) do středy.` : "Pravidelná kontrola chlazení a pokladen.",
+        ].join(" ");
+        submitReport(wk, problems, planTxt, who);
+        did(who, "report", "Poslala Tomášovi týdenní report za tebe", 10);
+        say(who, "Report pro Tomáše jsem poslala za tebe 📝", "do pondělí 21:00 Matyáš nenapsal týdenní report pro Tomáše, tak jsi ho napsala a poslala za něj sama");
+      }
+    }
+
+    // 3) Předávka směny: zkontroluje, co je v ní, a nedodělky rovnou rozdá / udělá.
+    (ops.hand ?? []).filter((x) => x.toDay === day && !has(`ho-${x.id}`)).forEach((x) => {
+      mark(`ho-${x.id}`);
+      const who = dep();
+      const todo = x.auto.filter((l) => /Prošlé|Prázdné|Došlo|Pečení/.test(l));
+      const res = todo.length ? runChatOrder(who.id, `${todo.some((l) => /Prošlé/.test(l)) ? "vyhoď prošlé, " : ""}doplň prázdné regály`) : null;
+      const note = `✓ Zkontrolovala ${who.name} ${clock}${x.auto.length ? ` – ${res?.done.length ? `vyřešeno: ${res.done.join("; ")}` : "body převzaty"}` : " – v pořádku"}`;
+      setOps((o) => ({ ...o, hand: (o.hand ?? []).map((h) => (h.id === x.id ? { ...h, note: h.note ? `${h.note}\n${note}` : note, ackBy: h.ackBy ?? who.name, ackAt: h.ackAt ?? clock } : h)) }));
+      did(who, "predavka", `Zkontrolovala předávku ${x.from} → ${x.to}${x.auto.length ? ` (${x.auto.length} bodů)` : ""}`, 3);
+      if (x.auto.length) say(who, `Předávku z ${x.from.toLowerCase()} jsem prošla${res?.done.length ? ` a hned vyřešila: ${res.done.join(", ")}` : ""} 👌`, `zkontrolovala jsi předávku směny ${x.from} → ${x.to}; body v ní: ${x.auto.join("; ")}${res?.done.length ? `; hned jsi udělala: ${res.done.join("; ")}` : ""}`);
+    });
+
+    // 4) Výpomoc pro jinou prodejnu: pošle volné lidi (kdo ten den nemá směnu, nejméně hodin).
+    mails.filter((m) => m.help && !m.help.sent && m.status !== "Vyřešený" && !m.archived).forEach((m) => {
+      const k = `help-${m.id}`;
+      if (!has(k)) { mark(k); return; } // nejdřív to nechá chvíli na tobě
+      if (absHour - keys[k] < 1 || has(`helpd-${m.id}`)) return;
+      mark(`helpd-${m.id}`);
+      const h = m.help!;
+      const who = dep();
+      const st = h.day === day ? employees : expectedForDay(employees, leaves, h.day, loans);
+      const ids = st
+        .filter((e) => isPresent(e) && e.terminatedDay == null && !e.role && !isManagement(e.id) && !e.guestOf && !e.external && !isBrigadnik(e))
+        .filter((e) => !planOfDay(h.day).some((s) => s.members.some((x) => x.employeeId === e.id)))
+        .sort((a, b) => a.performance - b.performance)
+        .slice(0, h.count).map((e) => e.id);
+      sendHelp(m.id, ids, who.name);
+      did(who, "vypomoc", `Vyřídila výpomoc pro ${h.store}: ${ids.length ? ids.map(nameOf).join(", ") : "nikdo volný"}`, 5);
+      say(who, ids.length ? `${h.store.replace("Prodejna ", "")} chtěli výpomoc – poslala jsem ${ids.map((id) => nameOf(id).split(" ")[0]).join(", ")}.` : `${h.store.replace("Prodejna ", "")} chtěli výpomoc, ale nikoho volného nemáme, tak jsem jim to odepsala.`,
+        `prodejna ${h.store} chtěla ${h.count} lidí na výpomoc (${dateOf(h.day)}); ${ids.length ? `poslala jsi ${ids.map(nameOf).join(", ")} – ti ten den u nás směnu nemají` : "nikdo volný nebyl, tak jsi to odmítla"}`);
+    });
+
+    // 5) Průšvih: porucha, kterou nikdo neřeší – Martin, nebo servis.
+    equipment.filter((q) => q.broken && q.fixAt == null && q.since != null && absHour - q.since >= 1).forEach((q) => {
+      const k = `eq-${q.id}-${q.since}`;
+      if (has(k)) return;
+      mark(k);
+      const who = dep();
+      const info = EQUIP_INFO[q.kind];
+      if (info.martin && martinOnDuty) {
+        setEquipment((list) => list.map((x) => (x.id === q.id ? { ...x, fixAt: absHour + 1, fixBy: "Martin Pechánek" } : x)));
+        addEvent("⚙", "gold", `Martin opravuje: ${q.name} (poslala ${first(who)})`, q.fault ?? "");
+        did(who, "prusvih", `Poslala Martina opravit ${q.name}`, 4);
+        say(who, `${q.name} zlobí (${q.fault ?? "porucha"}), poslala jsem na to Martina 🔧`, `porucha: ${q.name} – ${q.fault ?? "nefunguje"}; nikdo to neřešil, tak jsi tam poslala Martina Pechánka, je na směně a opraví to do hodiny`, LEAD_GROUP);
+      } else {
+        setEquipment((list) => list.map((x) => (x.id === q.id ? { ...x, fixAt: absHour + info.hours, fixBy: "Servis" } : x)));
+        pushTx("Výdaj", "Servis a opravy", info.service, `${q.name} – ${q.fault ?? "porucha"} (objednala ${who.name})`);
+        setCash((c) => c - info.service);
+        setToday((a) => ({ ...a, extra: a.extra + info.service }));
+        addEvent("⚙", "gold", `Objednán servis: ${q.name} (${first(who)})`, `${money(info.service)} · hotovo kolem ${pad((absHour + info.hours) % 24)}:00`);
+        did(who, "prusvih", `Objednala servis: ${q.name}`, 4);
+        say(who, `${q.name} nefunguje (${q.fault ?? "porucha"}), volala jsem servis, má to být hotové kolem ${pad((absHour + info.hours) % 24)}:00.`, `porucha: ${q.name} – ${q.fault ?? "nefunguje"}; Martin to opravit nemůže nebo tu není, tak jsi objednala servis, hotovo kolem ${pad((absHour + info.hours) % 24)}:00`, LEAD_GROUP);
+      }
+    });
+
+    // 6) Odpisy a zboží: prošlé z regálu, zlevnit co končí, srovnat stavy aptzasu (každé 2 hodiny).
+    if (!has(`stk-${Math.floor(absHour / 2)}`)) {
+      mark(`stk-${Math.floor(absHour / 2)}`);
+      const who = dep(1);
+      const expired = products.filter((p) => p.shelf > 0 && levelOf(p, day) === "expired");
+      const soon = products.filter((p) => !p.discount && !p.rescue && p.shelf > 0 && levelOf(p, day) === "soon");
+      const order = [expired.length ? "vyhoď prošlé" : "", soon.length && hour >= 12 ? "zlevni co končí" : ""].filter(Boolean).join(" a ");
+      const res = order ? runChatOrder(who.id, order) : null;
+      const pal = palOf(ops);
+      const badRack = pal.rack.filter((r) => r.booked !== r.qty);
+      if (badRack.length) {
+        setOps((o) => {
+          const pp = palOf(o);
+          const fixed = pp.rack.filter((r) => r.booked !== r.qty);
+          const check: PalCheck = { id: crypto.randomUUID(), day, at: Date.now() + devOffset(), by: who.name, what: "Přepočet aptzasu (zástupkyně)", total: fixed.length, ok: false,
+            bad: fixed.map((r) => ({ name: products.find((p) => p.id === r.productId)?.name ?? r.productId, booked: r.booked, counted: r.qty })) };
+          return { ...o, pal: { ...pp, rack: pp.rack.map((r) => ({ ...r, booked: r.qty })), checks: [check, ...(pp.checks ?? [])].slice(0, 40) } };
+        });
+      }
+      const doneTxt = [...(res?.done ?? []), ...(badRack.length ? [`srovnán stav aptzasu u ${badRack.length} ${czPlural(badRack.length, "položky", "položek", "položek")}`] : [])];
+      if (doneTxt.length) {
+        did(who, "zbozi", `Korekce zboží: ${doneTxt.join("; ")}`.slice(0, 160), 2 + doneTxt.length);
+        if (expired.length || badRack.length) say(who, `Prošla jsem regály a sklad: ${doneTxt.join(", ")}.`, `korigovala jsi zboží a odpisy: ${doneTxt.join("; ")}`, LEAD_GROUP);
+      }
+    }
+
+    // 7) Nábor: životopis na vedoucího / zástupce → napíše do skupiny Vedení; s brigádníky udělá pohovor sama.
+    candidates.filter((c) => !has(`cv-${c.id}`)).slice(0, 2).forEach((c) => {
+      mark(`cv-${c.id}`);
+      const who = dep();
+      if (c.wantsRole) {
+        did(who, "nabor", `Upozornila na uchazeče na ${c.wantsRole.toLowerCase()}: ${c.name}`, 2);
+        say(who, `Přišel životopis na ${c.wantsRole.toLowerCase()} – ${c.name} (${c.experience}). Matyáši, mrkni na to 👀`, `přišel životopis na pozici ${c.wantsRole}: ${c.name}, ${c.age} let, praxe: ${c.experience}${c.cv?.leadExp ? `, ${c.cv.leadExp}` : ""}. Pohovory na vedoucí dělá Matyáš, ty jen dáváš vědět do skupiny Vedení`, LEAD_GROUP);
+        return;
+      }
+      if (c.contract === "HPP") return; // pohovory na HPP dělá manažer
+      const avg = skillAvg(c.skills);
+      const brigCount = employees.filter((e) => isBrigadnik(e) && e.terminatedDay == null && !e.guestOf).length;
+      if (avg >= 2.7 && c.skills.spolehlivost >= 3 && brigCount < 14) {
+        offerCandidate(c.id, { contract: c.contract, amount: c.expected, position: c.position, trainingIds: trainings.filter((t) => t.mandatory).map((t) => t.id), workDays: c.workDays });
+        did(who, "nabor", `Pohovor a nástup brigádníka: ${c.name}`, 8);
+        say(who, `Dělala jsem pohovor s ${c.name} na brigádu – vypadá spolehlivě, nabrala jsem ho/ji 👍`, `udělala jsi pohovor s uchazečem na brigádu (${c.contract}) ${c.name}, praxe: ${c.experience}; dovednosti dobré a spolehlivý, tak jsi ho/ji přijala za ${c.expected} Kč/h`);
+      } else {
+        setCandidates((list) => list.filter((x) => x.id !== c.id));
+        did(who, "nabor", `Pohovor s brigádníkem – odmítnut(a): ${c.name}`, 3);
+        say(who, `Pohovor s ${c.name} (brigáda) – nic moc, odmítla jsem.`, `udělala jsi pohovor s uchazečem na brigádu ${c.name} (praxe: ${c.experience}); ${brigCount >= 14 ? "brigádníků máme dost" : "slabší dovednosti nebo spolehlivost"}, tak jsi ho/ji odmítla`);
+      }
+    });
+
+    // 8) Školení: komu chybí povinné, tomu napíše a dá vědět do Vedení; zadá školení i jednotlivcům.
+    if (hour >= 9 && hour <= 18 && !has(`tr-${day}`)) {
+      mark(`tr-${day}`);
+      const who = dep();
+      const team = employees.filter((e) => e.terminatedDay == null && !e.guestOf && !e.external && e.id !== MANAGER_ID);
+      const missing = team.map((e) => ({ e, list: trainings.filter((t) => t.mandatory && canTake(e, t) && !results[e.id]?.[t.id]?.done) })).filter((x) => x.list.length);
+      const picked = missing.slice(0, 5);
+      picked.forEach(({ e, list }) => logFor(e.id, {}, `${who.name}: dodělej povinné školení ${list.map((t) => `„${t.name}“`).join(", ")}`));
+      // Jednotlivcům: dobrovolné školení podle toho, co dělají (pokladna, pekárna, čerstvost…).
+      const fitsSec = (e: Employee, t: Training) => {
+        const m = planOfDay(day).flatMap((s) => s.members).find((x) => x.employeeId === e.id);
+        return t.section === "Pokladna" ? m?.position === "Hlavní pokladní" || !!m?.coversCash
+          : t.section === "Pekárna" ? hasFocus(e, "Pekárna")
+          : t.section === "Čerstvost" ? hasFocus(e, "Čerstvost")
+          : t.section === "Krabicování" ? m?.position === "Krabicování / doplňování"
+          : t.section === "Vedení směny" ? !!e.role : false;
+      };
+      const assign: { t: Training; e: Employee }[] = [];
+      trainings.filter((t) => !t.mandatory && t.audience === "Vybraní").forEach((t) => {
+        team.filter((e) => !(t.assigned ?? []).includes(e.id) && !results[e.id]?.[t.id]?.done && fitsSec(e, t)).slice(0, 2).forEach((e) => { if (assign.length < 3) assign.push({ t, e }); });
+      });
+      if (assign.length) setTrainings((list) => list.map((t) => { const add = assign.filter((a) => a.t.id === t.id).map((a) => a.e.id); return add.length ? { ...t, assigned: [...(t.assigned ?? []), ...add] } : t; }));
+      assign.forEach(({ t, e }) => logFor(e.id, {}, `${who.name} ti zadala školení „${t.name}“`));
+      if (picked.length || assign.length) {
+        const txt = [
+          picked.length ? `chybí povinné školení: ${picked.map(({ e, list }) => `${e.name.split(" ")[0]} (${list.map((t) => t.name).join(", ")})`).join("; ")} – napsala jsem jim, ať si ho dodělají` : "",
+          assign.length ? `zadala jsem školení: ${assign.map(({ t, e }) => `${e.name.split(" ")[0]} – ${t.name}`).join("; ")}` : "",
+        ].filter(Boolean).join(". ");
+        addEvent("✎", "gold", `${first(who)} hlídá školení`, txt.slice(0, 200));
+        did(who, "skoleni", `Školení: ${txt}`.slice(0, 160), 2 * (picked.length + assign.length));
+        say(who, `Hele, školení: ${txt}.`, `kontrolovala jsi školení: ${txt}`, LEAD_GROUP);
+      }
+    }
+
+    // 9) Porada vedoucích: rozdá úkoly vedoucím (tobě ne), nejvýš jednou za 3 dny.
+    {
+      const lastMeet = Math.max(-99, ...(office.meetings ?? []).map((m) => m.day));
+      if (hour >= 10 && hour <= 16 && day - lastMeet >= 3 && !has(`mt-${day}`)) {
+        mark(`mt-${day}`);
+        const who = dep();
+        const leaders = chatContacts(staff).filter((c) => c.kind === "lead" && c.id !== who.id && c.id !== MANAGER_ID);
+        const tasks: MeetTask[] = [];
+        const mid = crypto.randomUUID();
+        const due = day + 1;
+        leaders.sort(() => Math.random() - 0.5).slice(0, 4).forEach((c) => {
+          const mine = products.filter((p) => c.areas.includes(p.category));
+          const out = mine.filter((p) => !p.rescue && p.shelf === 0);
+          const soon = mine.filter((p) => levelOf(p, day) === "soon" || levelOf(p, day) === "expired");
+          const area = c.areas[0];
+          const text = out.length ? `Projít úsek ${area ?? ""} a doplnit, co chybí (${out.slice(0, 3).map((p) => p.name).join(", ")})`
+            : soon.length ? `Zkontrolovat trvanlivost v úseku ${area ?? ""} a zlevnit, co končí`
+            : (ops.bakeMess ?? []).length && c.areas.includes("Pečivo" as Category) ? "Uklidit pekárnu – drobky, kleště, rozházené pečivo"
+            : pick([`Čelování regálů v úseku ${area ?? "prodejní plochy"}`, "Zkontrolovat zápisy teplot v HACCP deníku", `Úklid skladu a uvolnit únikové cesty`, `Zkontrolovat cenovky v úseku ${area ?? "prodejní plochy"}`]);
+          tasks.push({ id: crypto.randomUUID(), meetingId: mid, leaderId: c.id, leaderName: c.name, text: text.replace(/\s+/g, " ").trim(), due, state: "Zadáno" });
+        });
+        if (tasks.length) {
+          setOffice((o) => ({ ...o, meetings: [...(o.meetings ?? []), { id: mid, day, time: clock, note: `Poradu vedla ${who.name}` }].slice(-40), tasks: [...(o.tasks ?? []), ...tasks].slice(-150) }));
+          addEvent("☰", "gold", `Porada vedoucích (${first(who)}): ${tasks.length} úkolů`, tasks.map((t) => `${t.leaderName.split(" ")[0]} – ${t.text}`).join(" · ").slice(0, 160));
+          did(who, "porada", `Porada vedoucích – rozdala ${tasks.length} úkolů`, 6);
+          posts.push({ who: who.id, grp: LEAD_GROUP, text: `Hele, do zítřka prosím:\n${tasks.map((t) => `– ${t.leaderName.split(" ")[0]}: ${t.text}`).join("\n")}`,
+            prompt: `Rozdáváš vedoucím úkoly do zítřka. Napiš je do skupiny neformálně, jako kamarádka z práce: krátký úvod („Hele, do zítra prosím:“) a pak každý úkol na nový řádek ve stylu „Jméno, hele, udělej…“ (oslov křestním jménem, klidně zdrobněle), nic nevynechej a nic nepřidávej, klidně emoji, na konci „Díky!“. Úkoly: ${tasks.map((t) => `${t.leaderName.split(" ")[0]}: ${t.text}`).join("; ")}.` });
+        }
+      }
+    }
+
+    // Uložit, co se stalo.
+    const now = Date.now() + devOffset();
+    if (posts.length) queueLead(posts.map((p, i) => ({ who: p.who, grp: p.grp, dueMs: now + 15000 + i * 25000 + Math.random() * 10000, text: p.text, prompt: p.prompt, noCtx: true, user: p.text })));
+    if (acts.length) setDeputy((d) => ({ ...d, acts: [...(d.acts ?? []), ...acts].slice(-300) }));
+    const changedKeys = Object.keys(keys).length !== Object.keys(deputy.keys ?? {}).length || Object.keys(keys).some((k) => (deputy.keys ?? {})[k] !== keys[k]);
+    if (changedKeys) setDeputy((d) => ({ ...d, keys: Object.fromEntries(Object.entries({ ...(d.keys ?? {}), ...keys }).filter(([, v]) => absHour - v < 24 * 14)) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, Math.floor(minute / 10), clockReady, deputyReady, staffReady, planReady, dayPlansReady, officeReady, productsReady, leavesReady, loansReady, leadGrp.init]);
+  const mgrInfo = (): LeadGroupInfo => {
+    const next = [...leadPending].filter((x) => x.grp === MGR_GROUP && x.dueMs - (nowMs ?? 0) < 60000).sort((a, b) => a.dueMs - b.dueMs)[0];
+    return { members: mgrMembers().map((c) => ({ id: c.id, name: c.name, role: c.role })), typing: next ? nameOf(next.who).split(" ")[0] : null };
+  };
+  const leadInfo = (): LeadGroupInfo => {
+    const next = [...leadPending].filter((x) => (x.grp ?? LEAD_GROUP) === LEAD_GROUP && x.dueMs - (nowMs ?? 0) < 60000).sort((a, b) => a.dueMs - b.dueMs)[0];
+    return {
+      members: leadMembers().map((c) => ({ id: c.id, name: c.name, role: c.role })),
+      typing: next ? nameOf(next.who).split(" ")[0] : null,
     };
   };
   // Naplánovaná dovolená → Matyáš to dotyčnému napíše na WhatsApp a ten odpoví.
@@ -16333,6 +17195,22 @@ export default function Home() {
     });
   }, [day, leaves]);
 
+  // Nemoc nahlášená dopředu: v den, kdy začíná, se člověk přepne na Nemoc (po jejím konci se vrátí sám v 5:00).
+  useEffect(() => {
+    if (!staffReady) return;
+    setStaff((list) => {
+      let changed = false;
+      const next = list.map((e) => {
+        if (e.sickFrom == null || e.sickFrom > day) return e;
+        changed = true;
+        const until = e.sickUntil ?? e.sickFrom;
+        return day <= until ? { ...e, status: "Nemoc" as Status, sickFrom: undefined, sickUntil: until } : { ...e, sickFrom: undefined, sickUntil: e.status === "Nemoc" ? e.sickUntil : undefined };
+      });
+      return changed ? next : list;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, staffReady]);
+
   // Nový den = nové kontroly.
   useEffect(() => {
     setShiftChecks({});
@@ -16395,16 +17273,16 @@ export default function Home() {
     if (chatContacts(staff).some((c) => c.id === s.empId)) meChat(s.empId, accept ? `Ahoj, máš pravdu – ${dsp.hours} h jsem ti do výkazu doplnil. Díky za podpis.` : "Ahoj, podle čipování to sedí tak, jak je ve výkazu. Prosím podepiš to.");
     setNotice(accept ? `${s.name}: uznáno +${dsp.hours} h, výkaz podepsán.` : `${s.name}: výkaz podepsán s výhradou (výkon −2).`);
   };
-  const submitReport = (week: number, problems: string, plan: string) => {
+  const submitReport = (week: number, problems: string, plan: string, by?: Employee) => {
     if ((office.reports ?? []).some((r) => r.week === week)) return;
     const late = day > week;
     const st = weekStats(week - 7, week - 1);
     const quality = reportQuality(problems, plan, late);
-    const rep: WeekReport = { id: crypto.randomUUID(), week, day, time: clock, late, stats: st, problems: problems.trim(), plan: plan.trim(), quality };
+    const rep: WeekReport = { id: crypto.randomUUID(), week, day, time: clock, late, stats: st, problems: problems.trim(), plan: plan.trim(), quality, ...(by ? { by: by.name } : {}) };
     setOffice((o) => ({ ...o, reports: [...(o.reports ?? []), rep].slice(-30) }));
-    sendToBoss(`Týdenní report za ${dateOf(week - 7)}–${dateOf(week - 1)}: tržby ${money(st.revenue)}, odpisy ${money(st.writeOffs)} (${st.woPct.toFixed(1).replace(".", ",")} %), obsazení směn ${st.staff} %, kontroly ${st.insp}${st.fines ? `, pokuty ${money(st.fines)}` : ""}.\nProblémy: ${problems.trim()}\nPlán: ${plan.trim()}`, "Report");
-    addEvent("✎", quality >= 7 ? "green" : "gold", "Týdenní report odeslán Tomášovi", `pečlivost ${quality}/10${late ? " · pozdě" : ""}`);
-    setNotice(`Report odeslán Tomášovi${late ? " (pozdě)" : ""}. Odpověď najdeš ve WhatsAppu.`);
+    sendToBoss(`${by ? `(Za Matyáše posílá ${by.name}, ${by.role?.toLowerCase() ?? "zástupkyně"}) ` : ""}Týdenní report za ${dateOf(week - 7)}–${dateOf(week - 1)}: tržby ${money(st.revenue)}, odpisy ${money(st.writeOffs)} (${st.woPct.toFixed(1).replace(".", ",")} %), obsazení směn ${st.staff} %, kontroly ${st.insp}${st.fines ? `, pokuty ${money(st.fines)}` : ""}.\nProblémy: ${problems.trim()}\nPlán: ${plan.trim()}`, "Report");
+    addEvent("✎", quality >= 7 ? "green" : "gold", `Týdenní report odeslán Tomášovi${by ? ` (napsala ${by.name.split(" ")[0]})` : ""}`, `pečlivost ${quality}/10${late ? " · pozdě" : ""}`);
+    if (!by) setNotice(`Report odeslán Tomášovi${late ? " (pozdě)" : ""}. Odpověď najdeš ve WhatsAppu.`);
   };
   const saveMeeting = (note: string, rows: { leaderId: string; text: string; due: number }[]) => {
     const mid = crypto.randomUUID();
@@ -16633,6 +17511,8 @@ export default function Home() {
     staff.forEach((e) => (e.reviews ?? []).forEach((rv) => { add(`rv-${rv.id}`, rv.fair ? 10 : -10, `Pohovor: ${e.name}${rv.fair ? "" : " (nespravedlivé hodnocení)"}`); badge("prvni-pohovor"); }));
     staff.filter((e) => e.terminatedDay != null && e.terminatedDay >= started && e.resign).forEach((e) => add(`lf-${e.id}`, -15, `Odešel(a) ${e.name}`));
     remodels.filter((r) => r.state === "Hotovo").forEach((r) => { add(`rm-${r.id}`, 150, "Přestavba prodejny dokončena"); badge("prestavba"); });
+    // Co za tebe vyřešily zástupkyně (Lenka, Markéta).
+    (deputy.acts ?? []).forEach((a) => add(`dp-${a.id}`, a.xp, `${nameOf(a.who).split(" ")[0]}: ${a.text}`.slice(0, 120)));
     // Večer: den bez prošlého zboží a obsazenost směn.
     if (hour >= 21 && !seen.has(`dy-${day}`)) {
       seen.add(`dy-${day}`);
@@ -16663,7 +17543,7 @@ export default function Home() {
     careerSeenRef.current++;
     setCareer(c);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [absHour, clockReady, careerReady, staffReady, officeReady, (ops.evals ?? []).length, (ops.insp ?? []).length, (office.reports ?? []).length, (office.tasks ?? []).filter((t) => t.state === "Hotovo").length, staff.reduce((n, e) => n + (e.reviews ?? []).length, 0), remodels.filter((r) => r.state === "Hotovo").length]);
+  }, [absHour, clockReady, careerReady, staffReady, officeReady, (ops.evals ?? []).length, (ops.insp ?? []).length, (office.reports ?? []).length, (office.tasks ?? []).filter((t) => t.state === "Hotovo").length, staff.reduce((n, e) => n + (e.reviews ?? []).length, 0), remodels.filter((r) => r.state === "Hotovo").length, (deputy.acts ?? []).length]);
   const acceptPromotion = () => {
     if (career.promoted || career.xp < RANKS[RANKS.length - 1].xp) return;
     setCareer((c) => ({ ...c, promoted: day, lastRank: RANKS.length - 1, log: [...c.log, { day, text: "Přijato povýšení na zástupce oblastního manažera", xp: 0 }] }));
@@ -17128,6 +18008,19 @@ export default function Home() {
         made.forEach((m) => { addEvent("!", "red", m.title, m.text); logFor(m.emp.id, {}, m.log); });
       }
     }
+    // Večer (17–21 h) se někdo může omluvit dopředu na zítřek – ze zítřejších směn vypadne hned, ne až ráno.
+    if (S.sickness && hour >= 17 && hour < 21) {
+      const tomorrow = planOfDay(day + 1);
+      const plannedT = new Set(tomorrow.flatMap((s) => s.members.map((m) => m.employeeId)));
+      const ahead = cur.staff
+        .filter((e) => e.terminatedDay == null && !e.guestOf && e.status === "Aktivní" && e.sickFrom == null && plannedT.has(e.id) && chance(pSlots(sickDayP(e, k) * 0.4, 4)))
+        .map((e) => makeSickness(e, day + 1, tomorrow.find((s) => s.members.some((m) => m.employeeId === e.id)), stamp, absHour, true));
+      if (ahead.length) {
+        setStaff((list) => list.map((e) => (e.status === "Aktivní" && e.sickFrom == null ? ahead.find((m) => m.emp.id === e.id)?.emp ?? e : e)));
+        setMails((list) => [...ahead.map((m) => m.mail), ...list]);
+        ahead.forEach((m) => { addEvent("!", "red", m.title, m.text); logFor(m.emp.id, {}, m.log); });
+      }
+    }
     if (S.leaves && hour >= LEAVE_FROM && hour < LEAVE_TO) {
       let list = cur.leaves;
       let room = Math.max(0, LEAVE_MAX_WAITING - list.filter((l) => l.state === "Čeká").length);
@@ -17211,8 +18104,11 @@ export default function Home() {
     let isl = mapLive.current.island; // akční ostrov (staví se v akční dny po zavíračce)
     const repNew: ReportRec[] = [];
     let reqList = cur.reportReqs;
-    const ev = (icon: string, tone: GameEvent["tone"], title: string, text: string, t: number) =>
+    const logNew: ShiftLogItem[] = [];
+    const ev = (icon: string, tone: GameEvent["tone"], title: string, text: string, t: number) => {
       news.unshift({ id: crypto.randomUUID(), icon, tone, title, text, time: `${pad(t % 24)}:00` });
+      logNew.push({ d: Math.floor(t / 24) + 1, m: (t % 24) * 60, icon, title, text });
+    };
     const tx = (d: number, kind: Tx["kind"], category: string, amount: number, note: string, time = "24:00") => {
       txList = [{ id: crypto.randomUUID(), day: d, time, kind, category, amount: Math.round(amount), note }, ...txList].slice(0, 1500);
     };
@@ -17236,7 +18132,7 @@ export default function Home() {
         mailList = mailList.map((m) => (m.dueAt != null && !m.overdue && !m.sent && m.status !== "Vyřešený" ? { ...m, dueAt: m.dueAt + 1 } : m));
         if (h === 0) {
           prods = prods.map((p) => ({ ...p, expires: p.expires + 1 }));
-          emps = emps.map((e) => (e.sickUntil != null ? { ...e, sickUntil: e.sickUntil + 1 } : e));
+          emps = emps.map((e) => (e.sickUntil != null || e.sickFrom != null ? { ...e, sickUntil: e.sickUntil != null ? e.sickUntil + 1 : undefined, sickFrom: e.sickFrom != null ? e.sickFrom + 1 : undefined } : e));
           leaveList = leaveList.map((l) => (l.state === "Čeká" ? { ...l, from: l.from + 1, to: l.to + 1 } : l));
           candList = candList.map((c) => ({ ...c, arrived: c.arrived + 1 }));
         }
@@ -18781,6 +19677,7 @@ export default function Home() {
       setReportReqs((list) => list.map((q) => upd.get(q.id) ?? q));
     }
     if (news.length) setEvents((list) => [...news.slice(0, 12), ...list].slice(0, 30));
+    logShift(logNew);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady]);
 
@@ -19853,7 +20750,7 @@ export default function Home() {
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
                   onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign}
-                  reviewStart={reviewStart ?? day} onReview={giveReview} />
+                  reviewStart={reviewStart ?? day} onReview={giveReview} onAbsence={setAbsence} />
               ) : activePage === "Plán směn" ? (
                 <>
                   <ShiftViewBar view={shiftView} setView={setShiftView} openFixes={openFixes} />
@@ -19949,7 +20846,8 @@ export default function Home() {
                     if (id === BOSS_CHAT) { if (lastMs > bossSeen) setBossSeen(lastMs); }
                     else if (lastMs > (chatSeen[id] ?? 0)) setChatSeen((x) => ({ ...x, [id]: lastMs }));
                   }}
-                  stamp={stamp} aiStatus={aiStatus} group={groupInfo()} onSendGroup={sendGroup} onTake={confirmTake} />
+                  stamp={stamp} aiStatus={aiStatus} group={groupInfo()} onSendGroup={sendGroup} onTake={confirmTake}
+                  lead={leadInfo()} mgr={mgrInfo()} onSendLead={sendLeadGroup} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
