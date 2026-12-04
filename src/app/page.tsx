@@ -486,6 +486,9 @@ function makeEmployees(): Employee[] {
 const initials = (name: string) => name.split(" ").map((part) => part[0]).slice(0, 2).join("");
 const tone = (status: Status) => (status === "Aktivní" ? "working" : status === "Nemoc" ? "ill" : "off");
 const isPresent = (e?: Employee) => !!e && e.status === "Aktivní";
+// Pekař / pekařka podle příjmení (Horáková → pekařka) – do tisku docházky.
+const bakerWord = (e: Employee) => (/(ová|á)$/i.test(e.name.trim().split(" ").pop() ?? "") ? "pekařka" : "pekař");
+const isBaker = (e: Employee, m?: Member) => (m ? m.position === "Pekař" : e.position === "Pekař");
 const ABS_ICON: Partial<Record<Status, string>> = { "Dovolená": "🏖", "Nemoc": "🤒", "Výpomoc": "⇄", "Volno": "○", "Školení": "🎓" };
 
 /*
@@ -1586,7 +1589,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const projPct = proj ? Math.round((proj.v / proj.max) * 100) : 0;
                       return (
                         <tr key={e.id}>
-                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}</small>
+                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
                             {proj && <small style={{ display: "block", fontWeight: projPct >= LIMIT_WARN ? 700 : 400, color: projPct > 100 ? "#b42318" : projPct >= LIMIT_WARN ? "#b54708" : "#667085" }}>{projPct > 100 ? "⛔ " : projPct >= LIMIT_WARN ? "⚠ " : ""}{proj.txt}</small>}
                           </td>
                           {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{"own" in c && c.own ? "*" : ""}</span> : c.t}</td>)}
@@ -1668,7 +1671,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                             const mk = marks(e, m, d);
                             return (
                               <span key={m.employeeId} className={`nm ${out ? "out" : ""}`} title={e.name}>
-                                {short(e.name)}{isBrigadnik(e) && !e.guestOf ? " (B)" : ""}{mid ? ` – ${posMeta(m.position).short}` : ""}{hasOwnTime(m) ? ` ${m.from ?? ""}–${m.to ?? ""}` : ""}
+                                {short(e.name)}{isBrigadnik(e) && !e.guestOf ? " (B)" : ""}{isBaker(e, m) ? ` – ${bakerWord(e)}` : mid ? ` – ${posMeta(m.position).short}` : ""}{hasOwnTime(m) ? ` ${m.from ?? ""}–${m.to ?? ""}` : ""}
                                 {mk && <i> {mk}</i>}{out ? ` – ${e.status.toLowerCase()}` : ""}
                               </span>
                             );
@@ -1715,7 +1718,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                   let hours = 0;
                   return (
                     <tr key={e.id}>
-                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}</small></td>
+                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
                       {days.map((d) => {
                         const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
                         const st = staffOf(d).find((x) => x.id === e.id) ?? e;
@@ -1725,7 +1728,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                           return (
                             <td key={d} className={d === day ? "today" : ""}>
                               <span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span> {hasOwnTime(m) ? <b>{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</b> : `${sh.start}–${sh.end}`}
-                              <div style={{ fontSize: 8.5, color: "#4b5563" }}>{posMeta(m.position).short}{marks(e, m, d) ? ` · ${marks(e, m, d)}` : ""}</div>
+                              <div style={{ fontSize: 8.5, color: "#4b5563" }}>{isBaker(e, m) ? bakerWord(e) : posMeta(m.position).short}{marks(e, m, d) ? ` · ${marks(e, m, d)}` : ""}</div>
                             </td>
                           );
                         }
@@ -14885,7 +14888,7 @@ export default function Home() {
   // Jednorázově (4. 12. 2026, na přání): Hana Horáková pryč ze všech směn – ze šablony týdne i z plánů od dneška dál
   // (dnešní směna, která už běží, zůstane). Do směn ji jde zase zapsat ručně.
   useEffect(() => {
-    const KEY = "hana-horakova-ze-smen-2026-12-04";
+    const KEY = "hana-horakova-nova-ze-smen-v2";
     if (!clockReady || !staffReady || !planReady || !dayPlansReady || !migReady || migDone.includes(KEY)) return;
     // Hany Horákové jsou dvě – jde o tu nově přijatou (pekařka, nástup 4. 12.), kterou to zapsalo do šablony na celý měsíc.
     const hanas = staff.filter((e) => normCz(e.name) === "hana horakova" && e.terminatedDay == null);
