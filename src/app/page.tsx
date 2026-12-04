@@ -14887,7 +14887,11 @@ export default function Home() {
   useEffect(() => {
     const KEY = "hana-horakova-ze-smen-2026-12-04";
     if (!clockReady || !staffReady || !planReady || !dayPlansReady || !migReady || migDone.includes(KEY)) return;
-    const hana = staff.find((e) => normCz(e.name) === "hana horakova");
+    // Hany Horákové jsou dvě – jde o tu nově přijatou (pekařka, nástup 4. 12.), kterou to zapsalo do šablony na celý měsíc.
+    const hanas = staff.filter((e) => normCz(e.name) === "hana horakova" && e.terminatedDay == null);
+    const hana = hanas.find((e) => e.id === "441b72c1-bdbc-464c-b7e4-4cfc8a0a132b")
+      ?? hanas.find((e) => plan.some((s) => s.members.some((m) => m.employeeId === e.id)))
+      ?? [...hanas].sort((a, b) => (b.hiredDay ?? 0) - (a.hiredDay ?? 0))[0];
     setMigDone((l) => [...l, KEY]);
     if (!hana) { setNotice("Hanu Horákovou jsem mezi zaměstnanci nenašel – ze směn se nic nemazalo."); return; }
     let n = 0;
@@ -14900,7 +14904,7 @@ export default function Home() {
     setPlan((list) => strip(list));
     setDayPlans((dp: Record<string, Shift[]>) => Object.fromEntries(Object.entries(dp).map(([k, v]) => [k, Number(k) >= day ? strip(v as Shift[], Number(k)) : v])));
     logFor(hana.id, {}, `${stamp} · Odebrána ze všech směn (šablona i plány od dneška)`);
-    addEvent("×", "gold", "Hana Horáková odebrána ze směn", "Ze šablony týdne i ze všech plánů od dneška dál");
+    addEvent("×", "gold", "Hana Horáková (nová pekařka) odebrána ze směn", "Ze šablony týdne i ze všech plánů od dneška dál");
     setNotice("Hana Horáková je odebraná ze všech směn (šablona týdne i plány od dneška dál).");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clockReady, staffReady, planReady, dayPlansReady, migReady]);
