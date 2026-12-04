@@ -50,6 +50,7 @@ const K = {
   sales: "sms-product-sales-v1", // prodané kusy po dnech (zapisuje hra) – historie položky
   map: "sms-store-map-v1", // mapa prodejny: denik teplot HACCP (zapisuje hra)
   layout: "sms-store-layout-v1", // rozložení prodejny (regály) – „Kde to je?“
+  papers: "sms-papers-v1", // papírování (zapisuje hra) – stažení výrobků z prodeje (recall)
 };
 const USER_KEY = "sms-terminal-user";
 const SYNC_MS = 8000;
@@ -105,6 +106,9 @@ type TPalCheck = { id: string; day: number; at: number; by: string; what: string
 type TPal = { pallets: TPallet[]; rack: { id: string; productId: string; qty: number; booked: number; day: number; by: string }[]; jobs: { id: string; palletId: string; employeeId: string; truckId: string; startMs: number; durationMs: number }[]; diffs?: { id: string; name: string; how: string; day: number }[]; checks?: TPalCheck[] };
 type Ops = { bake?: Record<string, BakeDay>; rescue?: Record<string, { bags: number; sold: number; units: number; by: string }>; pal?: TPal };
 
+// Stažení výrobku z prodeje (recall) – vyhlašuje hra v Dokumentech, Zebra ho potvrdí úkonem „recall“.
+type TRecall = { id: string; day: number; h: number; productId: string; name: string; category: string; batch: string; reason: string; dueH: number; state: string; who?: string; qty?: number };
+
 type RoleKey = "zam" | "pokl" | "sklad" | "zast" | "ved";
 const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLADNÍ", sklad: "SKLADNÍK", zast: "ZÁSTUPCE VEDOUCÍHO", ved: "VEDOUCÍ PRODEJNY" };
 
@@ -113,7 +117,7 @@ type Proof = "scan" | "count" | "photo" | "none";
 type ActType =
   | "scan" | "price" | "restock" | "missing" | "count" | "writeoff" | "expiry" | "discount"
   | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label" | "gap"
-  | "order" | "pallet" | "aptzas" | "aptcount";
+  | "order" | "pallet" | "aptzas" | "aptcount" | "recall";
 type TAction = {
   id: string; at: number; day: number;
   by: string; byName: string; role: RoleKey;
@@ -139,7 +143,7 @@ const ACT_LABEL: Record<ActType, string> = {
   writeoff: "Odpis", expiry: "Kontrola expirace", discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží",
   bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny", fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
   rescue: "Tašky (O+Z / pečivo)", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
-  order: "Do objednávky", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu",
+  order: "Do objednávky", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje",
 };
 const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"];
 
@@ -148,13 +152,14 @@ const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácen�
 /* ================================================================== */
 type ModuleKey =
   | "scan" | "price" | "restock" | "inventory" | "expiry" | "writeoff" | "receive" | "tasks" | "chat" | "fault"
-  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels" | "where" | "gaps" | "history" | "haccp" | "pallets";
+  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels" | "where" | "gaps" | "history" | "haccp" | "pallets" | "recall";
 const ALL: RoleKey[] = ["zam", "pokl", "sklad", "zast", "ved"];
 const FLOOR: RoleKey[] = ["zam", "sklad", "zast", "ved"]; // lidé na ploše (bez pokladních)
 const STOCK: RoleKey[] = ["sklad", "zast", "ved"];
 const LEAD: RoleKey[] = ["zast", "ved"];
 const MODULES: { key: ModuleKey; label: string; icon: string; roles: RoleKey[] }[] = [
   { key: "scan", label: "Skenovat zboží", icon: "▥", roles: ALL },
+  { key: "recall", label: "Stažení z prodeje", icon: "⚠", roles: FLOOR },
   { key: "where", label: "Kde to je?", icon: "⌖", roles: ALL },
   { key: "history", label: "Historie položky", icon: "↺", roles: ALL },
   { key: "price", label: "Kontrola cen", icon: "Kč", roles: ALL },
@@ -303,8 +308,8 @@ const STOCK_TYPES: ActType[] = ["restock", "bake", "writeoff", "count", "discoun
 /*  Synchronizace s databází                                           */
 /* ================================================================== */
 type HaccpRec = { unit: string; slot: string; value: number; by: string; time: string };
-type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops; labels: Record<string, number>; sales: Record<string, Record<string, number>>; haccp: Record<string, HaccpRec[]>; layout: unknown };
-const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {}, labels: {}, sales: {}, haccp: {}, layout: null };
+type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops; labels: Record<string, number>; sales: Record<string, Record<string, number>>; haccp: Record<string, HaccpRec[]>; layout: unknown; recalls: TRecall[] };
+const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {}, labels: {}, sales: {}, haccp: {}, layout: null, recalls: [] };
 const obj = <T,>(x: unknown, fallback: T): T => (x && typeof x === "object" && !Array.isArray(x) ? (x as T) : fallback);
 
 const mergeActions = (a: TAction[], b: TAction[]): TAction[] => {
@@ -356,6 +361,7 @@ function useSync() {
         sales: obj<Record<string, Record<string, number>>>(get(K.sales), {}),
         haccp: obj<Record<string, HaccpRec[]>>(obj<{ haccp?: unknown }>(get(K.map), {}).haccp, {}),
         layout: get(K.layout) ?? null,
+        recalls: arr<TRecall>(obj<{ recalls?: unknown }>(get(K.papers), {}).recalls),
       });
       // Úkony a záznamy: sloučit, co má toto zařízení, s tím, co je v databázi (jiný terminál mohl přidat své).
       const remoteA = arr<TAction>(get(K.actions));
@@ -1855,6 +1861,7 @@ function ResultsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
 }
 
 function describe(a: TAction) {
+  if (a.type === "recall") return `${a.productName || ""} · staženo z prodeje${a.qty != null ? ` ${a.qty} ks` : ""}${a.reason ? ` (šarže ${a.reason})` : ""}`;
   const q = a.qty != null ? ` · ${a.qty}${a.type === "discount" ? " %" : a.type === "check" ? " °C" : a.type === "price" ? " Kč" : " ks"}` : "";
   switch (a.type) {
     case "count": return `${a.productName} · regál ${a.qty}, sklad ${a.qty2}${a.note ? ` (${a.note})` : ""}`;
@@ -1908,7 +1915,7 @@ function ActivityScreen({ ctx }: { ctx: Ctx }) {
           <div style={{ fontSize: 15, marginTop: 4 }}>{describe(a)}</div>
           <div style={{ ...S.small, marginTop: 4 }}>
             {a.byName} ({ROLE_LABEL[a.role].toLowerCase()}) · {a.day === ctx.day ? "dnes" : dateOfDay(ctx.start, a.day)} {hm(a.at)}
-            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["missing", "fault", "inspect", "msg", "price", "gap", "label", "order", "pallet", "aptzas", "aptcount"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
+            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["recall", "missing", "fault", "inspect", "msg", "price", "gap", "label", "order", "pallet", "aptzas", "aptcount"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
           </div>
           {a.photo && <button onClick={() => setPhoto(a.photo || "")} style={{ ...S.btn2, minHeight: 40, marginTop: 8, fontSize: 14 }}>📷 Zobrazit fotku</button>}
         </div>
@@ -2404,6 +2411,56 @@ function Login({ staff, onPick, loaded, state }: { staff: Employee[]; onPick: (e
   );
 }
 
+
+/* ================================================================== */
+/*  Stažení z prodeje (recall) – šarže z centrály                      */
+/* ================================================================== */
+function RecallScreen({ ctx }: { ctx: Ctx }) {
+  const [sel, setSel] = useState<{ id: string; via: Via } | null>(null);
+  const done = new Set(ctx.actions.filter((a) => a.type === "recall").map((a) => a.ref));
+  const open = ctx.snap.recalls.filter((r) => (r.state === "Nové" || r.state === "Stahuje se") && !done.has(r.id));
+  const past = ctx.snap.recalls.filter((r) => !open.includes(r)).slice(-6).reverse();
+  const r = open.find((x) => x.id === sel?.id) || null;
+  const p = r ? ctx.products.find((x) => x.id === r.productId) || null : null;
+  const ok = useVerify(ctx, p, sel ? sel.via : null);
+  const hh = (abs: number) => `${pad(abs % 24)}:00`;
+  if (r) return (
+    <>
+      <div style={{ ...S.card, borderColor: C.red, borderWidth: 2 }}>
+        <div style={{ ...S.h2, color: C.red }}>⚠ {r.name}</div>
+        <div style={{ fontSize: 15, marginTop: 4 }}>Šarže <b>{r.batch}</b> · stáhnout do <b>{hh(r.dueH)}</b></div>
+        <div style={{ ...S.small, marginTop: 4 }}>Důvod: {r.reason}</div>
+        <div style={{ ...S.small, marginTop: 6 }}>Projdi regál, sklad i aptzas. Zboží dej stranou do skladu s cedulkou „NEPRODÁVAT – RECALL“.</div>
+      </div>
+      {p ? <ProductCard p={p} day={ctx.day} /> : <Empty text="Zboží už v systému není." />}
+      <VerifyNote ok={ok} />
+      {!ok && <ProductFinder ctx={ctx} filter={(x) => x.id === r.productId} onPick={(_x, via) => setSel({ id: r.id, via })} />}
+      <Btn color={C.red} onClick={() => { ctx.act("recall", ok ? "scan" : "none", { ...(p ? pInfo(p) : { productId: r.productId, productName: r.name }), ref: r.id, qty: p ? p.shelf + p.warehouse : 0, reason: r.batch }); ctx.toast("Staženo – protokol se zapíše ve hře", "ok"); setSel(null); }}>
+        Staženo z regálu i skladu{p ? ` (${p.shelf + p.warehouse} ks)` : ""}
+      </Btn>
+      <Btn kind="ghost" onClick={() => setSel(null)}>Zpět</Btn>
+    </>
+  );
+  return (
+    <>
+      {open.length === 0 && <Empty text="Žádné stažení z prodeje. 👍" />}
+      {open.map((x) => (
+        <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.card, textAlign: "left", fontFamily: "inherit", borderColor: C.red, borderWidth: 2, cursor: "pointer", color: C.ink }}>
+          <div style={{ fontSize: 17, fontWeight: 800, color: C.red }}>⚠ {x.name}</div>
+          <div style={{ fontSize: 14, marginTop: 4 }}>Šarže {x.batch} · do {hh(x.dueH)}{x.state === "Stahuje se" && x.who ? ` · pověřen(a) ${x.who}` : ""}</div>
+          <div style={{ ...S.small, marginTop: 2 }}>{x.reason}</div>
+        </button>
+      ))}
+      {past.length > 0 && (
+        <div style={S.card}>
+          <div style={S.h2}>Dřívější</div>
+          {past.map((x) => <div key={x.id} style={{ ...S.small, marginTop: 6 }}>{x.name} · {x.batch} · {done.has(x.id) && x.state !== "Staženo" ? "staženo, čeká na hru" : x.state}{x.who ? ` · ${x.who}` : ""}</div>)}
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function TerminalPage() {
   const { snap, actions, records, state, loaded, post, save } = useSync();
   const [userId, setUserId] = useState<string | null>(null);
@@ -2483,6 +2540,8 @@ export default function TerminalPage() {
   const mod = MODULES.find((m) => m.key === screen);
   const allowed = MODULES.filter((m) => m.roles.includes(role));
   const myTasks = records.filter((r) => r.kind === "task" && r.state === "open" && (r.assignee === user.id || r.assignee === "all")).length;
+  const doneRecall = new Set(actions.filter((a) => a.type === "recall").map((a) => a.ref));
+  const openRecalls = snap.recalls.filter((r) => (r.state === "Nové" || r.state === "Stahuje se") && !doneRecall.has(r.id)).length;
   const clock = now ?? 0; // po přihlášení je čas vždy načtený
   const hour = new Date(clock).getHours();
   const syncColor = state === "uloženo" ? "#4ade80" : state === "offline" ? "#f87171" : "#fbbf24";
@@ -2545,11 +2604,15 @@ export default function TerminalPage() {
                   </div>
                 );
               })()}
+              {openRecalls > 0 && can(role, "recall") && (
+                <button onClick={() => setScreen("recall")} style={{ ...S.card, borderColor: C.red, borderWidth: 3, textAlign: "left", fontFamily: "inherit", color: C.red, fontWeight: 800, fontSize: 17, cursor: "pointer" }}>⚠ STAŽENÍ Z PRODEJE ({openRecalls}) – otevři a stáhni šarži</button>
+              )}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 {allowed.map((m) => (
                   <button key={m.key} onClick={() => setScreen(m.key)} style={{ ...S.card, minHeight: 92, textAlign: "left", cursor: "pointer", fontFamily: "inherit", position: "relative", display: "flex", flexDirection: "column", justifyContent: "space-between", color: C.ink }}>
                     <span style={{ fontSize: 26, color: C.blue, fontWeight: 800 }}>{m.icon}</span>
                     <span style={{ fontSize: 16, fontWeight: 800 }}>{m.label}</span>
+                    {m.key === "recall" && openRecalls > 0 && <span style={{ position: "absolute", top: 8, right: 8, background: C.red, color: "#fff", borderRadius: 12, minWidth: 24, height: 24, fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{openRecalls}</span>}
                     {m.key === "tasks" && myTasks > 0 && <span style={{ position: "absolute", top: 8, right: 8, background: C.red, color: "#fff", borderRadius: 12, minWidth: 24, height: 24, fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{myTasks}</span>}
                   </button>
                 ))}
@@ -2580,6 +2643,7 @@ export default function TerminalPage() {
           {screen === "history" && can(role, "history") && <HistoryScreen ctx={ctx} />}
           {screen === "haccp" && can(role, "haccp") && <HaccpScreen ctx={ctx} />}
           {screen === "pallets" && can(role, "pallets") && <PalletsScreen ctx={ctx} />}
+          {screen === "recall" && can(role, "recall") && <RecallScreen ctx={ctx} />}
         </div>
 
         {checkPop && (

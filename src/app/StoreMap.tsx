@@ -27,7 +27,7 @@ export type RoomKind = "plocha" | "vestibul" | "sklad" | "pucko" | "rampa" | "pe
 export type MapRoom = { id: string; kind: RoomKind; name: string; x: number; y: number; w: number; d: number };
 export type FixKind =
   | "regal" | "mopro" | "maso" | "oz" | "akce" | "mrazak" | "pec" | "pecivo" | "kasa" | "sco" | "vykup" | "dvere"
-  | "vozik" | "pucka" | "mop" | "paleta" | "skladregal" | "chladbox" | "mriz" | "kamion" | "stul" | "skrinky" | "trezor" | "tiskarna";
+  | "vozik" | "pucka" | "mop" | "paleta" | "skladregal" | "chladbox" | "mriz" | "kamion" | "stul" | "skrinky" | "trezor" | "tiskarna" | "lis";
 export type MapDil = { label: string; ids: string[] };
 export type MapFixture = { id: string; kind: FixKind; name: string; x: number; y: number; w: number; d: number; dily?: MapDil[]; equipIds?: string[] };
 export type StoreLayout = { v: 1; rooms: MapRoom[]; fixtures: MapFixture[] };
@@ -93,6 +93,7 @@ const FIX: Record<FixKind, FixDef> = {
   skrinky: { name: "Skříňky", w: 6, d: 1, h: 34, color: "#9aa6b2", build: true },
   trezor: { name: "Trezor", w: 1, d: 1, h: 20, color: "#454b55", build: true },
   tiskarna: { name: "Tiskárna cenovek", w: 1, d: 1, h: 10, color: "#59606b", equip: ["tisk"], build: true },
+  lis: { name: "Lis na karton", w: 3, d: 2.5, h: 38, color: "#7d8f6a", build: true },
 };
 
 const R = (id: string, kind: RoomKind, x: number, y: number, w: number, d: number, name?: string): MapRoom =>
@@ -150,8 +151,11 @@ export const defaultLayout = (): StoreLayout => ({
     F("f-stul2", "stul", 9, 32, 3, 2, { name: "Pracovní stůl" }),
     F("f-trezor", "trezor", 12.5, 30, 1, 1),
     F("f-tisk", "tiskarna", 8, 30, 1, 1),
+    F("f-lis", "lis", 10, 14, 3, 2.5),
   ],
 });
+// Lis na karton do už uloženého rozložení (starší hry ho nemají) – místo ve skladu vedle regálu.
+export const lisFixture = (): MapFixture => F("f-lis", "lis", 10, 14, 3, 2.5);
 export const emptyMapState = (): MapState => ({ tick: "", dirt: [], jobs: [], sco: [], battery: 100, water: 0, bottles: 20, mat: 10, recvDay: 0, v2: true });
 
 export const isStoreLayout = (x: unknown): boolean => {
@@ -594,6 +598,8 @@ export type StoreMapProps = {
   onCleanBakery?: (ids?: string[]) => void; // poslat uklidit pekárnu (bez id = všechno)
   pallets?: PalletPins; // palety ze závozu a aptzas (drží page.tsx)
   newGoods?: MapProduct[]; // nové zboží po přestavbě, které ještě nemá místo v regálu (NOVÉ ZBOŽÍ 📦)
+  waste?: { lis: number; bales: number; bio: number; vzp: number }; // lis na karton a odpad (drží page.tsx – Dokumenty)
+  onBale?: () => void; // vylisovat balík kartonu
 };
 export type PalletPins = { cold: number; dry: number; apt: number; rack: number; moving: number }; // palety k rozvozu (kilka / sklad), aptzasy, položky v regálu aptzasu, právě se veze
 export type BakeMessPin = { id: string; text: string; icon: string; tongs: boolean; hours: number };
@@ -777,6 +783,12 @@ export default function StoreMap(props: StoreMapProps) {
     }
     if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return <Pin tone="amber" text="🏷 postavit akci" />;
     if (f.kind === "mriz" && recvDue) return <Pin tone="amber" text="📦 přejímka" />;
+    if (f.kind === "lis" && props.waste) {
+      const w = props.waste;
+      if (w.lis >= 100) return <Pin tone="red" text="📦 lis plný" />;
+      if (w.bales >= 6) return <Pin tone="amber" text={`balíky ${w.bales}`} />;
+      return w.lis >= 75 ? <Pin tone="amber" text={`lis ${Math.round(w.lis)} %`} /> : null;
+    }
     const pp = props.pallets;
     if (f.kind === "chladbox") return pp && pp.cold ? <Pin tone="amber" text={`❄ ${pp.cold} ${pp.cold === 1 ? "paleta" : pp.cold < 5 ? "palety" : "palet"} k rozvozu`} /> : null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
     if (f.kind === "paleta" && pp && f.id === firstPaleta) {
@@ -1209,6 +1221,7 @@ function InfoPanel(p: InfoProps) {
           <button style={{ ...BTN_SM, marginTop: 8 }} onClick={() => p.onOpenPage("Zásoby a zboží")}>Palety a aptzas</button>
         </Sect>
       )}
+      {f.kind === "lis" && <LisPanel p={p} />}
       {f.kind === "kamion" && <Note>Kamion stojí u rampy mezi 5:00 a 8:00, když přiváží ranní závoz.</Note>}
       {f.kind === "kasa" && <button style={{ ...BTN, marginTop: 8 }} onClick={() => p.onOpenPage("Provoz")}>Otevřít Pokladny a fronty</button>}
       {f.kind === "pec" && <BakePanel p={p} />}
@@ -1268,6 +1281,8 @@ function Overview({ p }: { p: InfoProps }) {
     const fx = layout.fixtures.find((f) => f.kind === (pp.cold ? "chladbox" : "paleta"));
     probs.push({ text: `Palety k rozvozu: ${pp.cold + pp.dry}${pp.cold ? ` (${pp.cold} v kilce)` : ""}`, tone: p.hour >= 8 ? "red" : "amber", go: () => fx && p.setSel({ type: "fixture", id: fx.id }) });
   }
+  const lisF = layout.fixtures.find((f) => f.kind === "lis");
+  if (lisF && p.waste && p.waste.lis >= 100) probs.push({ text: "Lis na karton je plný – karton se hromadí ve skladu", tone: "red", go: () => p.setSel({ type: "fixture", id: lisF.id }) });
   const mriz = layout.fixtures.find((f) => f.kind === "mriz");
   if (mriz && p.recvDue) probs.push({ text: "Púčko: ranní dodávka čeká na přejímku", tone: "amber", go: () => p.setSel({ type: "fixture", id: mriz.id }) });
   probs.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === "red" ? -1 : 1));
@@ -1306,6 +1321,7 @@ function RoomPanel({ r, p }: { r: MapRoom; p: InfoProps }) {
     </Sect>
   );
   if (r.kind === "sklad" || r.kind === "rampa") {
+    const lisHere = p.layout.fixtures.some((f) => f.kind === "lis");
     const canFill = products.filter((x) => x.warehouse > 0 && x.shelf <= Math.ceil(x.min * 1.5) && !p.taskOf(x.id));
     const missing = products.filter((x) => x.warehouse === 0 && x.shelf <= x.min && !x.rescue);
     const next = products.filter((x) => x.orderAt != null).map((x) => x.orderAt as number).sort((a, b) => a - b)[0];
@@ -1316,6 +1332,7 @@ function RoomPanel({ r, p }: { r: MapRoom; p: InfoProps }) {
         <Sect title="Nejbližší dodávka">
           <Note>{next != null ? `${Math.floor(next / 24) + 1 === day ? "Dnes" : `Den ${Math.floor(next / 24) + 1}`} v ${String(next % 24).padStart(2, "0")}:00 · ${nextItems} položek` : "Nic není objednané."}</Note>
         </Sect>
+        {r.kind === "sklad" && lisHere && <LisPanel p={p} />}
         {r.kind === "sklad" && (
           <>
             <Sect title={`Jde doplnit ze skladu (${canFill.length})`}>
@@ -1404,6 +1421,21 @@ function PuckaPanel({ p }: { p: InfoProps }) {
       {empty ? <Progress job={empty} now={p.now} label={`${p.nameOf(empty.employeeId)} vylévá vodu`} /> : state.water > 0 && !using && (
         <WorkerPick workers={p.freeWorkers} prefer={(w) => !w.cash} label="Vylít vodu" onGo={(id) => p.startJob("empty", "pucka", id, 2)} />
       )}
+    </Sect>
+  );
+}
+
+function LisPanel({ p }: { p: InfoProps }) {
+  const w = p.waste;
+  if (!w) return <Note>Lis na karton – stav najdeš v Dokumentech → Odpad a karton.</Note>;
+  const l = Math.min(100, Math.round(w.lis));
+  return (
+    <Sect title="Lis na karton">
+      <div style={{ fontSize: 13 }}>Plný na <strong style={{ color: l >= 100 ? "#b42318" : l >= 75 ? "#a15c07" : "#16743a" }}>{l} %</strong>{l >= 100 ? " – karton se hromadí!" : ""} · balíků u rampy: <strong>{w.bales}</strong></div>
+      <div style={{ height: 6, background: "#e4e7ec", borderRadius: 3, margin: "5px 0" }}><div style={{ width: `${l}%`, height: 6, background: l >= 100 ? "#d92d20" : l >= 75 ? "#dc8a07" : "#16a34a", borderRadius: 3 }} /></div>
+      {l >= 100 && p.onBale && <button style={BTN_SM} onClick={p.onBale}>Vylisovat balík</button>}
+      <Note>Karton odváží výkupce v pondělí a ve čtvrtek. Bioodpad {Math.round(w.bio)} kg · maso pro kafilerii {Math.round(w.vzp)} kg.</Note>
+      <button style={{ ...BTN_SM, marginTop: 4 }} onClick={() => p.onOpenPage("Dokumenty")}>Odvozní lístky v Dokumentech</button>
     </Sect>
   );
 }

@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
-import StoreMap, { defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing } from "./StoreMap";
+import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing } from "./StoreMap";
 import type { HaccpRec } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
 
@@ -14466,7 +14466,7 @@ const TERM_LABEL: Record<string, string> = {
   discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží", bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny",
   fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
   rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
-  order: "Do objednávky", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu",
+  order: "Do objednávky", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje",
 };
 // Měření teplot z terminálu (Úklid a hygiena → HACCP) se zapíše i do deníku teplot v Obchodě.
 const TERM_HACCP: Record<string, string> = { "haccp-mopro": "mopro", "haccp-maso": "maso", "haccp-ovo": "ovo", "haccp-mraz": "mraz" };
@@ -18547,6 +18547,8 @@ export default function Home() {
         }
       } else if (a.type === "order") {
         if (p) addToCart(p, a.qty, a.byName);
+      } else if (a.type === "recall" && a.ref) {
+        palActs.push(() => recallFromZebra(a.ref as string, a.byName, a.proof === "scan"));
       } else if (a.type === "pallet" && a.ref) {
         palActs.push(() => { if (startPallet(a.ref as string, a.by, a.reason || undefined, true)) addEvent("📦", "gold", "Zebra: rozvoz palety", `${a.byName} · ${a.note ?? ""}`); else addEvent("📦", "red", "Zebra: rozvoz se nespustil", `${a.byName} · ${a.note ?? ""} – paleta už jede, nebo není volný paleťák`); });
       } else if (a.type === "aptzas" && a.ref) {
@@ -18958,6 +18960,22 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, papersReady, clockReady, staffReady, productsReady, planReady, papers.start]);
 
+  // Starší uložené rozložení prodejny nemá lis na karton – doplní se jednou do skladu.
+  useEffect(() => {
+    if (!storeLayoutReady || storeLayout.fixtures.some((f) => f.kind === "lis")) return;
+    setStoreLayout((l) => (l.fixtures.some((f) => f.kind === "lis") ? l : { ...l, fixtures: [...l.fixtures, lisFixture()] }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeLayoutReady]);
+  // Zebra: někdo ze směny potvrdil stažení šarže (úkon „recall“).
+  const recallFromZebra = (ref: string, byName: string, scanned: boolean) => {
+    const r = (papers.recalls ?? []).find((x) => x.id === ref);
+    if (!r || r.state === "Staženo" || r.state === "Nesplněno") return;
+    const res = pullProduct(r.productId);
+    upd0("recalls", (l) => l.map((x) => (x.id === ref ? { ...x, state: "Staženo", who: `${byName} (Zebra)`, doneH: absHour, ...res } : x)));
+    addEvent("✓", "green", `Zebra: staženo z prodeje – ${r.name}`, `${res.qty} ks · ${byName}${scanned ? " · ověřeno skenem" : " · jen potvrzeno"}`);
+  };
+  const upd0 = <K extends keyof PapersState>(key: K, fn: (v: NonNullable<PapersState[K]>) => NonNullable<PapersState[K]>) =>
+    setPapers((p) => ({ ...p, [key]: fn((p[key] ?? []) as NonNullable<PapersState[K]>) }));
   const paperAct = (action: string, id: string, arg?: string) => {
     const me = "Matyáš Tibitanzl";
     const upd = <K extends keyof PapersState>(key: K, fn: (v: NonNullable<PapersState[K]>) => NonNullable<PapersState[K]>, empty: NonNullable<PapersState[K]>) =>
@@ -21905,6 +21923,7 @@ export default function Home() {
                   sheetBlock={sheetBlock} onOpenSheets={() => { setOfficeTab("Výkazy k podpisu"); setActivePage("Kancelář"); }} />
               ) : activePage === "Obchod" ? (
                 <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState} newGoods={newGoods.items}
+                  waste={{ lis: papers.lis ?? 0, bales: papers.bales ?? 0, bio: papers.bio ?? 0, vzp: papers.vzp ?? 0 }} onBale={() => paperAct("waste-bale", "")}
                   bakeMess={(ops.bakeMess ?? []).map((x) => ({ id: x.id, text: BAKE_MESS_INFO[x.kind].text, icon: BAKE_MESS_INFO[x.kind].icon, tongs: x.kind === "kleště", hours: Math.max(0, absHour - x.since) }))}
                   onCleanBakery={cleanBakery}
                   pallets={{ cold: palState.pallets.filter((x) => x.stage === "nová" && x.kind !== "APTZAS" && PAL_INFO[x.kind].cold && !palState.jobs.some((j) => j.palletId === x.id)).length,
