@@ -14882,6 +14882,29 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [staffReady, planReady, dayPlansReady, migReady, staff]);
 
+  // Jednorázově (4. 12. 2026, na přání): Hana Horáková pryč ze všech směn – ze šablony týdne i z plánů od dneška dál
+  // (dnešní směna, která už běží, zůstane). Do směn ji jde zase zapsat ručně.
+  useEffect(() => {
+    const KEY = "hana-horakova-ze-smen-2026-12-04";
+    if (!clockReady || !staffReady || !planReady || !dayPlansReady || !migReady || migDone.includes(KEY)) return;
+    const hana = staff.find((e) => normCz(e.name) === "hana horakova");
+    setMigDone((l) => [...l, KEY]);
+    if (!hana) { setNotice("Hanu Horákovou jsem mezi zaměstnanci nenašel – ze směn se nic nemazalo."); return; }
+    let n = 0;
+    const strip = (list: Shift[], d?: number) => list.map((sh) => {
+      if (d === day && !isOvernight(sh) && nowMin >= toMin(sh.start)) return sh; // už běží
+      const members = sh.members.filter((m) => m.employeeId !== hana.id);
+      n += sh.members.length - members.length;
+      return members.length === sh.members.length ? sh : { ...sh, members };
+    });
+    setPlan((list) => strip(list));
+    setDayPlans((dp: Record<string, Shift[]>) => Object.fromEntries(Object.entries(dp).map(([k, v]) => [k, Number(k) >= day ? strip(v as Shift[], Number(k)) : v])));
+    logFor(hana.id, {}, `${stamp} · Odebrána ze všech směn (šablona i plány od dneška)`);
+    addEvent("×", "gold", "Hana Horáková odebrána ze směn", "Ze šablony týdne i ze všech plánů od dneška dál");
+    setNotice("Hana Horáková je odebraná ze všech směn (šablona týdne i plány od dneška dál).");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockReady, staffReady, planReady, dayPlansReady, migReady]);
+
   // Od 8. 12. si zástupkyně (Lenka, Markéta) zapisuje manažer do směn sám – jednou se smažou z ranních
   // a odpoledních ve šabloně a v plánech od 8. 12. dál. Dny do 7. 12. zůstanou, jak jsou.
   useEffect(() => {
