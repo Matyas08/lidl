@@ -14801,14 +14801,9 @@ export default function Home() {
       history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` }, { day, text: `Podepsána ${contract === "HPP" ? "pracovní smlouva" : contract === "DPP" ? "dohoda o provedení práce" : "dohoda o pracovní činnosti"}` }],
     };
     setStaff((list) => [...list, employee]);
-    const target = safePlan.find((s) => coverageOf(s.members, employees, needsOf(s)).missing.some((m) => m.position === position));
-    if (target) {
-      setAllPlans((list) => list.map((s) => (s.id === target.id && !s.members.some((m) => m.employeeId === id) ? { ...s, members: [...s.members, { employeeId: id, position, coversCash: false }] } : s)));
-    }
-    addEvent("♙", "green", `Nástup: ${name}`, `${contract} · ${role ? `${role} · ` : ""}${position}${target ? ` · ${target.name} směna` : ""}`);
-    setNotice(target
-      ? `${name} nastoupil(a) a byl(a) automaticky zařazen(a) na směnu ${target.name} (${position}), kde tahle pozice chyběla. Smlouvu najdeš v profilu (📄 Smlouva).`
-      : `${name} nastoupil(a). Žádné směně tahle pozice nechybí – zařaď ho/ji ručně v Plánu směn. Smlouvu najdeš v profilu (📄 Smlouva).`);
+    // Nový člověk se do směn sám nezapisuje (dřív se dal do šablony a tím na celý měsíc) – zařadíš ho v Docházce sám.
+    addEvent("♙", "green", `Nástup: ${name}`, `${contract} · ${role ? `${role} · ` : ""}${position}`);
+    setNotice(`${name} nastoupil(a). Do směn ho/ji zařaď v Docházce na dny, které chceš. Smlouvu najdeš v profilu (📄 Smlouva).`);
   };
 
   const terminateEmployee = (id: string) => {
