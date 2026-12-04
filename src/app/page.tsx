@@ -16321,7 +16321,16 @@ export default function Home() {
           }
           const added = () => extra.get(d)?.get(s0.id) ?? [];
           const cur = (): Shift => ({ ...s0, members: [...s0.members, ...added()] });
-          const covNow = () => coverageOf(cur().members, st, needsOf(s0));
+          // Kdo je zapsaný ve směně, která ještě nezačala, se počítá jako přítomný – nepřítomné ze směn vyřazuje hlídání
+          // nepřítomných. U běžící směny se bere skutečný stav, ale ne „starý“ (nemoc už skončila, jen odbíhá na školení).
+          const inShift = new Set(s0.members.map((m) => m.employeeId));
+          const covStaff: Employee[] = st.map((e) => {
+            if (!inShift.has(e.id) || e.status === "Aktivní") return e;
+            if (!late) return { ...e, status: "Aktivní" as Status };
+            if (e.status === "Školení" || (e.status === "Nemoc" && e.sickUntil != null && e.sickUntil < d)) return { ...e, status: "Aktivní" as Status };
+            return e;
+          });
+          const covNow = () => coverageOf(cur().members, covStaff, needsOf(s0));
           if (!covNow().missing.length) return;
           const len = shiftHours(s0);
           const pickFor = (pos: Position, alt?: Position) => st
