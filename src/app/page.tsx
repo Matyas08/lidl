@@ -16273,7 +16273,11 @@ export default function Home() {
     if (!clockReady || !deputyReady || !staffReady || !planReady || !dayPlansReady || !officeReady || !productsReady || !leavesReady || !loansReady || !leadGrp.init) return;
     if ({ ...DEFAULT_AUTO, ...autoSettings }.deputyAuto === false) return;
     const deps = depOnDuty();
-    if (!deps.length) return;
+    // Docházku (díry ve směnách) řeší i z domu – když nejsou na směně, mají volno nebo dovolenou.
+    const allDeps = DEPUTY_IDS.map((id) => staff.find((e) => e.id === id)).filter((e): e is Employee => !!e && e.terminatedDay == null);
+    if (!allDeps.length) return;
+    const gapDeps = deps.length ? deps : allDeps;
+    const gapDep = (i = 0) => gapDeps[i % gapDeps.length];
     const keys: Record<string, number> = { ...(deputy.keys ?? {}) };
     const has = (k: string) => keys[k] != null;
     const mark = (k: string) => { keys[k] = absHour; };
@@ -16338,7 +16342,7 @@ export default function Home() {
             extra.set(d, dm);
             patches.push({ d, shiftId: s0.id, m });
             lines.push(`${x.e.name} → ${offerDayLabel(d)} ${s0.name.toLowerCase()}${late ? ` (od ${late})` : ""}, ${x.as.toLowerCase()}`);
-            logFor(x.e.id, {}, `${first(dep())} tě zapsala na směnu: ${offerDayLabel(d)} ${s0.name} ${late ?? s0.start}–${s0.end} (${x.as})`);
+            logFor(x.e.id, {}, `${first(gapDep())} tě zapsala na směnu: ${offerDayLabel(d)} ${s0.name} ${late ?? s0.start}–${s0.end} (${x.as})`);
           };
           const tried = new Set<string>();
           for (let guard = 0; guard < 12; guard++) {
@@ -16361,7 +16365,7 @@ export default function Home() {
         });
       });
       if (patches.length) {
-        const who = dep();
+        const who = gapDep();
         setDayPlans((dp) => {
           const next = { ...dp };
           patches.forEach(({ d, shiftId, m }) => {
@@ -16374,7 +16378,7 @@ export default function Home() {
         say(who, `Doplnila jsem směny 👍 ${lines.join(", ")}.`, `chyběli lidé, tak jsi do směn zapsala: ${lines.join("; ")} (vybrala jsi podle toho, kdo má nejméně hodin – přednost HPP, když mají hodiny v pořádku, jinak brigádník)`);
       }
       asks.forEach(({ d, s, n }, i) => {
-        const who = dep(i);
+        const who = gapDep(i);
         const text = `Ahoj, potřebuju na ${offerDayLabel(d)} ${s.name.toLowerCase()} ${s.start}–${s.end} ještě ${n === 1 ? "jednoho člověka" : `${n} lidi`}. Kdo může? 🙏`;
         sendGroup(text, { day: d, shiftId: s.id, count: n }, who.id);
         did(who, "smena", `Napsala do skupiny Brigádníci: ${offerDayLabel(d)} ${s.name} – chybí ${n}`, 3);
@@ -16382,6 +16386,7 @@ export default function Home() {
       });
     }
 
+    if (deps.length) {
     // 2) Report pro Tomáše: když ho do pondělí 21:00 nenapíšeš, pošle ho zástupkyně.
     {
       const wk = mondayOf(day);
@@ -16578,6 +16583,7 @@ export default function Home() {
       }
     }
 
+    } // konec věcí, které řeší jen na směně
     // Uložit, co se stalo.
     const now = Date.now() + devOffset();
     if (posts.length) queueLead(posts.map((p, i) => ({ who: p.who, grp: p.grp, dueMs: now + 15000 + i * 25000 + Math.random() * 10000, text: p.text, prompt: p.prompt, noCtx: true, user: p.text })));
