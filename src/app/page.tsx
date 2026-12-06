@@ -17503,7 +17503,9 @@ export default function Home() {
         if (mine.length === 0) return e;
         const onLeave = mine.some((l) => day >= l.from && day <= l.to);
         if (onLeave && e.status === "Aktivní") { changed = true; return { ...e, status: "Dovolená" as Status }; }
-        if (!onLeave && e.status === "Dovolená" && mine.every((l) => day > l.to)) { changed = true; return { ...e, status: "Aktivní" as Status }; }
+        // Dovolená ze žádosti platí jen ve dnech žádosti. Dřív se stav vracel na Aktivní, až když skončily VŠECHNY
+        // jeho dovolené – kdo měl naplánovanou další (třeba na Vánoce), zůstal „na dovolené“ i v pracovní dny.
+        if (!onLeave && e.status === "Dovolená") { changed = true; return { ...e, status: "Aktivní" as Status }; }
         return e;
       });
       return changed ? next : list;
