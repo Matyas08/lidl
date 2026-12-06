@@ -168,7 +168,10 @@ const normEmpPos = (p: string): Position => {
 
 type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean; from?: string; to?: string; brk?: string }; // from/to = vlastní čas ve směně (Docházka), brk = začátek 30min pauzy
 // custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
-type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory; promo?: string }; // promo = název akce, kvůli které je na směně potřeba víc lidí (středa / neděle večer, Black Friday…) – dopočítává se podle dne, neukládá se
+type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory; promo?: string; adj?: ShiftAdj };
+// Zvláštní den (Štědrý den, Silvestr, stavění akce…): směna má jen pro tento den jiný čas, nebo je zrušená.
+// Pamatuje si běžný čas (start/end) a u zrušené směny i lidi, aby šla vrátit přesně do původního stavu.
+type ShiftAdj = { why: string; start: string; end: string; off?: boolean; members?: Member[] }; // promo = název akce, kvůli které je na směně potřeba víc lidí (středa / neděle večer, Black Friday…) – dopočítává se podle dne, neukládá se
 // Inventura = zvláštní směna se seznamem úkolů, které se za ni musí stihnout.
 type InvTask = { id: string; text: string; done?: boolean; by?: "auto" | "me"; who?: string; progress?: number };
 // Jak dlouho úkol trvá průměrnému člověku (minuty) a jak rychlý kdo je.
@@ -207,7 +210,9 @@ const PROMO_SEASON_DEMAND = 1.25;
 // Na mezisměně se pekárna, krabicování ani odbíhání na pokladnu neplánuje.
 const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování"];
 const isMidShift = (s: { name: string; needs?: Needs }) => !s.needs && s.name.trim().toLowerCase().startsWith("mezi");
+const OFF_NEEDS: Needs = { pos: {}, cash: 0, total: 0, fresh: 0 };
 const needsOf = (s: Shift): Needs => {
+  if (s.adj?.off) return OFF_NEEDS; // zrušená směna (zvláštní den) – nikdo na ní nemá být
   // Inventura: 1× vedení inventury, zbytek počítá (i starší inventury uložené bez rozpisu pozic).
   if (s.inventory && s.needs && !INV_POS.some((p) => (s.needs!.pos[p] ?? 0) > 0)) {
     const t = Math.max(1, s.needs.total);
@@ -314,7 +319,7 @@ const cleanPlan = (list: Shift[], validIds: Set<string>, d?: number | null): Shi
   // Večerní směna = běžná (ne mezisměna, vlastní ani inventura) směna, která končí nejpozději – ta staví akci po zavíračce.
   const promoOf = new Map<string, string>();
   if (d != null) {
-    const std = list.filter((s) => !s.needs && !s.inventory && !s.custom && !isMidShift(s) && toMin(s.end) > toMin(s.start));
+    const std = list.filter((s) => !s.needs && !s.inventory && !s.custom && !s.adj?.off && !isMidShift(s) && toMin(s.end) > toMin(s.start));
     if (isPromoDay(d)) {
       const ev = std.filter((s) => toMin(s.end) >= 20 * 60).sort((a, b) => toMin(b.end) - toMin(a.end))[0];
       if (ev) promoOf.set(ev.id, "Akční den");
@@ -384,6 +389,30 @@ const memberCovers = (s: Shift, x: Member, min: number) => {
   if (!hasOwnTime(x)) return shiftCovers(s, min);
   const t = memberTimes(s, x);
   return timeCovers(t.start, t.end, min);
+};
+/* ---------- Zvláštní den: zkrácení, prodloužení nebo zrušení směny jen pro jeden den ---------- */
+// Lidé na upravené směně opravdu zůstanou do nového konce a přijdou na nový začátek: vlastní časy, které kopírovaly
+// starý začátek / konec nebo by teď byly mimo směnu, se zruší (řídí se časem směny). Pauza mimo novou směnu se smaže.
+// Hodiny se pak počítají do docházky, mezd i přesčasů podle nového času (simulace bere časy z plánu dne).
+const restoreShift = (s: Shift): Shift => {
+  if (!s.adj) return s;
+  const { adj: a, ...rest } = s;
+  return { ...rest, start: a.start, end: a.end, members: a.off ? a.members ?? s.members : s.members };
+};
+const adjustShift = (s: Shift, ch: { start: string; end: string; off?: boolean }, why: string): Shift => {
+  const orig = { start: s.adj?.start ?? s.start, end: s.adj?.end ?? s.end };
+  const crew = s.adj?.off ? s.adj.members ?? s.members : s.members;
+  if (!ch.off && ch.start === orig.start && ch.end === orig.end) return restoreShift(s);
+  if (ch.off) return { ...s, start: orig.start, end: orig.end, members: [], adj: { why, ...orig, off: true, members: crew } };
+  const inside = (t: string) => t === ch.end || timeCovers(ch.start, ch.end, toMin(t));
+  const members = crew.map((x) => {
+    let from = x.from, to = x.to, brk = x.brk;
+    if (from && (from === s.start || from === orig.start || !inside(from))) from = undefined;
+    if (to && (to === s.end || to === orig.end || !inside(to))) to = undefined;
+    if (brk && !(timeCovers(ch.start, ch.end, toMin(brk)) && timeCovers(ch.start, ch.end, (toMin(brk) + 29) % 1440))) brk = undefined;
+    return from === x.from && to === x.to && brk === x.brk ? x : { ...x, from, to, brk };
+  });
+  return { ...s, start: ch.start, end: ch.end, members, adj: { why, ...orig } };
 };
 // Směny, ve kterých je v danou minutu někdo opravdu v práci (respektuje vlastní časy lidí).
 const shiftsAtMin = (plan: Shift[], min: number): Shift[] => plan
@@ -1760,8 +1789,9 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
 }
 
 // Plán směn: šablona (platí pro každý den) + vlastní plány na konkrétní dny dopředu.
-function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees, leaves, setNotice, dateOf, loans, att, deputies = [], onDelegated }: {
+function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees, leaves, setNotice, dateOf, loans, att, deputies = [], onDelegated, onSpecialDay }: {
   att: AttMap;
+  onSpecialDay?: (items: { id: string; text: string }[]) => void; // zvláštní den: zprávy dotčeným lidem na WhatsApp
   deputies?: Employee[];
   onDelegated?: (by: Employee, d: number, text: string) => void;
   dateOf: (d: number) => string;
@@ -1964,6 +1994,86 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   // Řádky týdenního přehledu = směny podle názvu (ze šablony + vlastních plánů).
   const rowNames: string[] = [];
   [template, ...days.map((d) => planOfDayLocal(d))].forEach((pl) => pl.forEach((s) => { if (!rowNames.includes(s.name)) rowNames.push(s.name); }));
+
+  /* --- Zvláštní den: jen pro vybraný den zkrátit / prodloužit / zrušit směny (Štědrý den, Silvestr, stavění akce…) --- */
+  type SdRow = { start: string; end: string; off: boolean };
+  const [sdOpen, setSdOpen] = useState(false);
+  const [sd, setSd] = useState<{ why: string; notify: boolean; close: number; rows: Record<string, SdRow> }>({ why: "", notify: true, close: 21, rows: {} });
+  const sdShifts = shown.filter((s) => !s.inventory);
+  const sdOrig = (s: Shift) => ({ start: s.adj?.start ?? s.start, end: s.adj?.end ?? s.end });
+  const sdCrew = (s: Shift) => (s.adj?.off ? s.adj.members ?? [] : s.members);
+  const sdRowOf = (s: Shift): SdRow => sd.rows[s.id] ?? { start: s.start, end: s.end, off: !!s.adj?.off };
+  const setSdRow = (id: string, ch: Partial<SdRow>) => setSd((f) => {
+    const sh = sdShifts.find((x) => x.id === id);
+    const cur = f.rows[id] ?? (sh ? { start: sh.start, end: sh.end, off: !!sh.adj?.off } : { start: "07:00", end: "15:00", off: false });
+    return { ...f, rows: { ...f.rows, [id]: { ...cur, ...ch } } };
+  });
+  const openSpecial = () => {
+    if (selDay === null) return;
+    const sea = seasonOf(selDay);
+    const rows = Object.fromEntries(sdShifts.map((s) => [s.id, { start: s.start, end: s.end, off: !!s.adj?.off }]));
+    const why = sdShifts.find((s) => s.adj)?.adj?.why ?? (sea && (sea.closed || sea.closeAt != null) ? sea.name : "");
+    setSd({ why, notify: true, close: sea?.closeAt ?? OPEN_TO, rows });
+    setCsOpen(false);
+    setInvOpen(false);
+    setSdOpen(true);
+  };
+  // Prodejna zavírá v hodinu C: směny, které začínají až potom, se zruší, ostatní končí půl hodiny po zavření (úklid, uzávěrka).
+  const sdByClose = (C: number) => setSd((f) => ({
+    ...f, close: C,
+    rows: Object.fromEntries(sdShifts.map((s) => {
+      const o = sdOrig(s);
+      if (C >= OPEN_TO) return [s.id, { ...o, off: false }];
+      const a = toMin(o.start), b = isOvernight(o) ? toMin(o.end) + 1440 : toMin(o.end), lim = C * 60 + 30;
+      if (a >= C * 60) return [s.id, { ...o, off: true }];
+      return [s.id, { start: o.start, end: b > lim ? minToTime(lim) : o.end, off: false }];
+    })),
+  }));
+  const sdAll = (off: boolean) => setSd((f) => ({ ...f, rows: Object.fromEntries(sdShifts.map((s) => [s.id, { ...sdOrig(s), off }])) }));
+  const saveSpecial = () => {
+    if (selDay === null) return;
+    const why = sd.why.trim() || "Zvláštní den";
+    const plans: { s: Shift; next: Shift }[] = [];
+    for (const s of sdShifts) {
+      const r = sdRowOf(s);
+      if (!r.off && (!/^\d{2}:\d{2}$/.test(r.start) || !/^\d{2}:\d{2}$/.test(r.end) || r.start === r.end)) return setNotice(`${s.name}: zadej platný začátek a konec (nesmí být stejné).`);
+      const next = adjustShift(s, r, why);
+      if (!r.off) {
+        const bad = next.members.map((m) => byId.get(m.employeeId)).filter((e): e is Employee => !!e && isBrigadnik(e))
+          .map((e) => ({ e, issue: brigCheck(e, { ...next, members: next.members.filter((m) => m.employeeId !== e.id) }).issue }))
+          .find((x) => x.issue);
+        if (bad) return setNotice(`${s.name} nejde takhle prodloužit: ${bad.e.name} by přetáhl(a) limit – ${bad.issue}.`);
+      }
+      if (JSON.stringify(next) !== JSON.stringify(s)) plans.push({ s, next });
+    }
+    if (!plans.length) { setSdOpen(false); return setNotice("Na směnách se nic nezměnilo."); }
+    setShown((list) => list.map((x) => {
+      const p = plans.find((y) => y.s.id === x.id);
+      return p ? adjustShift(x, sdRowOf(p.s), why) : x;
+    }));
+    // Zprávy lidem: komu se směna ruší, zkracuje / prodlužuje, nebo vrací na běžný čas.
+    const when = selDay === day ? `dnes (${dateOf(selDay)})` : selDay === day + 1 ? `zítra (${dateOf(selDay)})` : `${dateOf(selDay)}`;
+    const items: { id: string; text: string }[] = [];
+    const lines: string[] = [];
+    plans.forEach(({ s, next }) => {
+      const o = sdOrig(s);
+      const first = (id: string) => byId.get(id)?.name.split(" ")[0] ?? "";
+      if (next.adj?.off) {
+        lines.push(`${s.name} zrušena (${sdCrew(s).length} lidí má volno)`);
+        sdCrew(s).forEach((m) => items.push({ id: m.employeeId, text: `Ahoj ${first(m.employeeId)}, ${when} je ${why.toLowerCase()} – ${s.name.toLowerCase()} směna se ruší, máš volno 🙂` }));
+      } else if (!next.adj) {
+        lines.push(`${s.name} zpět na ${o.start}–${o.end}`);
+        next.members.forEach((m) => items.push({ id: m.employeeId, text: `Ahoj ${first(m.employeeId)}, ${when} se ${s.name.toLowerCase()} směna vrací na běžný čas ${o.start}–${o.end}.` }));
+      } else {
+        const longer = spanHours(next.start, next.end) > spanHours(o.start, o.end);
+        lines.push(`${s.name} ${next.start}–${next.end} (běžně ${o.start}–${o.end})`);
+        next.members.forEach((m) => items.push({ id: m.employeeId, text: `Ahoj ${first(m.employeeId)}, ${when} je ${why.toLowerCase()} – ${s.name.toLowerCase()} směna bude ${next.start}–${next.end} místo ${o.start}–${o.end}.${longer ? " Zůstáváš déle, hodiny navíc se ti normálně zapíšou a zaplatí." : " Končíme dřív, hodiny se ti zapíšou podle skutečného času."}` }));
+      }
+    });
+    if (sd.notify && items.length) onSpecialDay?.(items);
+    setSdOpen(false);
+    setNotice(`${dayLabel(selDay)} · ${why}: ${lines.join(" · ")}.${sd.notify && items.length ? ` Lidem (${new Set(items.map((x) => x.id)).size}) přišla zpráva na WhatsApp.` : ""}`);
+  };
 
   const resetDay = () => {
     if (selDay === null) return;
@@ -2203,7 +2313,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                 {days.map((d) => (
                   <th key={d} className={`pln-dayh ${selDay === d ? "sel" : ""}`} onClick={() => pickDay(d)} title="Upravit tento den">
                     <span className={`pln-dot ${dayState(d)}`} style={{ marginRight: 5 }} />
-                    {d === day ? "Dnes" : d === day + 1 ? "Zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{dayPlans[String(d)] ? " ✎" : ""}
+                    {d === day ? "Dnes" : d === day + 1 ? "Zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{dayPlans[String(d)] ? " ✎" : ""}{planOfDayLocal(d).some((s) => s.adj) ? " ⏱" : ""}
                     <em>{off(d) ? `${off(d)} nepřítomno` : "všichni k dispozici"}</em>
                     {absentOfDay(d).length > 0 && <em className="absh">⛔ {absentOfDay(d).length}× v plánu chybí</em>}
                   </th>
@@ -2234,6 +2344,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                       <td key={d} className={`pln-cell ${selDay === d ? "sel" : ""} ${abs.length ? "abs" : pend.length ? "pend" : ""}`} onClick={() => setSel(d)} title={tips}>
                         <div className="num">{filled}/{need}<span style={{ color }}>{cov.missing.length ? `−${missingCount(cov)}` : "✓"}</span></div>
                         <div className="bar"><i style={{ width: `${need ? Math.min(100, (filled / need) * 100) : 0}%`, background: color }} /></div>
+                        {sh.adj && <div className={sh.adj.off ? "miss" : "ok"} title={`${sh.adj.why} – běžně ${sh.adj.start}–${sh.adj.end}`}>{sh.adj.off ? "🚫 zrušeno" : `⏱ ${sh.start}–${sh.end}`}</div>}
                         {abs.map((e) => <div key={e.id} className="absl">{absText(e)}</div>)}
                         {pend.map((e) => <div key={e.id} className="pendl">⏳ {e.name.split(" ")[0]} – žádá volno</div>)}
                         {!faces && (cov.missing.length ? <div className="miss" title={`Chybí ${missingText(cov)}`}>chybí {missingCount(cov)}</div> : <div className="ok">{sh.members.length} lidí</div>)}
@@ -2285,6 +2396,10 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
             : own ? " – má vlastní plán." : " – řídí se šablonou. Jakákoli úprava vytvoří vlastní plán jen pro tento den."}
           {selDay === day ? " Přesuny během směny na Přehledu se ukládají sem." : ""}
         </span>
+        {selDay !== null && <button className="pln-btn" onClick={() => (sdOpen ? setSdOpen(false) : openSpecial())}
+          title="Jen pro tento den zkrátit, prodloužit nebo zrušit směny (Štědrý den, Silvestr, stavění akce…). Lidi na směně opravdu zůstanou do nového konce.">
+          ⏱ Zvláštní den{shown.some((s) => s.adj) ? " ✓" : ""}
+        </button>}
         {selDay !== null && own && <button className="pln-btn" onClick={resetDay}>Vrátit na šablonu</button>}
         {selDay !== null && selDay < lastDay && <button className="pln-btn" onClick={copyNext}>Kopírovat na další den →</button>}
         {selDay !== null && selDay + 7 <= lastDay && <button className="pln-btn" onClick={copyWeekly}>Kopírovat na další {DAY_SHORT[weekdayIndex(selDay)]} ↻</button>}
@@ -2297,6 +2412,77 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
         ))}
       </div>
 
+      {sdOpen && selDay !== null && (() => {
+        const sea = seasonOf(selDay);
+        return (
+          <div className="pln-card">
+            <div className="pln-head"><div>
+              <h2>⏱ Zvláštní den · {dayLabel(selDay)}</h2>
+              <p>Jen pro tento den: zkrať, prodluž nebo zruš směny. Lidé na směně opravdu zůstanou do nového konce (nebo půjdou dřív domů) – hodiny se podle toho zapíšou do docházky, mezd i přesčasů. Šablona se nemění.</p>
+            </div></div>
+            {sea && (sea.closed || sea.closeAt != null) && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", padding: "8px 10px", margin: "8px 0", borderRadius: 8, background: "#fffaeb", border: "1px solid #fedf89", fontSize: 13 }}>
+                <span>{sea.icon} <strong>{sea.name}</strong> – {sea.closed ? "prodejna má ze zákona zavřeno." : `otevřeno jen do ${sea.closeAt}:00.`}</span>
+                {sea.closed
+                  ? <button className="pln-btn sm" onClick={() => { sdAll(true); setSd((f) => ({ ...f, why: f.why || sea.name })); }}>Zrušit všechny směny</button>
+                  : <button className="pln-btn sm" onClick={() => { sdByClose(sea.closeAt!); setSd((f) => ({ ...f, why: f.why || sea.name })); }}>Upravit směny podle zavírací doby</button>}
+              </div>
+            )}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end", margin: "8px 0" }}>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Důvod (uvidí ho lidi)
+                <input value={sd.why} placeholder="např. Štědrý den, Silvestr, stavění akce" onChange={(e) => setSd((f) => ({ ...f, why: e.target.value }))}
+                  style={{ padding: "6px 8px", border: "1px solid #d0d5dd", borderRadius: 6, minWidth: 240 }} />
+              </label>
+              <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Prodejna zavírá v
+                <span style={{ display: "inline-flex", gap: 6 }}>
+                  <select value={sd.close} onChange={(e) => setSd((f) => ({ ...f, close: Number(e.target.value) }))} style={{ padding: "6px 8px", border: "1px solid #d0d5dd", borderRadius: 6 }}>
+                    {Array.from({ length: OPEN_TO - 9 }, (_, i) => 10 + i).map((h) => <option key={h} value={h}>{h}:00{h === OPEN_TO ? " (běžně)" : ""}</option>)}
+                  </select>
+                  <button className="pln-btn sm" onClick={() => sdByClose(sd.close)} title="Směny, které začínají až po zavření, se zruší; ostatní skončí půl hodiny po zavření.">Použít na směny</button>
+                </span>
+              </label>
+              <button className="pln-btn sm" onClick={() => sdAll(false)}>Vše na běžné časy</button>
+            </div>
+            <div style={{ display: "grid", gap: 6 }}>
+              {sdShifts.map((s) => {
+                const r = sdRowOf(s), o = sdOrig(s), n = sdCrew(s).length;
+                const diff = !r.off && (r.start !== o.start || r.end !== o.end);
+                const h = r.start !== r.end ? spanHours(r.start, r.end) : 0;
+                const shiftEnd = (dir: number) => setSdRow(s.id, { end: minToTime(toMin(r.end) + dir * 60) });
+                return (
+                  <div key={s.id} style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", padding: "8px 10px", border: `1px solid ${r.off ? "#fecdca" : diff ? "#b2ccff" : "#eaecf0"}`, borderRadius: 8, background: r.off ? "#fef3f2" : diff ? "#f5f8ff" : "#fff" }}>
+                    <strong style={{ minWidth: 110 }}>{s.name}</strong>
+                    <span style={{ fontSize: 12, color: "#667085", minWidth: 130 }}>běžně {o.start}–{o.end} · {n} {n === 1 ? "člověk" : n >= 2 && n <= 4 ? "lidi" : "lidí"}</span>
+                    <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                      <input type="checkbox" checked={r.off} onChange={(e) => setSdRow(s.id, { off: e.target.checked })} /> Zrušit směnu
+                    </label>
+                    {r.off ? (
+                      <span style={{ fontSize: 13, color: "#b42318", fontWeight: 600 }}>{n ? `${n} ${n === 1 ? "člověk má" : "lidí má"} volno` : "nikdo na ní není"}</span>
+                    ) : (
+                      <span style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                        <input type="time" value={r.start} onChange={(e) => setSdRow(s.id, { start: e.target.value })} style={{ padding: "4px 6px", border: "1px solid #d0d5dd", borderRadius: 6 }} />–
+                        <input type="time" value={r.end} onChange={(e) => setSdRow(s.id, { end: e.target.value })} style={{ padding: "4px 6px", border: "1px solid #d0d5dd", borderRadius: 6 }} />
+                        <button className="pln-btn sm" onClick={() => shiftEnd(-1)} title="Konec o hodinu dřív">−1 h</button>
+                        <button className="pln-btn sm" onClick={() => shiftEnd(1)} title="Konec o hodinu později – lidi zůstanou déle">+1 h</button>
+                        <span style={{ color: h > SHIFT_NORM ? "#b54708" : "#667085" }}>{h ? `${h} h` : ""}{h > SHIFT_NORM ? ` · přes ${SHIFT_NORM} h = přesčas` : ""}</span>
+                        {diff && <b style={{ color: "#3538cd" }}>{h > spanHours(o.start, o.end) ? "prodlouženo" : "zkráceno"}</b>}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginTop: 10 }}>
+              <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                <input type="checkbox" checked={sd.notify} onChange={(e) => setSd((f) => ({ ...f, notify: e.target.checked }))} /> Napsat dotčeným lidem na WhatsApp
+              </label>
+              <span style={{ flex: 1 }} />
+              <button className="pln-btn" onClick={() => setSdOpen(false)}>Zavřít</button>
+              <button className="pln-btn primary" onClick={saveSpecial}>✓ Uložit pro tento den</button>
+            </div>
+          </div>
+        );
+      })()}
       {invOpen && (
         <div className="pln-card">
           <div className="pln-head"><div><h2>📋 Naplánovat inventuru</h2><p>Vytvoří na zvolený den směnu „Inventura“ s úkoly. Přiřaď na ni lidi – během směny úkoly plní (můžeš je odškrtávat i sám) a po skončení se spočítají rozdíly ve skladu.</p></div></div>
@@ -3100,6 +3286,10 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                 <span className="pe-chev">{isClosed ? "▸" : "▾"}</span>
                 <h3>{s.name}{s.promo && <span title={`${s.promo} – na směně je potřeba víc lidí (${PROMO_EXTRA_TEXT})`} style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: "#b54708", background: "#fffaeb", border: "1px solid #fedf89", borderRadius: 999, padding: "2px 8px", verticalAlign: "middle" }}>🏷 {s.promo} · {PROMO_EXTRA_TEXT}</span>}</h3>
                 {s.custom && <span style={{ fontSize: 11, color: "#667085", border: "1px solid #e4e7ec", borderRadius: 4, padding: "0 5px" }}>vlastní</span>}
+                {s.adj && <span title={`Jen pro tento den (${s.adj.why}) – běžně ${s.adj.start}–${s.adj.end}. Změníš v „⏱ Zvláštní den“.`}
+                  style={{ fontSize: 11, fontWeight: 700, borderRadius: 999, padding: "2px 8px", color: s.adj.off ? "#b42318" : "#3538cd", background: s.adj.off ? "#fef3f2" : "#eef4ff", border: `1px solid ${s.adj.off ? "#fecdca" : "#c7d7fe"}` }}>
+                  {s.adj.off ? `🚫 Zrušeno · ${s.adj.why}` : `⏱ ${s.adj.why} · běžně ${s.adj.start}–${s.adj.end}`}
+                </span>}
                 <span className="pe-time" onClick={(ev) => ev.stopPropagation()}>
                   <input type="time" value={s.start} onChange={(e) => setTime(s, { start: e.target.value })} />–
                   <input type="time" value={s.end} onChange={(e) => setTime(s, { end: e.target.value })} />
@@ -3131,7 +3321,12 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                 } : x)))} />
               )}
 
-              {!isClosed && (
+              {s.adj?.off && !isClosed && (
+                <div style={{ padding: "10px 12px", fontSize: 13, color: "#b42318" }}>
+                  Směna je pro tento den zrušená ({s.adj.why}){s.adj.members?.length ? ` – ${s.adj.members.length} lidí má volno` : ""}. Vrátíš ji v „⏱ Zvláštní den“.
+                </div>
+              )}
+              {!isClosed && !s.adj?.off && (
                 <div className={`pe-body ${layout}`}>
                   <div className="pe-cols"><span>Pozice</span><span>Obsazeno</span><span>Zaměstnanci</span></div>
                   {flex
@@ -23242,7 +23437,16 @@ export default function Home() {
                   <div style={{ display: shiftView === "plan" ? "block" : "none" }}>
                     <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day}
                       employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att}
-                      deputies={deputies} onDelegated={deputyPlanned} />
+                      deputies={deputies} onDelegated={deputyPlanned}
+                      onSpecialDay={(items) => {
+                        const cs = chatContacts(staff);
+                        const sent = new Set<string>();
+                        items.forEach((x) => {
+                          if (x.id === MANAGER_ID || sent.has(x.id) || !cs.some((c) => c.id === x.id)) return;
+                          sent.add(x.id);
+                          sendChat(x.id, items.filter((y) => y.id === x.id).map((y) => y.text).join("\n"));
+                        });
+                      }} />
                   </div>
                   {shiftView !== "plan" && (
                     <AttendancePage view={shiftView} day={day} nowMin={nowMin} employees={employees} leaves={leaves} loans={loans} planOf={planOfDay}
