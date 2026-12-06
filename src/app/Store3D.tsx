@@ -4,12 +4,13 @@
 // chladicí vitríny se sklem, pokladny s pásy, zákazníci a fronty. Data a rozložení posílá StoreMap.tsx.
 // Stavěcí režim zůstává v jednodušším pohledu (StoreMap), tady se jen prohlíží a kliká.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import * as BGU from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { StoreLayout, MapState, MapProduct, MapEquip, MapFixture, MapRoom, FixKind, RoomKind } from "./StoreMap";
 
+export type Q3D = "high" | "low" | "min";
 export type Sel3D = { type: "room" | "fixture" | "dirt"; id: string } | null;
 export type Mark3D = { tone: "red" | "amber" | "blue" | "green"; text: string };
 
@@ -24,7 +25,8 @@ type Props = {
   setZoom: (fn: (v: number) => number) => void; setPan: (fn: (v: { x: number; y: number }) => { x: number; y: number }) => void;
   walkPoints: { x: number; y: number }[]; shoppers: number; openTills: number; queueTotal: number;
   onFail: () => void;
-  quality: "high" | "low"; // high = stíny, odrazy, ostřejší obraz; low = rychlé i na slabším PC
+  quality: Q3D; // high = stíny, odrazy; low = bez stínů, jednodušší materiály; min = úsporná pro slabé PC
+  pinKey: string; // změna značek nad vybavením (aby se komponenta nepřekreslovala každou sekundu)
   onSlow: () => void; // vysoká kvalita se nestíhá – přepnout na rychlou
 };
 
@@ -83,7 +85,7 @@ function floorTex(kind: RoomKind | "ground"): THREE.CanvasTexture {
     const base: Record<string, string> = { plocha: "#e9e6df", vestibul: "#d7dbe0", sklad: "#bdb9b1", pucko: "#b2aea5", rampa: "#6f7276", pekarna: "#efe3cf", tomra: "#cfd8df", zazemi: "#d8e3d3", kancelar: "#c9b79c", ground: "#5d6166" };
     g.fillStyle = base[kind] ?? "#ddd";
     g.fillRect(0, 0, 256, 256);
-    noise(g, 256, 256, kind === "ground" || kind === "rampa" || kind === "sklad" || kind === "pucko" ? 5000 : 1800, 0.06);
+    noise(g, 256, 256, kind === "ground" || kind === "rampa" || kind === "sklad" || kind === "pucko" ? 1600 : 700, 0.07);
     if (kind === "plocha" || kind === "vestibul" || kind === "pekarna" || kind === "tomra" || kind === "zazemi") {
       // dlaždice 2×2 v textuře (jedno opakování = 1 m), spáry
       g.strokeStyle = "rgba(90,90,90,.22)"; g.lineWidth = 2;
@@ -148,12 +150,21 @@ function buildScene(p: Props, maxAniso: number): Built {
     if (!m) { m = make(); mats.set(key, m); disposables.push(m); }
     return m;
   };
+  // Levnější materiály (bez odrazů) na střední a úsporné kvalitě – výrazně méně práce pro grafiku.
+  const cheap = p.quality !== "high";
+  type MP = { color?: string; map?: THREE.Texture; roughness?: number; metalness?: number; transparent?: boolean; opacity?: number; depthWrite?: boolean; emissive?: string; emissiveIntensity?: number; emissiveMap?: THREE.Texture; side?: number; wireframe?: boolean };
+  const M = (prm: MP): THREE.Material => {
+    if (!cheap) return new THREE.MeshStandardMaterial(prm as never);
+    const { roughness: _r, metalness: _m, ...rest } = prm;
+    void _r; void _m;
+    return new THREE.MeshLambertMaterial(rest as never);
+  };
   const std = (color: string, rough = 0.6, metal = 0) =>
-    mat(`s-${color}-${rough}-${metal}`, () => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }));
-  const glass = () => mat("glass", () => new THREE.MeshStandardMaterial({ color: "#dff1ff", roughness: 0.04, metalness: 0.1, transparent: true, opacity: 0.18, depthWrite: false }));
+    mat(`s-${color}-${rough}-${metal}`, () => M({ color, roughness: rough, metalness: metal }));
+  const glass = () => mat("glass", () => M({ color: "#dff1ff", roughness: 0.04, metalness: 0.1, transparent: true, opacity: 0.18, depthWrite: false }));
   const steel = () => std("#c9ced4", 0.28, 0.85);
   const darkSteel = () => std("#3b4148", 0.4, 0.7);
-  const glow = (color: string, intensity = 1.4) => mat(`glow-${color}-${intensity}`, () => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: intensity, roughness: 0.4 }));
+  const glow = (color: string, intensity = 1.4) => mat(`glow-${color}-${intensity}`, () => M({ color, emissive: color, emissiveIntensity: intensity, roughness: 0.4 }));
   const geo = <T extends THREE.BufferGeometry>(g: T): T => { disposables.push(g); return g; };
   const boxG = new Map<string, THREE.BoxGeometry>();
   const bx = (w: number, h: number, d: number) => {
@@ -180,7 +191,7 @@ function buildScene(p: Props, maxAniso: number): Built {
   /* --- okolí: parkoviště a tráva --- */
   const groundT = tex(cachedTex("floor-ground", () => floorTex("ground")).clone());
   groundT.repeat.set((W + 60) / 3, (D + 60) / 3);
-  const ground = mesh(geo(new THREE.PlaneGeometry(W + 60, D + 60)), new THREE.MeshStandardMaterial({ map: groundT, roughness: 0.95 }), W / 2, -0.02, D / 2, false);
+  const ground = mesh(geo(new THREE.PlaneGeometry(W + 60, D + 60)), M({ map: groundT, roughness: 0.95 }), W / 2, -0.02, D / 2, false);
   disposables.push(ground.material as THREE.Material);
   ground.rotation.x = -Math.PI / 2;
   root.add(ground);
@@ -194,7 +205,7 @@ function buildScene(p: Props, maxAniso: number): Built {
   layout.rooms.forEach((r: MapRoom, i) => {
     const t = tex(cachedTex(`floor-${r.kind}`, () => floorTex(r.kind)).clone());
     t.repeat.set(r.w / 2, r.d / 2);
-    const fm = new THREE.MeshStandardMaterial({ map: t, roughness: r.kind === "plocha" || r.kind === "vestibul" ? 0.32 : 0.85, metalness: 0 });
+    const fm = M({ map: t, roughness: r.kind === "plocha" || r.kind === "vestibul" ? 0.32 : 0.85, metalness: 0 });
     disposables.push(fm);
     const fl = mesh(geo(new THREE.PlaneGeometry(r.w, r.d)), fm, r.x + r.w / 2, 0.003 * (i + 1), r.y + r.d / 2, false);
     fl.rotation.x = -Math.PI / 2;
@@ -233,7 +244,7 @@ function buildScene(p: Props, maxAniso: number): Built {
   type Item = { x: number; y: number; z: number; w: number; h: number; d: number; color: string; rotY?: number };
   const addItems = (parent: THREE.Object3D, items: Item[], g: THREE.BufferGeometry, rough = 0.55, metal = 0.05) => {
     if (!items.length) return;
-    const m = mat(`inst-${rough}-${metal}`, () => new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: rough, metalness: metal }));
+    const m = mat(`inst-${rough}-${metal}`, () => M({ color: "#ffffff", roughness: rough, metalness: metal }));
     const im = new THREE.InstancedMesh(g, m, items.length);
     const mx = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), sc = new THREE.Vector3(), col = new THREE.Color(), up = new THREE.Vector3(0, 1, 0);
     items.forEach((it, i) => {
@@ -292,7 +303,7 @@ function buildScene(p: Props, maxAniso: number): Built {
       const n = Math.max(1, Math.round(it.w / 0.09));
       for (let i = 0; i < n; i++) out.push({ ...it, x: it.x - it.w / 2 + (i + 0.5) * (it.w / n), w: it.w / n * 0.8, d: Math.min(it.d, 0.09) });
     });
-    addItems(parent, out, unitCyl, 0.15, 0.0);
+    addItems(parent, out, p.quality === "min" ? unitBox : unitCyl, 0.15, 0.0);
   };
 
   layout.fixtures.forEach((f: MapFixture) => {
@@ -342,7 +353,7 @@ function buildScene(p: Props, maxAniso: number): Built {
         // hlavička (čelo regálu) s cedulí
         const names = dily.map((d) => d.label).filter(Boolean).slice(0, 3).join(" · ");
         const st = cachedTex(`sign-${f.name}|${names}`, () => signTex([f.name, names || "Sortiment"]));
-        const sm = new THREE.MeshStandardMaterial({ map: st, roughness: 0.6 });
+        const sm = M({ map: st, roughness: 0.6 });
         disposables.push(sm);
         const sign = mesh(geo(new THREE.PlaneGeometry(1.6, 0.4)), sm, 0, H + 0.55, 0, false);
         const holder = new THREE.Group();
@@ -487,7 +498,7 @@ function buildScene(p: Props, maxAniso: number): Built {
         }
         addItems(inner, boxes, unitBox, 0.8);
         const st = cachedTex("sign-akce", () => signTex(["AKCE", "Akční zboží z letáku"], "#f2c94c", "#7a1b1b"));
-        const sm = new THREE.MeshStandardMaterial({ map: st, roughness: 0.6, side: THREE.DoubleSide });
+        const sm = M({ map: st, roughness: 0.6, side: THREE.DoubleSide });
         disposables.push(sm);
         const sign = mesh(geo(new THREE.PlaneGeometry(1.4, 0.35)), sm, 0, 1.75, 0, false);
         g.add(sign);
@@ -509,7 +520,7 @@ function buildScene(p: Props, maxAniso: number): Built {
         block(inner, 0.05, 1.9, 0.05, darkSteel(), len / 2 - 0.05, 0, cz - cw / 2, false);
         const idx = tills.findIndex((t) => t.id === f.id);
         const numT = cachedTex(`till-${idx}-${idx < p.openTills}`, () => signTex([String(idx + 1)], idx < p.openTills ? "#16a34a" : "#6b7280"));
-        const nm = new THREE.MeshStandardMaterial({ map: numT, emissive: "#ffffff", emissiveIntensity: 0.15, emissiveMap: numT, side: THREE.DoubleSide });
+        const nm = M({ map: numT, emissive: "#ffffff", emissiveIntensity: 0.15, emissiveMap: numT, side: THREE.DoubleSide });
         disposables.push(nm);
         const ns = mesh(geo(new THREE.PlaneGeometry(0.5, 0.25)), nm, len / 2 - 0.05, 2.0, cz - cw / 2, false);
         ns.rotation.y = Math.PI / 2;
@@ -554,7 +565,7 @@ function buildScene(p: Props, maxAniso: number): Built {
       case "vozik": {
         // nákupní vozíky zasunuté do sebe
         const n = Math.max(1, Math.floor(len / 0.35));
-        const wire = mat("wire", () => new THREE.MeshStandardMaterial({ color: "#c3c8ce", metalness: 0.9, roughness: 0.3, wireframe: true }));
+        const wire = mat("wire", () => M({ color: "#c3c8ce", metalness: 0.9, roughness: 0.3, wireframe: true }));
         for (let i = 0; i < n; i++) {
           const x = -len / 2 + 0.3 + i * 0.3;
           block(inner, 0.55, 0.45, wid * 0.8, wire, x, 0.45, 0, false);
@@ -593,7 +604,7 @@ function buildScene(p: Props, maxAniso: number): Built {
             stack.push({ x: x - w / 4 + c * (w / 2), y: y + 0.14 + s * 0.3, z: z - d / 4 + r * (d / 2), w: w / 2 * 0.94, h: 0.29, d: d / 2 * 0.94, color: ["#c49a6c", "#b8875a", "#d2a679"][(s + c + r) % 3] });
           }
           addItems(parent, stack, unitBox, 0.85);
-          if (load) block(parent, w * 1.01, load * 0.3, d * 1.01, mat("film", () => new THREE.MeshStandardMaterial({ color: "#ffffff", transparent: true, opacity: 0.12, roughness: 0.15, depthWrite: false })), x, y + 0.14, z, false);
+          if (load) block(parent, w * 1.01, load * 0.3, d * 1.01, mat("film", () => M({ color: "#ffffff", transparent: true, opacity: 0.12, roughness: 0.15, depthWrite: false })), x, y + 0.14, z, false);
         };
         if (kind === "paleta") {
           const n = Math.max(1, Math.round((f.w * f.d) / 2.2));
@@ -694,7 +705,7 @@ function buildScene(p: Props, maxAniso: number): Built {
   /* --- špína na podlaze --- */
   const dirtCol: Record<string, string> = { "rozlité": "#7fb3e6", "bláto": "#6f5333", "rozbité": "#b53a36", "obaly": "#cdbb8a" };
   p.state.dirt.forEach((d) => {
-    const m = new THREE.MeshStandardMaterial({ color: dirtCol[d.kind] ?? "#888", transparent: true, opacity: d.kind === "rozlité" ? 0.55 : 0.85, roughness: d.kind === "rozlité" ? 0.05 : 0.9, depthWrite: false });
+    const m = M({ color: dirtCol[d.kind] ?? "#888", transparent: true, opacity: d.kind === "rozlité" ? 0.55 : 0.85, roughness: d.kind === "rozlité" ? 0.05 : 0.9, depthWrite: false });
     disposables.push(m);
     const s = mesh(geo(new THREE.CircleGeometry(0.55, 20)), m, d.x, 0.04, d.y, false);
     s.rotation.x = -Math.PI / 2;
@@ -760,7 +771,7 @@ function buildScene(p: Props, maxAniso: number): Built {
 
 /* ---------- Komponenta ---------- */
 
-export default function Store3D(p: Props) {
+function Store3D(p: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null); // sem se vloží plátno WebGL (React do něj nesahá)
   const pinRefs = useRef(new Map<string, HTMLDivElement>());
@@ -773,8 +784,10 @@ export default function Store3D(p: Props) {
   } | null>(null);
   const [ready, setReady] = useState(false);
   const [hoverName, setHoverName] = useState<string | null>(null);
+  const [buildTick, setBuildTick] = useState(0); // po přestavbě znovu navázat zvýraznění výběru
   const camLocal = useRef<{ rot: number; tilt: number; zoom: number; pan: { x: number; y: number } } | null>(null);
   const needRender = useRef(true);
+  const fpsRef = useRef<HTMLDivElement>(null);
   // Tlačítka v liště (otočit, zoom, výchozí pohled) se propíšou do kamery.
   useEffect(() => {
     const c = camLocal.current;
@@ -805,7 +818,8 @@ export default function Store3D(p: Props) {
       return;
     }
     const hi = live.current.quality === "high";
-    renderer.setPixelRatio(hi ? Math.min(window.devicePixelRatio || 1, 1.5) : 1);
+    const qual = live.current.quality;
+    renderer.setPixelRatio(hi ? Math.min(window.devicePixelRatio || 1, 1.5) : qual === "min" ? 0.75 : 1);
     renderer.shadowMap.enabled = hi;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false; // stíny se spočítají jen po přestavbě scény, ne v každém snímku
@@ -848,12 +862,13 @@ export default function Store3D(p: Props) {
     setReady(true);
 
     // Zákazníci a pokladní: jednoduché postavičky, chodí mezi body na prodejně.
-    const bodyG = new THREE.CapsuleGeometry(0.2, 0.75, 4, 10);
-    const headG = new THREE.SphereGeometry(0.13, 14, 10);
-    const skin = new THREE.MeshStandardMaterial({ color: "#f1c9a5", roughness: 0.7 });
+    const bodyG = new THREE.CapsuleGeometry(0.2, 0.75, hi ? 4 : 2, hi ? 10 : 6);
+    const headG = new THREE.SphereGeometry(0.13, hi ? 14 : 8, hi ? 10 : 6);
+    const PM = (color: string): THREE.Material => (hi ? new THREE.MeshStandardMaterial({ color, roughness: 0.75 }) : new THREE.MeshLambertMaterial({ color }));
+    const skin = PM("#f1c9a5");
     const SHIRTS = ["#e76f51", "#2a9d8f", "#457b9d", "#e9c46a", "#8e7dbe", "#f4a261", "#6c757d", "#d62828", "#264653", "#bc6c25"];
-    const shirtM = SHIRTS.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 }));
-    const staffM = new THREE.MeshStandardMaterial({ color: "#1d4ed8", roughness: 0.7 });
+    const shirtM = SHIRTS.map((c) => PM(c));
+    const staffM = PM("#1d4ed8");
     const makePerson = (m: THREE.Material) => {
       const g = new THREE.Group();
       const b = new THREE.Mesh(bodyG, m); b.position.y = 0.6; g.add(b);
@@ -875,7 +890,7 @@ export default function Store3D(p: Props) {
         L.setRot(() => cam.rot); L.setTilt(() => cam.tilt); L.setZoom(() => cam.zoom); L.setPan(() => ({ ...cam.pan }));
       }, 150);
     };
-    let lastFrame = 0, lastKey = "", slowSum = 0, slowN = 0;
+    let lastFrame = 0, lastKey = "", slowSum = 0, slowN = 0, slowDone = false, pinsKey = "";
     const startedAt = performance.now();
     let hoverEv: PointerEvent | null = null, lastHover = 0;
     const ray = new THREE.Raycaster();
@@ -886,14 +901,19 @@ export default function Store3D(p: Props) {
       raf = requestAnimationFrame(tick);
       const L = live.current;
       const t3 = three.current;
-      if (!t3 || !t3.built) return;
-      // nejvýš ~30 snímků za sekundu (víc hra nepotřebuje a šetří to počítač)
-      if (ts - lastFrame < 32) return;
+      if (!t3 || !t3.built || document.hidden) return;
+      // nejvýš ~30 snímků za sekundu (úsporná kvalita 20) – víc hra nepotřebuje
+      if (ts - lastFrame < (L.quality === "min" ? 48 : 32)) return;
       const dt = lastFrame ? ts - lastFrame : 33;
       lastFrame = ts;
-      // když se vysoká kvalita první 4 s nestíhá, přepne se na rychlou
-      if (L.quality === "high" && ts - startedAt > 1500 && ts - startedAt < 5500) { slowSum += dt; slowN++; }
-      if (L.quality === "high" && slowN > 20 && ts - startedAt >= 5500) { const avg = slowSum / slowN; slowN = 0; if (avg > 55) L.onSlow(); }
+      // měření plynulosti: když to průběžně nestíhá (pod ~22 snímků/s), kvalita se sníží o stupeň
+      if (ts - startedAt > 2000) { slowSum += dt; slowN++; }
+      if (slowN >= 45) {
+        const avg = slowSum / slowN;
+        slowSum = 0; slowN = 0;
+        if (fpsRef.current) fpsRef.current.textContent = `${Math.round(1000 / avg)} FPS`;
+        if (avg > 45 && L.quality !== "min" && !slowDone) { slowDone = true; L.onSlow(); }
+      }
       // hover (název pod myší) – nejvýš 8× za sekundu
       if (hoverEv && ts - lastHover > 120) { lastHover = ts; doHover(hoverEv); hoverEv = null; }
       const { W, D } = t3.built.bounds;
@@ -921,7 +941,7 @@ export default function Store3D(p: Props) {
       // zákazníci
       const now = Date.now();
       const pts = L.walkPoints;
-      const want = pts.length ? L.shoppers : 0;
+      const want = pts.length ? (L.quality === "min" ? Math.min(6, L.shoppers) : L.shoppers) : 0;
       while (crowd.length < want) { const g = makePerson(shirtM[crowd.length % shirtM.length]); people.add(g); const pt = pts[crowd.length % pts.length]; g.position.set(pt.x, 0, pt.y); crowd.push({ g, tx: pt.x, tz: pt.y }); }
       while (crowd.length > want) { const c = crowd.pop(); if (c) people.remove(c.g); }
       crowd.forEach((c, i) => {
@@ -955,14 +975,15 @@ export default function Store3D(p: Props) {
       cashiers.forEach((g, i) => { g.position.set(spots[i].cashX, -0.25, spots[i].cashZ); g.rotation.y = spots[i].face; });
       // značky nad vybavením (HTML nad 3D)
       const cw = renderer.domElement.clientWidth, ch = renderer.domElement.clientHeight;
-      t3.built.anchors.forEach((a) => {
+      const pk = `${camera.position.x.toFixed(2)}|${camera.position.y.toFixed(2)}|${camera.position.z.toFixed(2)}|${cw}|${ch}|${pinRefs.current.size}|${t3.built.root.uuid}`;
+      if (pk !== pinsKey) { pinsKey = pk; t3.built.anchors.forEach((a) => {
         const el = pinRefs.current.get(a.id);
         if (!el) return;
         tmp.copy(a.pos).project(camera);
         if (tmp.z > 1 || tmp.x < -1.1 || tmp.x > 1.1 || tmp.y < -1.1 || tmp.y > 1.1) { el.style.display = "none"; return; }
         el.style.display = "block";
         el.style.transform = `translate(-50%, -100%) translate(${((tmp.x + 1) / 2) * cw}px, ${((1 - tmp.y) / 2) * ch}px)`;
-      });
+      }); }
       // překreslit jen když se něco mění (kamera, lidé, stěny, přestavba)
       const key = `${C.rot.toFixed(2)}|${C.tilt.toFixed(2)}|${C.zoom.toFixed(3)}|${C.pan.x}|${C.pan.y}|${cw}|${ch}|${t3.built.root.uuid}|${t3.selBox?.uuid ?? ""}`;
       if (!moving && key === lastKey && !needRender.current) return;
@@ -1049,35 +1070,45 @@ export default function Store3D(p: Props) {
   useEffect(() => {
     const t3 = three.current;
     if (!ready || !t3) return;
-    let built: Built;
-    try {
-      built = buildScene(live.current, t3.renderer.capabilities.getMaxAnisotropy());
-    } catch (err) {
-      console.error("3D mapa:", err);
-      live.current.onFail();
-      return;
-    }
-    if (t3.built) { t3.scene.remove(t3.built.root); t3.built.disposables.forEach((d) => d.dispose()); }
-    t3.scene.add(built.root);
-    t3.built = built;
-    t3.renderer.shadowMap.needsUpdate = true;
-    needRender.current = true;
-    // světlo a obloha podle denní doby (hra běží v reálném čase)
-    const h = live.current.hour;
-    const night = h < 6 || h >= 21;
-    const dusk = !night && (h < 8 || h >= 18);
-    t3.scene.background = new THREE.Color(night ? "#0e1726" : dusk ? "#f3c9a0" : "#cfe3f5");
-    t3.scene.fog = new THREE.Fog(night ? "#0e1726" : dusk ? "#f3c9a0" : "#cfe3f5", 60, 160);
-    t3.sun.intensity = night ? 0.25 : dusk ? 1.0 : 1.7;
-    t3.sun.color.set(night ? "#9db4ff" : dusk ? "#ffc58f" : "#fff4e0");
-    t3.hemi.intensity = night ? 0.45 : 0.75;
-    const { W, D } = built.bounds;
-    t3.sun.position.set(W / 2 - 18, 40, D / 2 + 22);
-    t3.sun.target.position.set(W / 2, 0, D / 2);
-    const s = Math.max(W, D) * 0.75;
-    const cam = t3.sun.shadow.camera as THREE.OrthographicCamera;
-    cam.left = -s; cam.right = s; cam.top = s; cam.bottom = -s; cam.near = 1; cam.far = 120;
-    cam.updateProjectionMatrix();
+    // Přestavba je náročná – když se data mění rychle za sebou (doplňování, prodej), udělá se jednou za chvíli.
+    const first = !t3.built;
+    const run = () => {
+      const t3 = three.current;
+      if (!t3) return;
+      let built: Built;
+      try {
+        built = buildScene(live.current, t3.renderer.capabilities.getMaxAnisotropy());
+      } catch (err) {
+        console.error("3D mapa:", err);
+        live.current.onFail();
+        return;
+      }
+      if (t3.built) { t3.scene.remove(t3.built.root); t3.built.disposables.forEach((d) => d.dispose()); }
+      t3.scene.add(built.root);
+      t3.built = built;
+      t3.renderer.shadowMap.needsUpdate = true;
+      needRender.current = true;
+      // světlo a obloha podle denní doby (hra běží v reálném čase)
+      const h = live.current.hour;
+      const night = h < 6 || h >= 21;
+      const dusk = !night && (h < 8 || h >= 18);
+      t3.scene.background = new THREE.Color(night ? "#0e1726" : dusk ? "#f3c9a0" : "#cfe3f5");
+      t3.scene.fog = new THREE.Fog(night ? "#0e1726" : dusk ? "#f3c9a0" : "#cfe3f5", 60, 160);
+      t3.sun.intensity = night ? 0.25 : dusk ? 1.0 : 1.7;
+      t3.sun.color.set(night ? "#9db4ff" : dusk ? "#ffc58f" : "#fff4e0");
+      t3.hemi.intensity = (night ? 0.45 : 0.75) * (live.current.quality === "high" ? 1 : 2.1); // bez odrazů je potřeba víc světla
+      const { W, D } = built.bounds;
+      t3.sun.position.set(W / 2 - 18, 40, D / 2 + 22);
+      t3.sun.target.position.set(W / 2, 0, D / 2);
+      const s = Math.max(W, D) * 0.75;
+      const cam = t3.sun.shadow.camera as THREE.OrthographicCamera;
+      cam.left = -s; cam.right = s; cam.top = s; cam.bottom = -s; cam.near = 1; cam.far = 120;
+      cam.updateProjectionMatrix();
+      setBuildTick((n) => n + 1);
+    };
+    if (first) { run(); return; }
+    const tm = window.setTimeout(run, 2500);
+    return () => window.clearTimeout(tm);
   }, [ready, sceneKey]);
 
   // Zvýraznění vybraného kusu vybavení.
@@ -1093,7 +1124,7 @@ export default function Store3D(p: Props) {
     t3.scene.add(bh);
     t3.selBox = bh;
     needRender.current = true;
-  }, [ready, p.sel, sceneKey]);
+  }, [ready, p.sel, buildTick]);
 
   const pins = p.layout.fixtures.map((f) => ({ f, m: p.markerInfo(f) })).filter((x): x is { f: MapFixture; m: Mark3D } => !!x.m);
   return (
@@ -1107,7 +1138,12 @@ export default function Store3D(p: Props) {
           <div style={{ width: 2, height: 10, background: PIN[m.tone], margin: "0 auto" }} />
         </div>
       ))}
+      <div ref={fpsRef} style={{ position: "absolute", right: 8, bottom: 8, zIndex: 4, fontSize: 10.5, color: "#344054", background: "rgba(255,255,255,.8)", padding: "2px 6px", borderRadius: 5, pointerEvents: "none" }}>…</div>
       <div ref={tipRef} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", zIndex: 3, display: hoverName ? "block" : "none", background: "rgba(16,24,40,.85)", color: "#fff", fontSize: 12, fontWeight: 600, padding: "3px 8px", borderRadius: 6, whiteSpace: "nowrap" }}>{hoverName}</div>
     </div>
   );
 }
+
+// Stránka se překresluje každou sekundu (hodiny) – 3D mapa jen když se změní něco, co je v ní vidět.
+const SAME: (keyof Props)[] = ["layout", "state", "products", "equipment", "day", "hour", "sel", "rot", "tilt", "zoom", "pan", "walkPoints", "shoppers", "openTills", "queueTotal", "quality", "pinKey"];
+export default memo(Store3D, (a, b) => SAME.every((k) => a[k] === b[k]));

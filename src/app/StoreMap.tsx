@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import Store3D from "./Store3D";
-import type { Mark3D } from "./Store3D";
+import type { Mark3D, Q3D } from "./Store3D";
 
 /* ---------- Typy ---------- */
 
@@ -722,8 +722,8 @@ export default function StoreMap(props: StoreMapProps) {
   const [real3d, setReal3d] = useState(() => { try { return localStorage.getItem("sms-map-3d") !== "0"; } catch { return true; } });
   const [gl3dFail, setGl3dFail] = useState(false);
   // Kvalita 3D: vysoká (stíny, odrazy) / rychlá (pro slabší počítače). Když vysoká nestíhá, přepne se sama.
-  const [q3d, setQ3d] = useState<"high" | "low">(() => { try { return localStorage.getItem("sms-map-3d-q") === "low" ? "low" : "high"; } catch { return "high"; } });
-  const setQuality = (q: "high" | "low") => { setQ3d(q); try { localStorage.setItem("sms-map-3d-q", q); } catch { /* nic */ } };
+  const [q3d, setQ3d] = useState<Q3D>(() => { try { const v = localStorage.getItem("sms-map-3d-q"); return v === "low" || v === "min" ? v : "high"; } catch { return "high"; } });
+  const setQuality = (q: Q3D) => { setQ3d(q); try { localStorage.setItem("sms-map-3d-q", q); } catch { /* nic */ } };
   const show3d = real3d && !build && !gl3dFail;
   const toggle3d = () => setReal3d((v) => { try { localStorage.setItem("sms-map-3d", v ? "0" : "1"); } catch { /* nic */ } return !v; });
   const [now, setNow] = useState(() => Date.now() + devOffset());
@@ -1052,7 +1052,7 @@ export default function StoreMap(props: StoreMapProps) {
         </label>
         <button style={BTN} onClick={() => { setRot(-20); setTilt(55); setZoom(0.78); setPan({ x: 0, y: 10 }); }}>Výchozí pohled</button>
         {!build && !gl3dFail && <button style={real3d ? BTN_PRI : BTN} onClick={toggle3d} title="Realistický 3D pohled se světly, stíny a zbožím v regálech">{real3d ? "🎥 3D realistické" : "▦ Jednoduchý pohled"}</button>}
-        {show3d && <button style={BTN} onClick={() => setQuality(q3d === "high" ? "low" : "high")} title="Vysoká = stíny a odrazy, Rychlá = plynulejší na slabším počítači">{q3d === "high" ? "Kvalita: vysoká" : "Kvalita: rychlá"}</button>}
+        {show3d && <button style={BTN} onClick={() => setQuality(q3d === "high" ? "low" : q3d === "low" ? "min" : "high")} title="Vysoká = stíny a odrazy · Střední = bez stínů · Úsporná = pro slabší počítače">{q3d === "high" ? "Kvalita: vysoká" : q3d === "low" ? "Kvalita: střední" : "Kvalita: úsporná"}</button>}
         <div style={{ flex: 1 }} />
         {(props.newGoods?.length ?? 0) > 0 && (
           <button onClick={() => { setBuild(true); setSel(null); }} title="Otevře stavěcí režim – vyber regál a rozlož nové zboží do dílů"
@@ -1069,7 +1069,8 @@ export default function StoreMap(props: StoreMapProps) {
       <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
         {show3d ? (
           <div style={{ position: "relative", flex: "1 1 560px", minWidth: 320, height: 640, overflow: "hidden", borderRadius: 12, border: "1px solid #d5dce5", background: "#cfe3f5", userSelect: "none" }}>
-            <Store3D key={q3d} quality={q3d} onSlow={() => { setQuality("low"); props.setNotice("3D mapa se na tomhle počítači sekala – přepnul jsem kvalitu na rychlou. Vrátit jde tlačítkem Kvalita v liště."); }}
+            <Store3D key={q3d} quality={q3d} onSlow={() => { const nq: Q3D = q3d === "high" ? "low" : "min"; setQuality(nq); props.setNotice(`3D mapa se na tomhle počítači sekala – kvalita snížena na ${nq === "low" ? "střední" : "úspornou"}. Změnit jde tlačítkem Kvalita v liště.`); }}
+              pinKey={layout.fixtures.map((f) => { const m = markerInfo(f); return m ? `${m.tone}${m.text}` : ""; }).join("|")}
               layout={layout} state={state} products={products} equipment={equipment} day={day} hour={hour}
               productsOf={productsOf} markerInfo={markerInfo} sel={sel} onPick={(s2) => setSel(s2)}
               rot={rot} tilt={tilt} zoom={zoom} pan={pan} setRot={setRot} setTilt={setTilt} setZoom={setZoom} setPan={setPan}
