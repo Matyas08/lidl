@@ -1810,12 +1810,13 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   const [sel, setSel] = useState<"template" | number>(day);
   const [printOpen, setPrintOpen] = useState(false);
   const [printStart, setPrintStart] = useState(day);
-  // Týdenní tabulka: 8 dní od zvoleného týdne; měsíční kalendář: celé týdny do PLAN_HORIZON dní dopředu.
+  // Týdenní tabulka: celý týden pondělí–neděle (dny před dneškem a za horizontem jsou šedé); měsíční kalendář: celé týdny do PLAN_HORIZON dní dopředu.
   const [view, setView] = useState<"week" | "month">("week");
   const [weekOff, setWeekOff] = useState(0);
   const lastDay = day + PLAN_HORIZON - 1;
-  const weekStart = Math.min(day + weekOff * 7, lastDay - 7);
-  const days = Array.from({ length: 8 }, (_, i) => weekStart + i);
+  const weekStart = weekStartOf(day) + weekOff * 7; // pondělí
+  const days = Array.from({ length: 7 }, (_, i) => weekStart + i);
+  const outOfPlan = (d: number) => d < day || d > lastDay;
   const selDay = sel === "template" ? null : Math.min(Math.max(sel, day), lastDay);
   const pickDay = (d: number) => {
     setSel(d);
@@ -2239,8 +2240,9 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
           {view === "week" && (
             <div className="pln-seg">
               <button disabled={weekOff <= 0} onClick={() => setWeekOff((w) => Math.max(0, w - 1))}>‹</button>
-              <button onClick={() => setWeekOff(0)} className={weekOff === 0 ? "on" : ""}>Od dneška</button>
-              <button disabled={weekStart + 8 > lastDay} onClick={() => setWeekOff((w) => w + 1)}>›</button>
+              <button onClick={() => setWeekOff(0)} className={weekOff === 0 ? "on" : ""}>Tento týden</button>
+              <button disabled={weekStart + 7 > lastDay} onClick={() => setWeekOff((w) => w + 1)}>›</button>
+              <span style={{ alignSelf: "center", padding: "0 8px", fontSize: 12, color: "#475467", whiteSpace: "nowrap" }}>{dateOf(weekStart)} – {dateOf(weekStart + 6)}</span>
             </div>
           )}
           <span style={{ fontSize: 12, color: "#667085", flex: 1, minWidth: 200 }}>
@@ -2312,7 +2314,12 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
             <thead>
               <tr>
                 <th className="rowh">Směna</th>
-                {days.map((d) => (
+                {days.map((d) => outOfPlan(d) ? (
+                  <th key={d} className="pln-dayh" style={{ opacity: 0.45, cursor: "default" }} title={d < day ? "Tento den už proběhl" : "Mimo plánovací horizont"}>
+                    {DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}
+                    <em>{d < day ? "proběhlo" : "zatím nejde plánovat"}</em>
+                  </th>
+                ) : (
                   <th key={d} className={`pln-dayh ${selDay === d ? "sel" : ""}`} onClick={() => pickDay(d)} title="Upravit tento den">
                     <span className={`pln-dot ${dayState(d)}`} style={{ marginRight: 5 }} />
                     {d === day ? "Dnes" : d === day + 1 ? "Zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{dayPlans[String(d)] ? " ✎" : ""}{planOfDayLocal(d).some((s) => s.adj) ? " ⏱" : ""}
@@ -2327,6 +2334,7 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                 <tr key={name}>
                   <td><div className="pln-rowname">{name}<small>{template.find((s) => s.name === name) ? `${template.find((s) => s.name === name)?.start}–${template.find((s) => s.name === name)?.end}` : "jen některé dny"}</small></div></td>
                   {days.map((d) => {
+                    if (outOfPlan(d)) return <td key={d} className="pln-cell" style={{ background: "#f9fafb", cursor: "default" }}><span style={{ color: "#d0d5dd", fontSize: 12 }}>—</span></td>;
                     const dayStaff = staffOf(d);
                     const dayById = new Map(dayStaff.map((e) => [e.id, e]));
                     const dayPlan = planOfDayLocal(d);
