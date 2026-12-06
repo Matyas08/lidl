@@ -5539,8 +5539,57 @@ const seasonOpenAt = (s: Season | null, h: number) => !s || (!s.closed && (s.clo
 const seasonCat = (s: Season | null, c: Category) => (s ? s.demand * (s.cats?.[c] ?? 1) : 1);
 // Jak moc objednat navíc: průměr dvou dalších dnů (zavřený den = 0, Štědrý den jen dopoledne).
 const seasonOrderFactor = (day: number, c: Category) => {
-  const f = (d: number) => { const s = seasonOf(d); return !s ? 1 : s.closed ? 0 : seasonCat(s, c) * (s.closeAt != null ? 0.45 : 1); };
+  const f = (d: number) => { const s = seasonOf(d); return (!s ? 1 : s.closed ? 0 : seasonCat(s, c) * (s.closeAt != null ? 0.45 : 1)) * extDemand(d, c); };
   return Math.max(0.3, (f(day + 1) + f(day + 2)) / 2);
+};
+/* ---------- Počasí a výplatní dny: mění, kolik lidí přijde nakoupit (prognóza v Řízení) ---------- */
+type Weather = { key: string; icon: string; name: string; f: number; cats?: Partial<Record<Category, number>> };
+const WEATHER: Record<"zima" | "jaro" | "leto", [Weather, number][]> = {
+  zima: [
+    [{ key: "mraz", icon: "☀", name: "Slunečno, mráz", f: 1.02 }, 3],
+    [{ key: "zatazeno", icon: "☁", name: "Zataženo", f: 1 }, 4],
+    [{ key: "snih", icon: "🌨", name: "Sněžení", f: 0.86, cats: { TIKO: 0.8, "Nápoje": 0.9 } }, 2],
+    [{ key: "ledovka", icon: "🧊", name: "Ledovka", f: 0.78 }, 1],
+  ],
+  jaro: [
+    [{ key: "slunce", icon: "☀", name: "Slunečno", f: 1.04, cats: { "Nápoje": 1.1, MASO: 1.08 } }, 3],
+    [{ key: "polojasno", icon: "⛅", name: "Polojasno", f: 1 }, 4],
+    [{ key: "dest", icon: "🌧", name: "Déšť", f: 0.92 }, 2],
+    [{ key: "vitr", icon: "💨", name: "Silný vítr", f: 0.96 }, 1],
+  ],
+  leto: [
+    [{ key: "vedro", icon: "🔥", name: "Vedro", f: 1.03, cats: { "Nápoje": 1.35, TIKO: 1.4, "Ovoce a zelenina": 1.12, Pečivo: 0.9 } }, 3],
+    [{ key: "slunce", icon: "☀", name: "Slunečno", f: 1.04, cats: { "Nápoje": 1.15, MASO: 1.15 } }, 3],
+    [{ key: "bourky", icon: "⛈", name: "Bouřky", f: 0.88 }, 2],
+    [{ key: "dest", icon: "🌧", name: "Déšť", f: 0.93 }, 2],
+  ],
+};
+// Počasí je pro každé datum pevné (předpověď = skutečnost), aby šlo plánovat dopředu.
+const weatherOf = (d: number): Weather | null => {
+  const dt = gameDate(d);
+  if (!dt) return null;
+  const m = dt.getMonth() + 1;
+  const list = m === 12 || m <= 2 ? WEATHER.zima : m >= 6 && m <= 8 ? WEATHER.leto : WEATHER.jaro;
+  let h = 17;
+  for (const ch of `${dt.getFullYear()}-${m}-${dt.getDate()}`) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 2654435761) >>> 0;
+  const total = list.reduce((n, [, w]) => n + w, 0);
+  let r = ((h % 1000) / 1000) * total;
+  for (const [w, wt] of list) { if (r < wt) return w; r -= wt; }
+  return list[0][0];
+};
+// Výplaty chodí kolem 10.–15. v měsíci (víc nákupů), poslední dny před výplatou se šetří.
+const paydayOf = (d: number): { f: number; label: string } | null => {
+  const dt = gameDate(d);
+  if (!dt) return null;
+  const dd = dt.getDate(), last = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+  if (dd >= 10 && dd <= 15) return { f: 1.07, label: "výplaty" };
+  if (dd >= last - 3) return { f: 0.94, label: "před výplatou" };
+  return null;
+};
+const extDemand = (d: number, c?: Category) => {
+  const w = weatherOf(d);
+  return (w?.f ?? 1) * ((c && w?.cats?.[c]) || 1) * (paydayOf(d)?.f ?? 1);
 };
 const pctText = (f: number) => (f === 1 ? "běžný provoz" : `${f > 1 ? "+" : "−"}${Math.abs(Math.round((f - 1) * 100))} % zákazníků`);
 // Nejbližší sezóny a svátky: po sobě jdoucí dny stejné sezóny se spojí do jednoho období.
@@ -14428,8 +14477,556 @@ function RemodelPage({ list, layout, day, dateOf, staff, staffOn, onCrew, onOpen
   );
 }
 
+/* ---------- Řízení prodejny: žebříček regionu, prognóza, akce z letáku, kontrola pokladních, rozvoj lidí, porada manažerů ---------- */
+const MGMT_TABS = ["Žebříček regionu", "Prognóza", "Akce z letáku", "Kontrola pokladních", "Rozvoj lidí", "Porada manažerů"] as const;
+type MgmtTab = (typeof MGMT_TABS)[number];
+type RegRow = { store: string; plneni: number; wo: number; wait: number; sick: number; pts: number; rank: number; me?: boolean };
+type RegionWeek = { week: number; day: number; rows: RegRow[] };
+type DayStat = { wait: number; sick: number };
+type Fc = { rev: number; cust: number };
+type PromoTrack = { id: string; name: string; key: string; campaign: string; from: number; until: number; price: number; first: number; delivered: number; left: number; moved: number; returned: number; written: number; soldOut?: number };
+type PromoMove = { id: string; promoId: string; name: string; store: string; qty: number; day: number; answerAbs: number; state: "Čeká" | "Odvezeno" | "Zamítnuto"; reason?: string };
+type PromoEval = { day: number; pct: number; xp: number };
+type TillStat = { day: number; empId: string; name: string; hours: number; ipm: number; storno: number; post: number; refunds: number; diff: number };
+type TillProbe = { id: string; empId: string; name: string; day: number; dueAbs: number; state: "Prověřuje se" | "Prokázáno" | "Neprokázáno" | "Vyřešeno"; result?: string; loss?: number; action?: string; byTomas?: boolean };
+type Fraud = { empId: string; since: number; loss: number };
+type DevStep = "talk" | "skills" | "perf" | "shifts" | "course" | "tomas";
+type DevTarget = "Zástupce vedoucího" | "Vedoucí směny";
+type DevPlan = { id: string; empId: string; name: string; target: DevTarget; start: number; done: Partial<Record<DevStep, number>>; courseDue?: number; tomasAbs?: number; tomasNo?: number; state: "Probíhá" | "Připraven" | "Povýšen" | "Zrušeno"; endDay?: number; tick?: number };
+type RegTaskKind = "odpisy" | "pohovory" | "prosle" | "nastupce" | "pokladni" | "fronty" | "prognoza" | "akce";
+type RegTask = { id: string; kind: RegTaskKind; text: string; due: number; state: "Zadáno" | "Splněno" | "Nesplněno"; doneDay?: number; note?: string };
+type RegMeeting = { id: string; day: number; announced: number; place: string; topics: string[]; held?: boolean; tasks: RegTask[] };
+type MgmtXp = { id: string; day: number; xp: number; text: string };
+type MgmtState = {
+  start?: number;
+  region?: RegionWeek[];
+  dayStat?: Record<string, DayStat>;
+  fc?: Record<string, Fc>;
+  promoPlan?: Record<string, number>;
+  promos?: PromoTrack[];
+  moves?: PromoMove[];
+  promoEval?: Record<string, PromoEval>;
+  tillStats?: TillStat[];
+  probes?: TillProbe[];
+  fraud?: Fraud | null;
+  lastFraud?: number;
+  cashReviewed?: number;
+  dev?: DevPlan[];
+  meetings?: RegMeeting[];
+  xp?: MgmtXp[];
+};
+const EMPTY_MGMT: MgmtState = {};
+// Hodinová simulace si čte plán množství akčního zboží a úkoly z porady (pro měsíční hodnocení) odsud.
+let PROMO_PLAN: Record<string, number> = {};
+let MGMT_LIVE: MgmtState = EMPTY_MGMT;
+
+// Ostatní prodejny regionu: každá má svou „povahu“ (odpisy, fronty, nemocnost), týden od týdne se to trochu mění.
+const REGION_PROFILE: Record<string, { plneni: number; wo: number; wait: number; sick: number }> = {
+  "Prodejna ČB Vltava": { plneni: 101, wo: 1.5, wait: 4.4, sick: 4.5 },
+  "Prodejna Srubec": { plneni: 99, wo: 1.3, wait: 2.6, sick: 3.2 },
+  "Prodejna Trhové Sviny": { plneni: 98, wo: 2.1, wait: 3.0, sick: 5.5 },
+  "Prodejna Vodňany": { plneni: 100, wo: 1.9, wait: 3.2, sick: 4.0 },
+  "Prodejna Týn nad Vltavou": { plneni: 102, wo: 1.6, wait: 3.6, sick: 3.8 },
+  "Prodejna Písek": { plneni: 103, wo: 1.4, wait: 3.9, sick: 4.2 },
+  "Prodejna Vimperk": { plneni: 97, wo: 2.4, wait: 2.8, sick: 6.0 },
+};
+const hashNoise = (s: string) => {
+  let h = 2166136261;
+  for (const ch of s) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  return ((h % 10000) / 10000) * 2 - 1; // −1 … 1
+};
+const regionRows = (week: number, mine: Omit<RegRow, "pts" | "rank" | "store">): RegRow[] => {
+  const rows: RegRow[] = [
+    { store: MY_STORE, ...mine, me: true, pts: 0, rank: 0 },
+    ...Object.entries(REGION_PROFILE).map(([store, p]) => ({
+      store,
+      plneni: Math.round((p.plneni + hashNoise(`${store}-${week}-p`) * 6) * 10) / 10,
+      wo: Math.max(0.4, Math.round((p.wo + hashNoise(`${store}-${week}-w`) * 0.6) * 10) / 10),
+      wait: Math.max(1, Math.round((p.wait + hashNoise(`${store}-${week}-q`) * 1.1) * 10) / 10),
+      sick: Math.max(0, Math.round((p.sick + hashNoise(`${store}-${week}-s`) * 2.2) * 10) / 10),
+      pts: 0, rank: 0,
+    })),
+  ];
+  // Body = součet pořadí ve 4 ukazatelích (čím míň, tím líp).
+  const place = (key: "plneni" | "wo" | "wait" | "sick", desc: boolean) => {
+    const sorted = [...rows].sort((a, b) => (desc ? b[key] - a[key] : a[key] - b[key]));
+    rows.forEach((r) => { r.pts += sorted.findIndex((x) => x.store === r.store) + 1; });
+  };
+  place("plneni", true); place("wo", false); place("wait", false); place("sick", false);
+  rows.sort((a, b) => a.pts - b.pts || b.plneni - a.plneni);
+  rows.forEach((r, i) => { r.rank = i + 1; });
+  return rows;
+};
+const regionShort = (s: string) => s.replace("Prodejna ", "");
+
+// Rozvoj lidí: kroky plánu a jejich splnění.
+const DEV_SALARY: Record<DevTarget, number> = { "Zástupce vedoucího": 33000, "Vedoucí směny": 38000 };
+const DEV_SHIFTS: Record<DevTarget, number> = { "Zástupce vedoucího": 5, "Vedoucí směny": 8 };
+const DEV_COURSE = 1500;
+type DevStepView = { key: DevStep; label: string; ok: boolean; hint: string };
+const devSteps = (p: DevPlan, e: Employee | undefined, worked: number): DevStepView[] => {
+  const sk = e?.skills ?? { pokladna: 3, cerstvost: 3, sklad: 3, pekarna: 1, spolehlivost: 3 };
+  const lead = p.target === "Vedoucí směny";
+  const needSk = lead ? { pokladna: 3, sklad: 4, spolehlivost: 4 } : { pokladna: 3, sklad: 3, spolehlivost: 3 };
+  const skOk = sk.pokladna >= needSk.pokladna && sk.sklad >= needSk.sklad && sk.spolehlivost >= needSk.spolehlivost;
+  const perfNeed = lead ? 85 : 80;
+  const shiftsNeed = DEV_SHIFTS[p.target];
+  const steps: DevStepView[] = [
+    { key: "talk", label: "Pohovor o rozvoji", ok: !!p.done.talk, hint: "Řekni mu/jí, že ho/ji připravuješ – bez toho nic dalšího nezačne." },
+    { key: "skills", label: `Dovednosti: pokladna ${needSk.pokladna}, sklad ${needSk.sklad}, spolehlivost ${needSk.spolehlivost}`, ok: skOk, hint: `teď pokladna ${sk.pokladna}, sklad ${sk.sklad}, spolehlivost ${sk.spolehlivost} – zlepšuje se na směnách s vedoucím` },
+    { key: "perf", label: `Výkon aspoň ${perfNeed} %`, ok: (e?.performance ?? 0) >= perfNeed, hint: `teď ${e?.performance ?? 0} %` },
+    { key: "shifts", label: `${shiftsNeed} směn po boku vedoucího`, ok: worked >= shiftsNeed, hint: `odpracováno ${Math.min(worked, shiftsNeed)}/${shiftsNeed} od začátku plánu` },
+    { key: "course", label: "Kurz vedení směny", ok: !!p.done.course, hint: p.courseDue ? "kurz probíhá" : `kurz u centrály za ${money(DEV_COURSE)} (2 dny)` },
+  ];
+  if (lead) steps.push({ key: "tomas", label: "Schválení od Tomáše", ok: !!p.done.tomas, hint: p.tomasAbs ? "Tomáš se rozhoduje" : p.tomasNo ? "minule řekl, že ještě ne – zkus to za pár dní" : "požádej, až bude všechno ostatní hotové" });
+  return steps;
+};
+
+// Porada manažerů regionu: úkoly, které Tomáš rozdá, a jak se kontrolují.
+const REG_TASKS: Record<RegTaskKind, (due: string) => string> = {
+  odpisy: (d) => `Odpisy do ${d} pod 1,5 % tržeb`,
+  pohovory: (d) => `Do ${d} udělat pohovor (hodnocení) aspoň se 2 lidmi`,
+  prosle: (d) => `V den termínu (${d}) žádné prošlé zboží na regálech – přijdu se podívat`,
+  nastupce: (d) => `Do ${d} mít vybraného nástupce na vedoucího (Řízení → Rozvoj lidí)`,
+  pokladni: (d) => `Do ${d} projít kontrolu pokladních a prověřit podezřelá storna`,
+  fronty: (d) => `Do ${d} průměrné čekání u pokladen pod 4 minuty`,
+  prognoza: (d) => `K ${d} mít směny na další týden naplánované podle prognózy`,
+  akce: (d) => `Do ${d} vyhodnotit skončenou akci z letáku a vyřešit zbytky`,
+};
+const REG_PLACES = ["Písek", "ČB – kancelář regionu", "Týn nad Vltavou", "Vodňany"];
+const REG_TOPICS = ["odpisy a food waste", "fronty u pokladen", "příprava na akce z letáku", "nemocnost a fluktuace", "nástupci na vedoucí pozice", "kontroly ČOI a hygieny", "storna a manka na pokladnách", "plánování směn podle prognózy"];
+// Porada bývá první úterý v měsíci. Úplně první (seznamovací) porada je hned nejbližší úterý.
+const nextRegMeeting = (fromDay: number, first = false) => {
+  for (let d = fromDay + (first ? 1 : 0); d <= fromDay + 40; d++) {
+    const dt = gameDate(d);
+    if (dt && (first || dt.getDate() <= 7) && weekdayIndex(d) === 1 && !seasonOf(d)?.closed) return d;
+  }
+  return null;
+};
+
+type FcRow = { d: number; closed: boolean; w: Weather | null; pay: { f: number; label: string } | null; season: Season | null; promoDay: boolean; rev: number | null; cust: number | null; planned: number; rec: number };
+type FcPast = { d: number; fc: number; actual: number };
+type PromoItemView = { id: string; name: string; price: number; arrive: number; qty: number; est: number; factor: number; rec: number | null; track?: PromoTrack; left: number; discountPct: number; exists: boolean; perDay: number };
+type PromoRunView = { key: string; name: string; icon: string; from: number; until: number; items: PromoItemView[]; ev?: PromoEval };
+type TillAgg = { empId: string; name: string; days: number; hours: number; ipm: number; storno: number; stornoH: number; post: number; refunds: number; manko: number; flag: string | null };
+type DevCand = { id: string; name: string; perf: number; skills?: Skills; position?: Position };
+
+function MgmtPage(props: {
+  tab: MgmtTab; mgmt: MgmtState; day: number; hour: number; dateOf: (d: number) => string;
+  myWeek: Omit<RegRow, "pts" | "rank" | "store"> | null;
+  fcRows: FcRow[]; fcPast: FcPast[]; fcReady: boolean; catHints: { cat: Category; icon: string; f: number }[];
+  promoRuns: PromoRunView[]; moves: PromoMove[];
+  tillAgg: TillAgg[];
+  devPlans: { p: DevPlan; steps: DevStepView[]; e?: Employee }[]; devCands: DevCand[]; leaving: { name: string; role: string; when: number }[];
+  nextMeeting: number | null;
+  onOpenPlan: () => void; onOpenStock: () => void;
+  onFactor: (id: string, f: number) => void; onDiscount: (id: string, pct: number) => void;
+  onMove: (promoId: string, store: string, qty: number) => void; onReturn: (runKey: string) => void; onCloseEval: (runKey: string) => void;
+  onProbe: (empId: string) => void; onProbeAction: (probeId: string, action: "vypoved" | "vytka" | "skoleni" | "ok") => void; onReviewed: () => void;
+  onNominate: (empId: string, target: DevTarget) => void; onTalk: (planId: string) => void; onCourse: (planId: string) => void;
+  onTomas: (planId: string) => void; onPromote: (planId: string) => void; onCancel: (planId: string) => void;
+}) {
+  const { tab, mgmt, day, dateOf } = props;
+  const box = { border: "1px solid #eaecf0", borderRadius: 10, padding: 12, marginBottom: 10, background: "#fff" } as const;
+  const pill = (text: string, bg: string, fg: string) => <span style={{ display: "inline-block", fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 10, background: bg, color: fg, whiteSpace: "nowrap" }}>{text}</span>;
+  const head = { display: "grid", gap: 8, padding: "7px 8px", background: "#f8fafc", fontSize: 11, fontWeight: 700, letterSpacing: ".3px", color: "#5b6676" } as const;
+  const line = { display: "grid", gap: 8, alignItems: "center", padding: "7px 8px", borderTop: "1px solid #edf0f4", fontSize: 13 } as const;
+  const dec = (n: number, k = 1) => n.toFixed(k).replace(".", ",");
+  const pct = (f: number) => `${f >= 1 ? "+" : "−"}${Math.abs(Math.round((f - 1) * 100))} %`;
+  const small = { color: "#667085", fontSize: 12 } as const;
+  const [moveStore, setMoveStore] = useState<Record<string, string>>({});
+  const [candId, setCandId] = useState("");
+  const [candTarget, setCandTarget] = useState<DevTarget>("Zástupce vedoucího");
+
+  if (tab === "Žebříček regionu") {
+    const weeks = [...(mgmt.region ?? [])].sort((a, b) => b.week - a.week);
+    const last = weeks[0];
+    const cols = "40px minmax(0, 2fr) 90px 80px 90px 90px 60px";
+    return (
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Žebříček prodejen – region Jih</h2><p>Každé pondělí ráno Tomáš porovná všech 8 prodejen za minulý týden: plnění prognózy tržeb, odpisy, čekání u pokladen a nemocnost. Za každý ukazatel dostane prodejna body podle pořadí – kdo má nejméně bodů, vyhrává. Kdo skončí poslední, to slízne.</p></div></div>
+        {props.myWeek && (
+          <div style={box}>
+            <strong>Tento týden zatím (od {dateOf(mondayOf(day))})</strong>
+            <div className="coverage" style={{ marginTop: 8 }}>
+              <div className={`coverage-item ${props.myWeek.plneni < 97 ? "low" : ""}`}><span>Plnění prognózy</span><strong>{dec(props.myWeek.plneni)} %</strong></div>
+              <div className={`coverage-item ${props.myWeek.wo > 2 ? "low" : ""}`}><span>Odpisy</span><strong>{dec(props.myWeek.wo)} %</strong></div>
+              <div className={`coverage-item ${props.myWeek.wait > 4 ? "low" : ""}`}><span>Čekání u pokladen</span><strong>{dec(props.myWeek.wait)} min</strong></div>
+              <div className={`coverage-item ${props.myWeek.sick > 5 ? "low" : ""}`}><span>Nemocnost</span><strong>{dec(props.myWeek.sick)} %</strong></div>
+            </div>
+          </div>
+        )}
+        {!last ? <div className="empty-employees">První žebříček přijde v pondělí {dateOf(mondayOf(day) + 7)} ráno, až bude za sebou celý týden provozu.</div> : (
+          <div style={box}>
+            <strong>Týden {dateOf(last.week - 7)} – {dateOf(last.week - 1)}</strong> <span style={small}>· zveřejněno {dateOf(last.day)}</span>
+            <div style={{ marginTop: 8, border: "1px solid #eaecf0", borderRadius: 8, overflow: "hidden" }}>
+              <div style={{ ...head, gridTemplateColumns: cols }}><span>#</span><span>PRODEJNA</span><span>PLNĚNÍ</span><span>ODPISY</span><span>ČEKÁNÍ</span><span>NEMOCNOST</span><span>BODY</span></div>
+              {last.rows.map((r) => (
+                <div key={r.store} style={{ ...line, gridTemplateColumns: cols, background: r.me ? "#eef4ff" : r.rank === last.rows.length ? "#fef3f2" : undefined, fontWeight: r.me ? 700 : 400 }}>
+                  <span>{r.rank === 1 ? "🥇" : r.rank === 2 ? "🥈" : r.rank === 3 ? "🥉" : r.rank}</span>
+                  <span>{r.me ? `${MY_STORE} (my)` : regionShort(r.store)}</span>
+                  <span style={{ color: r.plneni >= 100 ? "#067647" : r.plneni < 96 ? "#b42318" : undefined }}>{dec(r.plneni)} %</span>
+                  <span style={{ color: r.wo > 2 ? "#b42318" : undefined }}>{dec(r.wo)} %</span>
+                  <span style={{ color: r.wait > 4 ? "#b42318" : undefined }}>{dec(r.wait)} min</span>
+                  <span>{dec(r.sick)} %</span>
+                  <span>{r.pts}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {weeks.length > 1 && (
+          <div style={box}>
+            <strong>Naše umístění v minulých týdnech</strong>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+              {weeks.slice(0, 12).reverse().map((w) => {
+                const me = w.rows.find((r) => r.me);
+                const rk = me?.rank ?? 0;
+                return <span key={w.week} title={`${dateOf(w.week - 7)} – ${dateOf(w.week - 1)}`} style={{ padding: "4px 9px", borderRadius: 8, fontSize: 12, fontWeight: 700, background: rk <= 3 ? "#e8f7ed" : rk === w.rows.length ? "#fef3f2" : "#f2f4f7", color: rk <= 3 ? "#16743a" : rk === w.rows.length ? "#b42318" : "#344054" }}>{dateOf(w.week - 7)}: {rk}. místo</span>;
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (tab === "Prognóza") {
+    const next = props.fcRows.filter((r) => r.d > day);
+    const sumRev = next.reduce((n, r) => n + (r.rev ?? 0), 0);
+    const sumCust = next.reduce((n, r) => n + (r.cust ?? 0), 0);
+    const short = props.fcRows.filter((r) => !r.closed && r.planned < r.rec - 1).length;
+    const over = props.fcRows.filter((r) => !r.closed && r.planned > r.rec + 2).length;
+    const cols = "120px 150px minmax(0, 2fr) 90px 110px 120px";
+    return (
+      <>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Prognóza prodeje na příští týden</h2><p>Hra odhadne, kolik lidí přijde a kolik se prodá – podle stejného dne v minulých týdnech, sezóny a svátků, počasí, výplat a akčních dnů. Podle toho naplánuj lidi a objednávky. Když prognózu nedodržíš, chybí zboží a fronty, nebo naopak odepisuješ.</p></div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button className="skip-button" onClick={props.onOpenPlan}>Plán směn</button>
+              <button className="skip-button" onClick={props.onOpenStock}>Objednávky</button>
+            </div>
+          </div>
+          {!props.fcReady && <div style={{ ...box, background: "#fffaeb" }}>Zatím je málo dat z provozu – prognóza se počítá z obecného odhadu a zpřesní se po prvním týdnu.</div>}
+          <div className="coverage" style={{ marginBottom: 10 }}>
+            <div className="coverage-item"><span>Tržby na 7 dní</span><strong>{money(sumRev)}</strong></div>
+            <div className="coverage-item"><span>Zákazníků</span><strong>{sumCust.toLocaleString("cs-CZ")}</strong></div>
+            <div className={`coverage-item ${short ? "low" : ""}`}><span>Dny s málo lidmi</span><strong>{short}</strong></div>
+            <div className="coverage-item"><span>Dny s lidmi navíc</span><strong>{over}</strong></div>
+          </div>
+          <div style={{ border: "1px solid #eaecf0", borderRadius: 8, overflow: "hidden" }}>
+            <div style={{ ...head, gridTemplateColumns: cols }}><span>DEN</span><span>POČASÍ</span><span>VLIVY</span><span>ZÁKAZNÍCI</span><span>TRŽBA</span><span>LIDÉ PLÁN / DOPOR.</span></div>
+            {props.fcRows.map((r) => {
+              const lack = !r.closed && r.planned < r.rec - 1, extra = !r.closed && r.planned > r.rec + 2;
+              const tags = [
+                r.season ? `${r.season.icon} ${r.season.name}` : null,
+                r.promoDay ? "🏷 akční den (večer stavba regálů)" : null,
+                r.pay ? `💰 ${r.pay.label} ${pct(r.pay.f)}` : null,
+                r.w && r.w.f !== 1 ? `${r.w.icon} ${pct(r.w.f)}` : null,
+              ].filter(Boolean);
+              return (
+                <div key={r.d} style={{ ...line, gridTemplateColumns: cols, background: r.d === day ? "#f8fafc" : undefined }}>
+                  <strong>{r.d === day ? "Dnes" : DAY_SHORT[weekdayIndex(r.d)]} {dateOf(r.d)}</strong>
+                  <span>{r.w ? `${r.w.icon} ${r.w.name}` : "–"}</span>
+                  <span style={{ fontSize: 12, color: "#475467" }}>{r.closed ? "🔒 zavřeno" : tags.join(" · ") || "běžný den"}</span>
+                  <span>{r.closed ? "–" : (r.cust ?? 0).toLocaleString("cs-CZ")}</span>
+                  <span>{r.closed ? "–" : money(r.rev ?? 0)}</span>
+                  <span style={{ color: lack ? "#b42318" : extra ? "#b54708" : "#067647", fontWeight: 700 }}>{r.closed ? "–" : `${r.planned} / ${r.rec}${lack ? " ▲" : extra ? " ▼" : " ✓"}`}</span>
+                </div>
+              );
+            })}
+          </div>
+          <p style={{ ...small, marginTop: 6 }}>▲ = naplánuj víc lidí (hrozí fronty a prázdné regály), ▼ = lidí je zbytečně moc (platíš hodiny navíc).</p>
+        </div>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Co objednat víc a co míň</h2><p>Poptávka po úsecích v příštích 7 dnech proti běžnému týdnu (sezóna + počasí + výplaty). Návrhy objednávek už s tím počítají, u ručních objednávek si to pohlídej.</p></div></div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {props.catHints.map((c) => (
+              <span key={c.cat} style={{ padding: "5px 10px", borderRadius: 8, fontSize: 13, background: c.f >= 1.08 ? "#e8f7ed" : c.f <= 0.93 ? "#fef3f2" : "#f2f4f7", color: c.f >= 1.08 ? "#16743a" : c.f <= 0.93 ? "#b42318" : "#344054" }}>
+                {c.icon} {c.cat} <b>{Math.abs(c.f - 1) < 0.02 ? "běžně" : pct(c.f)}</b>
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Jak prognóza vyšla</h2><p>Posledních 7 dní: odhad proti skutečnosti. Velký rozdíl dolů = chyběli lidi nebo zboží.</p></div></div>
+          {!props.fcPast.length && <div className="empty-employees">Zatím nic k porovnání – první výsledek bude zítra.</div>}
+          {props.fcPast.map((r) => {
+            const dev = r.fc > 0 ? (r.actual / r.fc) * 100 : 100;
+            return (
+              <div key={r.d} style={{ ...line, gridTemplateColumns: "120px 1fr 1fr 110px" }}>
+                <strong>{DAY_SHORT[weekdayIndex(r.d)]} {dateOf(r.d)}</strong>
+                <span>prognóza {money(r.fc)}</span>
+                <span>skutečnost {money(r.actual)}</span>
+                <span style={{ fontWeight: 700, color: dev >= 97 ? "#067647" : dev >= 90 ? "#b54708" : "#b42318" }}>{dec(dev, 0)} %</span>
+              </div>
+            );
+          })}
+        </div>
+      </>
+    );
+  }
+
+  if (tab === "Akce z letáku") {
+    return (
+      <>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Akce z letáku</h2><p>Týden dopředu vidíš, co přijde a kolik. Před závozem můžeš množství upravit (zboží je na komisi – co nezbyde, platíš jako odpis; co chybí, je ušlá tržba). Během akce hlídej prodejnost, po akci rozhodni o zbytcích: doprodej se slevou, převod na jinou prodejnu, nebo vrácení centrále.</p></div></div>
+          {!props.promoRuns.length && <div className="empty-employees">V příštích dvou týdnech žádná akce není.</div>}
+        </div>
+        {props.promoRuns.map((run) => {
+          const before = day < run.from, after = day > run.until;
+          const delivered = run.items.reduce((n, it) => n + (it.track?.delivered ?? 0), 0);
+          const left = run.items.reduce((n, it) => n + it.left, 0);
+          const out = run.items.reduce((n, it) => n + (it.track ? it.track.moved + it.track.returned + it.track.written : 0), 0);
+          const sold = Math.max(0, delivered - left - out);
+          const sell = delivered ? Math.round((sold / delivered) * 100) : 0;
+          const canReturn = after && day <= run.until + 2 && left > 0;
+          return (
+            <div key={run.key} className="panel subpage-panel">
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                <div><strong style={{ fontSize: 16 }}>{run.icon} {run.name}</strong> <span style={small}>{dateOf(run.from)} – {dateOf(run.until)}</span></div>
+                {run.ev ? pill(`Vyhodnoceno · prodáno ${run.ev.pct} %`, "#e8f7ed", "#16743a")
+                  : before ? pill(`Začíná za ${run.from - day} ${czPlural(run.from - day, "den", "dny", "dní")}`, "#eef4ff", "#1d4ed8")
+                  : after ? pill("Skončila – vyhodnoť", "#fff4e5", "#b54708") : pill(`Běží · prodáno ${sell} %`, "#e8f7ed", "#16743a")}
+              </div>
+              <div style={{ border: "1px solid #eaecf0", borderRadius: 8, overflow: "hidden" }}>
+                <div style={{ ...head, gridTemplateColumns: "minmax(0, 2fr) 90px 90px 100px minmax(0, 2fr)" }}><span>ZBOŽÍ</span><span>{before ? "ZÁVOZ" : "DODÁNO"}</span><span>{before ? "MNOŽSTVÍ" : "ZBÝVÁ"}</span><span>{before ? "ODHAD PRODEJE" : "PRODÁNO"}</span><span>{before ? "ÚPRAVA" : "CO S TÍM"}</span></div>
+                {run.items.map((it) => {
+                  const t = it.track;
+                  const soldIt = t ? Math.max(0, t.delivered - it.left - t.moved - t.returned - t.written) : 0;
+                  const daysLeft = Math.max(0, run.until - day + 1);
+                  const proj = it.exists && !after ? Math.max(0, Math.round(it.left - it.perDay * daysLeft)) : 0;
+                  return (
+                    <div key={it.id} style={{ ...line, gridTemplateColumns: "minmax(0, 2fr) 90px 90px 100px minmax(0, 2fr)" }}>
+                      <span><strong>{it.name}</strong> <span style={small}>{money2(it.price)}</span></span>
+                      {before && !t ? (
+                        <>
+                          <span>{dateOf(Math.max(day, it.arrive))}</span>
+                          <span>{it.qty} ks</span>
+                          <span>{it.est} ks{it.rec != null && <span style={small}><br />minule {Math.round(it.rec * 100)} %</span>}</span>
+                          <span style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>
+                            <button className="skip-button" style={{ padding: "2px 9px" }} disabled={it.factor <= 0.5} onClick={() => props.onFactor(it.id, Math.round((it.factor - 0.25) * 100) / 100)}>−</button>
+                            <b style={{ minWidth: 44, textAlign: "center" }}>{Math.round(it.factor * 100)} %</b>
+                            <button className="skip-button" style={{ padding: "2px 9px" }} disabled={it.factor >= 2} onClick={() => props.onFactor(it.id, Math.round((it.factor + 0.25) * 100) / 100)}>+</button>
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span>{t ? `${t.delivered} ks` : "–"}</span>
+                          <span>{it.left} ks{it.discountPct ? <span style={small}> (−{it.discountPct} %)</span> : null}</span>
+                          <span>{soldIt} ks{t?.soldOut ? <span style={{ color: "#16743a", fontSize: 12 }}> · vyprodáno</span> : null}</span>
+                          <span style={{ fontSize: 12 }}>
+                            {!t ? <span style={small}>závoz {dateOf(Math.max(day, it.arrive))}</span>
+                              : !after ? (
+                                proj > 0 ? (
+                                  <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                                    <span style={{ color: "#b54708" }}>zbude asi {proj} ks</span>
+                                    {it.exists && it.discountPct < 20 && <button className="skip-button" style={{ padding: "2px 8px" }} onClick={() => props.onDiscount(it.id, 20)}>Zlevnit o 20 %</button>}
+                                  </span>
+                                ) : <span style={{ color: "#067647" }}>prodává se dobře</span>
+                              ) : it.left > 0 && !run.ev ? (
+                                <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                                  <select value={moveStore[it.id] ?? ""} onChange={(ev) => setMoveStore((m) => ({ ...m, [it.id]: ev.target.value }))} style={{ padding: 4, borderRadius: 6, border: "1px solid #d0d5dd", fontSize: 12 }}>
+                                    <option value="">Převést na…</option>
+                                    {Object.keys(STORE_KM).map((s) => <option key={s} value={s}>{regionShort(s)}</option>)}
+                                  </select>
+                                  <button className="skip-button" style={{ padding: "2px 8px" }} disabled={!moveStore[it.id]} onClick={() => props.onMove(it.id, moveStore[it.id], it.left)}>Poslat {it.left} ks</button>
+                                </span>
+                              ) : <span style={small}>{t.moved ? `převedeno ${t.moved} ks ` : ""}{t.returned ? `vráceno ${t.returned} ks ` : ""}{t.written ? `odepsáno ${t.written} ks` : ""}</span>}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {props.moves.filter((m) => run.items.some((it) => it.id === m.promoId)).map((m) => (
+                <div key={m.id} style={{ fontSize: 12, marginTop: 6, color: m.state === "Zamítnuto" ? "#b42318" : m.state === "Odvezeno" ? "#16743a" : "#b54708" }}>
+                  ⇄ {m.name}: {m.qty} ks → {regionShort(m.store)} · {m.state === "Čeká" ? "čeká na odpověď" : m.state === "Odvezeno" ? "odvezeno" : `zamítnuto (${m.reason})`}
+                </div>
+              ))}
+              {after && !run.ev && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 }}>
+                  <span style={{ fontSize: 13 }}>Prodáno <b>{sell} %</b> ({sold} z {delivered} ks). {left > 0 ? `Zbývá ${left} ks – běží doprodej −50 %, za ${Math.max(0, run.until + PROMO_CLEAR_DAYS - day)} dny jde zbytek do odpisu.` : "Nic nezbylo 👏"}</span>
+                  {canReturn && <button className="skip-button" onClick={() => props.onReturn(run.key)}>Vrátit zbytek centrále ({money(300 + left * 5)})</button>}
+                  <button className="start-button" onClick={() => props.onCloseEval(run.key)}>Uzavřít vyhodnocení</button>
+                </div>
+              )}
+              {after && !run.ev && canReturn && <p style={{ ...small, marginTop: 6 }}>Vrátit centrále jde jen 2 dny po konci akce (doprava 300 Kč + 5 Kč za kus). Převod: jiná prodejna si zbytek vezme, jen když se jí hodí.</p>}
+            </div>
+          );
+        })}
+      </>
+    );
+  }
+
+  if (tab === "Kontrola pokladních") {
+    const probes = [...(mgmt.probes ?? [])].sort((a, b) => b.day - a.day);
+    const openProbe = (id: string) => probes.find((p) => p.empId === id && (p.state === "Prověřuje se" || p.state === "Prokázáno"));
+    const cols = "minmax(0, 2fr) 60px 70px 80px 80px 90px 70px 80px minmax(0, 1.6fr)";
+    return (
+      <>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Kontrola pokladních – posledních 14 dní</h2><p>Rychlost skenování, storna, storna po zaplacení, vrácení peněz a manka podle lidí. Kdo stornuje podezřele často – hlavně po zaplacení – může si nechávat peníze. Prověř to na kamerách, než to najde centrála.</p></div>
+            <button className="start-button" onClick={props.onReviewed} disabled={mgmt.cashReviewed === day}>{mgmt.cashReviewed === day ? "✓ Zkontrolováno dnes" : "Mám zkontrolováno"}</button>
+          </div>
+          {!props.tillAgg.length ? <div className="empty-employees">Zatím žádná data – první čísla budou po večerní uzávěrce pokladen.</div> : (
+            <div style={{ border: "1px solid #eaecf0", borderRadius: 8, overflow: "auto" }}>
+              <div style={{ ...head, gridTemplateColumns: cols, minWidth: 900 }}><span>POKLADNÍ</span><span>DNY</span><span>HODIN</span><span>POL./MIN</span><span>STORNA/H</span><span>PO ZAPLACENÍ</span><span>VRÁCENÍ</span><span>MANKA</span><span>STAV</span></div>
+              {props.tillAgg.map((r) => {
+                const pr = openProbe(r.empId);
+                return (
+                  <div key={r.empId} style={{ ...line, gridTemplateColumns: cols, minWidth: 900, background: r.flag ? "#fffaeb" : undefined }}>
+                    <strong>{r.name}</strong><span>{r.days}</span><span>{dec(r.hours, 0)}</span>
+                    <span style={{ color: r.ipm < 18 ? "#b54708" : undefined }}>{dec(r.ipm)}</span>
+                    <span style={{ color: r.flag ? "#b42318" : undefined }}>{dec(r.stornoH, 2)}</span>
+                    <span style={{ color: r.post >= 4 ? "#b42318" : undefined, fontWeight: r.post >= 4 ? 700 : 400 }}>{r.post}</span>
+                    <span>{r.refunds}</span>
+                    <span style={{ color: r.manko < 0 ? "#b42318" : undefined }}>{r.manko ? money(r.manko) : "–"}</span>
+                    <span>
+                      {pr ? pill(pr.state === "Prověřuje se" ? "🎥 prověřuje se" : "Prokázáno – rozhodni", pr.state === "Prokázáno" ? "#fef3f2" : "#eef4ff", pr.state === "Prokázáno" ? "#b42318" : "#1d4ed8")
+                        : r.flag ? <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}><span style={{ color: "#b42318", fontSize: 12 }}>⚠ {r.flag}</span><button className="skip-button" style={{ padding: "2px 8px" }} onClick={() => props.onProbe(r.empId)}>Prověřit kamery</button></span>
+                        : <span style={{ color: "#067647", fontSize: 12 }}>v pořádku</span>}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <p style={{ ...small, marginTop: 6 }}>Běžné jsou 0–1 storno po zaplacení za týden (zákazník si to rozmyslel). Nováčci a horší pokladní mají víc storen při skenování – to je spíš na školení než na podvod.</p>
+        </div>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Prověrky</h2><p>Kamerový záznam projde vedoucí do hodiny. Když se podvod prokáže, rozhodneš ty.</p></div></div>
+          {!probes.length && <div className="empty-employees">Zatím žádná prověrka.</div>}
+          {probes.slice(0, 15).map((p) => (
+            <div key={p.id} style={{ ...box, background: p.state === "Prokázáno" ? "#fef3f2" : "#fff" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                <strong>{p.name}</strong>
+                <span style={small}>{dateOf(p.day)}{p.byTomas ? " · našla centrála" : ""}</span>
+              </div>
+              <div style={{ fontSize: 13, marginTop: 4 }}>{p.state === "Prověřuje se" ? "🎥 Vedoucí prochází záznamy z kamer u pokladen…" : p.result}</div>
+              {p.loss ? <div style={{ fontSize: 13, color: "#b42318" }}>Odhadovaná škoda: {money(p.loss)}</div> : null}
+              {p.state === "Prokázáno" && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                  <button className="start-button" style={{ background: "#b42318" }} onClick={() => props.onProbeAction(p.id, "vypoved")}>Okamžitě ukončit pracovní poměr</button>
+                  <button className="skip-button" onClick={() => props.onProbeAction(p.id, "vytka")}>Výtka + srážka škody ze mzdy</button>
+                </div>
+              )}
+              {p.state === "Neprokázáno" && !p.action && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                  <button className="skip-button" onClick={() => props.onProbeAction(p.id, "skoleni")}>Poslat na doškolení pokladny</button>
+                  <button className="skip-button" onClick={() => props.onProbeAction(p.id, "ok")}>V pořádku, uzavřít</button>
+                </div>
+              )}
+              {p.action && <div style={{ fontSize: 12, color: "#475467", marginTop: 4 }}>→ {p.action}</div>}
+            </div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  if (tab === "Rozvoj lidí") {
+    const active = props.devPlans.filter(({ p }) => p.state === "Probíhá" || p.state === "Připraven");
+    const old = props.devPlans.filter(({ p }) => p.state === "Povýšen" || p.state === "Zrušeno");
+    const ready = active.filter(({ p }) => p.state === "Připraven");
+    return (
+      <>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Plán rozvoje a nástupnictví</h2><p>Vyber, kdo má potenciál na zástupce vedoucího nebo vedoucího směny, a postupně ho připravuj. Na směnách se učí od vedoucích (dovednosti a výkon rostou), projde kurzem a u vedoucího směny ho schválí Tomáš. Když pak někdo z vedení odejde, povýšíš svého člověka hned – bez náboru zvenku.</p></div></div>
+          {props.leaving.map((l) => (
+            <div key={l.name} style={{ ...box, background: "#fef3f2" }}>
+              ⚠ <b>{l.name}</b> ({l.role.toLowerCase()}) odchází {dateOf(l.when)}.{" "}
+              {ready.length ? <>Připraven{ready.length > 1 ? "i" : "/a"} na povýšení: <b>{ready.map(({ p }) => p.name).join(", ")}</b>.</> : active.length ? "Nástupce ještě není hotový – dotáhni jeho plán." : "Nemáš žádného nástupce – vyber ho níž, nebo budeš muset nabírat zvenku."}
+            </div>
+          ))}
+          {active.length < 4 && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <select value={candId} onChange={(ev) => setCandId(ev.target.value)} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", minWidth: 240 }}>
+                <option value="">Vyber kmenového zaměstnance…</option>
+                {props.devCands.map((c) => <option key={c.id} value={c.id}>{c.name} · výkon {c.perf} %{c.skills ? ` · pokl. ${c.skills.pokladna}, sklad ${c.skills.sklad}, spolehl. ${c.skills.spolehlivost}` : ""}</option>)}
+              </select>
+              <select value={candTarget} onChange={(ev) => setCandTarget(ev.target.value as DevTarget)} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
+                <option value="Zástupce vedoucího">na zástupce vedoucího</option>
+                <option value="Vedoucí směny">na vedoucího směny</option>
+              </select>
+              <button className="start-button" disabled={!candId} onClick={() => { props.onNominate(candId, candTarget); setCandId(""); }}>Zařadit do plánu rozvoje</button>
+            </div>
+          )}
+          {!props.devCands.length && active.length < 4 && <p style={small}>Nemáš nikoho vhodného – do plánu jde jen kmenový zaměstnanec (HPP) bez vedoucí role.</p>}
+        </div>
+        {active.map(({ p, steps, e }) => {
+          const okN = steps.filter((s) => s.ok).length;
+          const readyP = Math.round((okN / steps.length) * 100);
+          const allButTomas = steps.filter((s) => s.key !== "tomas").every((s) => s.ok);
+          return (
+            <div key={p.id} className="panel subpage-panel">
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between" }}>
+                <div><strong style={{ fontSize: 16 }}>{p.name}</strong> <span style={small}>→ {p.target.toLowerCase()} · v plánu od {dateOf(p.start)}{e?.position ? ` · teď ${e.position}` : ""}</span></div>
+                {p.state === "Připraven" ? pill("Připraven/a na povýšení", "#e8f7ed", "#16743a") : pill(`Připravenost ${readyP} %`, "#eef4ff", "#1d4ed8")}
+              </div>
+              <div style={{ height: 6, background: "#eaecf0", borderRadius: 4, margin: "8px 0" }}><div style={{ width: `${readyP}%`, height: 6, borderRadius: 4, background: readyP >= 100 ? "#16a34a" : "#2563eb" }} /></div>
+              {steps.map((s) => (
+                <div key={s.key} style={{ display: "grid", gridTemplateColumns: "24px minmax(0, 2fr) minmax(0, 2fr) auto", gap: 8, alignItems: "center", padding: "6px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+                  <span style={{ color: s.ok ? "#16a34a" : "#98a2b3", fontWeight: 700 }}>{s.ok ? "✓" : "○"}</span>
+                  <strong style={{ fontWeight: s.ok ? 500 : 700 }}>{s.label}</strong>
+                  <span style={small}>{s.ok ? "hotovo" : s.hint}</span>
+                  <span>
+                    {!s.ok && s.key === "talk" && <button className="skip-button" style={{ padding: "3px 9px" }} onClick={() => props.onTalk(p.id)}>Probrat s ním/ní</button>}
+                    {!s.ok && s.key === "course" && !p.courseDue && <button className="skip-button" style={{ padding: "3px 9px" }} disabled={!p.done.talk} onClick={() => props.onCourse(p.id)}>Přihlásit na kurz</button>}
+                    {!s.ok && s.key === "course" && p.courseDue ? <span style={small}>kurz do {dateOf(p.courseDue)}</span> : null}
+                    {!s.ok && s.key === "tomas" && !p.tomasAbs && <button className="skip-button" style={{ padding: "3px 9px" }} disabled={!allButTomas || (p.tomasNo != null && day < p.tomasNo + 7)} onClick={() => props.onTomas(p.id)}>Požádat Tomáše</button>}
+                  </span>
+                </div>
+              ))}
+              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                <button className="start-button" disabled={p.state !== "Připraven"} onClick={() => props.onPromote(p.id)}>Povýšit na {p.target.toLowerCase()} ({money(Math.max(e?.salary ?? 0, DEV_SALARY[p.target]))})</button>
+                <button className="skip-button" onClick={() => props.onCancel(p.id)}>Vyřadit z plánu</button>
+              </div>
+            </div>
+          );
+        })}
+        {old.length > 0 && (
+          <div className="panel subpage-panel">
+            <div className="panel-heading"><div><h2>Historie</h2></div></div>
+            {old.map(({ p }) => <div key={p.id} style={{ fontSize: 13, padding: "5px 0", borderTop: "1px solid #edf0f4" }}>{p.state === "Povýšen" ? "🎖" : "✕"} <b>{p.name}</b> – {p.state === "Povýšen" ? `povýšen(a) na ${p.target.toLowerCase()}` : "vyřazen(a) z plánu"} {p.endDay ? dateOf(p.endDay) : ""}</div>)}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // Porada manažerů
+  const meetings = [...(mgmt.meetings ?? [])].sort((a, b) => b.day - a.day);
+  const upcoming = meetings.find((m) => !m.held);
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading"><div><h2>Porada manažerů regionu Jih</h2><p>Jednou za měsíc (první úterý) svolá Tomáš manažery okolních prodejen. Na poradě dostaneš úkoly s termínem – hra sama hlídá, jestli jsou splněné. Nesplněné úkoly zhorší měsíční hodnocení od Tomáše.</p></div></div>
+      {upcoming ? (
+        <div style={{ ...box, background: "#eef4ff" }}>📅 Příští porada: <b>{weekdayOf(upcoming.day).toLowerCase()} {dateOf(upcoming.day)} v 10:00</b> · {upcoming.place}<div style={{ fontSize: 13, marginTop: 4 }}>Témata: {upcoming.topics.join(", ")}</div></div>
+      ) : props.nextMeeting ? (
+        <div style={box}>📅 Další porada bude {weekdayOf(props.nextMeeting).toLowerCase()} {dateOf(props.nextMeeting)} – pozvánka přijde 3 dny předem.</div>
+      ) : null}
+      {meetings.filter((m) => m.held).length === 0 && <div className="empty-employees">Zatím žádná porada neproběhla.</div>}
+      {meetings.filter((m) => m.held).map((m) => (
+        <div key={m.id} style={box}>
+          <strong>Porada {dateOf(m.day)}</strong> <span style={small}>· {m.place} · {m.topics.join(", ")}</span>
+          {m.tasks.map((t) => (
+            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "minmax(0, 3fr) 110px 120px", gap: 8, alignItems: "center", padding: "7px 0", borderTop: "1px solid #edf0f4", fontSize: 13, marginTop: 4 }}>
+              <span>{t.text}{t.note ? <span style={small}> · {t.note}</span> : null}</span>
+              <span style={small}>termín {dateOf(t.due)}</span>
+              <span>{t.state === "Splněno" ? pill("✓ splněno", "#e8f7ed", "#16743a") : t.state === "Nesplněno" ? pill("✕ nesplněno", "#fef3f2", "#b42318") : pill(day > t.due ? "vyhodnocuje se" : `zbývá ${t.due - day} ${czPlural(t.due - day, "den", "dny", "dní")}`, "#fff4e5", "#b54708")}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // Hlavní menu: 8 skupin, každá má své záložky (stránky). Nastavení a terminál jsou dole u profilu.
-type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab };
+type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab; mg?: MgmtTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const NAV_GROUPS: NavGroup[] = [
   { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Kariéra", page: "Kariéra" }] },
@@ -14439,6 +15036,7 @@ const NAV_GROUPS: NavGroup[] = [
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
   { icon: "☑", label: "Provoz", tabs: [{ label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Reporty úseků", page: "Reporty" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }] },
   { icon: "✎", label: "Kancelář", tabs: OFFICE_TABS.map((t) => ({ label: t, page: "Kancelář", office: t })) },
+  { icon: "◎", label: "Řízení", tabs: MGMT_TABS.map((t) => ({ label: t, page: "Řízení", mg: t })) },
   { icon: "🗀", label: "Dokumenty", tabs: [{ label: "Dokumenty", page: "Dokumenty" }] },
   { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
   { icon: "♧", label: "Statistiky", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }] },
@@ -14728,6 +15326,10 @@ export default function Home() {
   const [ops, setOps] = usePersisted<OpsState>("sms-ops-v1", EMPTY_OPS, isRecord);
   const [opsTab, setOpsTab] = useState<OpsTab>("Pokladny a fronty");
   const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
+  const [mgmt, setMgmt, mgmtReady] = usePersisted<MgmtState>("sms-mgmt-v1", EMPTY_MGMT, isRecord);
+  const [mgmtTab, setMgmtTab] = useState<MgmtTab>("Žebříček regionu");
+  PROMO_PLAN = mgmt.promoPlan ?? {};
+  MGMT_LIVE = mgmt;
   const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
   const [career, setCareer, careerReady] = usePersisted<Career>("sms-career-v1", EMPTY_CAREER, isRecord);
   const [remodels, setRemodels, remodelsReady] = usePersisted<Remodel[]>("sms-remodel-v1", [], Array.isArray);
@@ -14956,9 +15558,10 @@ export default function Home() {
   const prevMonthOpen = curMonth > 1 && day <= firstDayOf(curMonth) + 6 && !(ops.months ?? []).some((x) => x.month === curMonth - 1) && payrolls.some((x) => x.month === curMonth - 1);
   // Menu: aktivní skupina a záložka, odznaky po záložkách.
   const activeGroup = groupOfPage(activePage);
-  const activeTab = activeGroup.tabs.find((t) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab)) ?? activeGroup.tabs.find((t) => t.page === activePage);
-  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); setActivePage(t.page); };
+  const activeTab = activeGroup.tabs.find((t) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab) && (!t.mg || t.mg === mgmtTab)) ?? activeGroup.tabs.find((t) => t.page === activePage);
+  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); setActivePage(t.page); };
   const navBadge = (t: NavTab): number => {
+    if (t.mg) return mgmtBadge(t.mg);
     switch (t.office ?? t.ops ?? t.page) {
       case "Výkazy k podpisu": return (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length + (day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth) ? 1 : 0);
       case "Report pro Tomáše": return weekdayIndex(day) <= 1 && mondayOf(day) > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === mondayOf(day)) ? 1 : 0;
@@ -18173,6 +18776,484 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady, officeReady, staffReady, productsReady]);
 
+  /* --- Řízení prodejny: žebříček regionu, prognóza, akce z letáku, kontrola pokladních, rozvoj lidí, porada manažerů --- */
+  const bossSays = (text: string, topic: string) =>
+    setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text, stamp, ms: Date.now() + devOffset(), topic }].slice(-400));
+  // Prognóza: základ = stejný den v týdnu za posledních 5 týdnů, očištěný o sezónu, počasí a výplaty.
+  const dayFactor = (d: number) => {
+    const s = seasonOf(d);
+    if (s?.closed) return 0;
+    return (s?.demand ?? 1) * (s?.closeAt != null ? 0.45 : 1) * extDemand(d);
+  };
+  const fcBase = useMemo(() => {
+    const recs = days.filter((r) => r.revenue > 0 && r.day < day && r.day >= day - 35 && dayFactor(r.day) > 0);
+    const avgOf = (list: DayRecord[]) => (list.length ? {
+      rev: list.reduce((n, r) => n + r.revenue / dayFactor(r.day), 0) / list.length,
+      cust: list.reduce((n, r) => n + r.customers / dayFactor(r.day), 0) / list.length,
+    } : null);
+    return { all: avgOf(recs), wk: Array.from({ length: 7 }, (_, w) => avgOf(recs.filter((r) => weekdayIndex(r.day) === w))), n: recs.length };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days, day, startMs]);
+  const forecastOf = (d: number): Fc => {
+    const f = dayFactor(d);
+    const b = fcBase.wk[weekdayIndex(d)] ?? fcBase.all ?? { rev: 95000, cust: 1400 };
+    return { rev: Math.round(b.rev * f), cust: Math.round(b.cust * f) };
+  };
+  const staffNeedOf = (d: number) => {
+    const shifts = planOfDay(d).filter((s) => !s.inventory);
+    const planned = new Set(shifts.flatMap((s) => s.members.map((m) => m.employeeId))).size;
+    const need = shifts.reduce((n, s) => { const nd = needsOf(s); return n + Object.values(nd.pos).reduce((a: number, b) => a + (b ?? 0), 0) + nd.total; }, 0);
+    const sea = seasonOf(d);
+    const ratio = (sea && sea.demand < PROMO_SEASON_DEMAND ? sea.demand : 1) * extDemand(d);
+    const rec = need ? Math.round(need * (1 + Math.max(-0.2, Math.min(0.4, (ratio - 1) * 0.7)))) : 0;
+    return { planned, rec };
+  };
+  const fcRows: FcRow[] = Array.from({ length: 8 }, (_, i) => day + i).map((d) => {
+    const sea = seasonOf(d);
+    const closed = !!sea?.closed;
+    const fc = closed ? null : d === day ? (mgmt.fc?.[String(d)] ?? forecastOf(d)) : forecastOf(d);
+    const st = staffNeedOf(d);
+    return { d, closed, w: weatherOf(d), pay: paydayOf(d), season: sea, promoDay: isPromoDay(d), rev: fc?.rev ?? null, cust: fc?.cust ?? null, planned: st.planned, rec: st.rec };
+  });
+  const fcPast: FcPast[] = days.filter((r) => r.day >= day - 7 && r.day < day && mgmt.fc?.[String(r.day)]).sort((a, b) => b.day - a.day)
+    .map((r) => ({ d: r.day, fc: mgmt.fc?.[String(r.day)]?.rev ?? 0, actual: Math.round(r.revenue) }));
+  const catHints = CATEGORIES.filter((c) => c.name !== "Akční zboží").map((c) => {
+    const ds = Array.from({ length: 7 }, (_, i) => day + 1 + i).filter((d) => !seasonOf(d)?.closed);
+    const f = ds.length ? ds.reduce((n, d) => n + seasonCat(seasonOf(d), c.name) * extDemand(d, c.name), 0) / ds.length : 1;
+    return { cat: c.name, icon: c.icon, f };
+  });
+  // Týdenní ukazatele naší prodejny (pro žebříček).
+  const regionMine = (a: number, b: number): Omit<RegRow, "pts" | "rank" | "store"> | null => {
+    const recs = days.filter((r) => r.day >= a && r.day <= b && r.revenue > 0);
+    if (!recs.length) return null;
+    const fcSum = recs.reduce((n, r) => n + (mgmt.fc?.[String(r.day)]?.rev ?? forecastOf(r.day).rev), 0);
+    const st = weekStats(a, b);
+    const ds = recs.map((r) => mgmt.dayStat?.[String(r.day)]).filter((x): x is DayStat => !!x);
+    return {
+      plneni: Math.round((fcSum ? (st.revenue / fcSum) * 100 : 100) * 10) / 10,
+      wo: Math.round(st.woPct * 10) / 10,
+      wait: ds.length ? Math.round((ds.reduce((n, x) => n + x.wait, 0) / ds.length) * 10) / 10 : 3,
+      sick: ds.length ? Math.round((ds.reduce((n, x) => n + x.sick, 0) / ds.length) * 10) / 10 : 0,
+    };
+  };
+  const myWeek = regionMine(mondayOf(day), day - 1);
+  // Akce z letáku: co přijde v příštích 2 týdnech, co běží a co je potřeba vyhodnotit.
+  const runKeyOf = (run: CampaignRun) => `${run.c.key}-${run.year}`;
+  const promoRuns: PromoRunView[] = campaignRuns(day - 12, day + 14)
+    .filter((run) => run.from - run.c.lead <= day + 7 && (run.until + PROMO_CLEAR_DAYS + 2 >= day || (!mgmt.promoEval?.[runKeyOf(run)] && (mgmt.promos ?? []).some((t) => t.key === run.c.key && t.from === run.from))))
+    .filter((run) => day <= run.until || (mgmt.promos ?? []).some((t) => t.key === run.c.key && t.from === run.from))
+    .map((run) => {
+      const past = (mgmt.promos ?? []).filter((t) => t.key === run.c.key && t.until < day && t.from !== run.from && t.delivered > 0);
+      return {
+        key: runKeyOf(run), name: run.c.name, icon: run.c.icon, from: run.from, until: run.until, ev: mgmt.promoEval?.[runKeyOf(run)],
+        items: run.c.items.map(([name, price, perHour, shelfCap], i) => {
+          const id = promoId(run, i);
+          const arrive = promoArrive(run, i);
+          const sellDays = Math.max(1, run.until - Math.max(day, arrive, run.from) + 1);
+          const factor = mgmt.promoPlan?.[id] ?? 1;
+          const qty = Math.max(Math.ceil(shelfCap * Math.min(1, factor)), Math.ceil(perHour * 0.6 * OPEN_HOURS * sellDays * 1.05 * factor));
+          const sd = Array.from({ length: sellDays }, (_, k) => Math.max(day, arrive, run.from) + k);
+          const dem = sd.length ? sd.reduce((n, d) => n + dayFactor(d), 0) / sd.length : 1;
+          const p = products.find((x) => x.id === id);
+          const track = (mgmt.promos ?? []).find((t) => t.id === id);
+          const pastSame = past.filter((t) => t.name === name);
+          const soldT = track ? Math.max(0, track.delivered - (p ? p.shelf + p.warehouse : track.left) - track.moved - track.returned - track.written) : 0;
+          return {
+            id, name, price, arrive, qty, factor, track, exists: !!p,
+            est: Math.round(perHour * 0.6 * OPEN_HOURS * sellDays * dem),
+            rec: pastSame.length ? pastSame.reduce((n, t) => n + (t.delivered - t.written - t.moved - t.returned) / t.delivered, 0) / pastSame.length : null,
+            left: p ? p.shelf + p.warehouse : track?.left ?? 0, discountPct: p ? discPct(p) : 0,
+            perDay: track ? soldT / Math.max(1, day - Math.max(track.first, run.from) + 1) : 0,
+          };
+        }),
+      };
+    });
+  // Kontrola pokladních: součty za 14 dní.
+  const tillAgg: TillAgg[] = (() => {
+    const list = (mgmt.tillStats ?? []).filter((x) => x.day > day - 14);
+    const by = new Map<string, TillAgg>();
+    list.forEach((x) => {
+      const a = by.get(x.empId) ?? { empId: x.empId, name: x.name, days: 0, hours: 0, ipm: 0, storno: 0, stornoH: 0, post: 0, refunds: 0, manko: 0, flag: null };
+      a.ipm = (a.ipm * a.hours + x.ipm * x.hours) / Math.max(1, a.hours + x.hours);
+      a.days += 1; a.hours += x.hours; a.storno += x.storno; a.post += x.post; a.refunds += x.refunds; a.manko += Math.min(0, x.diff);
+      by.set(x.empId, a);
+    });
+    const rows = Array.from(by.values()).map((a) => ({ ...a, stornoH: a.hours ? a.storno / a.hours : 0 }));
+    const sorted = rows.filter((r) => r.hours >= 4).map((r) => r.stornoH).sort((a, b) => a - b);
+    const med = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0.6;
+    rows.forEach((r) => {
+      r.flag = r.post >= 4 ? "hodně storen po zaplacení" : r.hours >= 6 && r.stornoH > Math.max(1.2, med * 2) ? "hodně storen" : null;
+    });
+    return rows.sort((a, b) => (b.flag ? 1 : 0) - (a.flag ? 1 : 0) || b.hours - a.hours);
+  })();
+  const workedOf = (empId: string, from: number) => Object.keys(att).filter((k) => Number(k) >= from && Number(k) <= day && att[k]?.[empId]?.s === "Práce").length;
+  const devPlans = (mgmt.dev ?? []).map((p) => { const e = staff.find((x) => x.id === p.empId); return { p, e, steps: devSteps(p, e, workedOf(p.empId, p.start)) }; });
+  const devCands: DevCand[] = employees.filter((e) => e.contract === "HPP" && !e.role && !isManagement(e.id) && !e.external && !e.guestOf && !LEADERS.some((l) => l.id === e.id)
+    && !(mgmt.dev ?? []).some((p) => p.empId === e.id && (p.state === "Probíhá" || p.state === "Připraven")))
+    .map((e) => ({ id: e.id, name: e.name, perf: e.performance, skills: e.skills, position: e.position }))
+    .sort((a, b) => b.perf - a.perf);
+  const leavingLeads = staff.filter((e) => e.role && !isManagement(e.id) && e.role !== "Oblastní manažer" && !e.external
+    && ((e.terminatedDay == null && e.resign?.state === "Podaná") || (e.terminatedDay != null && e.terminatedDay >= day - 7)))
+    .map((e) => ({ name: e.name, role: e.role as string, when: e.terminatedDay ?? e.resign?.lastDay ?? day }));
+  const mgmtXp = (o: MgmtState, xp: number, text: string): MgmtState => ({ ...o, xp: [...(o.xp ?? []), { id: crypto.randomUUID(), day, xp, text }].slice(-200) });
+  // Odebrání kusů akčního zboží ze skladu a regálu (převod / vrácení).
+  const takePromo = (id: string, qty: number) => setProducts((cur) => cur.flatMap((p) => {
+    if (p.id !== id) return [p];
+    const fromWh = Math.min(p.warehouse, qty);
+    const fromShelf = Math.min(p.shelf, qty - fromWh);
+    const np = { ...p, warehouse: p.warehouse - fromWh, shelf: p.shelf - fromShelf };
+    return np.shelf + np.warehouse > 0 ? [np] : [];
+  }));
+
+  useEffect(() => {
+    if (!clockReady || !mgmtReady || !staffReady || !productsReady) return;
+    let o: MgmtState = mgmt.start == null ? { ...mgmt, start: day } : mgmt;
+    const before = o;
+    const started = o.start ?? day;
+    // 1) Denní ukazatele (čekání u pokladen, nemocnost) – po zavíračce, případně dodatečně za včerejšek.
+    [day - 1, day].forEach((d) => {
+      if (d < 1 || o.dayStat?.[String(d)] || (d === day && hour < 22)) return;
+      const hrs = ops.tills?.[String(d)]?.hours ?? [];
+      const a = Object.values(att[String(d)] ?? {});
+      const work = a.filter((x) => x.s === "Práce").length, sick = a.filter((x) => x.s === "Nemoc").length;
+      if (!hrs.length && !a.length) return;
+      const ds: DayStat = { wait: hrs.length ? Math.round((hrs.reduce((n, x) => n + x.wait, 0) / hrs.length) * 10) / 10 : 3, sick: work + sick ? Math.round((sick / (work + sick)) * 1000) / 10 : 0 };
+      o = { ...o, dayStat: Object.fromEntries([...Object.entries(o.dayStat ?? {}), [String(d), ds]].filter(([k]) => Number(k) >= day - 60)) };
+    });
+    // 2) Prognóza: zapamatuje se odhad na dnešek a zítřek (kvůli porovnání se skutečností).
+    if (fcBase.n >= 3) {
+      const add: [string, Fc][] = [];
+      for (let d = day; d <= day + 1; d++) if (!o.fc?.[String(d)] && !seasonOf(d)?.closed) add.push([String(d), forecastOf(d)]);
+      if (add.length) o = { ...o, fc: Object.fromEntries([...Object.entries(o.fc ?? {}), ...add].filter(([k]) => Number(k) >= day - 40)) };
+    }
+    // 3) Žebříček regionu: v pondělí v 8:00 za minulý týden.
+    const wk = mondayOf(day);
+    if (weekdayIndex(day) === 0 && hour >= 8 && wk > started && !(o.region ?? []).some((r) => r.week === wk)) {
+      const mine = regionMine(wk - 7, wk - 1);
+      if (mine && days.filter((r) => r.day >= wk - 7 && r.day < wk).length >= 4) {
+        const rows = regionRows(wk, mine);
+        const me = rows.find((r) => r.me) as RegRow;
+        o = { ...o, region: [...(o.region ?? []), { week: wk, day, rows }].slice(-16) };
+        const top = rows.slice(0, 3).map((r, i) => `${i + 1}. ${r.me ? MY_STORE : regionShort(r.store)}`).join(", ");
+        const lastP = me.rank === rows.length;
+        const worst = (["plneni", "wo", "wait", "sick"] as const).map((k) => ({ k, place: [...rows].sort((a, b) => (k === "plneni" ? b[k] - a[k] : a[k] - b[k])).findIndex((r) => r.me) + 1 })).sort((a, b) => b.place - a.place)[0];
+        const why: Record<string, string> = { plneni: `tržby jen na ${me.plneni.toFixed(1).replace(".", ",")} % prognózy`, wo: `odpisy ${me.wo.toFixed(1).replace(".", ",")} %`, wait: `čekání u pokladen ${me.wait.toFixed(1).replace(".", ",")} min`, sick: `nemocnost ${me.sick.toFixed(1).replace(".", ",")} %` };
+        bossSays(me.rank === 1
+          ? `Žebříček regionu za minulý týden: Kohinoor je PRVNÍ 🥇 Gratuluju celému týmu! Pořadí: ${top}.`
+          : lastP ? `Žebříček regionu za minulý týden: Kohinoor je POSLEDNÍ (${me.rank}. z ${rows.length}). Tohle nechci vidět – hlavně ${why[worst.k]}. Pošli mi do středy, co s tím uděláš. Pořadí: ${top}.`
+          : `Žebříček regionu za minulý týden: Kohinoor ${me.rank}. z ${rows.length}. Nejvíc tě táhne dolů ${why[worst.k]}. Nahoře: ${top}.`, "Žebříček");
+        addEvent("🏆", me.rank <= 3 ? "green" : lastP ? "red" : "gold", `Žebříček regionu: ${me.rank}. místo`, `${rows.length} prodejen · ${me.pts} bodů`);
+        o = mgmtXp(o, me.rank === 1 ? 40 : me.rank <= 3 ? 20 : lastP ? -25 : 0, `Žebříček regionu: ${me.rank}. místo`);
+      }
+    }
+    // 4) Akce z letáku: sledování dodaného, prodaného a zbylého zboží.
+    let tracks = [...(o.promos ?? [])];
+    products.filter((p) => p.promo).forEach((p) => {
+      const left = p.shelf + p.warehouse;
+      const i = tracks.findIndex((t) => t.id === p.id);
+      const pr = p.promo!;
+      if (i < 0) tracks.push({ id: p.id, name: p.name, key: pr.key, campaign: pr.name, from: pr.from, until: pr.until, price: p.price, first: day, delivered: left, left, moved: 0, returned: 0, written: 0 });
+      else if (tracks[i].left !== left) tracks[i] = { ...tracks[i], left };
+    });
+    tracks = tracks.map((t) => {
+      if (products.some((p) => p.id === t.id) || t.soldOut || t.written) return t;
+      if (t.left > 0 && day > t.until + PROMO_CLEAR_DAYS) return { ...t, written: t.left, left: 0 };
+      if (t.left > 0) return { ...t, left: 0, soldOut: day };
+      return t.moved + t.returned >= t.delivered ? t : { ...t, soldOut: day };
+    });
+    if (JSON.stringify(tracks) !== JSON.stringify(o.promos ?? [])) o = { ...o, promos: tracks.slice(-150) };
+    // Převody zbytků akce na jiné prodejny: odpověď za 1–3 hodiny.
+    (o.moves ?? []).filter((m) => m.state === "Čeká" && absHour >= m.answerAbs).forEach((m) => {
+      const p = products.find((x) => x.id === m.promoId);
+      const ok = !!p && chance(0.65);
+      const short = regionShort(m.store);
+      if (!ok) {
+        const reason = !p ? "zboží už u vás není" : pick(["sami toho máme dost", "nemáme místo ve skladu", "u nás se to neprodává"]);
+        o = { ...o, moves: (o.moves ?? []).map((x) => (x.id === m.id ? { ...x, state: "Zamítnuto" as const, reason } : x)) };
+        officeMail(m.store, `Převod akčního zboží – ${m.name}`, `Ahoj, ${m.qty} ks ${m.name} si teď vzít nemůžeme – ${reason}. Zkuste jinou prodejnu.`);
+        addEvent("⇄", "red", `Převod akce zamítnut: ${m.name}`, `${short} – ${reason}`);
+        return;
+      }
+      const qty = Math.min(m.qty, p!.shelf + p!.warehouse);
+      takePromo(m.promoId, qty);
+      pushTx("Výdaj", "Doprava", 250, `Převod akčního zboží ${m.name} do ${short}`);
+      setCash((c) => c - 250);
+      o = { ...o, moves: (o.moves ?? []).map((x) => (x.id === m.id ? { ...x, state: "Odvezeno" as const, qty } : x)), promos: (o.promos ?? tracks).map((t) => (t.id === m.promoId ? { ...t, moved: t.moved + qty, left: Math.max(0, t.left - qty) } : t)) };
+      officeMail(m.store, `Převod akčního zboží – ${m.name}`, `Ahoj, ${qty} ks ${m.name} bereme, u nás to půjde. Auto se pro to zastaví ještě dnes.`);
+      addEvent("⇄", "green", `Zbytek akce odvezen: ${m.name}`, `${qty} ks → ${short} (nepůjde do odpisu)`);
+    });
+    // 5) Kontrola pokladních: po uzávěrce pokladen se spočítají storna, rychlost a vrácení peněz.
+    const haveDays = new Set((o.tillStats ?? []).map((x) => x.day));
+    const newCloses = (ops.closes ?? []).filter((c) => !haveDays.has(c.day) && c.day > day - 14).sort((a, b) => a.day - b.day);
+    let fraudLoss = 0;
+    newCloses.forEach((c) => {
+      if (!o.fraud && c.day >= day - 1 && c.day >= started && day - (o.lastFraud ?? -99) >= 25 && chance(0.05)) {
+        const cands = c.rows.filter((r) => r.hours >= 2 && !isManagement(r.id) && !LEADERS.some((l) => l.id === r.id));
+        const weighted = cands.flatMap((r) => { const e = staff.find((x) => x.id === r.id); return Array((e?.skills?.spolehlivost ?? 3) <= 3 ? 3 : 1).fill(r); });
+        if (weighted.length) o = { ...o, fraud: { empId: pick(weighted).id, since: c.day, loss: 0 } };
+      }
+      const stats: TillStat[] = c.rows.map((r) => {
+        const e = staff.find((x) => x.id === r.id);
+        const skill = e?.skills?.pokladna ?? 3;
+        const ipm = Math.round((15 + skill * 2.6 + ((e?.performance ?? 75) - 75) / 12 + (Math.random() * 3 - 1.5)) * 10) / 10;
+        let storno = Math.round(r.hours * (0.35 + (5 - skill) * 0.12) * (0.6 + Math.random() * 0.8));
+        let post = chance(0.05 * Math.max(1, r.hours / 4)) ? 1 : 0;
+        let refunds = chance(0.15) ? 1 : 0;
+        if (o.fraud?.empId === r.id) {
+          const extra = 2 + Math.floor(Math.random() * 3);
+          post += extra; storno += extra; refunds += chance(0.5) ? 1 : 0;
+          const loss = extra * (60 + Math.floor(Math.random() * 120));
+          fraudLoss += loss;
+          o = { ...o, fraud: { ...o.fraud, loss: o.fraud.loss + loss } };
+        }
+        return { day: c.day, empId: r.id, name: r.name, hours: r.hours, ipm, storno, post, refunds, diff: r.diff };
+      });
+      o = { ...o, tillStats: [...(o.tillStats ?? []), ...stats].filter((x) => x.day > day - 30) };
+    });
+    if (fraudLoss) setCash((c) => c - fraudLoss); // peníze si pokladní nechává – v uzávěrce to nevidíš, chybí v tržbě
+    // Prověrky kamer: výsledek do hodiny.
+    (o.probes ?? []).filter((p) => p.state === "Prověřuje se" && absHour >= p.dueAbs).forEach((p) => {
+      const guilty = o.fraud?.empId === p.empId;
+      if (guilty) {
+        const loss = o.fraud?.loss ?? 0;
+        o = { ...o, fraud: null, lastFraud: day, probes: (o.probes ?? []).map((x) => (x.id === p.id ? { ...x, state: "Prokázáno" as const, loss, result: "Na záznamu je vidět, že po zaplacení stornuje položky a hotovost si nechává v kapse. Podvod je prokázaný." } : x)) };
+        o = mgmtXp(o, 30, `Odhalen podvod na pokladně (${p.name})`);
+        addEvent("🎥", "red", `Podvod na pokladně prokázán: ${p.name}`, `Škoda asi ${money(loss)} – rozhodni v Řízení → Kontrola pokladních`);
+        setNotice(`🎥 Kamery potvrdily podvod: ${p.name}. Rozhodni, co dál (Řízení → Kontrola pokladních).`);
+      } else {
+        const res = pick(["Záznam je v pořádku – storna dělá kvůli chybám při skenování, ne kvůli penězům.", "Storna jsou na žádost zákazníků (rozmysleli si nákup), peníze jdou do pokladny. Vše sedí.", "Nic podezřelého – spíš je pomalejší a víc se plete. Pomohlo by doškolení."]);
+        o = { ...o, probes: (o.probes ?? []).map((x) => (x.id === p.id ? { ...x, state: "Neprokázáno" as const, result: res } : x)) };
+        addEvent("🎥", "gold", `Prověrka pokladní: ${p.name}`, "Neprokázáno – vše v pořádku");
+      }
+    });
+    // Když si toho nikdo nevšimne, najde to po čase centrála.
+    if (o.fraud && day >= o.fraud.since + 12) {
+      const f = o.fraud;
+      const name = nameOf(f.empId);
+      o = { ...o, fraud: null, lastFraud: day, probes: [...(o.probes ?? []), { id: crypto.randomUUID(), empId: f.empId, name, day, dueAbs: absHour, state: "Prokázáno" as const, loss: f.loss, byTomas: true, result: "Centrála při kontrole storen našla, že po zaplacení stornuje položky a peníze si nechává." }] };
+      o = mgmtXp(o, -25, `Podvod na pokladně našla centrála (${name})`);
+      bossSays(`Matyáši, centrála při kontrole storen našla podvod u ${name} – škoda zatím asi ${money(f.loss)}. Proč sis toho nevšiml v kontrole pokladních? Vyřeš to s ${name.split(" ")[0]} ještě dnes.`, "Pokladny");
+      addEvent("!", "red", `Centrála našla podvod: ${name}`, `Škoda ${money(f.loss)} · Řízení → Kontrola pokladních`);
+    }
+    // 6) Rozvoj lidí: kurz, Tomášovo schválení, učení na směnách a připravenost.
+    o = { ...o, dev: (o.dev ?? []).map((p) => {
+      if (p.state !== "Probíhá" && p.state !== "Připraven") return p;
+      let q = p;
+      const e = staff.find((x) => x.id === p.empId);
+      if (!e || e.terminatedDay != null) return { ...q, state: "Zrušeno" as const, endDay: day };
+      if (q.courseDue != null && day >= q.courseDue && !q.done.course) {
+        q = { ...q, done: { ...q.done, course: day } };
+        setStaff((l) => l.map((x) => (x.id === e.id ? { ...x, performance: Math.min(100, x.performance + 2), history: [...(x.history ?? []), { day, text: "Absolvoval(a) kurz vedení směny" }] } : x)));
+        addEvent("🎓", "green", `Kurz vedení směny hotový: ${e.name}`, "Plán rozvoje → další krok");
+      }
+      if (q.tomasAbs != null && absHour >= q.tomasAbs) {
+        const st = devSteps(q, e, workedOf(e.id, q.start)).filter((s) => s.key !== "tomas");
+        const yes = st.every((s) => s.ok) && e.performance >= 85;
+        q = yes ? { ...q, tomasAbs: undefined, done: { ...q.done, tomas: day } } : { ...q, tomasAbs: undefined, tomasNo: day };
+        bossSays(yes ? `${e.name} na vedoucího směny? Jo, souhlasím 👍 Výsledky má dobré. Klidně ho/ji povyš, až uznáš za vhodné.` : `S ${e.name} bych ještě počkal – chci vidět lepší výkon (teď ${e.performance} %). Zkus to znovu za týden.`, "Rozvoj");
+      }
+      // Učí se na směnách po boku vedoucích (vyhodnotí se jednou denně po zavíračce).
+      if (q.done.talk && hour >= 21 && q.tick !== day) {
+        q = { ...q, tick: day };
+        if (att[String(day)]?.[e.id]?.s === "Práce") {
+          const need = q.target === "Vedoucí směny" ? { pokladna: 3, sklad: 4, spolehlivost: 4 } : { pokladna: 3, sklad: 3, spolehlivost: 3 };
+          const sk = e.skills ?? { pokladna: 3, cerstvost: 3, sklad: 3, pekarna: 1, spolehlivost: 3 };
+          const lack = (Object.keys(need) as (keyof typeof need)[]).filter((k) => sk[k] < need[k]);
+          const perfNeed = q.target === "Vedoucí směny" ? 85 : 80;
+          if ((lack.length && chance(0.3)) || (e.performance < perfNeed && chance(0.5))) {
+            const k = lack.length ? pick(lack) : null;
+            setStaff((l) => l.map((x) => (x.id !== e.id ? x : {
+              ...x, performance: x.performance < perfNeed ? Math.min(100, x.performance + 1) : x.performance,
+              ...(k ? { skills: { ...sk, [k]: Math.min(5, sk[k] + 1) } } : {}),
+            })));
+          }
+        }
+      }
+      const ok = devSteps(q, e, workedOf(e.id, q.start)).every((s) => s.ok);
+      if (ok && q.state === "Probíhá") {
+        q = { ...q, state: "Připraven" as const };
+        addEvent("🎖", "green", `${e.name} je připraven(a) na povýšení`, `${q.target} · Řízení → Rozvoj lidí`);
+      }
+      return q;
+    }) };
+    // 7) Porada manažerů regionu: pozvánka 3 dny předem, v den porady v 10:00 úkoly, pak hlídání termínů.
+    const nm = nextRegMeeting(day, !(o.meetings ?? []).length);
+    if (nm != null && nm - day <= 3 && !(o.meetings ?? []).some((m) => m.day === nm)) {
+      const place = pick(REG_PLACES);
+      const topics = pickN(REG_TOPICS, 3);
+      o = { ...o, meetings: [...(o.meetings ?? []), { id: crypto.randomUUID(), day: nm, announced: day, place, topics, tasks: [] }].slice(-12) };
+      bossSays(`Ahoj Matyáši, ${nm === day ? "dnes" : `v ${weekdayOf(nm).toLowerCase()} ${dateOf(nm)}`} v 10:00 je porada manažerů regionu (${place}). Témata: ${topics.join(", ")}. Připrav si čísla, rozdám úkoly.`, "Porada");
+    }
+    o = { ...o, meetings: (o.meetings ?? []).map((m) => {
+      if (m.held || day < m.day || (day === m.day && hour < 10)) return m;
+      const activeDev = (o.dev ?? []).some((p) => p.state === "Probíhá" || p.state === "Připraven");
+      const promoEnd = campaignRuns(m.day, m.day + 10).some((r) => r.until >= m.day && r.until <= m.day + 7);
+      const pool = (Object.keys(REG_TASKS) as RegTaskKind[]).filter((k) => (k !== "nastupce" || !activeDev) && (k !== "akce" || promoEnd));
+      const tasks: RegTask[] = pickN(pool, 3).map((kind) => { const due = m.day + pick([5, 7, 9]); return { id: crypto.randomUUID(), kind, due, text: REG_TASKS[kind](dateOf(due)), state: "Zadáno" as const }; });
+      bossSays(`Díky za účast na poradě. Úkoly pro Kohinoor:\n${tasks.map((t) => `• ${t.text}`).join("\n")}\nNesplněné úkoly půjdou do měsíčního hodnocení.`, "Porada");
+      officeMail("Region Jih – Tomáš Buřič", `Zápis z porady manažerů ${dateOf(m.day)}`, `Ahoj,\n\nzápis z porady manažerů regionu Jih (${m.place}). Témata: ${m.topics.join(", ")}.\n\nÚkoly pro prodejnu ${MY_STORE}:\n${tasks.map((t) => `• ${t.text}`).join("\n")}\n\nPlnění hlídám průběžně (Řízení → Porada manažerů).\n\nTomáš`, "Vysoká");
+      addEvent("☰", "gold", "Porada manažerů regionu", `${tasks.length} úkolů pro prodejnu`);
+      return { ...m, held: true, tasks };
+    }) };
+    const reviewsSince = (d: number) => staff.reduce((n, e) => n + (e.reviews ?? []).filter((r) => r.day >= d).length, 0);
+    const results: { t: RegTask; ok: boolean; note?: string }[] = [];
+    o = { ...o, meetings: (o.meetings ?? []).map((m) => !m.held ? m : { ...m, tasks: m.tasks.map((t) => {
+      if (t.state !== "Zadáno") return t;
+      let res: boolean | null = null;
+      let note: string | undefined;
+      const past = day > t.due;
+      switch (t.kind) {
+        case "pohovory": { const n = reviewsSince(m.day); if (n >= 2) res = true; else if (past) { res = false; note = `jen ${n} pohovor`; } break; }
+        case "nastupce": if ((o.dev ?? []).some((p) => p.state === "Probíhá" || p.state === "Připraven" || (p.state === "Povýšen" && (p.endDay ?? 0) >= m.day))) res = true; else if (past) res = false; break;
+        case "pokladni": if ((o.cashReviewed ?? 0) >= m.day && !(o.probes ?? []).some((p) => p.state === "Prověřuje se")) res = true; else if (past) res = false; break;
+        case "akce": if (Object.values(o.promoEval ?? {}).some((x) => x.day >= m.day)) res = true; else if (past) res = false; break;
+        case "odpisy": if (past) { const w = weekStats(m.day, t.due).woPct; res = w <= 1.5; note = `${w.toFixed(1).replace(".", ",")} %`; } break;
+        case "fronty": if (past) {
+          const ds = Array.from({ length: t.due - m.day + 1 }, (_, i) => o.dayStat?.[String(m.day + i)]).filter((x): x is DayStat => !!x);
+          const w = ds.length ? ds.reduce((n, x) => n + x.wait, 0) / ds.length : 3;
+          res = w < 4; note = `⌀ ${w.toFixed(1).replace(".", ",")} min`;
+        } break;
+        case "prosle": if (past || (day === t.due && hour >= 18)) {
+          const bad = products.filter((p) => p.shelf > 0 && p.expires < day && !p.rescue);
+          res = !bad.length; note = bad.length ? `prošlé: ${bad.slice(0, 3).map((p) => p.name).join(", ")}` : undefined;
+        } break;
+        case "prognoza": if (past || (day === t.due && hour >= 12)) {
+          const lack = Array.from({ length: 7 }, (_, i) => t.due + 1 + i).filter((d) => !seasonOf(d)?.closed && (() => { const s2 = staffNeedOf(d); return s2.planned < s2.rec - 1; })());
+          res = !lack.length; note = lack.length ? `málo lidí: ${lack.map((d) => dateOf(d)).join(", ")}` : undefined;
+        } break;
+      }
+      if (res == null) return t;
+      const nt = { ...t, state: res ? "Splněno" as const : "Nesplněno" as const, doneDay: day, ...(note ? { note } : {}) };
+      results.push({ t: nt, ok: res, note });
+      return nt;
+    }) }) };
+    results.forEach(({ t, ok, note }) => {
+      o = mgmtXp(o, ok ? 15 : -15, `Úkol z porady manažerů ${ok ? "splněn" : "nesplněn"}: ${t.text}`.slice(0, 120));
+      addEvent("☰", ok ? "green" : "red", `Úkol z porady ${ok ? "splněn" : "nesplněn"}`, `${t.text}${note ? ` (${note})` : ""}`.slice(0, 160));
+      bossSays(ok ? `Vidím splněný úkol z porady: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)} 👍` : `Matyáši, úkol z porady není splněný: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)}${note ? ` (${note})` : ""}. Promítne se to do hodnocení.`, "Porada");
+    });
+    if (o !== before) setMgmt(o);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady, mgmtReady, staffReady, productsReady, (ops.closes ?? []).length, days.length]);
+
+  // Tlačítka v Řízení.
+  const mgFactor = (id: string, f: number) => setMgmt((o) => ({ ...o, promoPlan: { ...(o.promoPlan ?? {}), [id]: Math.max(0.5, Math.min(2, f)) } }));
+  const mgDiscount = (id: string, pctV: number) => {
+    const p = products.find((x) => x.id === id);
+    if (!p) return;
+    setProducts((cur) => cur.map((x) => (x.id === id ? { ...x, discount: true, discountPct: pctV } : x)));
+    addEvent("🏷", "gold", `Akční zboží zlevněno: ${p.name}`, `−${pctV} % · aby nezbylo po akci`);
+    setNotice(`${p.name}: zlevněno o ${pctV} %. Cenovky se přepíšou samy.`);
+  };
+  const mgMove = (promoId: string, store: string, qty: number) => {
+    const p = products.find((x) => x.id === promoId);
+    if (!p || qty <= 0) return;
+    setMgmt((o) => ({ ...o, moves: [...(o.moves ?? []), { id: crypto.randomUUID(), promoId, name: p.name, store, qty, day, answerAbs: absHour + 1 + Math.floor(Math.random() * 3), state: "Čeká" as const }].slice(-60) }));
+    setNotice(`Nabídka odeslána prodejně ${regionShort(store)} – odpoví do pár hodin.`);
+  };
+  const mgReturn = (runKey: string) => {
+    const run = promoRuns.find((r) => r.key === runKey);
+    if (!run) return;
+    const its = run.items.filter((it) => it.exists && it.left > 0);
+    const total = its.reduce((n, it) => n + it.left, 0);
+    if (!total) return;
+    const fee = 300 + total * 5;
+    its.forEach((it) => takePromo(it.id, it.left));
+    pushTx("Výdaj", "Doprava", fee, `Vrácení akčního zboží centrále (${run.name}, ${total} ks)`);
+    setCash((c) => c - fee);
+    setMgmt((o) => ({ ...o, promos: (o.promos ?? []).map((t) => { const it = its.find((x) => x.id === t.id); return it ? { ...t, returned: t.returned + it.left, left: 0 } : t; }) }));
+    addEvent("↩", "gold", `Zbytek akce vrácen centrále: ${run.name}`, `${total} ks · ${money(fee)} doprava – nepůjde do odpisu`);
+    setNotice(`Vráceno ${total} ks centrále za ${money(fee)}. Do odpisu nic nepůjde.`);
+  };
+  const mgCloseEval = (runKey: string) => {
+    const run = promoRuns.find((r) => r.key === runKey);
+    if (!run || mgmt.promoEval?.[runKey]) return;
+    const del = run.items.reduce((n, it) => n + (it.track?.delivered ?? 0), 0);
+    const out = run.items.reduce((n, it) => n + it.left + (it.track ? it.track.moved + it.track.returned + it.track.written : 0), 0);
+    const pctV = del ? Math.round(((del - out) / del) * 100) : 0;
+    const xp = pctV >= 90 ? 30 : pctV >= 75 ? 15 : pctV >= 50 ? 5 : -10;
+    setMgmt((o) => mgmtXp({ ...o, promoEval: { ...(o.promoEval ?? {}), [runKey]: { day, pct: pctV, xp } } }, xp, `Vyhodnocení akce ${run.name}: prodáno ${pctV} %`));
+    addEvent(run.icon, pctV >= 75 ? "green" : "gold", `Akce ${run.name} vyhodnocena`, `prodáno ${pctV} % (${del - out} z ${del} ks)`);
+    setNotice(`Akce ${run.name}: prodáno ${pctV} %. ${pctV >= 90 ? "Výborně odhadnuté množství!" : pctV >= 75 ? "Dobré." : "Příště objednej míň (Akce z letáku → úprava množství)."}`);
+  };
+  const mgProbe = (empId: string) => {
+    if ((mgmt.probes ?? []).some((p) => p.empId === empId && p.state === "Prověřuje se")) return;
+    setMgmt((o) => ({ ...o, probes: [...(o.probes ?? []), { id: crypto.randomUUID(), empId, name: nameOf(empId), day, dueAbs: absHour + 1, state: "Prověřuje se" as const }].slice(-40) }));
+    setNotice(`Vedoucí projde záznamy z kamer u pokladen (${nameOf(empId)}) – výsledek do hodiny.`);
+  };
+  const mgProbeAction = (probeId: string, action: "vypoved" | "vytka" | "skoleni" | "ok") => {
+    const p = (mgmt.probes ?? []).find((x) => x.id === probeId);
+    if (!p) return;
+    let text = "";
+    if (action === "vypoved") {
+      terminateEmployee(p.empId);
+      text = "okamžité ukončení pracovního poměru";
+      bossSays(`Správně, s krádeží se nesmlouvá. ${p.name.split(" ")[0]} u nás končí.`, "Pokladny");
+    } else if (action === "vytka") {
+      giveDiscipline(p.empId, "Výtka", "Podvod na pokladně – storna po zaplacení");
+      if (p.loss) giveDiscipline(p.empId, "Srážka", "Náhrada škody z pokladny", p.loss);
+      text = `výtka a srážka ${money(p.loss ?? 0)}`;
+    } else if (action === "skoleni") {
+      setStaff((l) => l.map((x) => (x.id === p.empId ? { ...x, performance: Math.min(100, x.performance + 2), history: [...(x.history ?? []), { day, text: "Doškolení pokladny po kontrole storen" }] } : x)));
+      text = "doškolení pokladny";
+    } else text = "uzavřeno bez opatření";
+    setMgmt((o) => ({ ...o, probes: (o.probes ?? []).map((x) => (x.id === probeId ? { ...x, state: "Vyřešeno" as const, action: text } : x)) }));
+  };
+  const mgNominate = (empId: string, target: DevTarget) => {
+    const e = staff.find((x) => x.id === empId);
+    if (!e) return;
+    setMgmt((o) => ({ ...o, dev: [...(o.dev ?? []), { id: crypto.randomUUID(), empId, name: e.name, target, start: day, done: {}, state: "Probíhá" as const }].slice(-30) }));
+    addEvent("🌱", "green", `Plán rozvoje: ${e.name}`, `příprava na ${target.toLowerCase()}`);
+    setNotice(`${e.name} je v plánu rozvoje. Začni pohovorem – řekni mu/jí, že ho/ji připravuješ.`);
+  };
+  const mgDev = (planId: string, fn: (p: DevPlan) => DevPlan) => setMgmt((o) => ({ ...o, dev: (o.dev ?? []).map((p) => (p.id === planId ? fn(p) : p)) }));
+  const mgTalk = (planId: string) => {
+    const p = (mgmt.dev ?? []).find((x) => x.id === planId);
+    if (!p) return;
+    mgDev(planId, (x) => ({ ...x, done: { ...x.done, talk: day } }));
+    meChat(p.empId, `Ahoj ${p.name.split(" ")[0]}, mám pro tebe dobrou zprávu – vidím v tobě potenciál na ${p.target.toLowerCase()}. Chci tě na to postupně připravit: víc odpovědnosti na směnách, kurz vedení a pak uvidíme. Co ty na to?`);
+    setStaff((l) => l.map((x) => (x.id === p.empId ? { ...x, performance: Math.min(100, x.performance + 1), history: [...(x.history ?? []), { day, text: `Pohovor o rozvoji – příprava na ${p.target.toLowerCase()}` }] } : x)));
+    setNotice(`Probráno s ${p.name}. Teď se učí na směnách po boku vedoucích.`);
+  };
+  const mgCourse = (planId: string) => {
+    const p = (mgmt.dev ?? []).find((x) => x.id === planId);
+    if (!p || p.courseDue) return;
+    mgDev(planId, (x) => ({ ...x, courseDue: day + 2 }));
+    pushTx("Výdaj", "Školení", DEV_COURSE, `Kurz vedení směny – ${p.name}`);
+    setCash((c) => c - DEV_COURSE);
+    setNotice(`${p.name}: přihlášen(a) na kurz vedení směny (hotovo ${dateOf(day + 2)}).`);
+  };
+  const mgTomas = (planId: string) => {
+    const p = (mgmt.dev ?? []).find((x) => x.id === planId);
+    if (!p) return;
+    const e = staff.find((x) => x.id === p.empId);
+    mgDev(planId, (x) => ({ ...x, tomasAbs: absHour + 1 }));
+    setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "me" as const, text: `Ahoj Tomáši, připravuju ${p.name} na vedoucího směny – výkon ${e?.performance ?? "?"} %, kurz má hotový. Souhlasíš s povýšením?`, stamp, ms: Date.now() + devOffset(), topic: "Rozvoj" }].slice(-400));
+    setNotice("Žádost poslána Tomášovi – odpoví do hodiny.");
+  };
+  const mgPromote = (planId: string) => {
+    const p = (mgmt.dev ?? []).find((x) => x.id === planId);
+    const e = p && staff.find((x) => x.id === p.empId);
+    if (!p || !e || p.state !== "Připraven") return;
+    const salary = Math.max(e.salary, DEV_SALARY[p.target]);
+    updateEmployee(e.id, { role: p.target, position: "Vedení směny", salary }, `Povýšení na ${p.target.toLowerCase()} (${money(salary)})`);
+    setMgmt((o) => mgmtXp({ ...o, dev: (o.dev ?? []).map((x) => (x.id === planId ? { ...x, state: "Povýšen" as const, endDay: day } : x)) }, 40, `Povýšen vlastní člověk: ${e.name}`));
+    meChat(e.id, `Gratuluju, ${e.name.split(" ")[0]}! 🎉 Od dneška jsi ${p.target.toLowerCase()}. Díky za práci, zasloužíš si to.`);
+    bossSays(`Výborně, ${e.name} jako ${p.target.toLowerCase()} – přesně tak se mají vychovávat lidi. 👏`, "Rozvoj");
+  };
+  const mgCancel = (planId: string) => mgDev(planId, (x) => ({ ...x, state: "Zrušeno" as const, endDay: day }));
+  const mgReviewed = () => { setMgmt((o) => ({ ...o, cashReviewed: day })); setNotice("Kontrola pokladních zapsaná jako hotová."); };
+  const mgmtBadge = (t: MgmtTab): number => {
+    switch (t) {
+      case "Prognóza": return fcRows.filter((r) => r.d > day && !r.closed && r.planned < r.rec - 1).length;
+      case "Akce z letáku": return promoRuns.filter((r) => day > r.until && !r.ev).length;
+      case "Kontrola pokladních": return tillAgg.filter((r) => r.flag && !(mgmt.probes ?? []).some((p) => p.empId === r.empId && p.day > day - 14)).length + (mgmt.probes ?? []).filter((p) => p.state === "Prokázáno").length;
+      case "Rozvoj lidí": return (mgmt.dev ?? []).filter((p) => p.state === "Připraven").length;
+      case "Porada manažerů": return (mgmt.meetings ?? []).flatMap((m) => m.tasks).filter((x) => x.state === "Zadáno" && x.due - day <= 1).length;
+      default: return 0;
+    }
+  };
+
   /* --- Kariéra manažera --- */
   const careerRank = rankOf(career);
   careerRaiseBoost = careerRank >= 1;
@@ -18219,6 +19300,8 @@ export default function Home() {
     remodels.filter((r) => r.state === "Hotovo").forEach((r) => { add(`rm-${r.id}`, 150, "Přestavba prodejny dokončena"); badge("prestavba"); });
     // Co za tebe vyřešily zástupkyně (Lenka, Markéta).
     (deputy.acts ?? []).forEach((a) => add(`dp-${a.id}`, a.xp, `${nameOf(a.who).split(" ")[0]}: ${a.text}`.slice(0, 120)));
+    // Řízení: žebříček regionu, akce z letáku, kontrola pokladních, rozvoj lidí, porada manažerů.
+    (mgmt.xp ?? []).forEach((x) => add(`mg-${x.id}`, x.xp, x.text));
     // Večer: den bez prošlého zboží a obsazenost směn.
     if (hour >= 21 && !seen.has(`dy-${day}`)) {
       seen.add(`dy-${day}`);
@@ -18249,7 +19332,7 @@ export default function Home() {
     careerSeenRef.current++;
     setCareer(c);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [absHour, clockReady, careerReady, staffReady, officeReady, (ops.evals ?? []).length, (ops.insp ?? []).length, (office.reports ?? []).length, (office.tasks ?? []).filter((t) => t.state === "Hotovo").length, staff.reduce((n, e) => n + (e.reviews ?? []).length, 0), remodels.filter((r) => r.state === "Hotovo").length, (deputy.acts ?? []).length]);
+  }, [absHour, clockReady, careerReady, staffReady, officeReady, (ops.evals ?? []).length, (ops.insp ?? []).length, (office.reports ?? []).length, (office.tasks ?? []).filter((t) => t.state === "Hotovo").length, staff.reduce((n, e) => n + (e.reviews ?? []).length, 0), remodels.filter((r) => r.state === "Hotovo").length, (deputy.acts ?? []).length, (mgmt.xp ?? []).length]);
   const acceptPromotion = () => {
     if (career.promoted || career.xp < RANKS[RANKS.length - 1].xp) return;
     setCareer((c) => ({ ...c, promoted: day, lastRank: RANKS.length - 1, log: [...c.log, { day, text: "Přijato povýšení na zástupce oblastního manažera", xp: 0 }] }));
@@ -19438,7 +20521,7 @@ export default function Home() {
         const rushNeed = rushCov.totalNeed * (1 + Math.max(0, seaDemand - 1) * 0.5);
         const rushCap = seaDemand > 1.15 && rushNeed > 0 && rushCov.present < rushNeed ? Math.max(0.6, rushCov.present / rushNeed) : 1;
         // Pokladny: kolik je jich potřeba podle provozu, kdo na nich sedí a jak dlouhá je fronta.
-        const traffic = (TILL_TRAFFIC[h] ?? 0.8) * seaDemand * (isPromoDay(dh - 1) ? 1.12 : 1) * (0.9 + Math.random() * 0.2);
+        const traffic = (TILL_TRAFFIC[h] ?? 0.8) * seaDemand * extDemand(dh) * (isPromoDay(dh - 1) ? 1.12 : 1) * (0.9 + Math.random() * 0.2);
         tillNow = tillFor(shiftsNow, byId, h, traffic);
         atTill = new Set(tillNow.called);
         const queueCap = queueCapOf(tillNow);
@@ -19456,7 +20539,7 @@ export default function Home() {
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * remodelF * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p));
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * remodelF * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * extDemand(dh, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p));
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -19569,7 +20652,15 @@ export default function Home() {
             return { label: "Papírování", max: 10, pts, note: `${weeks.length ? `reporty ${reps.length}/${weeks.length}, ⌀ pečlivost ${reps.length ? Math.round(reps.reduce((n2, r) => n2 + r.quality, 0) / reps.length) : 0}/10` : "bez reportů"}${lateRep ? ` · ${lateRep}× přecenění pozdě` : ""}` };
           })(),
         ];
-        const score = items.reduce((n, it) => n + it.pts, 0);
+        // Úkoly z porady manažerů regionu (Řízení): když nějaké v měsíci měly termín, počítají se do hodnocení.
+        {
+          const rt = (MGMT_LIVE.meetings ?? []).flatMap((x) => x.tasks).filter((x) => x.due >= from && x.due <= to && x.state !== "Zadáno");
+          if (rt.length) {
+            const ok = rt.filter((x) => x.state === "Splněno").length;
+            items.push({ label: "Úkoly z porady manažerů", max: 10, pts: Math.round((10 * ok) / rt.length), note: `splněno ${ok}/${rt.length}` });
+          }
+        }
+        const score = Math.round((items.reduce((n, it) => n + it.pts, 0) * 100) / Math.max(1, items.reduce((n, it) => n + it.max, 0)));
         const reward = Math.round((score >= 85 ? 15000 : score >= 75 ? 5000 : 0) * (rankOf(cur.career ?? EMPTY_CAREER) >= 3 ? 1.2 : 1));
         const weak = [...items].sort((a, b) => a.pts / a.max - b.pts / b.max).slice(0, 2).filter((it) => it.pts / it.max < 0.7);
         const text = score >= 85
@@ -20279,7 +21370,8 @@ export default function Home() {
             const id = promoId(run, i);
             if (d < promoArrive(run, i) || d > run.until - 2 || promoSeen.includes(id)) return;
             const sellDays = run.until - Math.max(d, run.from) + 1;
-            const qty = Math.max(shelfCap, Math.ceil(perHour * 0.6 * OPEN_HOURS * sellDays * 1.05));
+            const plF = PROMO_PLAN[id] ?? 1; // Řízení → Akce z letáku: manažer může množství upravit
+            const qty = Math.max(Math.ceil(shelfCap * Math.min(1, plF)), Math.ceil(perHour * 0.6 * OPEN_HOURS * sellDays * 1.05 * plF));
             if (S.mails && !promoSeen.some((x) => x.startsWith(prefix))) {
               mailList = [{
                 ...newMail(crypto.randomUUID(), "Centrála", `Akční zboží: ${run.c.name} – rozpis závozů`, "Provozní problém", autoStamp, "Normální", "Nový",
@@ -21926,6 +23018,8 @@ export default function Home() {
                   ? "Tvoje kariéra manažera: zkušenosti, hodnosti s výhodami, odznaky a povýšení."
                   : activePage === "Přestavba"
                   ? "Přestavba prodejny podle nového planogramu od centrály: noční party a změny ve stavěcím režimu mapy."
+                  : activePage === "Řízení"
+                  ? "Řízení prodejny: žebříček regionu Jih, prognóza prodeje, akce z letáku, kontrola pokladních, rozvoj lidí a porady manažerů s Tomášem."
                   : activePage === "Kancelář"
                   ? "Papírování manažera: výkazy k podpisu, týdenní report pro Tomáše, porady vedoucích s úkoly, převody zboží mezi prodejnami a přecenění od centrály."
                   : activePage === "Provoz"
@@ -21980,6 +23074,15 @@ export default function Home() {
                 <CareerPage career={career} dateOf={dateOf} onAccept={acceptPromotion} />
               ) : activePage === "Přestavba" ? (
                 <RemodelPage list={remodels} layout={storeLayout} day={day} dateOf={dateOf} staff={staff} staffOn={(d) => (d === day ? staff : expectedForDay(staff, leaves, d, loans))} onCrew={setRemodelCrew} onEnd={endRemodel} onOpenMap={() => setActivePage("Obchod")} />
+              ) : activePage === "Řízení" ? (
+                <MgmtPage tab={mgmtTab} mgmt={mgmt} day={day} hour={hour} dateOf={dateOf} myWeek={myWeek}
+                  fcRows={fcRows} fcPast={fcPast} fcReady={fcBase.n >= 5} catHints={catHints}
+                  promoRuns={promoRuns} moves={mgmt.moves ?? []} tillAgg={tillAgg}
+                  devPlans={devPlans} devCands={devCands} leaving={leavingLeads} nextMeeting={nextRegMeeting(day, !(mgmt.meetings ?? []).length)}
+                  onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }} onOpenStock={() => setActivePage("Zásoby a zboží")}
+                  onFactor={mgFactor} onDiscount={mgDiscount} onMove={mgMove} onReturn={mgReturn} onCloseEval={mgCloseEval}
+                  onProbe={mgProbe} onProbeAction={mgProbeAction} onReviewed={mgReviewed}
+                  onNominate={mgNominate} onTalk={mgTalk} onCourse={mgCourse} onTomas={mgTomas} onPromote={mgPromote} onCancel={mgCancel} />
               ) : activePage === "Kancelář" ? (
                 <OfficePage tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
                   tagBad={(id) => { const p = products.find((x) => x.id === id); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; }}
