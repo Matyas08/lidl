@@ -20,6 +20,7 @@ type Employee = {
   rate?: number; // DPP / DPČ: hodinová sazba
   position?: Position; // pracovní zařazení
   hiredDay?: number;
+  awaitStart?: boolean; // přijatý s nástupem později: do dne nástupu (hiredDay) nejde do směn, pak se sám přepne na Aktivní
   terminatedDay?: number; // ukončený pracovní poměr – zůstává v historii
   sickUntil?: number; // automatická nemoc: do kterého dne
   sickFrom?: number; // nemoc nahlášená dopředu (např. „zítra nepřijdu“) – od kterého dne; do té doby je člověk Aktivní
@@ -1407,6 +1408,7 @@ const filledTotal = (cov: Coverage) =>
 // Jak bude tým vypadat v daný den: schválené volno, nemoc, dny brigádníků.
 function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number, loans: Loan[] = []): Employee[] {
   return employees.map((e) => {
+    if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return { ...e, status: "Volno" as Status }; // ještě nenastoupil(a)
     if (loans.some((l) => l.employeeId === e.id && l.day === d)) return { ...e, status: "Výpomoc" as Status };
     if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return { ...e, status: "Dovolená" as Status };
     if (e.status === "Nemoc" && (e.sickUntil == null || e.sickUntil >= d)) return e;
@@ -3722,9 +3724,10 @@ function makeCandidate(day: number, lead = Math.random() < 0.15): Candidate {
   };
 }
 
-type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[]; role?: LeadRole };
+type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[]; role?: LeadRole; startDay?: number; early?: boolean }; // startDay = den nástupu, early = dřív, než může
 
-function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }: {
+function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, day }: {
+  day: number;
   candidates: Candidate[];
   trainings: Training[];
   onOffer: (candidateId: string, offer: Offer) => void;
@@ -3739,6 +3742,25 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
   const [role, setRole] = useState<LeadRole | "">("");
   const [cvOpen, setCvOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "lead" | "other">("all");
+  const [startDay, setStartDay] = useState(day);
+  // Kdy může uchazeč nejdřív nastoupit (podle životopisu): ihned, od příštího týdne, za 2 týdny, po výpovědní lhůtě, od 1. příštího měsíce.
+  const earliest = (c: Candidate) => {
+    const t = c.cv?.start ?? "ihned";
+    if (/výpověd/.test(t)) return day + 60;
+    if (/2 týdny/.test(t)) return day + 14;
+    if (/týdne/.test(t)) { let d = day + 1; while (weekdayIndex(d) !== 0) d++; return d; }
+    if (/měsíce/.test(t)) {
+      const dt = gameDate(day);
+      const d = dt ? dayOfDate(new Date(dt.getFullYear(), dt.getMonth() + 1, 1, 12)) : 0;
+      return d > day ? d : day + 30;
+    }
+    return day;
+  };
+  const startOptions = (c: Candidate) => {
+    const last = Math.max(day + PLAN_HORIZON - 1, earliest(c) + 14);
+    return Array.from({ length: last - day + 1 }, (_, i) => day + i);
+  };
+  const startLabel = (d: number) => `${d === day ? "dnes · " : d === day + 1 ? "zítra · " : ""}${DAY_SHORT[weekdayIndex(d)]} ${fullDate(d)}`;
 
   const open = (c: Candidate) => {
     if (openId === c.id) return setOpenId(null);
@@ -3748,6 +3770,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
     setPosition(c.position);
     setRole(c.wantsRole ?? "");
     setChosen(trainings.filter((t) => t.mandatory).map((t) => t.id));
+    setStartDay(earliest(c));
   };
 
   const submit = (event: React.FormEvent<HTMLFormElement>, c: Candidate) => {
@@ -3755,7 +3778,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
     const n = Math.round(Number(amount));
     if (!Number.isFinite(n) || n <= 0) return;
     const asLead = contract === "HPP" && role ? role : undefined;
-    onOffer(c.id, { contract, amount: n, position: asLead ? "Vedení směny" : position, trainingIds: chosen, workDays: contract === "HPP" ? undefined : c.workDays ?? [0, 2, 4], role: asLead });
+    onOffer(c.id, { contract, amount: n, position: asLead ? "Vedení směny" : position, trainingIds: chosen, workDays: contract === "HPP" ? undefined : c.workDays ?? [0, 2, 4], role: asLead, startDay: Math.max(day, startDay), early: startDay < earliest(c) });
     setOpenId(null);
   };
 
@@ -3850,6 +3873,19 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise }:
                     {POSITIONS.filter((p) => p.name !== "Vedení směny" && p.name !== "Bez pozice" && !INV_POS.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}
                   </select>
                 </label>}
+                <label>Den nástupu
+                  <select value={startDay} onChange={(e) => setStartDay(Number(e.target.value))}>
+                    {startOptions(c).map((d) => <option key={d} value={d}>{startLabel(d)}{d === earliest(c) ? " ← nejdřív může" : ""}</option>)}
+                  </select>
+                </label>
+                <div style={{ gridColumn: "1 / -1", fontSize: 12, color: startDay < earliest(c) ? "#b54708" : "#667085", marginTop: -4 }}>
+                  {c.cv ? `Podle životopisu může nastoupit ${c.cv.start}. ` : ""}
+                  {startDay < earliest(c)
+                    ? `Chceš ho/ji dřív (nejdřív může ${fullDate(earliest(c))}) – trochu ho/ji to odradí.`
+                    : startDay > day
+                      ? `Do ${fullDate(startDay)} ho/ji nepůjde dát do směn. Od nástupu ho/ji naplánuješ v Docházce${contract === "HPP" ? " a ten den mu/jí začne zaučení" : ""}.`
+                      : `Nastoupí hned dnes${contract === "HPP" ? " a dnes mu/jí začne zaučení" : ""}.`}
+                </div>
                 <div style={{ gridColumn: "1 / -1", fontSize: 13, color: "#344054" }}>
                   <strong>Školení, která udělá jako první</strong>
                   {trainings.length === 0 && <div style={{ color: "#667085" }}>Zatím nemáš žádné školení – vytvoř ho dole na stránce.</div>}
@@ -4009,7 +4045,7 @@ function ContractView({ employee, onClose }: { employee: Employee; onClose: () =
   );
 }
 
-type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[]; role?: LeadRole };
+type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[]; role?: LeadRole; startDay?: number };
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
@@ -4150,7 +4186,8 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               {e.name}
               {e.resign?.state === "Podaná" && tag("výpověď", "#feeceb", "#b42318", `Podal(a) výpověď – poslední den ${dateOf(e.resign.lastDay)}`)}
               {pens.length > 0 && tag(pens.length === 1 ? pens[0].kind.toLowerCase() : `${pens.length}× postih`, "#feeceb", "#b42318", `Postihy za posledních 30 dní: ${pens.map((r) => r.kind.toLowerCase()).join(", ")}`)}
-              {inOnboarding(e) && tag(`zaučení ${Math.min(obDays(e.onboarding), day - (e.onboarding?.startDay ?? day) + 1)}/${obDays(e.onboarding)}`, "#e8efff", "#2456b8")}
+              {(e.hiredDay ?? 1) > day && tag(`nastupuje ${dateOf(e.hiredDay ?? day)}`, "#ecfdf3", "#067647", `Podepsaná smlouva – do směn ho/ji půjde dát od ${dateOf(e.hiredDay ?? day)}${e.onboarding ? ", ten den začne zaučení" : ""}`)}
+              {inOnboarding(e) && day >= (e.onboarding?.startDay ?? day) && tag(`zaučení ${Math.min(obDays(e.onboarding), day - (e.onboarding?.startDay ?? day) + 1)}/${obDays(e.onboarding)}`, "#e8efff", "#2456b8")}
             </strong>
             <span>
               {e.role ? e.role : e.position ?? (isBrigadnik(e) ? "Brigádník" : "Zaměstnanec")}
@@ -4359,7 +4396,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               <div><h2>Nábor</h2><p>Uchazeči a inzeráty</p></div>
               <button className="start-button" onClick={() => setShowForm(!showForm)}>{showForm ? "Zavřít uchazeče" : `+ Přijmout zaměstnance (${candidates.length})`}</button>
             </div>
-            {showForm && <RecruitPanel candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} />}
+            {showForm && <RecruitPanel day={day} candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} />}
           </div>
 
           <div className="panel subpage-panel">
@@ -11129,7 +11166,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
               const ob = t.onboarding as Onboarding;
               const len = obDays(ob);
               const extra = len - ONBOARDING_DAYS;
-              const dayN = Math.min(len, day - ob.startDay + 1);
+              const dayN = Math.max(0, Math.min(len, day - ob.startDay + 1)); // 0 = ještě nenastoupil(a)
               const avg = SKILL_KEYS.reduce((n, k) => n + ob.progress[k], 0) / SKILL_KEYS.length;
               const focus = focusSkill(t.position);
               const tone = !ob.trainerId ? "#dc2626" : avg >= 55 ? "#16a34a" : avg >= 35 ? "#2563eb" : "#d97706";
@@ -11143,7 +11180,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
                       <span>{t.position} · nástup {dateOf(ob.startDay)}</span>
                       <span className="trn-pill">{t.contract}</span>
                     </div>
-                    <ProgressRing value={dayN} max={len} label={`Den ${dayN} z ${len}`} />
+                    <ProgressRing value={dayN} max={len} label={dayN ? `Den ${dayN} z ${len}` : `Začíná ${dateOf(ob.startDay)}`} />
                   </div>
 
                   <div className="trn-days" aria-label="Dny zaučení">
@@ -16074,19 +16111,31 @@ export default function Home() {
   };
 
   // Nástup: zaměstnanec se rovnou zařadí do směny, kde jeho pozice chybí, a začne se počítat do mezd.
-  const hireEmployee = ({ name, contract, amount, position, performance, skills, trainingQueue, workDays, role }: HireData) => {
+  const hireEmployee = ({ name, contract, amount, position, performance, skills, trainingQueue, workDays, role, startDay }: HireData) => {
     const id = crypto.randomUUID();
+    // Den nástupu: dnes, nebo později. Do té doby nejde do směn, zaučení (HPP) začne v den nástupu.
+    const start = Math.max(day, startDay ?? day);
+    const later = start > day;
     const employee: Employee = {
-      id, name, contract, position, status: "Aktivní", performance: performance ?? 70, hiredDay: day, skills, trainingQueue, workDays,
-      onboarding: contract === "HPP" ? startOnboarding(skills, day) : undefined,
+      id, name, contract, position, status: later ? "Volno" : "Aktivní", performance: performance ?? 70, hiredDay: start, skills, trainingQueue, workDays,
+      awaitStart: later || undefined,
+      onboarding: contract === "HPP" ? startOnboarding(skills, start) : undefined,
       salary: contract === "HPP" ? amount : 0,
       rate: contract === "HPP" ? undefined : amount,
       role,
-      contractDoc: { contract, amount, position, role, day },
-      history: [{ day, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` }, { day, text: `Podepsána ${contract === "HPP" ? "pracovní smlouva" : contract === "DPP" ? "dohoda o provedení práce" : "dohoda o pracovní činnosti"}` }],
+      contractDoc: { contract, amount, position, role, day: start },
+      history: [
+        { day, text: `Podepsána ${contract === "HPP" ? "pracovní smlouva" : contract === "DPP" ? "dohoda o provedení práce" : "dohoda o pracovní činnosti"}${later ? ` – nástup ${fullDate(start)}` : ""}` },
+        { day: start, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` },
+      ],
     };
     setStaff((list) => [...list, employee]);
     // Nový člověk se do směn sám nezapisuje (dřív se dal do šablony a tím na celý měsíc) – zařadíš ho v Docházce sám.
+    if (later) {
+      addEvent("✍", "green", `Smlouva podepsána: ${name}`, `Nastupuje ${fullDate(start)} · ${contract} · ${role ? `${role} · ` : ""}${position}`);
+      setNotice(`${name} podepsal(a) smlouvu a nastupuje ${dateOf(start)}. Do té doby ho/ji nejde dát do směn – od ${dateOf(start)} ho/ji naplánuj v Docházce${contract === "HPP" ? ", ten den mu/jí začne zaučení (trenéra můžeš vybrat už teď v Zaučení)" : ""}.`);
+      return;
+    }
     addEvent("♙", "green", `Nástup: ${name}`, `${contract} · ${role ? `${role} · ` : ""}${position}`);
     setNotice(`${name} nastoupil(a). Do směn ho/ji zařaď v Docházce na dny, které chceš. Smlouvu najdeš v profilu (📄 Smlouva).`);
   };
@@ -16256,12 +16305,24 @@ export default function Home() {
   }, [day]);
 
   // Půjčení lidé jsou „Aktivní“ jen ve dny výpomoci; brigádníky jde plánovat kdykoli.
+  // Přijatí s pozdějším nástupem jsou do dne nástupu „Volno“ (nejde je dát do směn), v den nástupu se přepnou na Aktivní.
   useEffect(() => {
     if (!staffReady) return;
+    staff.filter((e) => e.awaitStart && e.terminatedDay == null && (e.hiredDay ?? 1) <= day).forEach((e) =>
+      addEvent("♙", "green", `Nástup: ${e.name}`, `Dnes první den · ${e.contract}${e.onboarding ? " · začíná zaučení" : ""}`));
     setStaff((list) => {
       let changed = false;
       const next = list.map((e) => {
         if (e.terminatedDay != null) return e;
+        if (e.awaitStart) {
+          if ((e.hiredDay ?? 1) > day) {
+            if (e.status === "Volno") return e;
+            changed = true;
+            return { ...e, status: "Volno" as Status };
+          }
+          changed = true;
+          return { ...e, status: e.status === "Volno" ? "Aktivní" as Status : e.status, awaitStart: undefined };
+        }
         if (e.external) return e;
         if (e.guestOf) {
           const gd = e.guestDays ?? [];
@@ -16291,7 +16352,7 @@ export default function Home() {
       return setNotice("U HPP zadej měsíční mzdu, ne hodinovou sazbu.");
     }
     const roleCut = c.wantsRole ? (!offer.role ? 0.25 : c.wantsRole === "Vedoucí směny" && offer.role === "Zástupce vedoucího" ? 0.06 : 0) : 0;
-    const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected) - roleCut;
+    const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected) - roleCut - (offer.early ? 0.05 : 0);
     if (effective < 0.85) {
       setCandidates((list) => list.filter((x) => x.id !== candidateId));
       addEvent("×", "red", `Uchazeč odmítl: ${c.name}`, roleCut >= 0.25 ? `Hlásil(a) se na ${c.wantsRole?.toLowerCase()}, ale nabídka byla bez funkce` : `Nabídka ${Math.round(effective * 100)} % očekávání byla moc nízká`);
@@ -16302,7 +16363,7 @@ export default function Home() {
     const performance = Math.max(40, Math.min(98, Math.round(base + mood)));
     hireEmployee({
       name: c.name, contract: offer.contract, amount: offer.amount, position: offer.position,
-      performance, skills: c.skills, trainingQueue: offer.trainingIds, workDays: offer.workDays, role: offer.role,
+      performance, skills: c.skills, trainingQueue: offer.trainingIds, workDays: offer.workDays, role: offer.role, startDay: offer.startDay,
     });
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
   };
@@ -16339,6 +16400,7 @@ export default function Home() {
   useEffect(() => {
     if (!clockReady || !planReady || !staffReady || !dayPlansReady || !leavesReady || !loansReady || !remodelsReady) return;
     const absentOn = (e: Employee, d: number): string | null => {
+      if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return "ještě nenastoupil(a)";
       if (loans.some((l) => l.employeeId === e.id && l.day === d)) return "výpomoc jinde";
       if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return "dovolená";
       if (e.sickFrom != null && d >= e.sickFrom && d <= (e.sickUntil ?? e.sickFrom)) return "nemoc";
