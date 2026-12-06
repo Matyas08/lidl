@@ -626,6 +626,9 @@ export default function StoreMap(props: StoreMapProps) {
   // Realistický 3D pohled (WebGL). Stavěcí režim a počítače bez WebGL používají jednodušší pohled.
   const [real3d, setReal3d] = useState(() => { try { return localStorage.getItem("sms-map-3d") !== "0"; } catch { return true; } });
   const [gl3dFail, setGl3dFail] = useState(false);
+  // Kvalita 3D: vysoká (stíny, odrazy) / rychlá (pro slabší počítače). Když vysoká nestíhá, přepne se sama.
+  const [q3d, setQ3d] = useState<"high" | "low">(() => { try { return localStorage.getItem("sms-map-3d-q") === "low" ? "low" : "high"; } catch { return "high"; } });
+  const setQuality = (q: "high" | "low") => { setQ3d(q); try { localStorage.setItem("sms-map-3d-q", q); } catch { /* nic */ } };
   const show3d = real3d && !build && !gl3dFail;
   const toggle3d = () => setReal3d((v) => { try { localStorage.setItem("sms-map-3d", v ? "0" : "1"); } catch { /* nic */ } return !v; });
   const [now, setNow] = useState(() => Date.now() + devOffset());
@@ -954,6 +957,7 @@ export default function StoreMap(props: StoreMapProps) {
         </label>
         <button style={BTN} onClick={() => { setRot(-20); setTilt(55); setZoom(0.78); setPan({ x: 0, y: 10 }); }}>Výchozí pohled</button>
         {!build && !gl3dFail && <button style={real3d ? BTN_PRI : BTN} onClick={toggle3d} title="Realistický 3D pohled se světly, stíny a zbožím v regálech">{real3d ? "🎥 3D realistické" : "▦ Jednoduchý pohled"}</button>}
+        {show3d && <button style={BTN} onClick={() => setQuality(q3d === "high" ? "low" : "high")} title="Vysoká = stíny a odrazy, Rychlá = plynulejší na slabším počítači">{q3d === "high" ? "Kvalita: vysoká" : "Kvalita: rychlá"}</button>}
         <div style={{ flex: 1 }} />
         {(props.newGoods?.length ?? 0) > 0 && (
           <button onClick={() => { setBuild(true); setSel(null); }} title="Otevře stavěcí režim – vyber regál a rozlož nové zboží do dílů"
@@ -970,7 +974,8 @@ export default function StoreMap(props: StoreMapProps) {
       <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
         {show3d ? (
           <div style={{ position: "relative", flex: "1 1 560px", minWidth: 320, height: 640, overflow: "hidden", borderRadius: 12, border: "1px solid #d5dce5", background: "#cfe3f5", userSelect: "none" }}>
-            <Store3D layout={layout} state={state} products={products} equipment={equipment} day={day} hour={hour}
+            <Store3D key={q3d} quality={q3d} onSlow={() => { setQuality("low"); props.setNotice("3D mapa se na tomhle počítači sekala – přepnul jsem kvalitu na rychlou. Vrátit jde tlačítkem Kvalita v liště."); }}
+              layout={layout} state={state} products={products} equipment={equipment} day={day} hour={hour}
               productsOf={productsOf} markerInfo={markerInfo} sel={sel} onPick={(s2) => setSel(s2)}
               rot={rot} tilt={tilt} zoom={zoom} pan={pan} setRot={setRot} setTilt={setTilt} setZoom={setZoom} setPan={setPan}
               walkPoints={walkPoints} shoppers={shoppers} openTills={openTills} queueTotal={queueTotal}
