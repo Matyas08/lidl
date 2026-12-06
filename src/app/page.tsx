@@ -14478,7 +14478,7 @@ function RemodelPage({ list, layout, day, dateOf, staff, staffOn, onCrew, onOpen
 }
 
 /* ---------- Řízení prodejny: žebříček regionu, prognóza, akce z letáku, kontrola pokladních, rozvoj lidí, porada manažerů ---------- */
-const MGMT_TABS = ["Žebříček regionu", "Prognóza", "Akce z letáku", "Kontrola pokladních", "Rozvoj lidí", "Porada manažerů"] as const;
+const MGMT_TABS = ["Žebříček regionu", "Prognóza", "Akce z letáku", "Kontrola pokladních", "Rozvoj lidí", "Porada manažerů", "Návštěva Tomáše"] as const;
 type MgmtTab = (typeof MGMT_TABS)[number];
 type RegRow = { store: string; plneni: number; wo: number; wait: number; sick: number; pts: number; rank: number; me?: boolean };
 type RegionWeek = { week: number; day: number; rows: RegRow[] };
@@ -14497,6 +14497,25 @@ type RegTaskKind = "odpisy" | "pohovory" | "prosle" | "nastupce" | "pokladni" | 
 type RegTask = { id: string; kind: RegTaskKind; text: string; due: number; state: "Zadáno" | "Splněno" | "Nesplněno"; doneDay?: number; note?: string };
 type RegMeeting = { id: string; day: number; announced: number; place: string; topics: string[]; held?: boolean; tasks: RegTask[] };
 type MgmtXp = { id: string; day: number; xp: number; text: string };
+// Návštěva Tomáše na prodejně: projde úseky, na místě ukazuje, co se mu nelíbí, a druhý den kontroluje opravu.
+type VisitKind = "prosle" | "prazdne" | "sleva" | "pekarna" | "fronta" | "zavada" | "korektury" | "haccp";
+type VisitFinding = { id: string; area: string; kind: VisitKind; text: string; refs: string[]; fixed?: boolean };
+type VisitArea = { key: string; name: string; ok: boolean; note: string };
+type StoreVisit = { id: string; day: number; atAbs: number; startMs: number; announced: boolean; state: "Probíhá" | "Opravuje se" | "Hotovo"; areas: VisitArea[]; findings: VisitFinding[]; dueAbs: number; fixedN?: number; xp?: number };
+const VISIT_AREAS: { key: string; name: string; cats: Category[] }[] = [
+  { key: "oz", name: "Vstup, ovoce a zelenina", cats: ["Ovoce a zelenina"] },
+  { key: "pecivo", name: "Pekárna", cats: ["Pečivo"] },
+  { key: "mopro", name: "Chlazené MOPRO", cats: ["MOPRO"] },
+  { key: "maso", name: "Maso a uzeniny", cats: ["MASO"] },
+  { key: "regaly", name: "Regály (trvanlivé, sladké, nápoje, drogerie)", cats: ["Trvanlivé a koření", "Sladké a slané", "Nápoje", "Drogerie"] },
+  { key: "tiko", name: "Mrazáky", cats: ["TIKO"] },
+  { key: "akce", name: "Akční zboží", cats: ["Akční zboží"] },
+  { key: "pokladny", name: "Pokladny", cats: [] },
+  { key: "zazemi", name: "Sklad, zázemí a kancelář", cats: [] },
+];
+const VISIT_WALK_MIN = 45; // jak dlouho Tomáš prochází prodejnu (skutečné minuty)
+const VISIT_PRAISE = ["Tohle vypadá dobře 👍", "V pořádku, takhle to chci vidět.", "Bez připomínek.", "Pěkně srovnané.", "Tady nemám co vytknout."];
+const VISIT_ORDER: VisitKind[] = ["prosle", "zavada", "prazdne", "korektury", "haccp", "pekarna", "fronta", "sleva"];
 type MgmtState = {
   start?: number;
   region?: RegionWeek[];
@@ -14514,6 +14533,10 @@ type MgmtState = {
   dev?: DevPlan[];
   meetings?: RegMeeting[];
   xp?: MgmtXp[];
+  visits?: StoreVisit[];
+  nextVisit?: number; // herní hodina (abs), kdy Tomáš přijede
+  nextAnnounce?: boolean; // ohlásí se předem?
+  visitAnnounced?: number;
 };
 const EMPTY_MGMT: MgmtState = {};
 // Hodinová simulace si čte plán množství akčního zboží a úkoly z porady (pro měsíční hodnocení) odsud.
@@ -14625,6 +14648,7 @@ function MgmtPage(props: {
   onProbe: (empId: string) => void; onProbeAction: (probeId: string, action: "vypoved" | "vytka" | "skoleni" | "ok") => void; onReviewed: () => void;
   onNominate: (empId: string, target: DevTarget) => void; onTalk: (planId: string) => void; onCourse: (planId: string) => void;
   onTomas: (planId: string) => void; onPromote: (planId: string) => void; onCancel: (planId: string) => void;
+  visitFixed: Record<string, boolean>; visitElapsed: number; onVisitGo: (kind: VisitKind) => void;
 }) {
   const { tab, mgmt, day, dateOf } = props;
   const box = { border: "1px solid #eaecf0", borderRadius: 10, padding: 12, marginBottom: 10, background: "#fff" } as const;
@@ -14991,6 +15015,72 @@ function MgmtPage(props: {
           <div className="panel subpage-panel">
             <div className="panel-heading"><div><h2>Historie</h2></div></div>
             {old.map(({ p }) => <div key={p.id} style={{ fontSize: 13, padding: "5px 0", borderTop: "1px solid #edf0f4" }}>{p.state === "Povýšen" ? "🎖" : "✕"} <b>{p.name}</b> – {p.state === "Povýšen" ? `povýšen(a) na ${p.target.toLowerCase()}` : "vyřazen(a) z plánu"} {p.endDay ? dateOf(p.endDay) : ""}</div>)}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (tab === "Návštěva Tomáše") {
+    const visits = [...(mgmt.visits ?? [])].sort((a, b) => b.atAbs - a.atAbs);
+    const cur = visits.find((v) => v.state !== "Hotovo");
+    const done = visits.filter((v) => v.state === "Hotovo");
+    const ann = mgmt.nextAnnounce && mgmt.visitAnnounced === mgmt.nextVisit && mgmt.nextVisit != null;
+    const goLabel: Record<VisitKind, string> = { prosle: "Do zboží", prazdne: "Do zboží", sleva: "Do zboží", pekarna: "Do pekárny", fronta: "K pokladnám", zavada: "Na mapu", korektury: "Ke korekturám", haccp: "K deníku teplot" };
+    return (
+      <>
+        <div className="panel subpage-panel">
+          <div className="panel-heading"><div><h2>Návštěva Tomáše na prodejně</h2><p>Tomáš občas přijede a projde prodejnu úsek po úseku. Na rozdíl od auditu jsi u toho – co se mu nelíbí, ukáže rovnou na místě. Na opravu máš do stejné hodiny dalšího dne, pak se přijde podívat znovu. Neopravené věci si zapíše do měsíčního hodnocení.</p></div></div>
+          {!cur && (ann
+            ? <div style={{ ...box, background: "#eef4ff" }}>📅 Tomáš se ohlásil: přijede <b>{dateOf(Math.floor((mgmt.nextVisit as number) / 24) + 1)} kolem {pad((mgmt.nextVisit as number) % 24)}:00</b>. Projdi si prodejnu, ať tě nic nepřekvapí.</div>
+            : <div style={box}>Tomáš může přijet kdykoli – někdy se ohlásí pár hodin předem, někdy přijede bez varování.</div>)}
+          {cur && cur.state === "Probíhá" && (() => {
+            const step = VISIT_WALK_MIN / cur.areas.length;
+            const at = Math.min(cur.areas.length, Math.floor(props.visitElapsed / step));
+            return (
+              <div style={{ ...box, background: "#fffaeb", borderColor: "#fedf89" }}>
+                <strong style={{ fontSize: 15 }}>🚶 Tomáš je na prodejně{cur.announced ? "" : " (přijel neohlášeně)"}</strong>
+                <div style={small}>{at < cur.areas.length ? `Právě se dívá na: ${cur.areas[at].name}` : "Dochází do kanceláře…"}</div>
+                {cur.areas.map((a, i) => {
+                  const fs = cur.findings.filter((f) => f.area === a.name);
+                  const seen = i < at;
+                  return (
+                    <div key={a.key} style={{ padding: "7px 0", borderTop: "1px solid #f2e3b3", fontSize: 13, opacity: seen || i === at ? 1 : 0.45 }}>
+                      <b>{seen ? (fs.length ? "⚠" : "✓") : i === at ? "👀" : "○"} {a.name}</b>
+                      {seen && !fs.length && <span style={{ color: "#067647" }}> – „{a.note}“</span>}
+                      {seen && fs.map((f) => <div key={f.id} style={{ color: "#b42318", marginLeft: 18 }}>„{f.text}“</div>)}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+          {cur && cur.state === "Opravuje se" && (
+            <div style={box}>
+              <strong>Připomínky z návštěvy {dateOf(cur.day)}</strong>
+              <div style={small}>Tomáš se přijde podívat {dateOf(Math.floor(cur.dueAbs / 24) + 1)} v {pad(cur.dueAbs % 24)}:00 – zbývá {Math.max(0, cur.dueAbs - ((day - 1) * 24 + props.hour))} h.</div>
+              {cur.findings.map((f) => {
+                const ok = props.visitFixed[f.id];
+                return (
+                  <div key={f.id} style={{ display: "grid", gridTemplateColumns: "24px minmax(0, 3fr) auto", gap: 8, alignItems: "center", padding: "7px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+                    <span style={{ color: ok ? "#16a34a" : "#b42318", fontWeight: 700 }}>{ok ? "✓" : "✕"}</span>
+                    <span><span style={small}>{f.area}:</span> {f.text}{ok ? <span style={{ color: "#16743a" }}> · opraveno</span> : null}</span>
+                    {!ok ? <button className="skip-button" style={{ padding: "3px 9px" }} onClick={() => props.onVisitGo(f.kind)}>{goLabel[f.kind]}</button> : <span />}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {done.length > 0 && (
+          <div className="panel subpage-panel">
+            <div className="panel-heading"><div><h2>Minulé návštěvy</h2></div></div>
+            {done.slice(0, 10).map((v) => (
+              <div key={v.id} style={{ fontSize: 13, padding: "6px 0", borderTop: "1px solid #edf0f4" }}>
+                <b>{dateOf(v.day)}</b>{v.announced ? "" : " · neohlášeně"} · {v.findings.length ? `připomínek ${v.findings.length}, opraveno ${v.fixedN ?? 0}` : "bez připomínek 👏"}
+                {v.xp ? <span style={{ color: v.xp > 0 ? "#067647" : "#b42318" }}> · {v.xp > 0 ? "+" : ""}{v.xp} XP</span> : null}
+              </div>
+            ))}
           </div>
         )}
       </>
@@ -18905,6 +18995,76 @@ export default function Home() {
     return np.shelf + np.warehouse > 0 ? [np] : [];
   }));
 
+  // Návštěva Tomáše: co uvidí na prodejně a jestli je to už opravené.
+  const visitNames = (l: Product[]) => `${l.slice(0, 3).map((p) => p.name).join(", ")}${l.length > 3 ? ` a další ${l.length - 3}` : ""}`;
+  const visitScan = (): { areas: VisitArea[]; findings: VisitFinding[] } => {
+    let fs: VisitFinding[] = [];
+    const add = (area: string, kind: VisitKind, text: string, refs: string[]) => fs.push({ id: crypto.randomUUID(), area, kind, text, refs });
+    VISIT_AREAS.forEach((a) => {
+      const inA = products.filter((p) => a.cats.includes(p.category) && !p.rescue);
+      const exp = inA.filter((p) => p.shelf > 0 && p.expires < day);
+      if (exp.length) add(a.name, "prosle", `Prošlé zboží v regálu: ${visitNames(exp)}. Tohle nesmí zákazník vidět.`, exp.map((p) => p.id));
+      const empty = inA.filter((p) => p.shelf === 0 && p.warehouse > 0);
+      if (empty.length) add(a.name, "prazdne", `Prázdné místo v regálu, a přitom to máte ve skladu: ${visitNames(empty)}.`, empty.map((p) => p.id));
+      const soon = inA.filter((p) => p.shelf > 0 && p.expires === day && !p.discount && CATEGORIES.find((c) => c.name === p.category)?.fresh);
+      if (soon.length >= 2) add(a.name, "sleva", `Dnes končí trvanlivost a není to zlevněné: ${visitNames(soon)}.`, soon.map((p) => p.id));
+      if (a.key === "pecivo" && (ops.bakeMess ?? []).length) add(a.name, "pekarna", "V pekárně je nepořádek – drobky, kleště, rozházené pečivo. Ukliďte to.", (ops.bakeMess ?? []).map((m) => m.id));
+      if (a.key === "pokladny") {
+        if (tillLive && tillLive.open < tillLive.need) add(a.name, "fronta", `Fronta asi ${tillLive.queue} lidí a otevřené jen ${tillLive.open} z ${tillLive.need} pokladen. Pošli lidi na kasy.`, []);
+        const kasa = equipment.filter((e) => e.kind === "kasa" && e.broken && e.fixAt == null);
+        if (kasa.length) add(a.name, "zavada", `Nefunkční pokladna (${kasa.map((e) => e.name).join(", ")}) a nikdo ji neřeší.`, kasa.map((e) => e.id));
+      }
+      if (a.key === "zazemi") {
+        const eq = equipment.filter((e) => e.kind !== "kasa" && e.broken && e.fixAt == null);
+        if (eq.length) add(a.name, "zavada", `Porucha bez objednaného servisu: ${eq.map((e) => e.name).join(", ")}.`, eq.map((e) => e.id));
+        const fx = attFixes.filter((f) => f.state === "Čeká" && f.day < day);
+        if (fx.length >= 2) add(a.name, "korektury", `${fx.length} neopravených korektur docházky – lidi pak nemají správně výplatu.`, fx.map((f) => f.id));
+        if (Object.keys(mapState?.haccp ?? {}).length && haccpMissing(mapState, day, hour) > 0) add(a.name, "haccp", "V deníku teplot (HACCP) chybí dnešní zápisy. Při kontrole z hygieny by to byla pokuta.", []);
+      }
+    });
+    fs = fs.sort((a, b) => VISIT_ORDER.indexOf(a.kind) - VISIT_ORDER.indexOf(b.kind)).slice(0, 6);
+    const areas = VISIT_AREAS.map((a) => ({ key: a.key, name: a.name, ok: !fs.some((f) => f.area === a.name), note: pick(VISIT_PRAISE) }));
+    return { areas, findings: fs };
+  };
+  const visitFixedOf = (f: VisitFinding): boolean => {
+    const pr = (id: string) => products.find((p) => p.id === id);
+    switch (f.kind) {
+      case "prosle": return !f.refs.some((id) => { const p = pr(id); return !!p && p.shelf > 0 && p.expires < day; });
+      case "prazdne": return f.refs.every((id) => { const p = pr(id); return !p || p.shelf > 0 || p.warehouse === 0; });
+      case "sleva": return f.refs.every((id) => { const p = pr(id); return !p || p.discount || p.shelf === 0; });
+      case "pekarna": return (ops.bakeMess ?? []).length === 0;
+      case "fronta": return !tillLive || tillLive.open >= tillLive.need;
+      case "zavada": return f.refs.every((id) => { const e = equipment.find((x) => x.id === id); return !e || !e.broken || e.fixAt != null; });
+      case "korektury": return f.refs.every((id) => attFixes.find((x) => x.id === id)?.state !== "Čeká");
+      case "haccp": return haccpMissing(mapState, day, hour) === 0;
+    }
+  };
+  const visitCur = (mgmt.visits ?? []).find((v) => v.state !== "Hotovo");
+  const visitFixed: Record<string, boolean> = Object.fromEntries((visitCur?.findings ?? []).map((f) => [f.id, visitFixedOf(f)]));
+  const visitElapsed = visitCur && nowMs != null ? Math.max(0, (nowMs - visitCur.startMs) / 60000) : 0;
+  const walkDone = !!visitCur && visitCur.state === "Probíhá" && visitElapsed >= VISIT_WALK_MIN;
+  useEffect(() => {
+    if (!walkDone || !visitCur) return;
+    const v = visitCur;
+    if (!v.findings.length) {
+      setMgmt((o) => mgmtXp({ ...o, visits: (o.visits ?? []).map((x) => (x.id === v.id ? { ...x, state: "Hotovo" as const, fixedN: 0, xp: 20 } : x)) }, 20, "Návštěva Tomáše bez připomínek"));
+      bossSays("Prošel jsem celou prodejnu a nemám co vytknout 👏 Takhle to chci vidět pořád. Pozdravuj tým.", "Návštěva");
+      addEvent("🚶", "green", "Tomáš odjel – bez připomínek", "+20 XP");
+      return;
+    }
+    setMgmt((o) => ({ ...o, visits: (o.visits ?? []).map((x) => (x.id === v.id ? { ...x, state: "Opravuje se" as const } : x)) }));
+    bossSays(`Díky za provedení prodejnou. Co chci mít opravené do zítřka ${pad(v.dueAbs % 24)}:00:\n${v.findings.map((f) => `• ${f.area}: ${f.text}`).join("\n")}\nZítra se přijdu podívat.`, "Návštěva");
+    addEvent("🚶", "gold", `Tomáš odjel – ${v.findings.length} ${czPlural(v.findings.length, "připomínka", "připomínky", "připomínek")}`, `Opravit do zítřka ${pad(v.dueAbs % 24)}:00 · Řízení → Návštěva Tomáše`);
+    setNotice(`Tomáš odjel. Máš ${v.findings.length} ${czPlural(v.findings.length, "připomínku", "připomínky", "připomínek")} k opravě do zítřka (Řízení → Návštěva Tomáše).`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [walkDone]);
+  const visitGo = (kind: VisitKind) => {
+    if (kind === "korektury") { setActivePage("Plán směn"); setShiftView("fix"); }
+    else if (kind === "fronta") { setOpsTab("Pokladny a fronty"); setActivePage("Provoz"); }
+    else if (kind === "zavada" || kind === "haccp") setActivePage("Obchod");
+    else setActivePage("Zásoby a zboží");
+  };
+
   useEffect(() => {
     if (!clockReady || !mgmtReady || !staffReady || !productsReady) return;
     let o: MgmtState = mgmt.start == null ? { ...mgmt, start: day } : mgmt;
@@ -19132,6 +19292,38 @@ export default function Home() {
       addEvent("☰", ok ? "green" : "red", `Úkol z porady ${ok ? "splněn" : "nesplněn"}`, `${t.text}${note ? ` (${note})` : ""}`.slice(0, 160));
       bossSays(ok ? `Vidím splněný úkol z porady: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)} 👍` : `Matyáši, úkol z porady není splněný: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)}${note ? ` (${note})` : ""}. Promítne se to do hodnocení.`, "Porada");
     });
+    // 8) Návštěva Tomáše: první za den–dva, pak zhruba každé 1,5–2 týdny; někdy se ohlásí, někdy ne.
+    if (o.nextVisit == null) o = { ...o, nextVisit: day * 24 + 10 + Math.floor(Math.random() * 6), nextAnnounce: chance(0.6) };
+    const nv = o.nextVisit as number;
+    if (o.nextAnnounce && o.visitAnnounced !== nv && absHour >= nv - 3 && absHour < nv) {
+      o = { ...o, visitAnnounced: nv };
+      bossSays(`Ahoj Matyáši, dnes kolem ${pad(nv % 24)}:00 se zastavím na prodejně. Projdeme to spolu.`, "Návštěva");
+      addEvent("🚶", "gold", `Tomáš přijede kolem ${pad(nv % 24)}:00`, "Projdi prodejnu, ať tě nic nepřekvapí");
+    }
+    if (absHour >= nv && !(o.visits ?? []).some((v) => v.state !== "Hotovo")) {
+      if (seasonOf(day)?.closed || hour < 9 || hour >= 19) {
+        if (hour >= 19 || seasonOf(day)?.closed) o = { ...o, nextVisit: day * 24 + 10 + Math.floor(Math.random() * 6) };
+      } else {
+        const scan = visitScan();
+        const visit: StoreVisit = { id: crypto.randomUUID(), day, atAbs: absHour, startMs: nowMs ?? Date.now() + devOffset(), announced: o.visitAnnounced === nv, state: "Probíhá", areas: scan.areas, findings: scan.findings, dueAbs: absHour + 24 };
+        o = { ...o, visits: [...(o.visits ?? []), visit].slice(-20), nextVisit: (day - 1 + 10 + Math.floor(Math.random() * 7)) * 24 + 10 + Math.floor(Math.random() * 6), nextAnnounce: chance(0.6) };
+        addEvent("🚶", "gold", visit.announced ? "Tomáš dorazil na prodejnu" : "Tomáš přijel neohlášeně!", "Prochází prodejnu · Řízení → Návštěva Tomáše");
+        setNotice(`🚶 ${visit.announced ? "Tomáš dorazil" : "Tomáš přijel neohlášeně"} – právě prochází prodejnu (Řízení → Návštěva Tomáše).`);
+      }
+    }
+    // Druhý den kontrola, jestli je opraveno.
+    const due = (o.visits ?? []).find((v) => v.state === "Opravuje se" && absHour >= v.dueAbs);
+    if (due) {
+      const fixed = due.findings.map((f) => ({ ...f, fixed: visitFixedOf(f) }));
+      const n = fixed.filter((f) => f.fixed).length;
+      const bad = fixed.filter((f) => !f.fixed);
+      const xp = bad.length ? -Math.min(40, bad.length * 8) : 25;
+      o = mgmtXp({ ...o, visits: (o.visits ?? []).map((v) => (v.id === due.id ? { ...v, state: "Hotovo" as const, findings: fixed, fixedN: n, xp } : v)) }, xp, `Návštěva Tomáše: opraveno ${n}/${fixed.length}`);
+      bossSays(bad.length
+        ? `Kontrola po včerejší návštěvě: opraveno ${n} z ${fixed.length}. Pořád nesedí: ${bad.map((f) => f.text.split(".")[0].toLowerCase()).join("; ")}. Zapisuju si to do hodnocení.`
+        : `Kontrola po včerejší návštěvě: všechno opravené 👍 Díky, přesně tak.`, "Návštěva");
+      addEvent("🚶", bad.length ? "red" : "green", `Tomáš zkontroloval opravy: ${n}/${fixed.length}`, bad.length ? `${bad.length} neopraveno · ${xp} XP` : `+${xp} XP`);
+    }
     if (o !== before) setMgmt(o);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady, mgmtReady, staffReady, productsReady, (ops.closes ?? []).length, days.length]);
@@ -19250,6 +19442,7 @@ export default function Home() {
       case "Kontrola pokladních": return tillAgg.filter((r) => r.flag && !(mgmt.probes ?? []).some((p) => p.empId === r.empId && p.day > day - 14)).length + (mgmt.probes ?? []).filter((p) => p.state === "Prokázáno").length;
       case "Rozvoj lidí": return (mgmt.dev ?? []).filter((p) => p.state === "Připraven").length;
       case "Porada manažerů": return (mgmt.meetings ?? []).flatMap((m) => m.tasks).filter((x) => x.state === "Zadáno" && x.due - day <= 1).length;
+      case "Návštěva Tomáše": return visitCur ? (visitCur.state === "Probíhá" ? 1 : Object.values(visitFixed).filter((x) => !x).length) : 0;
       default: return 0;
     }
   };
@@ -20659,6 +20852,9 @@ export default function Home() {
             const ok = rt.filter((x) => x.state === "Splněno").length;
             items.push({ label: "Úkoly z porady manažerů", max: 10, pts: Math.round((10 * ok) / rt.length), note: `splněno ${ok}/${rt.length}` });
           }
+          const vs = (MGMT_LIVE.visits ?? []).filter((x) => x.state === "Hotovo" && x.day >= from && x.day <= to);
+          const vAll = vs.reduce((n2, x) => n2 + x.findings.length, 0), vOk = vs.reduce((n2, x) => n2 + (x.fixedN ?? 0), 0);
+          if (vs.length) items.push({ label: "Návštěvy Tomáše na prodejně", max: 10, pts: vAll ? Math.round((10 * vOk) / vAll) : 10, note: vAll ? `opraveno ${vOk}/${vAll} připomínek` : "bez připomínek" });
         }
         const score = Math.round((items.reduce((n, it) => n + it.pts, 0) * 100) / Math.max(1, items.reduce((n, it) => n + it.max, 0)));
         const reward = Math.round((score >= 85 ? 15000 : score >= 75 ? 5000 : 0) * (rankOf(cur.career ?? EMPTY_CAREER) >= 3 ? 1.2 : 1));
@@ -23082,7 +23278,8 @@ export default function Home() {
                   onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }} onOpenStock={() => setActivePage("Zásoby a zboží")}
                   onFactor={mgFactor} onDiscount={mgDiscount} onMove={mgMove} onReturn={mgReturn} onCloseEval={mgCloseEval}
                   onProbe={mgProbe} onProbeAction={mgProbeAction} onReviewed={mgReviewed}
-                  onNominate={mgNominate} onTalk={mgTalk} onCourse={mgCourse} onTomas={mgTomas} onPromote={mgPromote} onCancel={mgCancel} />
+                  onNominate={mgNominate} onTalk={mgTalk} onCourse={mgCourse} onTomas={mgTomas} onPromote={mgPromote} onCancel={mgCancel}
+                  visitFixed={visitFixed} visitElapsed={visitElapsed} onVisitGo={visitGo} />
               ) : activePage === "Kancelář" ? (
                 <OfficePage tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
                   tagBad={(id) => { const p = products.find((x) => x.id === id); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; }}
