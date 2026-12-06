@@ -6,6 +6,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import Store3D from "./Store3D";
+import type { Mark3D } from "./Store3D";
 
 /* ---------- Typy ---------- */
 
@@ -621,6 +623,11 @@ export default function StoreMap(props: StoreMapProps) {
   const [zoom, setZoom] = useState(0.78);
   const [pan, setPan] = useState({ x: 0, y: 10 });
   const [sel, setSel] = useState<Sel>(null);
+  // Realistický 3D pohled (WebGL). Stavěcí režim a počítače bez WebGL používají jednodušší pohled.
+  const [real3d, setReal3d] = useState(() => { try { return localStorage.getItem("sms-map-3d") !== "0"; } catch { return true; } });
+  const [gl3dFail, setGl3dFail] = useState(false);
+  const show3d = real3d && !build && !gl3dFail;
+  const toggle3d = () => setReal3d((v) => { try { localStorage.setItem("sms-map-3d", v ? "0" : "1"); } catch { /* nic */ } return !v; });
   const [now, setNow] = useState(() => Date.now() + devOffset());
   const viewRef = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag>(null);
@@ -771,46 +778,48 @@ export default function StoreMap(props: StoreMapProps) {
   const puckaReady = layout.fixtures.some((f) => f.kind === "pucka") && state.battery >= 15 && state.water < 90 && !charging && !state.jobs.some((j) => j.tool === "pucka");
 
   /* --- značky nad vybavením --- */
-  const markerOf = (f: MapFixture): ReactNode => {
+  const markerInfo = (f: MapFixture): Mark3D | null => {
     const eq = equipOf(f);
-    if (eq.some((e) => e.broken)) return <Pin tone="red" text={eq.some((e) => e.broken && e.fixAt != null) ? "⚙ opravuje se" : "⚙ porucha"} />;
-    if (f.kind === "sco" && state.sco.length) return <Pin tone="amber" text={`! ${state.sco.length}`} />;
+    if (eq.some((e) => e.broken)) return ({ tone: "red", text: eq.some((e) => e.broken && e.fixAt != null) ? "⚙ opravuje se" : "⚙ porucha" });
+    if (f.kind === "sco" && state.sco.length) return ({ tone: "amber", text: `! ${state.sco.length}` });
     if (f.kind === "vykup" && f.id !== firstVykup) return null;
-    if (f.kind === "vykup" && state.bottles >= 85) return <Pin tone={state.bottles >= 100 ? "red" : "amber"} text={state.bottles >= 100 ? "Plný vak" : `${Math.round(state.bottles)} %`} />;
+    if (f.kind === "vykup" && state.bottles >= 85) return ({ tone: state.bottles >= 100 ? "red" : "amber", text: state.bottles >= 100 ? "Plný vak" : `${Math.round(state.bottles)} %` });
     if (f.kind === "pucka") {
-      if (charging) return <Pin tone="blue" text="🔋 nabíjí" />;
-      if (state.battery < 15 || state.water >= 90) return <Pin tone="amber" text={state.battery < 15 ? "🔋 vybitá" : "plná voda"} />;
+      if (charging) return ({ tone: "blue", text: "🔋 nabíjí" });
+      if (state.battery < 15 || state.water >= 90) return ({ tone: "amber", text: state.battery < 15 ? "🔋 vybitá" : "plná voda" });
     }
-    if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return <Pin tone="amber" text="🏷 postavit akci" />;
-    if (f.kind === "mriz" && recvDue) return <Pin tone="amber" text="📦 přejímka" />;
+    if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return ({ tone: "amber", text: "🏷 postavit akci" });
+    if (f.kind === "mriz" && recvDue) return ({ tone: "amber", text: "📦 přejímka" });
     if (f.kind === "lis" && props.waste) {
       const w = props.waste;
-      if (w.lis >= 100) return <Pin tone="red" text="📦 lis plný" />;
-      if (w.bales >= 6) return <Pin tone="amber" text={`balíky ${w.bales}`} />;
-      return w.lis >= 75 ? <Pin tone="amber" text={`lis ${Math.round(w.lis)} %`} /> : null;
+      if (w.lis >= 100) return ({ tone: "red", text: "📦 lis plný" });
+      if (w.bales >= 6) return ({ tone: "amber", text: `balíky ${w.bales}` });
+      return w.lis >= 75 ? ({ tone: "amber", text: `lis ${Math.round(w.lis)} %` }) : null;
     }
     const pp = props.pallets;
-    if (f.kind === "chladbox") return pp && pp.cold ? <Pin tone="amber" text={`❄ ${pp.cold} ${pp.cold === 1 ? "paleta" : pp.cold < 5 ? "palety" : "palet"} k rozvozu`} /> : null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
+    if (f.kind === "chladbox") return pp && pp.cold ? ({ tone: "amber", text: `❄ ${pp.cold} ${pp.cold === 1 ? "paleta" : pp.cold < 5 ? "palety" : "palet"} k rozvozu` }) : null; // zásoby ve skladu – problémy se ukazují u chlazení na prodejně
     if (f.kind === "paleta" && pp && f.id === firstPaleta) {
-      if (pp.dry) return <Pin tone={hour >= 8 ? "red" : "amber"} text={`📦 ${pp.dry} k rozvozu`} />;
-      if (pp.apt) return <Pin tone="amber" text={`▣ aptzas ${pp.apt}`} />;
-      if (pp.moving) return <Pin tone="blue" text={`↻ veze se ${pp.moving}`} />;
+      if (pp.dry) return ({ tone: hour >= 8 ? "red" : "amber", text: `📦 ${pp.dry} k rozvozu` });
+      if (pp.apt) return ({ tone: "amber", text: `▣ aptzas ${pp.apt}` });
+      if (pp.moving) return ({ tone: "blue", text: `↻ veze se ${pp.moving}` });
     }
     if (f.kind === "pecivo" && props.bakeMess?.length) {
       const bm = props.bakeMess;
-      return <Pin tone={bm.some((x) => x.tongs || x.hours >= 1) ? "red" : "amber"} text={`🧹 ${bm.some((x) => x.tongs) ? "kleště na zemi" : "nepořádek"}${bm.length > 1 ? ` (${bm.length})` : ""}`} />;
+      return { tone: bm.some((x) => x.tongs || x.hours >= 1) ? "red" : "amber", text: `🧹 ${bm.some((x) => x.tongs) ? "kleště na zemi" : "nepořádek"}${bm.length > 1 ? ` (${bm.length})` : ""}` };
     }
     const hu = HACCP_UNITS.find((u) => u.fix === f.kind);
-    if (hu && !haccpOk(hu, haccpTemp(hu, equipment.some((e) => e.id === hu.equip && e.broken), now))) return <Pin tone="red" text="🌡 teplota!" />;
+    if (hu && !haccpOk(hu, haccpTemp(hu, equipment.some((e) => e.id === hu.equip && e.broken), now))) return ({ tone: "red", text: "🌡 teplota!" });
     const list = productsOf(f);
     const busyHere = list.some((p) => taskOf(p.id));
     const l = worst(list, day);
-    if (l === "expired" || l === "out") return <Pin tone="red" text={`! ${LVL[l].label}`} />;
-    if (l === "low") return <Pin tone="amber" text="Dochází" />;
-    if (props.tags && list.some((x) => props.tags![x.id])) return <Pin tone="amber" text="🏷 cenovky" />;
-    if (busyHere) return <Pin tone="blue" text="↻ doplňuje se" />;
+    if (l === "expired" || l === "out") return ({ tone: "red", text: `! ${LVL[l].label}` });
+    if (l === "low") return ({ tone: "amber", text: "Dochází" });
+    if (props.tags && list.some((x) => props.tags![x.id])) return ({ tone: "amber", text: "🏷 cenovky" });
+    if (busyHere) return ({ tone: "blue", text: "↻ doplňuje se" });
     return null;
   };
+
+  const markerOf = (f: MapFixture): ReactNode => { const m = markerInfo(f); return m ? <Pin tone={m.tone} text={m.text} /> : null; };
 
   const roomZOf = (i: number) => i * 0.4;
   /* --- zákazníci: tečky, které chodí po prodejně, a fronty u pokladen --- */
@@ -944,6 +953,7 @@ export default function StoreMap(props: StoreMapProps) {
           Náklon <input type="range" min={20} max={80} value={tilt} onChange={(e) => setTilt(Number(e.target.value))} style={{ width: 90 }} />
         </label>
         <button style={BTN} onClick={() => { setRot(-20); setTilt(55); setZoom(0.78); setPan({ x: 0, y: 10 }); }}>Výchozí pohled</button>
+        {!build && !gl3dFail && <button style={real3d ? BTN_PRI : BTN} onClick={toggle3d} title="Realistický 3D pohled se světly, stíny a zbožím v regálech">{real3d ? "🎥 3D realistické" : "▦ Jednoduchý pohled"}</button>}
         <div style={{ flex: 1 }} />
         {(props.newGoods?.length ?? 0) > 0 && (
           <button onClick={() => { setBuild(true); setSel(null); }} title="Otevře stavěcí režim – vyber regál a rozlož nové zboží do dílů"
@@ -958,6 +968,18 @@ export default function StoreMap(props: StoreMapProps) {
         {state.sco.length > 0 && <Chip tone="amber" text={`Samoobsluha: ${state.sco.length}`} />}
       </div>
       <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
+        {show3d ? (
+          <div style={{ position: "relative", flex: "1 1 560px", minWidth: 320, height: 640, overflow: "hidden", borderRadius: 12, border: "1px solid #d5dce5", background: "#cfe3f5", userSelect: "none" }}>
+            <Store3D layout={layout} state={state} products={products} equipment={equipment} day={day} hour={hour}
+              productsOf={productsOf} markerInfo={markerInfo} sel={sel} onPick={(s2) => setSel(s2)}
+              rot={rot} tilt={tilt} zoom={zoom} pan={pan} setRot={setRot} setTilt={setTilt} setZoom={setZoom} setPan={setPan}
+              walkPoints={walkPoints} shoppers={shoppers} openTills={openTills} queueTotal={queueTotal}
+              onFail={() => { setGl3dFail(true); props.setNotice("3D zobrazení tady nejde spustit (prohlížeč nepodporuje WebGL) – mapa jede v jednoduchém pohledu."); }} />
+            <div style={{ position: "absolute", left: 10, bottom: 8, fontSize: 11, color: "#344054", background: "rgba(255,255,255,.88)", padding: "3px 8px", borderRadius: 6, pointerEvents: "none", zIndex: 4 }}>
+              Táhni = otáčet · pravé tlačítko nebo Shift = posun · kolečko = zoom · klikni na regál, místnost nebo špínu
+            </div>
+          </div>
+        ) : (
         <div ref={viewRef} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onWheel={onWheel}
           onKeyDown={(e) => { if (e.key === "q") setRot((r) => r - 45); if (e.key === "e") setRot((r) => r + 45); }} tabIndex={0}
           style={{ position: "relative", flex: "1 1 560px", minWidth: 320, height: 640, overflow: "hidden", borderRadius: 12, border: "1px solid #d5dce5",
@@ -967,6 +989,7 @@ export default function StoreMap(props: StoreMapProps) {
             {build ? "Táhni vybavení myší · vybranou místnost taky · R = otočit · Delete = smazat · šipky = posun" : "Klikni na část prodejny · táhni = posun pohledu · kolečko = zoom · Q/E = otočit"}
           </div>
         </div>
+        )}
         <div style={{ flex: "0 0 340px", maxWidth: "100%", height: 640, overflowY: "auto", border: "1px solid #d5dce5", borderRadius: 12, background: "#fff", padding: 14, boxSizing: "border-box" }}>
           {panel}
         </div>
