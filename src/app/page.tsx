@@ -743,6 +743,22 @@ function usePersisted<T>(key: string, initial: T | (() => T), valid: (x: unknown
     liveValues.set(key, () => latest.current);
     return () => { queueSave(key, latest.current); liveValues.delete(key); };
   }, [key, ready]);
+  // Živé propojení karet: když se data změní v jiné kartě (např. upravuješ plán a v druhé máš otevřený tisk),
+  // prohlížeč pošle událost „storage“ a tahle karta si novou hodnotu hned převezme – bez F5.
+  useEffect(() => {
+    if (!ready) return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== key || e.newValue == null || storageLocked) return;
+      let parsed: unknown;
+      try { parsed = JSON.parse(e.newValue); } catch { return; }
+      if (!valid(parsed)) return;
+      lastQueued.set(key, parsed); // převzatá hodnota se neukládá zpátky (žádné přeposílání tam a zpět)
+      setValue(parsed as T);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, ready]);
   return [value, setValue, ready] as const;
 }
 const isEmployeeList = (x: unknown) =>
@@ -1561,7 +1577,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     <div className="plp">
       <style>{PRINT_CSS}</style>
       <div className="plp-toolbar">
-        <strong>🖨 Tisk plánu směn</strong>
+        <strong>🖨 Tisk plánu směn <small style={{ fontWeight: 400, color: "#12b76a" }} title="Změny z této i jiných otevřených karet se propisují hned">● živě</small></strong>
         <label>Od dne
           <select value={start} onChange={(e) => setStart(Number(e.target.value))}>
             {startOptions.map((d) => <option key={d} value={d}>{DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{d === day ? " (dnes)" : ""}</option>)}
