@@ -100,7 +100,7 @@ type StockTask = { id: string; productId: string; employeeId: string; qty?: numb
 type Info = { day: number; hour: number; people: Record<string, { brk?: string; till?: boolean }> };
 type BakeDay = { day: number; by: string; auto: boolean; trays: Record<string, number>; done: Record<string, number>; notes: string[] };
 // Palety a aptzas (zapisuje hra). Terminál posílá úkony pallet / aptzas / aptcount, hra je provede.
-type TPallet = { id: string; no: number; kind: string; day: number; items: { id: string; qty: number }[]; stage: "nová" | "aptzas"; pm?: boolean };
+type TPallet = { id: string; no: number; kind: string; day: number; items: { id: string; qty: number }[]; stage: "nová" | "aptzas"; pm?: boolean; mix?: string[] }; // mix = smíšená paleta (malé palety složené do jedné)
 // Výsledek kontroly aptzasu (zadání do regálu nebo přepočet) – zapisuje hra, terminál ho ukáže jako oznámení.
 type TPalCheck = { id: string; day: number; at: number; by: string; what: string; total: number; ok: boolean; bad: { name: string; booked: number; counted: number }[] };
 type TPal = { pallets: TPallet[]; rack: { id: string; productId: string; qty: number; booked: number; day: number; by: string }[]; jobs: { id: string; palletId: string; employeeId: string; truckId: string; startMs: number; durationMs: number }[]; diffs?: { id: string; name: string; how: string; day: number }[]; checks?: TPalCheck[] };
@@ -117,7 +117,7 @@ type Proof = "scan" | "count" | "photo" | "none";
 type ActType =
   | "scan" | "price" | "restock" | "missing" | "count" | "writeoff" | "expiry" | "discount"
   | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label" | "gap"
-  | "order" | "pallet" | "aptzas" | "aptcount" | "recall";
+  | "order" | "send" | "pallet" | "aptzas" | "aptcount" | "recall";
 type TAction = {
   id: string; at: number; day: number;
   by: string; byName: string; role: RoleKey;
@@ -143,7 +143,7 @@ const ACT_LABEL: Record<ActType, string> = {
   writeoff: "Odpis", expiry: "Kontrola expirace", discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží",
   bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny", fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
   rescue: "Tašky (O+Z / pečivo)", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
-  order: "Do objednávky", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje",
+  order: "Do objednávky", send: "Poslat doplnit", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje",
 };
 const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"];
 
@@ -815,6 +815,68 @@ function VerifyNote({ ok }: { ok: boolean }) {
 }
 const pInfo = (p: Product) => ({ productId: p.id, productName: p.name });
 
+// Kolik zboží leží na aptzasu: regál aptzasu (stav v systému) + zbytkové palety (aptzasy) ze závozu.
+const aptOf = (snap: Snap, id: string) => {
+  const pal = snap.ops.pal;
+  if (!pal) return { rack: 0, pallet: 0, total: 0 };
+  const rack = pal.rack.filter((r) => r.productId === id).reduce((n, r) => n + r.booked, 0);
+  const pallet = pal.pallets.filter((x) => x.stage === "aptzas" && x.kind !== "MOPRO" && x.kind !== "MASO").reduce((n, x) => n + x.items.filter((it) => it.id === id).reduce((m, it) => m + it.qty, 0), 0);
+  return { rack, pallet, total: rack + pallet };
+};
+function AptBox({ ctx, p }: { ctx: Ctx; p: Product }) {
+  const a = aptOf(ctx.snap, p.id);
+  if (!a.total) return null;
+  return (
+    <div style={{ ...S.card, borderColor: "#fbbf24", background: "#fffbeb" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+        <div style={S.h2}>▣ Na aptzasu</div>
+        <span style={{ fontSize: 22, fontWeight: 900 }}>{a.total} ks</span>
+      </div>
+      <div style={S.small}>{[a.rack ? `regál aptzasu ${a.rack} ks` : "", a.pallet ? `zbytková paleta ${a.pallet} ks` : ""].filter(Boolean).join(" · ")} · na krámě {p.shelf}/{p.max} ks</div>
+    </div>
+  );
+}
+// Kdo je dnes na směně a může jít doplňovat (bez hlavní pokladní a bez těch, co už doplňují).
+const shiftPeople = (ctx: Ctx) => {
+  const today = arr<Shift>(ctx.snap.dayPlans[String(ctx.day)] ?? ctx.snap.plan);
+  const busy = new Set(ctx.snap.stockTasks.map((t) => t.employeeId));
+  const seen = new Set<string>();
+  const out: { id: string; label: string; busy: boolean }[] = [];
+  today.forEach((s) => s.members.forEach((m) => {
+    if (seen.has(m.employeeId) || m.position === "Hlavní pokladní") return;
+    const e = ctx.snap.employees.find((x) => x.id === m.employeeId);
+    if (!e || e.status === "Dovolená" || e.status === "Nemoc") return;
+    seen.add(m.employeeId);
+    out.push({ id: m.employeeId, label: `${e.name} · ${m.position} (${m.from || s.start}–${m.to || s.end})`, busy: busy.has(m.employeeId) });
+  }));
+  return out.sort((a, b) => Number(a.busy) - Number(b.busy) || a.label.localeCompare(b.label, "cs"));
+};
+// „Poslat doplnit“ – vedení vybere člověka ze směny, hra ho pošle doplnit regál (bere se nejdřív z aptzasu).
+function SendRestock({ ctx, p }: { ctx: Ctx; p: Product }) {
+  const people = shiftPeople(ctx);
+  const [who, setWho] = useState("");
+  const applied = new Set(ctx.snap.applied);
+  const working = ctx.snap.stockTasks.find((t) => t.productId === p.id);
+  const waiting = ctx.actions.some((a) => a.type === "send" && a.productId === p.id && !a.sim && !applied.has(a.id));
+  if (!isLead(ctx.role) || p.warehouse <= 0 || p.shelf >= p.max) return null;
+  const nameOf = (id: string) => ctx.snap.employees.find((e) => e.id === id)?.name || "kolega";
+  if (working) return <div style={{ ...S.card, fontWeight: 700, color: C.blue }}>↑ Doplňuje {nameOf(working.employeeId)}</div>;
+  if (waiting) return <div style={{ ...S.card, fontWeight: 700, color: C.amber }}>Posláno – čeká na hru…</div>;
+  return (
+    <div style={S.card}>
+      <div style={S.h2}>Poslat někoho doplnit</div>
+      <div style={{ ...S.small, marginBottom: 8 }}>Na krámě {p.shelf}/{p.max} ks{aptOf(ctx.snap, p.id).total ? " · bere se nejdřív z aptzasu" : ""}</div>
+      <Pick value={who} onChange={setWho} options={[{ value: "", label: "Vybere hra (nejvhodnější volný)" }, ...people.map((x) => ({ value: x.id, label: `${x.label}${x.busy ? " – už doplňuje" : ""}` }))]} />
+      <div style={{ height: 8 }} />
+      <Btn style={{ width: "100%" }} onClick={() => {
+        ctx.act("send", "none", { ...pInfo(p), ref: who || undefined, note: who ? `→ ${nameOf(who)}` : undefined });
+        ctx.toast(who ? `${nameOf(who).split(" ")[0]} jde doplnit ${p.name}` : `Posláno doplnit ${p.name}`, "ok");
+        setWho("");
+      }}>↑ Poslat doplnit na krám</Btn>
+    </div>
+  );
+}
+
 /* ================================================================== */
 /*  1 + 2  Skenování, vyhledávání, ceny a zásoby                       */
 /* ================================================================== */
@@ -828,6 +890,8 @@ function ScanScreen({ ctx }: { ctx: Ctx }) {
       {p ? (
         <>
           <ProductCard p={p} day={ctx.day} showCode />
+          <AptBox ctx={ctx} p={p} />
+          <SendRestock ctx={ctx} p={p} />
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
             <Btn kind="ghost" onClick={() => ctx.go("where")}>⌖ Kde to je?</Btn>
             <Btn kind="ghost" onClick={() => ctx.go("history")}>↺ Historie</Btn>
@@ -965,7 +1029,7 @@ function LabelsScreen({ ctx }: { ctx: Ctx }) {
 /*  4  Doplňování a chybějící zboží                                    */
 /* ================================================================== */
 function RestockScreen({ ctx }: { ctx: Ctx }) {
-  const [sel, setSel] = useState<{ id: string; via: Via } | null>(null);
+  const [sel, setSel] = useState<{ id: string; via: Via } | null>(() => (ctx.focus ? { id: ctx.focus, via: "manual" } : null));
   const [qty, setQty] = useState(0);
   const p = sel ? ctx.products.find((x) => x.id === sel.id) || null : null;
   const ok = useVerify(ctx, p, sel ? sel.via : null);
@@ -976,10 +1040,16 @@ function RestockScreen({ ctx }: { ctx: Ctx }) {
   const gone = ctx.products.filter((x) => x.shelf <= x.min && x.warehouse === 0);
   const reported = new Set(ctx.actions.filter((a) => a.type === "missing" && a.day === ctx.day).map((a) => a.productId));
   const expired = p ? p.shelf > 0 && p.expires < ctx.day : false;
+  // Zboží, které leží na aptzasu, a kolik ho je na krámě (nejprázdnější regály nahoře).
+  const onApt = ctx.products.map((x) => ({ x, a: aptOf(ctx.snap, x.id).total })).filter((y) => y.a > 0 && y.x.shelf < y.x.max)
+    .sort((m, n) => m.x.shelf / Math.max(1, m.x.max) - n.x.shelf / Math.max(1, n.x.max));
+  const workingIds = new Set(ctx.snap.stockTasks.map((t) => t.productId));
 
   if (p) return (
     <>
       <ProductCard p={p} day={ctx.day} />
+      <AptBox ctx={ctx} p={p} />
+      <SendRestock ctx={ctx} p={p} />
       {expired ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Na regále je prošlé zboží. Nejdřív ho odepiš (Odpisy), pak doplň.</div> : room === 0 ? (
         <div style={{ ...S.card, fontWeight: 700 }}>{p.warehouse === 0 ? "Ve skladu nic není – nahlas jako chybějící." : "Regál je plný."}</div>
       ) : (
@@ -996,12 +1066,24 @@ function RestockScreen({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <ProductFinder ctx={ctx} onPick={(x, via) => setSel({ id: x.id, via })} />
+      {onApt.length > 0 && (
+        <div style={{ ...S.card, borderColor: "#fbbf24" }}>
+          <div style={S.h2}>▣ Na aptzasu – doplnit na krám ({onApt.length})</div>
+          <div style={S.small}>Kolik je na aptzasu a kolik na krámě.{isLead(ctx.role) ? " Klikni a pošli někoho doplnit." : ""}</div>
+          {onApt.slice(0, 40).map(({ x, a }) => (
+            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", gap: 8, fontWeight: 600 }}>
+              <span>{x.name}<span style={{ display: "block", fontSize: 12, color: C.sub, fontWeight: 400 }}>aptzas {a} ks{workingIds.has(x.id) ? " · doplňuje se" : ""}</span></span>
+              <span style={{ color: x.shelf === 0 ? C.red : x.shelf <= x.min ? C.amber : C.green, fontWeight: 800, whiteSpace: "nowrap" }}>krám {x.shelf}/{x.max}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div style={S.card}>
         <div style={S.h2}>K doplnění ze skladu ({need.length})</div>
         {need.length === 0 && <div style={S.small}>Regály jsou plné.</div>}
         {need.slice(0, 40).map((x) => (
           <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
-            <span>{x.name}</span><span style={{ color: x.shelf === 0 ? C.red : C.amber, fontWeight: 800 }}>{x.shelf}/{x.max}</span>
+            <span>{x.name}{aptOf(ctx.snap, x.id).total ? <span style={{ display: "block", fontSize: 12, color: C.amber, fontWeight: 700 }}>▣ aptzas {aptOf(ctx.snap, x.id).total} ks</span> : null}</span><span style={{ color: x.shelf === 0 ? C.red : C.amber, fontWeight: 800 }}>{x.shelf}/{x.max}</span>
           </button>
         ))}
       </div>
@@ -1876,6 +1958,7 @@ function describe(a: TAction) {
     case "label": return `${a.productName || ""} · nová cenovka ${kc(a.qty ?? 0)}${a.note ? ` (${a.note})` : ""}`;
     case "gap": return `${a.productName || ""} · mezera v regálu${a.qty ? `, chybí ${a.qty} ks` : ""}`;
     case "order": return `${a.productName || ""} · do košíku objednávky`;
+    case "send": return `${a.productName || ""} · poslán(a) doplnit${a.note ? ` ${a.note}` : ""}`;
     case "pallet": return `${a.note || "paleta"} · rozvoz`;
     case "aptzas": return `${a.reason || "aptzas"} · zadán do regálu aptzasu`;
     case "aptcount": return a.ref === "all" ? "celý regál aptzasu · přepočet" : `${a.productName || ""} · přepočet v regálu aptzasu${a.qty != null ? ` – napočítáno ${a.qty} ks` : ""}`;
@@ -1915,7 +1998,7 @@ function ActivityScreen({ ctx }: { ctx: Ctx }) {
           <div style={{ fontSize: 15, marginTop: 4 }}>{describe(a)}</div>
           <div style={{ ...S.small, marginTop: 4 }}>
             {a.byName} ({ROLE_LABEL[a.role].toLowerCase()}) · {a.day === ctx.day ? "dnes" : dateOfDay(ctx.start, a.day)} {hm(a.at)}
-            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["recall", "missing", "fault", "inspect", "msg", "price", "gap", "label", "order", "pallet", "aptzas", "aptcount"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
+            {a.sim ? " · práce na směně" : STOCK_TYPES.concat(["recall", "missing", "fault", "inspect", "msg", "price", "gap", "label", "order", "send", "pallet", "aptzas", "aptcount"]).includes(a.type) ? ` · ${applied.has(a.id) ? "zapsáno ve hře" : "čeká na zpracování hrou"}` : ""}
           </div>
           {a.photo && <button onClick={() => setPhoto(a.photo || "")} style={{ ...S.btn2, minHeight: 40, marginTop: 8, fontSize: 14 }}>📷 Zobrazit fotku</button>}
         </div>
@@ -2235,8 +2318,12 @@ function CodesScreen({ ctx }: { ctx: Ctx }) {
 /* ================================================================== */
 const PK_NAME: Record<string, string> = { MOPRO: "MOPRO", MASO: "Maso", TROSO: "Troso – suché zboží", VODY: "Vody a nápoje", OZ: "Ovoce a zelenina", APTZAS: "Aptzas" };
 const PK_ICON: Record<string, string> = { MOPRO: "❄", MASO: "◆", TROSO: "▥", VODY: "◉", OZ: "✿", APTZAS: "▣" };
-const PK_WHERE: Record<string, string> = { MOPRO: "kilka MOPRO", MASO: "kilka maso", TROSO: "sklad", VODY: "sklad", OZ: "sklad – O+Z", APTZAS: "u regálů" };
-const tPalName = (pl: TPallet) => (pl.kind === "APTZAS" ? `Aptzas ${pl.no}` : pl.stage === "aptzas" ? `${PK_NAME[pl.kind] || pl.kind} · zbytek v kilce` : `${PK_NAME[pl.kind] || pl.kind} · paleta ${pl.no}`);
+const PK_WHERE: Record<string, string> = { MOPRO: "kilcka MOPRO", MASO: "kilcka maso", TROSO: "sklad", VODY: "sklad", OZ: "sklad – O+Z", APTZAS: "u regálů" };
+const tMixed = (pl: TPallet) => !!pl.mix && pl.mix.length > 1;
+const tMixName = (pl: TPallet) => (pl.mix || []).map((k) => (PK_NAME[k] || k).split(" –")[0]).join(" + ");
+const tPalName = (pl: TPallet) => (pl.kind === "APTZAS" ? `Aptzas ${pl.no}` : pl.stage === "aptzas" ? `${tMixed(pl) ? tMixName(pl) : PK_NAME[pl.kind] || pl.kind} · zbytek v kilcce` : tMixed(pl) ? `Smíšená (${tMixName(pl)}) · paleta ${pl.no}` : `${PK_NAME[pl.kind] || pl.kind} · paleta ${pl.no}`);
+const tPalIcon = (pl: TPallet) => (tMixed(pl) ? "⧉" : PK_ICON[pl.kind]);
+const tPalWhere = (pl: TPallet) => (tMixed(pl) ? (pl.kind === "MOPRO" || pl.kind === "MASO" ? "kilcka MOPRO / maso" : "sklad") : PK_WHERE[pl.kind]);
 function PalletsScreen({ ctx }: { ctx: Ctx }) {
   const pal = ctx.snap.ops.pal || { pallets: [], rack: [], jobs: [] };
   const [store, setStore] = useState<string | null>(null);
@@ -2295,7 +2382,7 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
   if (sp) return (
     <>
       <div style={S.card}>
-        <div style={S.h2}>{PK_ICON[sp.kind]} {tPalName(sp)} → regál aptzasu</div>
+        <div style={S.h2}>{tPalIcon(sp)} {tPalName(sp)} → regál aptzasu</div>
         <div style={S.small}>Spočítej, co na paletě opravdu je, a zadej to. Co zadáš, bude v systému – když se spleteš, stav nebude sedět.</div>
       </div>
       {sp.items.map((it) => (
@@ -2320,11 +2407,20 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
     return (
       <div key={pl.id} style={{ ...S.card, borderColor: j ? C.blue : pl.stage === "aptzas" ? C.amber : C.line }}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-          <div style={{ fontSize: 16, fontWeight: 800 }}>{PK_ICON[pl.kind]} {tPalName(pl)}</div>
+          <div style={{ fontSize: 16, fontWeight: 800 }}>{tPalIcon(pl)} {tPalName(pl)}</div>
           {pl.day < ctx.day && <Pill text="ZE VČERA" bg="#fee2e2" fg="#7f1d1d" />}
         </div>
-        <div style={S.small}>{dateOfDay(ctx.start, pl.day)} · {PK_WHERE[pl.kind]} · {pl.items.length} druhů · {pcs} ks{pl.pm ? " · odpoledne provezeno" : ""}</div>
-        <div style={{ ...S.small, marginTop: 4 }}>{pl.items.slice(0, 6).map((x) => `${name(x.id)} ${x.qty}`).join(", ")}{pl.items.length > 6 ? "…" : ""}</div>
+        <div style={S.small}>{dateOfDay(ctx.start, pl.day)} · {tPalWhere(pl)} · {pl.items.length} druhů · {pcs} ks{pl.pm ? " · odpoledne provezeno" : ""}</div>
+        {pl.stage === "aptzas" && pl.kind === "APTZAS" ? (
+          <div style={{ marginTop: 6 }}>
+            {pl.items.filter((x) => x.qty > 0).map((x) => { const pr = ctx.products.find((y) => y.id === x.id); return (
+              <div key={x.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14, padding: "3px 0", borderTop: `1px solid ${C.line}` }}>
+                <span>{name(x.id)} <span style={{ color: C.sub }}>· {x.qty} ks</span></span>
+                {pr && <span style={{ fontWeight: 800, color: pr.shelf === 0 ? C.red : pr.shelf <= pr.min ? C.amber : C.green, whiteSpace: "nowrap" }}>krám {pr.shelf}/{pr.max}</span>}
+              </div>
+            ); })}
+          </div>
+        ) : <div style={{ ...S.small, marginTop: 4 }}>{pl.items.slice(0, 6).map((x) => `${name(x.id)} ${x.qty}`).join(", ")}{pl.items.length > 6 ? "…" : ""}</div>}
         {j ? <div style={{ marginTop: 8, fontWeight: 700, color: C.blue }}>{mine ? "Vezeš ji ty" : `Veze ${who(j.employeeId)}`} · hotovo {hm(j.startMs + j.durationMs)}</div>
           : waiting("pallet", pl.id) ? <div style={{ marginTop: 8, fontWeight: 700, color: C.amber }}>Čeká na hru…</div>
           : (
@@ -2342,7 +2438,7 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
       {checkBanner}
       <div style={S.card}>
         <div style={S.h2}>Palety k rozvozu ({fresh.length})</div>
-        <div style={S.small}>Nejdřív chlazené z kilky (MOPRO, maso). Co se nevejde do regálu, jde na aptzas (max. 2).</div>
+        <div style={S.small}>Nejdřív chlazené z kilcky (MOPRO, maso). Co se nevejde do regálu, jde na aptzas (max. 2).</div>
       </div>
       {fresh.length ? fresh.map(palCard) : <Empty text="Všechny palety jsou rozvezené." />}
       <div style={S.card}>
@@ -2363,8 +2459,9 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
               <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0", borderBottom: `1px solid ${C.line}` }}>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 700 }}>{name(r.productId)}</div>
-                  <div style={S.small}>v systému {r.booked} ks · zadal(a) {r.by}</div>
+                  <div style={S.small}>v systému {r.booked} ks · zadal(a) {r.by}{(() => { const pr = ctx.products.find((y) => y.id === r.productId); return pr ? <b style={{ color: pr.shelf === 0 ? C.red : pr.shelf <= pr.min ? C.amber : C.green }}> · krám {pr.shelf}/{pr.max}</b> : null; })()}</div>
                 </div>
+                {can(ctx.role, "restock") && (() => { const pr = ctx.products.find((y) => y.id === r.productId); return pr && pr.shelf < pr.max ? <button onClick={() => { ctx.setFocus(pr.id); ctx.go("restock"); }} style={{ ...S.btn2, minHeight: 44, fontSize: 14 }}>↑ Doplnit</button> : null; })()}
                 {waiting("aptcount", r.id) ? <span style={{ ...S.small, color: C.amber, fontWeight: 700 }}>čeká…</span>
                   : <button onClick={() => { setCounts({}); setRecount(r.id); }} style={{ ...S.btn2, minHeight: 44, fontSize: 14 }}>Přepočítat</button>}
               </div>

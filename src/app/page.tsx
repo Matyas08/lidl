@@ -6267,7 +6267,24 @@ const withInbound = (p: Product, list: Inbound[]): Product => ({
 const whCap = (p: Product) => (p.shelfLife <= 7 && !isBake(p) ? p.max * 2 : p.max * 3);
 // Objednává se po baleních / kartonech.
 const packOf = (p: Product) => (p.max >= 150 ? 50 : p.max >= 60 ? 12 : p.max >= 24 ? 6 : 4);
-const dailySales = (p: Product) => p.perHour * OPEN_HOURS;
+// Skutečný prodej po dnech (posledních 14 dní, z pokladen) – nastavuje ho Home. Klíč = herní den, hodnota = kusy podle zboží.
+let SALES_HIST: Record<string, Record<string, number>> = {};
+// Kolik se reálně prodalo za posledních až 7 celých dní (dnešek se nepočítá – ještě neskončil).
+const salesStat = (p: Product, day: number) => {
+  const vals: number[] = [];
+  for (let d = day - 1; d >= Math.max(1, day - 7); d--) { const m = SALES_HIST[String(d)]; if (m) vals.push(m[p.id] ?? 0); }
+  return { n: vals.length, avgDay: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0, zero: vals.length >= 5 && vals.every((v) => v === 0) };
+};
+// Prodej za hodinu: čím víc dní skutečného prodeje, tím víc se jim věří (max. 70 %), zbytek je dlouhodobý průměr.
+// Spodní hranice 50 % průměru – den, kdy byl regál prázdný, by jinak táhl objednávky zbytečně dolů.
+const rateOfSale = (p: Product, day?: number) => {
+  if (day == null) return p.perHour;
+  const st = salesStat(p, day);
+  if (st.n < 2) return p.perHour;
+  const w = Math.min(0.7, st.n * 0.1);
+  return Math.max(p.perHour * 0.5, (st.avgDay / OPEN_HOURS) * w + p.perHour * (1 - w));
+};
+const dailySales = (p: Product, day?: number) => rateOfSale(p, day) * OPEN_HOURS;
 const openHoursBetween = (from: number, to: number) => {
   let n = 0;
   for (let t = from + 1; t <= to; t++) { if (isOpenHour(t % 24)) n++; }
@@ -6283,17 +6300,66 @@ const demandHoursBetween = (from: number, to: number) => {
 const usableStock = (p: Product, day: number) => (p.expires < day ? 0 : p.shelf) + p.warehouse;
 // Na kolik dní zásoba vydrží (regál + sklad + co je na cestě).
 const daysLeft = (p: Product, day: number) => {
-  const d = dailySales(p);
+  const d = dailySales(p, day);
   return d > 0 ? (usableStock(p, day) + p.ordered) / d : 99;
+};
+// Kdy zboží dojde (herní hodina), když se nic nedoveze – nebo null, když vydrží přes horizont.
+const runOutAt = (p: Product, abs: number, day: number, horizon = 24 * 8): number | null => {
+  const r = rateOfSale(p, day);
+  if (r <= 0) return null;
+  let left = usableStock(p, day);
+  for (let t = abs + 1; t <= abs + horizon; t++) {
+    inboundOf(p).forEach((x) => { if (x.at === t) left += x.qty; });
+    if (isOpenHour(t % 24)) { left -= r * (isPromoDay(Math.floor(t / 24)) ? 1.1 : 1); if (left <= 0) return t; }
+  }
+  return null;
+};
+// Kontrola řádku objednávky: co je na něm nelogické (nestihne se prodat, zbytečně moc, málo, dojde před závozem…).
+type OrdWarn = { t: string; bad?: boolean };
+const orderWarnings = (p: Product, qty: number, abs: number, day: number, at: number): OrdWarn[] => {
+  const out: OrdWarn[] = [];
+  if (qty <= 0) return out;
+  const r = rateOfSale(p, day);
+  const perDay = r * OPEN_HOURS;
+  const st = salesStat(p, day);
+  const rec = recommendQty(p, abs, day);
+  const pack = packOf(p);
+  // zásoba v okamžiku závozu (co se do té doby prodá)
+  const atArrival = Math.max(0, usableStock(p, day) + inboundOf(p).filter((x) => x.at <= at).reduce((n, x) => n + x.qty, 0) - r * demandHoursBetween(abs, at));
+  if (st.zero) out.push({ t: "posledních 7 dní se neprodal ani kus", bad: true });
+  if (p.shelfLife <= 14 && !isBake(p)) {
+    const sellable = r * openHoursBetween(at, at + p.shelfLife * 24);
+    const waste = Math.round(atArrival + qty - sellable * 1.1);
+    if (waste >= Math.max(2, pack / 2)) out.push({ t: `~${waste} ks se nestihne prodat do konce trvanlivosti (${p.shelfLife} d) → odpis`, bad: true });
+  }
+  if (perDay > 0) {
+    const cover = (atArrival + qty) / perDay;
+    if (cover > 21 && p.shelfLife > 14) out.push({ t: `zásoba na ${Math.round(cover)} dní – zboží se točí pomalu, zbytečně to váže peníze a místo`, bad: cover > 35 });
+  }
+  if (rec > 0 && qty < rec / 2 && rec - qty >= pack) out.push({ t: `málo – doporučeno ${rec} ks, nevydrží do dalšího závozu` });
+  if (qty > Math.max(rec * 1.8, rec + pack * 2)) out.push({ t: rec > 0 ? `víc, než je potřeba (doporučeno ${rec} ks)` : "zásoba stačí i bez objednávky" });
+  const out0 = runOutAt(p, abs, day);
+  if (out0 != null && out0 < at) out.push({ t: `dojde dřív, než přijde závoz (asi ${pad(out0 % 24)}:00${Math.floor(out0 / 24) + 1 !== day ? ` ${Math.floor(out0 / 24) + 1 === day + 1 ? "zítra" : `za ${Math.floor(out0 / 24) + 1 - day} d`}` : ""}) – zvaž expres` });
+  return out;
+};
+// Proč se má zboží objednat – krátké zdůvodnění pro návrh vedoucího.
+const orderWhy = (p: Product, abs: number, day: number) => {
+  const perDay = dailySales(p, day);
+  const o = runOutAt(p, abs, day);
+  const st = salesStat(p, day);
+  const sale = `prodej ⌀ ${Math.round(perDay)} ks/den${st.n >= 2 ? "" : " (odhad)"}`;
+  if (o != null) { const d = Math.floor(o / 24) + 1; return `${sale} · dojde ${d === day ? "dnes" : d === day + 1 ? "zítra" : `za ${d - day} dny`} kolem ${pad(o % 24)}:00`; }
+  return `${sale} · zásoba na ${daysLeft(p, day).toFixed(1).replace(".", ",")} dne`;
 };
 // Doporučené množství: pokrýt prodej do dalšího závozu po tom nejbližším (podle závozových dnů sortimentu) + minimum na regálu.
 const recommendQty = (p: Product, abs: number, day: number) => {
   if (p.promo || p.rescue) return 0; // akční zboží posílá jen centrála, tašky s ovocem a zeleninou vznikají na prodejně
   const T = nextDeliveryFor(p.category, abs);
   const T2 = nextDeliveryFor(p.category, T - (24 + DELIVERY_H - ORDER_CUTOFF_H));
-  let demand = p.perHour * demandHoursBetween(abs, T2) * 1.1 * seasonOrderFactor(day, p.category) + p.min;
+  const r = rateOfSale(p, day); // skutečný prodej posledních dní (smíchaný s průměrem)
+  let demand = r * demandHoursBetween(abs, T2) * 1.1 * seasonOrderFactor(day, p.category) + p.min;
   // Čerstvé zboží nemá smysl objednávat na déle, než vydrží.
-  if (p.shelfLife <= 7 && !isBake(p)) demand = Math.min(demand, p.perHour * openHoursBetween(abs, T + p.shelfLife * 24) + p.min);
+  if (p.shelfLife <= 7 && !isBake(p)) demand = Math.min(demand, r * openHoursBetween(abs, T + p.shelfLife * 24) + p.min);
   const have = usableStock(p, day) + p.ordered;
   const room = Math.max(0, whCap(p) - p.warehouse - p.ordered);
   const need = Math.max(0, Math.min(room, demand - have));
@@ -7339,7 +7405,7 @@ type OrderDraft = Record<string, { qty: number; by?: string }>;
 // Návrh objednávky úseku od vedoucího na směně – ty ho převezmeš do košíku (a upravíš), nebo zamítneš.
 type OrderProposal = {
   id: string; by: string; byName: string; day: number; at: number; cats: Category[];
-  items: { id: string; qty: number }[]; state: "Čeká" | "Převzato" | "Zamítnuto"; note?: string;
+  items: { id: string; qty: number; why?: string }[]; state: "Čeká" | "Převzato" | "Zamítnuto"; note?: string;
 };
 const ORD_CSS = `
 .ord { margin-top: 14px; display: grid; gap: 14px; }
@@ -7438,6 +7504,11 @@ const ORD_CSS = `
 .ord-cart-f .warn { color: #b42318; font-size: 12px; font-weight: 700; }
 .ord-cart-f .ord-btn.primary { width: 100%; padding: 10px 12px; font-size: 14px; }
 .ord-mini { display: none; }
+.ord-warn { font-size: 11px; line-height: 1.35; color: #93370d; background: #fffaeb; border: 1px solid #fedf89; border-radius: 8px; padding: 4px 7px; }
+.ord-warn.bad { color: #b42318; background: #fef3f2; border-color: #fecdca; }
+.ord-line .ow { display: block; font-size: 10.5px; color: #b54708; white-space: normal; }
+.ord-line .ow.bad { color: #b42318; }
+.ord-run { font-size: 11px; font-weight: 700; color: #b42318; }
 @media (max-width: 1100px) {
   .ord-main { grid-template-columns: 1fr; }
   .ord-cart { position: static; max-height: none; }
@@ -7490,7 +7561,8 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
   const urgent = (p: Product) => orderable(p) && daysLeft(p, day) < 1.5 && room(p) > 0;
   const productOf = (id: string) => products.find((p) => p.id === id);
 
-  const lines = products.filter((p) => qtyOf(p) > 0).map((p) => ({ p, q: qtyOf(p), at: atOf(p), by: draft[p.id]?.by }));
+  const lines = products.filter((p) => qtyOf(p) > 0).map((p) => ({ p, q: qtyOf(p), at: atOf(p), by: draft[p.id]?.by, w: orderWarnings(p, qtyOf(p), absHour, day, atOf(p)) }));
+  const warned = lines.filter((x) => x.w.length);
   const goods = lines.reduce((n, x) => n + orderCost(x.p, x.q), 0);
   const fee = express && lines.length ? expressFee(goods) : 0;
   const total = goods + fee;
@@ -7513,6 +7585,8 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
   const clear = () => { setDraft({}); setInfo(""); };
   const send = () => {
     if (!lines.length) return;
+    const bad = lines.filter((x) => x.w.some((w) => w.bad));
+    if (bad.length && !window.confirm(`U ${bad.length} ${czPlural(bad.length, "položky", "položek", "položek")} to nevypadá rozumně:\n${bad.slice(0, 6).map((x) => `• ${x.p.name}: ${x.w.filter((w) => w.bad).map((w) => w.t).join(", ")}`).join("\n")}${bad.length > 6 ? "\n…" : ""}\n\nPřesto odeslat?`)) return;
     if (total > cash && !window.confirm(`Objednávka (${money(total)}) je vyšší než peníze na účtu (${money(cash)}). Účet půjde do mínusu. Odeslat?`)) return;
     onSend(lines.map((x) => ({ id: x.p.id, qty: x.q })), express);
     setInfo("");
@@ -7587,7 +7661,8 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                   <span className="av">{initialsOf(x.byName)}</span>
                   <div className="who">
                     <strong>{x.byName} připravil(a) objednávku úseku</strong>
-                    <small>{x.cats.join(", ")} · v {pad(x.at % 24)}:00 · {x.items.length} položek · {money(sum)} · na závoz {hourLabel(T, day)}</small>
+                    <small>{x.cats.join(", ")} · v {pad(x.at % 24)}:00 · {x.items.length} položek · {money(sum)} · na závoz {hourLabel(T, day)}
+                      {(() => { const n = x.items.filter((it) => { const p = productOf(it.id); return p && orderWarnings(p, it.qty, absHour, day, nextDeliveryFor(p.category, absHour)).some((w) => w.bad); }).length; return n ? <b style={{ color: "#b42318" }}> · ⚠ {n} ke kontrole</b> : <b style={{ color: "#067647" }}> · ✓ dává smysl</b>; })()}</small>
                   </div>
                   <button className="ord-btn ghost" onClick={() => setOpenProp(open ? null : x.id)}>{open ? "Skrýt" : "Zobrazit položky"}</button>
                   <button className="ord-btn" onClick={() => onReject(x.id)}>Zamítnout</button>
@@ -7599,7 +7674,14 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                       const p = productOf(it.id);
                       if (!p) return null;
                       const r = recommendQty(p, absHour, day);
-                      return <div key={it.id}><span>{p.name}</span><span><b>{it.qty} ks</b> <em>· dopor. {r || 0}</em></span></div>;
+                      const w = orderWarnings(p, it.qty, absHour, day, nextDeliveryFor(p.category, absHour));
+                      return (
+                        <div key={it.id} style={{ flexDirection: "column", gap: 2 }}>
+                          <span style={{ display: "flex", justifyContent: "space-between", gap: 8 }}><span>{p.name}</span><span><b>{it.qty} ks</b> <em>· dopor. {r || 0}</em></span></span>
+                          {it.why && <em style={{ whiteSpace: "normal", color: "#667085" }}>{it.why}</em>}
+                          {w.map((x, i) => <em key={i} style={{ whiteSpace: "normal", color: x.bad ? "#b42318" : "#b54708" }}>⚠ {x.t}</em>)}
+                        </div>
+                      );
                     })}
                   </div>
                 )}
@@ -7647,7 +7729,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                       <span className={`ord-days ${dl < 1 ? "bad" : dl < 2 ? "warn" : "ok"}`} title="Na kolik dní vydrží regál + sklad + co je na cestě">vydrží {dl >= 30 ? "30+ d" : `${dl.toFixed(1).replace(".", ",")} d`}</span>
                     </div>
                     <div className="ord-tile-name">{p.name}{isBake(p) ? " – mražený polotovar" : fromBaker(p) ? " – od pekaře" : ""}</div>
-                    <div className="ord-tile-sub">{money(p.price)} · balení {pack} ks · {Math.round(dailySales(p))} ks/den</div>
+                    <div className="ord-tile-sub" title={salesStat(p, day).n >= 2 ? `Skutečně prodáno za posledních ${salesStat(p, day).n} dní: ⌀ ${Math.round(salesStat(p, day).avgDay)} ks/den` : "Zatím málo dní prodeje – počítá se s dlouhodobým průměrem"}>{money(p.price)} · balení {pack} ks · prodej ⌀ {Math.round(dailySales(p, day))} ks/den{salesStat(p, day).n < 2 ? " (odhad)" : ""}</div>
                     <div className="ord-stock" title={`Regál ${p.shelf}/${p.max} · sklad ${p.warehouse}/${whCap(p)} · na cestě ${p.ordered} · v košíku ${qn}`}>
                       <i style={{ width: pct(p.shelf), background: "#475467" }} />
                       <i style={{ width: pct(p.warehouse), background: "#2563eb" }} />
@@ -7662,6 +7744,8 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                     <div className={`ord-deliv ${later ? "later" : ""}`}>
                       {express ? `⚡ expres ${hourLabel(at, day)}` : `🚚 ${hourLabel(at, day)}`}{later ? ` · závoz ${deliveryDaysText(p.category)}` : ""}
                     </div>
+                    {(() => { const o = runOutAt(p, absHour, day); return o != null && o < at && qn === 0 ? <div className="ord-run">⚠ dojde {Math.floor(o / 24) + 1 === day ? "dnes" : Math.floor(o / 24) + 1 === day + 1 ? "zítra" : `za ${Math.floor(o / 24) + 1 - day} d`} kolem {pad(o % 24)}:00 – dřív než závoz</div> : null; })()}
+                    {qn > 0 && orderWarnings(p, qn, absHour, day, at).map((w, i) => <div key={i} className={`ord-warn ${w.bad ? "bad" : ""}`}>⚠ {w.t}</div>)}
                     <div className="ord-tile-foot">
                       {rec > 0
                         ? <button className="ord-rec" onClick={() => set(p, rec, "sys")} title="Kliknutím dáš doporučené množství do košíku">dopor. {rec} ks</button>
@@ -7706,6 +7790,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                     <div style={{ minWidth: 0 }}>
                       <strong title={x.p.name}>{x.p.name}</strong>
                       <small>{x.q} ks · {byLabel(x.by).t}</small>
+                      {x.w.map((w, i) => <span key={i} className={`ow ${w.bad ? "bad" : ""}`}>⚠ {w.t}</span>)}
                     </div>
                     <span className="pr">{money(orderCost(x.p, x.q))}</span>
                     <button className="ord-x" onClick={() => set(x.p, 0)} title="Odebrat z košíku">×</button>
@@ -7718,6 +7803,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
             <div className="row"><span>Zboží</span><span>{money(goods)}</span></div>
             {express && <div className="row"><span>Příplatek za expres</span><span>{money(fee)}</span></div>}
             <div className="row tot"><span>Celkem</span><span>{money(total)}</span></div>
+            {warned.length > 0 && <div className="warn" style={{ color: warned.some((x) => x.w.some((w) => w.bad)) ? "#b42318" : "#b54708" }}>⚠ {warned.length} {czPlural(warned.length, "položka má", "položky mají", "položek má")} poznámku – mrkni na ně v košíku.</div>}
             {total > cash && lines.length > 0 && <div className="warn">Na účtu je jen {money(cash)} – účet půjde do mínusu.</div>}
             <button className={`ord-btn primary ${express ? "exp" : ""}`} disabled={!lines.length} onClick={send}>
               {express ? `⚡ Odeslat expres (do ${EXPRESS_HOURS} h)` : groups.length > 1 ? `Odeslat objednávku · ${groups.length} závozy` : `Odeslat objednávku · ${lines.length ? hourLabel(groups[0].at, day) : "závoz"}`}
@@ -7747,12 +7833,52 @@ type PalUi = {
   onRecountAll?: (by: string) => void;
   nameOf: (id: string) => string;
   nowMs: number;
+  // Doplnění zboží z aptzasu na krám (stejné jako „Poslat doplnit“ u zboží – bere se nejdřív z aptzasu).
+  onRestock?: (productId: string, workerId?: string) => void;
+  workersFor?: (productId: string) => WorkerOption[];
+  restockerOf?: (productId: string) => string | undefined; // kdo to právě doplňuje
 };
+// Řádek zboží z aptzasu: kolik je ho na krámě + tlačítko „Doplnit na krám“ (s výběrem člověka).
+function AptItemRow({ p, qty, ui, extra }: { p: Product | undefined; qty: number; ui: PalUi; extra?: string }) {
+  const [picking, setPicking] = useState(false);
+  const [who, setWho] = useState("");
+  if (!p) return null;
+  const full = p.shelf >= p.max;
+  const low = p.shelf < p.min;
+  const busy = ui.restockerOf?.(p.id);
+  const options = picking && ui.workersFor ? ui.workersFor(p.id) : [];
+  const usable = options.filter((o) => !o.disabled);
+  const chosen = usable.find((o) => o.id === who) ?? usable[0];
+  return (
+    <div style={{ fontSize: 12.5, color: "#344054", background: "#f9fafb", borderRadius: 8, padding: "6px 10px", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <span style={{ flex: 1, minWidth: 170 }}><strong>{p.name}</strong> <small style={{ color: "#667085" }}>· aptzas {qty} ks{extra ? ` · ${extra}` : ""}</small></span>
+      <span title="Kolik je teď na krámě (v regálu) / kolik se tam vejde" style={{ fontWeight: 700, color: p.shelf === 0 ? "#b42318" : low ? "#b54708" : "#067647", minWidth: 110 }}>
+        🛒 na krámě {p.shelf}/{p.max} ks
+      </span>
+      {busy ? <span style={{ color: "#1d4ed8", fontWeight: 600 }}>↑ doplňuje {busy.split(" ")[0]}</span>
+        : full ? <span style={{ color: "#667085" }}>regál plný</span>
+        : ui.onRestock && !picking ? <button className={low ? "start-button" : "speed-button"} onClick={() => setPicking(true)}>↑ Doplnit na krám</button>
+        : null}
+      {picking && !busy && !full && (
+        <>
+          <select className="assign-select" value={chosen?.id ?? ""} onChange={(e) => setWho(e.target.value)} style={{ maxWidth: 280 }}>
+            {usable.length === 0 && <option value="">Nikdo volný na směně</option>}
+            {options.map((o) => <option key={o.id} value={o.id} disabled={o.disabled}>{o.label}{o.disabled ? ` – ${o.reason}` : ` · cca ${mmss(o.seconds * 1000)}`}</option>)}
+          </select>
+          <button className="start-button" disabled={!chosen} onClick={() => { if (chosen) { ui.onRestock?.(p.id, chosen.id); setPicking(false); } }}>Poslat</button>
+          <button className="skip-button" onClick={() => setPicking(false)}>×</button>
+        </>
+      )}
+    </div>
+  );
+}
 function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Product[]; day: number; dateOf: (d: number) => string }) {
   const { pal } = ui;
   const [who, setWho] = useState<Record<string, string>>({});
   const [truck, setTruck] = useState<Record<string, string>>({});
-  const [open, setOpen] = useState<string | null>(null);
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
+  // Aptzasy mají obsah rozbalený rovnou (je vidět, kolik čeho je na krámě), nové palety sbalené.
+  const isOpen = (pl: Pallet) => openMap[pl.id] ?? pl.stage === "aptzas";
   const pr = (id: string) => products.find((p) => p.id === id);
   const jobOf = (id: string) => pal.jobs.find((j) => j.palletId === id);
   const fresh = pal.pallets.filter((x) => x.stage === "nová").sort((a, b) => a.day - b.day || a.no - b.no);
@@ -7765,7 +7891,9 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
     const job = jobOf(pl.id);
     const c = palCartons(pl, products);
     const pcs = pl.items.reduce((n, it) => n + it.qty, 0);
-    const where = pl.kind === "APTZAS" ? "u regálů na ploše" : palColdRest(pl) ? `zpátky v ${PAL_INFO[pl.kind].where}` : PAL_INFO[pl.kind].where;
+    const mixed = !!pl.mix && pl.mix.length > 1;
+    const baseWhere = pl.kind === "APTZAS" ? "" : mixed ? (PAL_INFO[pl.kind].cold ? "kilcka MOPRO / maso" : "sklad") : PAL_INFO[pl.kind].where;
+    const where = pl.kind === "APTZAS" ? "u regálů na ploše" : palColdRest(pl) ? `zpátky v ${baseWhere}` : `${baseWhere}${mixed && pl.stage === "nová" ? " · složeno z malých palet" : ""}`;
     const pick = who[pl.id] ?? [...free].sort((a, b) => prefer(a) - prefer(b))[0]?.id ?? "";
     const pct = job ? Math.min(100, Math.max(0, ((ui.nowMs - job.startMs) / job.durationMs) * 100)) : 0;
     const shelfRoom = pl.items.reduce((n, it) => { const p = pr(it.id); return n + (p ? Math.min(it.qty, Math.max(0, p.max - p.shelf)) : 0); }, 0);
@@ -7775,10 +7903,10 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
           <span style={{ width: 34, height: 34, borderRadius: 8, background: pl.kind === "APTZAS" ? "#fef0c7" : PAL_INFO[pl.kind].cold ? "#e0f2fe" : "#f2f4f7", display: "grid", placeItems: "center", fontWeight: 800 }}>{palIcon(pl)}</span>
           <div style={{ flex: 1, minWidth: 180 }}>
             <strong style={{ fontSize: 14, color: "#101828" }}>{palName(pl)}</strong>
-            <div style={{ fontSize: 12, color: "#667085" }}>{dateOf(pl.day)}{pl.day < day ? " · ze včera!" : ""} · {where} · {pl.items.length} druhů · {pcs} ks · {c} kartonů{palHeavy(pl) ? " · těžká" : ""}{pl.pm ? (palColdRest(pl) ? " · odpoledne provezeno – zbytek v kilce" : " · odpoledne už provezeno – večer do regálu aptzasu") : ""}</div>
-            {!job && <div style={{ fontSize: 12, color: shelfRoom ? "#067647" : "#b54708" }}>Do regálů se teď vejde asi {shelfRoom} ks{pcs - shelfRoom > 0 ? `, ${pcs - shelfRoom} ks ${pl.kind !== "APTZAS" && PAL_INFO[pl.kind].cold ? "zůstane v kilce" : pl.stage === "nová" ? "půjde na aptzas" : "půjde večer do regálu aptzasu"}` : ""}</div>}
+            <div style={{ fontSize: 12, color: "#667085" }}>{dateOf(pl.day)}{pl.day < day ? " · ze včera!" : ""} · {where} · {pl.items.length} druhů · {pcs} ks · {c} kartonů{palHeavy(pl) ? " · těžká" : ""}{pl.pm ? (palColdRest(pl) ? " · odpoledne provezeno – zbytek v kilcce" : " · odpoledne už provezeno – večer do regálu aptzasu") : ""}</div>
+            {!job && <div style={{ fontSize: 12, color: shelfRoom ? "#067647" : "#b54708" }}>Do regálů se teď vejde asi {shelfRoom} ks{pcs - shelfRoom > 0 ? `, ${pcs - shelfRoom} ks ${pl.kind !== "APTZAS" && PAL_INFO[pl.kind].cold ? "zůstane v kilcce" : pl.stage === "nová" ? "půjde na aptzas" : "půjde večer do regálu aptzasu"}` : ""}</div>}
           </div>
-          <button className="text-button" onClick={() => setOpen(open === pl.id ? null : pl.id)}>{open === pl.id ? "Skrýt" : "Obsah"}</button>
+          <button className="text-button" onClick={() => setOpenMap((m) => ({ ...m, [pl.id]: !isOpen(pl) }))}>{isOpen(pl) ? "Skrýt" : "Obsah"}</button>
         </div>
         {job ? (
           <div style={{ marginTop: 8, fontSize: 12.5, color: "#1d4ed8" }}>
@@ -7803,9 +7931,15 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
             {pl.kind === "APTZAS" && <button className="speed-button" onClick={() => ui.onStore(pl.id, "Matyáš Tibitanzl")}>▣ Zadat do regálu aptzasu</button>}
           </div>
         )}
-        {open === pl.id && (
+        {isOpen(pl) && pl.stage === "aptzas" && !palColdRest(pl) && (
+          <div style={{ marginTop: 8, display: "grid", gap: 4 }}>
+            {[...pl.items].filter((it) => it.qty > 0).sort((a, b) => { const x = pr(a.id), y = pr(b.id); return (x ? x.shelf / Math.max(1, x.max) : 1) - (y ? y.shelf / Math.max(1, y.max) : 1); })
+              .map((it) => <AptItemRow key={it.id} p={pr(it.id)} qty={it.qty} ui={ui} />)}
+          </div>
+        )}
+        {isOpen(pl) && (pl.stage !== "aptzas" || palColdRest(pl)) && (
           <div style={{ marginTop: 8, display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 4 }}>
-            {pl.items.map((it) => { const p = pr(it.id); return <div key={it.id} style={{ fontSize: 12, color: "#344054", background: "#f9fafb", borderRadius: 6, padding: "4px 8px", display: "flex", justifyContent: "space-between", gap: 6 }}><span>{p?.name ?? it.id}</span><b>{it.qty} ks</b></div>; })}
+            {pl.items.map((it) => { const p = pr(it.id); return <div key={it.id} style={{ fontSize: 12, color: "#344054", background: "#f9fafb", borderRadius: 6, padding: "4px 8px", display: "flex", justifyContent: "space-between", gap: 6 }}><span>{p?.name ?? it.id}</span><b>{it.qty} ks{p ? <small style={{ fontWeight: 500, color: p.shelf < p.min ? "#b54708" : "#667085" }}> · krám {p.shelf}/{p.max}</small> : null}</b></div>; })}
           </div>
         )}
       </div>
@@ -7816,7 +7950,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
       <div className="panel subpage-panel">
         <div className="panel-heading"><div>
           <h2>📦 Palety a aptzas</h2>
-          <p>Závoz přijede na paletách: MOPRO a maso do kilky, troso (suché zboží namíchané dohromady), vody a ovoce a zelenina do skladu. TIKO jde rovnou do mrazáku. Paletu rozveze člověk s paleťákem – co se vejde, jde do regálu, zbytek na aptzas (max. {APTZAS_MAX}). Aptzas se odpoledne proveze znovu a zbytek se večer zadá přes Zebru do regálu aptzasu. Doplňování po kusech bere nejdřív z aptzasu. Když nikoho neurčíš, lidé si palety berou sami (ráno 5–10 h, aptzasy 13–17 h).</p>
+          <p>Závoz přijede na paletách: MOPRO a maso do kilcky, troso (suché zboží namíchané dohromady), vody a ovoce a zelenina do skladu. TIKO jde rovnou do mrazáku. Paletu rozveze člověk s paleťákem – co se vejde, jde do regálu, zbytek na aptzas (max. {APTZAS_MAX}). Aptzas se odpoledne proveze znovu a zbytek se večer zadá přes Zebru do regálu aptzasu. Doplňování po kusech bere nejdřív z aptzasu. Když nikoho neurčíš, lidé si palety berou sami (ráno 5–10 h, aptzasy 13–17 h).</p>
         </div></div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {PAL_TRUCKS.map((t) => {
@@ -7840,7 +7974,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
       </div>
 
       <div className="panel subpage-panel">
-        <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>Aptzas – zbytkové palety ({aptN}/{APTZAS_MAX})</h2><p>Co se ráno nevešlo do regálu. Odpoledne se proveze znovu, zbytek večer do regálu aptzasu (přes Zebru). Zbytky MOPRA a masa se vrací do kilky.</p></div></div>
+        <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>Aptzas – zbytkové palety ({aptN}/{APTZAS_MAX})</h2><p>Co se ráno nevešlo do regálu. Odpoledne se proveze znovu, zbytek večer do regálu aptzasu (přes Zebru). Zbytky MOPRA a masa se vrací do kilcky.</p></div></div>
         <div style={{ display: "grid", gap: 8 }}>{apt.length ? apt.map(card) : <div className="empty-employees">Žádný aptzas.</div>}</div>
       </div>
 
@@ -7863,8 +7997,8 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
           <div key={d} style={{ marginBottom: 10 }}>
             <div style={{ fontSize: 12, fontWeight: 800, color: d < day - 2 ? "#b42318" : "#475467", textTransform: "uppercase", letterSpacing: ".04em", padding: "6px 0" }}>Zadáno {dateOf(d)}{d < day - 2 ? " · leží tu dlouho" : ""}</div>
             {pal.rack.filter((r) => r.day === d).map((r) => (
-              <div key={r.id} className="add-row" style={{ alignItems: "center" }}>
-                <span style={{ flex: 1, minWidth: 200, fontSize: 13, color: "#344054" }}><strong>{pr(r.productId)?.name ?? r.productId}</strong> <small style={{ color: "#667085" }}>· v systému {r.booked} ks · zadal(a) {r.by}</small></span>
+              <div key={r.id} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
+                <div style={{ flex: 1 }}><AptItemRow p={pr(r.productId)} qty={r.booked} ui={ui} extra={`zadal(a) ${r.by}`} /></div>
                 <button className="speed-button" onClick={() => ui.onRecount(r.id, "Matyáš Tibitanzl")}>Přepočítat</button>
               </div>
             ))}
@@ -13266,8 +13400,8 @@ const pecBagProduct = (bags: number, price: number, d: number): Product => ({
 // Doplňování po kusech pak bere nejdřív z regálu aptzasu a z aptzasů. Každý den = nové palety a nové aptzasy.
 type PalKind = "MOPRO" | "MASO" | "TROSO" | "VODY" | "OZ";
 const PAL_INFO: Record<PalKind, { name: string; icon: string; where: string; cap: number; heavy?: boolean; cold?: boolean }> = {
-  MOPRO: { name: "MOPRO", icon: "❄", where: "kilka MOPRO", cap: 48, cold: true },
-  MASO: { name: "Maso", icon: "◆", where: "kilka maso (vedle MOPRA)", cap: 40, cold: true },
+  MOPRO: { name: "MOPRO", icon: "❄", where: "kilcka MOPRO", cap: 48, cold: true },
+  MASO: { name: "Maso", icon: "◆", where: "kilcka maso (vedle MOPRA)", cap: 40, cold: true },
   TROSO: { name: "Troso – suché zboží", icon: "▥", where: "sklad", cap: 60 },
   VODY: { name: "Vody a nápoje", icon: "◉", where: "sklad", cap: 40, heavy: true },
   OZ: { name: "Ovoce a zelenina", icon: "✿", where: "sklad – O+Z", cap: 36 },
@@ -13283,6 +13417,7 @@ type Pallet = {
   id: string; no: number; kind: PalKind | "APTZAS"; day: number; items: PalItem[];
   stage: "nová" | "aptzas"; pm?: boolean; // pm = aptzas už odpoledne provezený
   from?: PalKind[]; // u aptzasu: z jakých palet zbytky jsou
+  mix?: PalKind[]; // smíšená paleta: malé palety různých druhů složené do jedné (kind = převažující druh)
 };
 type RackEntry = { id: string; productId: string; qty: number; booked: number; day: number; by: string }; // qty = skutečně, booked = zadáno v systému
 type PalTruckKind = "velký" | "malý" | "elektrický";
@@ -13305,11 +13440,12 @@ const EMPTY_PAL: PalState = { pallets: [], rack: [], jobs: [] };
 const palOf = (o: { pal?: PalState }): PalState => ({ ...EMPTY_PAL, ...(o.pal ?? {}) });
 const cartonsOf = (p: Product | undefined, qty: number) => (p ? Math.ceil(qty / packOf(p)) : Math.ceil(qty / 6));
 const palCartons = (pl: Pallet, prods: Product[]) => pl.items.reduce((n, it) => n + cartonsOf(prods.find((p) => p.id === it.id), it.qty), 0);
-const palHeavy = (pl: Pallet) => pl.kind === "VODY" || (pl.kind === "APTZAS" && !!pl.from?.includes("VODY"));
-const palName = (pl: Pallet) => (pl.kind === "APTZAS" ? `Aptzas ${pl.no}` : pl.stage === "aptzas" ? `${PAL_INFO[pl.kind].name} · zbytek v kilce` : `${PAL_INFO[pl.kind].name} · paleta ${pl.no}`);
-// Zbytek chlazeného zboží se vrací do kilky (nejde na aptzas ani do regálu aptzasu).
+const palHeavy = (pl: Pallet) => pl.kind === "VODY" || (pl.kind === "APTZAS" && !!pl.from?.includes("VODY")) || !!pl.mix?.includes("VODY");
+const palMixName = (pl: Pallet) => (pl.mix ?? []).map((k) => PAL_INFO[k].name.split(" –")[0]).join(" + ");
+const palName = (pl: Pallet) => (pl.kind === "APTZAS" ? `Aptzas ${pl.no}` : pl.stage === "aptzas" ? `${pl.mix && pl.mix.length > 1 ? palMixName(pl) : PAL_INFO[pl.kind].name} · zbytek v kilcce` : pl.mix && pl.mix.length > 1 ? `Smíšená (${palMixName(pl)}) · paleta ${pl.no}` : `${PAL_INFO[pl.kind].name} · paleta ${pl.no}`);
+// Zbytek chlazeného zboží se vrací do kilcky (nejde na aptzas ani do regálu aptzasu).
 const palColdRest = (pl: Pallet) => pl.kind !== "APTZAS" && pl.stage === "aptzas" && !!PAL_INFO[pl.kind].cold;
-const palIcon = (pl: Pallet) => (pl.kind === "APTZAS" ? "▣" : PAL_INFO[pl.kind].icon);
+const palIcon = (pl: Pallet) => (pl.kind === "APTZAS" ? "▣" : pl.mix && pl.mix.length > 1 ? "⧉" : PAL_INFO[pl.kind].icon);
 // Který paleťák na paletu jde (malý jen na menší a lehké, elektrický jen nabitý).
 const truckFits = (t: { kind: PalTruckKind }, pl: Pallet, prods: Product[], batt: number) =>
   t.kind === "malý" ? !palHeavy(pl) && palCartons(pl, prods) <= PAL_SMALL_MAX : t.kind === "elektrický" ? batt >= PAL_BATT_MIN : true;
@@ -13329,14 +13465,53 @@ const palMinutes = (pl: Pallet, prods: Product[], truck: PalTruckKind, e?: Emplo
   const sk = e?.skills?.sklad ?? 3;
   return Math.max(8, Math.min(75, Math.round(base * tf * (1.25 - 0.08 * sk) * (palHeavy(pl) && truck !== "elektrický" ? 1.25 : 1))));
 };
-// Ze závozu udělá palety: zboží se rovná po kartonech, plná paleta = nová paleta.
+// Malé palety (pod třetinu kapacity) se skládají do sebe: chlazené (MOPRO + maso) zvlášť, suché (troso, vody, O+Z) zvlášť.
+const PAL_SMALL_SHARE = 0.35;
+const PAL_OVERLOAD = 0.15; // o kolik se paleta dá „přeložit“, než se začne nová (aby nevznikla paleta s pár kartony)
+const PAL_MIX_GROUPS: PalKind[][] = [["MOPRO", "MASO"], ["TROSO", "VODY", "OZ"]];
+const palMergeSmall = (made: Pallet[], prods: Product[]): Pallet[] => {
+  let out = [...made];
+  PAL_MIX_GROUPS.forEach((grp) => {
+    const small = out.filter((pl) => pl.kind !== "APTZAS" && grp.includes(pl.kind) && palCartons(pl, prods) < PAL_INFO[pl.kind].cap * PAL_SMALL_SHARE)
+      .sort((a, b) => palCartons(b, prods) - palCartons(a, prods));
+    if (small.length < 2) return;
+    // Do jedné palety se skládá, dokud se vejde do kapacity nejmenšího druhu na ní (vody jsou těžké → menší).
+    const bins: Pallet[][] = [];
+    small.forEach((pl) => {
+      const c = palCartons(pl, prods);
+      const bin = bins.find((b) => {
+        const kinds = [...new Set([...b.map((x) => x.kind as PalKind), pl.kind as PalKind])];
+        return b.reduce((n, x) => n + palCartons(x, prods), 0) + c <= Math.min(...kinds.map((k) => PAL_INFO[k].cap));
+      });
+      if (bin) bin.push(pl); else bins.push([pl]);
+    });
+    bins.filter((b) => b.length > 1).forEach((b) => {
+      const per = new Map<PalKind, number>();
+      b.forEach((x) => per.set(x.kind as PalKind, (per.get(x.kind as PalKind) ?? 0) + palCartons(x, prods)));
+      const main = [...per.entries()].sort((x, y) => y[1] - x[1])[0][0];
+      const items: PalItem[] = [];
+      b.forEach((x) => x.items.forEach((it) => { const ex = items.find((y) => y.id === it.id); if (ex) ex.qty += it.qty; else items.push({ ...it }); }));
+      const merged: Pallet = { ...b[0], kind: main, items, mix: [...per.keys()] };
+      out = out.filter((x) => !b.includes(x));
+      out.push(merged);
+    });
+  });
+  return out;
+};
+// Ze závozu udělá palety: zboží se rovná po kartonech. Palety jednoho druhu se plní rovnoměrně
+// (žádná poslední paleta s pár kartony – to se naloží navrch), a malé palety různých druhů se složí do sebe.
 const palFromDelivery = (s: PalState, lines: PalItem[], prods: Product[], day: number): PalState => {
   const seq = { ...(s.seq ?? {}) };
   const key = String(day);
-  const made: Pallet[] = [];
+  let made: Pallet[] = [];
   PAL_KINDS.forEach((k) => {
     const mine = lines.filter((l) => { const p = prods.find((x) => x.id === l.id); return p && palKindOf(p.category) === k && l.qty > 0; });
     if (!mine.length) return;
+    const cap = PAL_INFO[k].cap;
+    const total = mine.reduce((n, l) => n + cartonsOf(prods.find((x) => x.id === l.id), l.qty), 0);
+    let count = Math.max(1, Math.ceil(total / cap));
+    if (count > 1 && total - (count - 1) * cap <= cap * PAL_OVERLOAD) count--; // zbytek se naloží navrch
+    const fill = Math.ceil(total / count); // rovnoměrně na všechny palety
     let cur: Pallet | null = null;
     let used = 0;
     mine.forEach((l) => {
@@ -13344,13 +13519,12 @@ const palFromDelivery = (s: PalState, lines: PalItem[], prods: Product[], day: n
       const pack = packOf(p);
       let left = l.qty;
       while (left > 0) {
-        if (!cur || used >= PAL_INFO[k].cap) {
-          seq[key] = (seq[key] ?? 0) + 1;
-          cur = { id: crypto.randomUUID(), no: seq[key], kind: k, day, items: [], stage: "nová" };
+        if (!cur || used >= fill) {
+          cur = { id: crypto.randomUUID(), no: 0, kind: k, day, items: [], stage: "nová" };
           made.push(cur);
           used = 0;
         }
-        const room = (PAL_INFO[k].cap - used) * pack;
+        const room = (fill - used) * pack;
         const q = Math.min(left, room);
         const ex = cur.items.find((x) => x.id === l.id);
         if (ex) ex.qty += q; else cur.items.push({ id: l.id, qty: q });
@@ -13359,6 +13533,8 @@ const palFromDelivery = (s: PalState, lines: PalItem[], prods: Product[], day: n
       }
     });
   });
+  made = palMergeSmall(made, prods);
+  made.forEach((pl) => { seq[key] = (seq[key] ?? 0) + 1; pl.no = seq[key]; });
   return made.length ? { ...s, pallets: [...s.pallets, ...made], seq: Object.fromEntries(Object.entries(seq).filter(([d]) => Number(d) >= day - 3)) } : s;
 };
 // Zbytky po rozvozu → aptzas (nejvýš 2 za den); co se nevejde ani tam, jde rovnou do regálu aptzasu.
@@ -13368,7 +13544,7 @@ const palToAptzas = (s: PalState, left: PalItem[], from: PalKind | "APTZAS", pro
   let toRack = 0;
   const seq = { ...(s.seq ?? {}) };
   if (from !== "APTZAS" && PAL_INFO[from].cold) {
-    // MOPRO / maso: zbytek zpátky do kilky – jedna zbytková paleta na druh.
+    // MOPRO / maso: zbytek zpátky do kilcky – jedna zbytková paleta na druh.
     const items = left.filter((x) => x.qty > 0);
     if (items.length) {
       const ex = pallets.find((x) => x.kind === from && x.stage === "aptzas");
@@ -15418,7 +15594,7 @@ const TERM_LABEL: Record<string, string> = {
   discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží", bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny",
   fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
   rescue: "Tašky O+Z", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
-  order: "Do objednávky", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje",
+  order: "Do objednávky", send: "Poslat doplnit", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje",
 };
 // Měření teplot z terminálu (Úklid a hygiena → HACCP) se zapíše i do deníku teplot v Obchodě.
 const TERM_HACCP: Record<string, string> = { "haccp-mopro": "mopro", "haccp-maso": "maso", "haccp-ovo": "ovo", "haccp-mraz": "mraz" };
@@ -18166,18 +18342,32 @@ export default function Home() {
         && !orderProps.concat(made).some((x) => x.day === day && x.state !== "Zamítnuto" && x.cats.includes(c)));
       if (!cats.length) return;
       const perf = employees.find((e) => e.id === l.id)?.performance ?? l.performance;
-      const err = Math.max(0.04, (100 - perf) / 100 * 1.6);
+      // Vedoucí objednává podle skutečného prodeje svého úseku a každou položku zdůvodní.
+      // Odchylka je nejvýš 1 balení (slabší 2), a co by se nestihlo prodat / zbytečně leželo, si sám pohlídá –
+      // jen slabší vedoucí (výkon pod 60) občas jednu věc přestřelí nebo přehlédne.
+      const weak = perf < 60;
+      const slack = perf >= 80 ? 0 : weak ? 2 : 1;
+      let slips = weak && chance(0.4) ? 1 : 0;
       const items = products
         .filter((p) => cats.includes(p.category) && !p.promo && !p.rescue && !orderDraft[p.id])
         .map((p) => {
           const rec = recommendQty(p, absHour, day);
-          if (rec <= 0 || Math.random() < err / 3) return null; // slabší vedoucí občas něco přehlédne
+          if (rec <= 0) return null;
           const pack = packOf(p);
           const room = Math.max(0, whCap(p) - p.warehouse - p.ordered);
-          const q = Math.min(Math.floor(room / pack) * pack || room, Math.max(pack, Math.round((rec * (1 + (Math.random() * 2 - 1) * err)) / pack) * pack));
-          return q > 0 ? { id: p.id, qty: q } : null;
+          const max = Math.floor(room / pack) * pack || room;
+          const at = nextDeliveryFor(p.category, absHour);
+          const urgentP = (() => { const o = runOutAt(p, absHour, day, 24 * 3); return o != null && o < at + 24; })();
+          if (!urgentP && slips > 0 && chance(0.15)) { slips--; return null; } // přehlédl(a) méně důležitou položku
+          let q = rec + (slack ? Math.round((Math.random() * 2 - 1) * slack) * pack : 0);
+          q = Math.min(max, Math.max(pack, q));
+          // zdravý rozum: když by to dělalo odpis nebo zbytečnou zásobu, vrátí se k doporučenému množství
+          if (orderWarnings(p, q, absHour, day, at).some((w) => w.bad)) {
+            if (slips > 0 && chance(0.3)) slips--; else q = rec;
+          }
+          return q > 0 ? { id: p.id, qty: q, why: orderWhy(p, absHour, day) } : null;
         })
-        .filter((x): x is { id: string; qty: number } => !!x);
+        .filter((x): x is { id: string; qty: number; why: string } => !!x);
       if (!items.length) return;
       made.push({ id: crypto.randomUUID(), by: l.id, byName: l.name, day, at: absHour, cats, items, state: "Čeká" });
     });
@@ -18187,8 +18377,9 @@ export default function Home() {
     const chatOn = S2.chatIncoming !== false;
     made.forEach((x, i) => {
       const sum = Math.round(x.items.reduce((n, it) => { const p = products.find((q) => q.id === it.id); return n + (p ? orderCost(p, it.qty) : 0); }, 0));
+      const hot = x.items.map((it) => ({ it, p: products.find((q) => q.id === it.id) })).find((y) => y.p && y.it.why?.includes("dojde"));
       const text = pick([
-        `Připravil(a) jsem objednávku na ${x.cats.join(", ")} na závoz ${hourLabel(T0, day)} – ${x.items.length} položek za ${money(sum)}. Mrkni na to v Objednávce zboží a schval mi to do 22:00 🙂`,
+        `Připravil(a) jsem objednávku na ${x.cats.join(", ")} na závoz ${hourLabel(T0, day)} – ${x.items.length} položek za ${money(sum)}. Bral(a) jsem to podle toho, co se poslední dny reálně prodalo${hot?.p ? `, nejvíc hoří ${hot.p.name}` : ""}. Mrkni na to v Objednávce zboží a schval mi to do 22:00 🙂`,
         `Ahoj, prošel/prošla jsem ${x.cats.join(", ")} a mám hotový návrh objednávky (${x.items.length} položek, ${money(sum)}). Je v Objednávce zboží, potřebuju to schválit do uzávěrky ve 22:00.`,
       ]);
       if (chatOn) {
@@ -20006,7 +20197,7 @@ export default function Home() {
       const who = nameOf(j.employeeId);
       const r = palFinish(ps, j, pr, day, who);
       ps = r.s; pr = r.prods;
-      if (r.pl) addEvent("📦", "green", `Rozvezeno: ${palName(r.pl)}`, `${who} · ${r.moved} ks do regálů${r.left ? ` · ${r.left} ks ${r.pl.kind !== "APTZAS" && PAL_INFO[r.pl.kind].cold ? "zpátky do kilky" : r.pl.stage === "nová" ? "na aptzas" : "zůstává na večer do regálu aptzasu"}` : ""}${r.rack ? ` (${r.rack} ks rovnou do regálu aptzasu – aptzasy plné)` : ""}`);
+      if (r.pl) addEvent("📦", "green", `Rozvezeno: ${palName(r.pl)}`, `${who} · ${r.moved} ks do regálů${r.left ? ` · ${r.left} ks ${r.pl.kind !== "APTZAS" && PAL_INFO[r.pl.kind].cold ? "zpátky do kilcky" : r.pl.stage === "nová" ? "na aptzas" : "zůstává na večer do regálu aptzasu"}` : ""}${r.rack ? ` (${r.rack} ks rovnou do regálu aptzasu – aptzasy plné)` : ""}`);
     });
     setProducts(pr);
     setOps((o) => ({ ...o, pal: ps }));
@@ -20029,7 +20220,8 @@ export default function Home() {
   const [simActs, setSimActs] = usePersisted<TermAction[]>(TERM_SIM_KEY, [], Array.isArray);
   const [, setTermInfo] = usePersisted<TermInfo | null>(TERM_INFO_KEY, null, (x) => x === null || isRecord(x));
   // Prodané kusy po dnech (den → zboží → ks) – terminál z toho ukazuje historii položky. Drží se posledních 14 dní.
-  const [, setProdSales] = usePersisted<ProdSales>(PROD_SALES_KEY, {}, isRecord);
+  const [prodSales, setProdSales] = usePersisted<ProdSales>(PROD_SALES_KEY, {}, isRecord);
+  SALES_HIST = prodSales; // objednávky počítají se skutečným prodejem posledních dní
   // Terminál potřebuje vědět, kdo má kdy pauzu a kdo teď sedí na pokladně.
   useEffect(() => {
     if (!clockReady) return;
@@ -20182,6 +20374,13 @@ export default function Home() {
         if (p && p.shelf < p.max && !stockTasks.some((k2) => k2.productId === p.id) && !gapList.some((x) => x.id === p.id)) {
           if (p.warehouse > 0) gapList.push(p); else { gapNone.push(p.name); if (!p.ordered) addToCart(p, undefined, a.byName); }
         }
+      } else if (a.type === "send") {
+        // Zebra → „Poslat doplnit“: konkrétní člověk (ref = id zaměstnance, prázdné = vybere hra) jde doplnit regál, bere se nejdřív z aptzasu.
+        if (p) palActs.push(() => {
+          if (stockTasks.some((k2) => k2.productId === p.id)) return;
+          stockActions.restock(p.id, a.ref || undefined);
+          addEvent("📱", "gold", `Zebra: poslat doplnit ${p.name}`, `${a.byName}${a.ref ? ` → ${nameOf(a.ref)}` : ""}`);
+        });
       } else if (a.type === "order") {
         if (p) addToCart(p, a.qty, a.byName);
       } else if (a.type === "recall" && a.ref) {
@@ -21197,7 +21396,7 @@ export default function Home() {
         O = { ...O, pal: palFromDelivery(palOf(O), palLines, prods, dh) };
         const made = palOf(O).pallets.slice(before);
         if (made.length) ev("📦", "green", `Závoz na paletách: ${made.length} ${czPlural(made.length, "paleta", "palety", "palet")}`,
-          PAL_KINDS.map((k) => { const n = made.filter((x) => x.kind === k).length; return n ? `${PAL_INFO[k].icon} ${PAL_INFO[k].name} ${n}` : ""; }).filter(Boolean).join(" · ") + " – MOPRO a maso v kilce, ostatní ve skladu. Rozvoz: Zboží → Palety a aptzas", t);
+          PAL_KINDS.map((k) => { const n = made.filter((x) => x.kind === k).length; return n ? `${PAL_INFO[k].icon} ${PAL_INFO[k].name} ${n}` : ""; }).filter(Boolean).join(" · ") + " – MOPRO a maso v kilcce, ostatní ve skladu. Rozvoz: Zboží → Palety a aptzas", t);
       }
       if (deliveredLines.length) {
         const exp = deliveredLines.filter((x) => x.express);
@@ -21216,7 +21415,7 @@ export default function Home() {
           const r = palFinish(ps, j, prods, d, who);
           ps = r.s; prods = r.prods;
           if (r.pl) {
-            ev("📦", "green", `Rozvezeno: ${palName(r.pl)}`, `${who} · ${r.moved} ks do regálů${r.left ? ` · ${r.left} ks ${r.pl.kind !== "APTZAS" && PAL_INFO[r.pl.kind].cold ? "zpátky do kilky" : r.pl.stage === "nová" ? "na aptzas" : "zůstalo na večer do regálu aptzasu"}` : ""}${r.rack ? ` (${r.rack} ks rovnou do regálu aptzasu – aptzasy plné)` : ""}`, t);
+            ev("📦", "green", `Rozvezeno: ${palName(r.pl)}`, `${who} · ${r.moved} ks do regálů${r.left ? ` · ${r.left} ks ${r.pl.kind !== "APTZAS" && PAL_INFO[r.pl.kind].cold ? "zpátky do kilcky" : r.pl.stage === "nová" ? "na aptzas" : "zůstalo na večer do regálu aptzasu"}` : ""}${r.rack ? ` (${r.rack} ks rovnou do regálu aptzasu – aptzasy plné)` : ""}`, t);
             simNew.push(simAct(byId.get(j.employeeId), dh, h * 60, "check", "count", { ref: "paleta", note: `${palName(r.pl)}: rozvezeno ${r.moved} ks${r.left ? `, zbytek ${r.left} ks` : ""}` }));
           }
         });
@@ -23545,7 +23744,8 @@ export default function Home() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now() }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
+                <StockPage palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
+                  onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}
