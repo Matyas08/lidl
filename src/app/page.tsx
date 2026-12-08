@@ -19491,7 +19491,7 @@ export default function Home() {
         if (eq.length) add(a.name, "zavada", `Porucha bez objednaného servisu: ${eq.map((e) => e.name).join(", ")}.`, eq.map((e) => e.id));
         const fx = attFixes.filter((f) => f.state === "Čeká" && f.day < day);
         if (fx.length >= 2) add(a.name, "korektury", `${fx.length} neopravených korektur docházky – lidi pak nemají správně výplatu.`, fx.map((f) => f.id));
-        if (Object.keys(mapState?.haccp ?? {}).length && haccpMissing(mapState, day, hour) > 0) { add(a.name, "haccp", "V deníku teplot (HACCP) chybí dnešní zápisy. Při kontrole z hygieny by to byla pokuta.", []); const lf = fs[fs.length - 1]; lf.day = day; lf.hour = hour; }
+        if (Object.keys(mapState?.haccp ?? {}).length && haccpMissing(mapState, day, hour, 1) > 0) { add(a.name, "haccp", "V deníku teplot (HACCP) chybí dnešní zápisy. Při kontrole z hygieny by to byla pokuta.", []); const lf = fs[fs.length - 1]; lf.day = day; lf.hour = hour; }
       }
     });
     fs = fs.sort((a, b) => VISIT_ORDER.indexOf(a.kind) - VISIT_ORDER.indexOf(b.kind)).slice(0, 6);
@@ -19513,8 +19513,9 @@ export default function Home() {
         // jinak by se to večer (nový slot 19:00) nebo druhý den ráno znovu přepnulo na chybu.
         const fd = f.day ?? v?.day ?? day;
         const fh = f.hour ?? (v ? v.atAbs % 24 : hour);
-        if (haccpMissing(mapState, fd, fh) === 0) return true;
-        return day > fd && haccpMissing(mapState, day, hour) === 0;
+        // jen ten jeden den (days = 1) – výchozí haccpMissing počítá 3 dny zpět a starší díry by se nikdy neopravily
+        if (haccpMissing(mapState, fd, fh, 1) === 0) return true;
+        return day > fd && haccpMissing(mapState, day, hour, 1) === 0;
       }
     }
   };
