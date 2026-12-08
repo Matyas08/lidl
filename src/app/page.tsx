@@ -14931,7 +14931,7 @@ type RegMeeting = { id: string; day: number; announced: number; place: string; t
 type MgmtXp = { id: string; day: number; xp: number; text: string };
 // Návštěva Tomáše na prodejně: projde úseky, na místě ukazuje, co se mu nelíbí, a druhý den kontroluje opravu.
 type VisitKind = "prosle" | "prazdne" | "sleva" | "pekarna" | "fronta" | "zavada" | "korektury" | "haccp";
-type VisitFinding = { id: string; area: string; kind: VisitKind; text: string; refs: string[]; fixed?: boolean };
+type VisitFinding = { id: string; area: string; kind: VisitKind; text: string; refs: string[]; fixed?: boolean; day?: number; hour?: number };
 type VisitArea = { key: string; name: string; ok: boolean; note: string };
 type StoreVisit = { id: string; day: number; atAbs: number; startMs: number; announced: boolean; state: "Probíhá" | "Opravuje se" | "Hotovo"; areas: VisitArea[]; findings: VisitFinding[]; dueAbs: number; fixedN?: number; xp?: number };
 const VISIT_AREAS: { key: string; name: string; cats: Category[] }[] = [
@@ -19491,14 +19491,14 @@ export default function Home() {
         if (eq.length) add(a.name, "zavada", `Porucha bez objednaného servisu: ${eq.map((e) => e.name).join(", ")}.`, eq.map((e) => e.id));
         const fx = attFixes.filter((f) => f.state === "Čeká" && f.day < day);
         if (fx.length >= 2) add(a.name, "korektury", `${fx.length} neopravených korektur docházky – lidi pak nemají správně výplatu.`, fx.map((f) => f.id));
-        if (Object.keys(mapState?.haccp ?? {}).length && haccpMissing(mapState, day, hour) > 0) add(a.name, "haccp", "V deníku teplot (HACCP) chybí dnešní zápisy. Při kontrole z hygieny by to byla pokuta.", []);
+        if (Object.keys(mapState?.haccp ?? {}).length && haccpMissing(mapState, day, hour) > 0) { add(a.name, "haccp", "V deníku teplot (HACCP) chybí dnešní zápisy. Při kontrole z hygieny by to byla pokuta.", []); const lf = fs[fs.length - 1]; lf.day = day; lf.hour = hour; }
       }
     });
     fs = fs.sort((a, b) => VISIT_ORDER.indexOf(a.kind) - VISIT_ORDER.indexOf(b.kind)).slice(0, 6);
     const areas = VISIT_AREAS.map((a) => ({ key: a.key, name: a.name, ok: !fs.some((f) => f.area === a.name), note: pick(VISIT_PRAISE) }));
     return { areas, findings: fs };
   };
-  const visitFixedOf = (f: VisitFinding): boolean => {
+  const visitFixedOf = (f: VisitFinding, v?: StoreVisit): boolean => {
     const pr = (id: string) => products.find((p) => p.id === id);
     switch (f.kind) {
       case "prosle": return !f.refs.some((id) => { const p = pr(id); return !!p && p.shelf > 0 && p.expires < day; });
@@ -19508,11 +19508,18 @@ export default function Home() {
       case "fronta": return !tillLive || tillLive.open >= tillLive.need;
       case "zavada": return f.refs.every((id) => { const e = equipment.find((x) => x.id === id); return !e || !e.broken || e.fixAt != null; });
       case "korektury": return f.refs.every((id) => attFixes.find((x) => x.id === id)?.state !== "Čeká");
-      case "haccp": return haccpMissing(mapState, day, hour) === 0;
+      case "haccp": {
+        // Kontroluje se den, kdy to Tomáš našel (zápisy, které tehdy chyběly) – ne „dnešek“ podle aktuální hodiny,
+        // jinak by se to večer (nový slot 19:00) nebo druhý den ráno znovu přepnulo na chybu.
+        const fd = f.day ?? v?.day ?? day;
+        const fh = f.hour ?? (v ? v.atAbs % 24 : hour);
+        if (haccpMissing(mapState, fd, fh) === 0) return true;
+        return day > fd && haccpMissing(mapState, day, hour) === 0;
+      }
     }
   };
   const visitCur = (mgmt.visits ?? []).find((v) => v.state !== "Hotovo");
-  const visitFixed: Record<string, boolean> = Object.fromEntries((visitCur?.findings ?? []).map((f) => [f.id, visitFixedOf(f)]));
+  const visitFixed: Record<string, boolean> = Object.fromEntries((visitCur?.findings ?? []).map((f) => [f.id, visitFixedOf(f, visitCur)]));
   const visitElapsed = visitCur && nowMs != null ? Math.max(0, (nowMs - visitCur.startMs) / 60000) : 0;
   const walkDone = !!visitCur && visitCur.state === "Probíhá" && visitElapsed >= VISIT_WALK_MIN;
   useEffect(() => {
@@ -19786,7 +19793,7 @@ export default function Home() {
     // Druhý den kontrola, jestli je opraveno.
     const due = (o.visits ?? []).find((v) => v.state === "Opravuje se" && absHour >= v.dueAbs);
     if (due) {
-      const fixed = due.findings.map((f) => ({ ...f, fixed: visitFixedOf(f) }));
+      const fixed = due.findings.map((f) => ({ ...f, fixed: visitFixedOf(f, due) }));
       const n = fixed.filter((f) => f.fixed).length;
       const bad = fixed.filter((f) => !f.fixed);
       const xp = bad.length ? -Math.min(40, bad.length * 8) : 25;
