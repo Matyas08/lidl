@@ -6406,7 +6406,7 @@ function LevelBadge({ level, text }: { level: Level; text?: string }) {
 }
 
 // Doplnění regálu běží v reálném čase: startMs + durationMs (max. 5 minut, zkušení rychleji).
-type StockTask = { id: string; productId: string; employeeId: string; doneAt: number; startMs?: number; durationMs?: number; qty?: number }; // qty = kolik kusů (pečení podle plánu), jinak do plna
+type StockTask = { id: string; productId: string; employeeId: string; doneAt: number; startMs?: number; durationMs?: number; qty?: number; apt?: boolean }; // qty = kolik kusů (pečení podle plánu), jinak do plna; apt = z doplňovací palety z aptzasu (po doplnění zboží z aptzasu zmizí)
 const RESTOCK_MAX_S = 300;
 const devOffset = () => {
   try { return Number(localStorage.getItem("sms-dev-offset") || 0) || 0; } catch { return 0; }
@@ -6481,6 +6481,7 @@ type StockActions = {
   // Doplňovací paleta: víc položek najednou (max. RPAL_MAX), proveze ji jeden člověk z krabicování/doplňování.
   palList?: string[];
   palToggle?: (id: string) => void;
+  palAdd?: (ids: string[]) => void;
   palClear?: () => void;
   palWorkers?: () => WorkerOption[];
   palSend?: (workerId: string) => void;
@@ -6552,10 +6553,6 @@ function StockButtons({ p, day, tasks, employees, actions }: {
       {level === "expired" && <button className="dismiss-button" onClick={() => actions.writeOff(p.id)}>Odepsat</button>}
       {(level === "out" || level === "low") && p.warehouse > 0 && !task && !picking && (
         <button className="start-button" onClick={() => setPicking(true)}>{isBake(p) ? "Poslat upéct" : "Poslat doplnit"}</button>
-      )}
-      {actions.palToggle && !isBake(p) && p.warehouse > 0 && !task && !picking && (p.shelf < p.max || actions.palList?.includes(p.id)) && (
-        <button className={actions.palList?.includes(p.id) ? "start-button" : "speed-button"} title="Přidat na doplňovací paletu (víc zboží najednou proveze jeden člověk)"
-          onClick={() => actions.palToggle?.(p.id)}>{actions.palList?.includes(p.id) ? "✓ Na paletě" : "📦 Paleta"}</button>
       )}
       {picking && !task && (
         <>
@@ -7888,6 +7885,7 @@ type PalUi = {
   onRestock?: (productId: string, workerId?: string) => void;
   workersFor?: (productId: string) => WorkerOption[];
   restockerOf?: (productId: string) => string | undefined; // kdo to právě doplňuje
+  stock?: StockActions; // doplňovací paleta z aptzasu
 };
 // Řádek zboží z aptzasu: kolik je ho na krámě + tlačítko „Doplnit na krám“ (s výběrem člověka).
 function AptItemRow({ p, qty, ui, extra }: { p: Product | undefined; qty: number; ui: PalUi; extra?: string }) {
@@ -7910,6 +7908,10 @@ function AptItemRow({ p, qty, ui, extra }: { p: Product | undefined; qty: number
         : full ? <span style={{ color: "#667085" }}>regál plný</span>
         : ui.onRestock && !picking ? <button className={low ? "start-button" : "speed-button"} onClick={() => setPicking(true)}>↑ Doplnit na krám</button>
         : null}
+      {ui.stock?.palToggle && !busy && !picking && (!full || ui.stock.palList?.includes(p.id)) && (
+        <button className={ui.stock.palList?.includes(p.id) ? "start-button" : "speed-button"} title="Naložit na doplňovací paletu – po rozvezení zboží z aptzasu zmizí"
+          onClick={() => ui.stock?.palToggle?.(p.id)}>{ui.stock.palList?.includes(p.id) ? "✓ Na paletě" : "📦 Paleta"}</button>
+      )}
       {picking && !busy && !full && (
         <>
           <select className="assign-select" value={chosen?.id ?? ""} onChange={(e) => setWho(e.target.value)} style={{ maxWidth: 280 }}>
@@ -8056,7 +8058,8 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
               <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "2px 0 6px" }}>
                 <span style={{ width: 28, height: 28, borderRadius: 7, background: "#fef0c7", display: "grid", placeItems: "center", fontWeight: 800, fontSize: 13 }}>{rk.no}</span>
                 <strong style={{ fontSize: 13.5 }}>Regál {rk.no} · {rk.icon} {rk.name}</strong>
-                <span style={{ fontSize: 12, color: old ? "#b42318" : "#667085" }}>{items.length ? `${items.length} ${czPlural(items.length, "položka", "položky", "položek")} · ${pcs} ks${old ? " · něco tu leží dlouho" : ""}` : "prázdný"}</span>
+                <span style={{ fontSize: 12, color: old ? "#b42318" : "#667085", flex: 1 }}>{items.length ? `${items.length} ${czPlural(items.length, "položka", "položky", "položek")} · ${pcs} ks${old ? " · něco tu leží dlouho" : ""}` : "prázdný"}</span>
+                {items.length > 0 && ui.stock?.palAdd && <button className="speed-button" onClick={() => ui.stock?.palAdd?.(items.map((r) => r.productId))}>📦 Celý regál na paletu</button>}
               </div>
               {items.map((r) => (
                 <div key={r.id} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
@@ -8074,6 +8077,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
           </div>
         )}
       </div>
+      {ui.stock && <RestockPalBar products={products} actions={ui.stock} />}
     </div>
   );
 }
@@ -8662,7 +8666,6 @@ function StockPage({ palUi, bakeMess, onCleanBakery, pecBags, order, products, d
         </div>
       </div>
       )}
-      <RestockPalBar products={products} actions={actions} />
     </div>
   );
 }
@@ -13647,6 +13650,18 @@ const palToAptzas = (s: PalState, left: PalItem[], from: PalKind | "APTZAS", pro
     }
   });
   return { s: { ...s, pallets, rack, seq }, rack: toRack };
+};
+// Doplňovací paleta z aptzasu: zboží se z aptzasu i z regálu aptzasu celé odveze (co se nevejde do regálu na krámě, jde do skladu).
+const palDropApt = (s: PalState, pid: string): PalState => {
+  const wh = { ...(s.wh ?? {}) };
+  delete wh[pid];
+  return {
+    ...s, wh,
+    rack: s.rack.filter((r) => r.productId !== pid),
+    pallets: s.pallets
+      .map((pl) => (pl.stage === "aptzas" && !palColdRest(pl) ? { ...pl, items: pl.items.filter((x) => x.id !== pid) } : pl))
+      .filter((pl) => pl.stage !== "aptzas" || pl.items.some((x) => x.qty > 0)),
+  };
 };
 // Aptzas zadaný přes Zebru do regálu aptzasu. counts = co zapisující člověk napočítal (může se splést).
 const palStoreAptzas = (s: PalState, palletId: string, day: number, by: string, counts?: Record<string, number>): PalState => {
@@ -19050,6 +19065,14 @@ export default function Home() {
       if (restockPal.length >= RPAL_MAX) return setNotice(`Paleta je plná – víc než ${RPAL_MAX} položek se na ni nevejde. Pošli ji a nalož další.`);
       setRestockPal((l) => (l.includes(id) ? l : [...l, id]));
     },
+    palAdd: (ids) => {
+      const ok = [...new Set(ids)].filter((id) => { const p = productOf(id); return !!p && !isBake(p) && p.warehouse > 0 && p.shelf < p.max && !stockTasks.some((t) => t.productId === id); });
+      const add = ok.filter((id) => !restockPal.includes(id)).slice(0, Math.max(0, RPAL_MAX - restockPal.length));
+      if (!add.length) return setNotice(restockPal.length >= RPAL_MAX ? `Paleta je plná (${RPAL_MAX} položek).` : "Z tohohle regálu není co naložit (regály na krámě jsou plné nebo se to už doplňuje).");
+      setRestockPal((l) => [...l, ...add.filter((id) => !l.includes(id))].slice(0, RPAL_MAX));
+      const rest = ok.filter((id) => !restockPal.includes(id)).length - add.length;
+      setNotice(`Na paletu naloženo ${add.length} ${czPlural(add.length, "položka", "položky", "položek")}.${rest > 0 ? ` ${rest} se už nevešlo (max. ${RPAL_MAX}).` : ""}`);
+    },
     palClear: () => setRestockPal([]),
     palWorkers: () => workersFor(restockPal[0] ?? "").filter((o) => o.label.includes(`– ${RPAL_POS}`)),
     palSend: (workerId) => {
@@ -19068,13 +19091,13 @@ export default function Home() {
       const start = Date.now() + devOffset();
       const created: StockTask[] = list.map((p, i) => ({
         id: crypto.randomUUID(), productId: p.id, employeeId: workerId, doneAt: absHour + 1,
-        startMs: start + (load + i * per) * 1000, durationMs: per * 1000,
+        startMs: start + (load + i * per) * 1000, durationMs: per * 1000, apt: true,
       }));
       setStockTasks((l) => [...l, ...created]);
       setRestockPal([]);
       const total = (load + list.length * per) * 1000;
       addEvent("📦", "gold", `Doplňovací paleta: ${list.length} položek`, `${e.name} veze paletu · ${list.map((p) => p.name).join(", ")} · cca ${mmss(total)}`);
-      setNotice(`${e.name} naložil(a) paletu (${list.length} položek) a jede doplňovat – hotovo zhruba za ${mmss(total)} min.${skipped ? ` ${skipped} ${czPlural(skipped, "položka nešla", "položky nešly", "položek nešlo")} doplnit (prázdný sklad, plný regál nebo už se doplňuje).` : ""}`);
+      setNotice(`${e.name} naložil(a) paletu (${list.length} položek) a jede doplňovat – hotovo zhruba za ${mmss(total)} min. Co rozveze, zmizí z aptzasu (co se nevejde do regálu, uloží do skladu).${skipped ? ` ${skipped} ${czPlural(skipped, "položka nešla", "položky nešly", "položek nešlo")} doplnit (prázdný sklad, plný regál nebo už se doplňuje).` : ""}`);
     },
     // Jedním kliknutím pošle doplnit všechno, co skoro dochází (každého člověka max. na jednu věc, pekař až 4 druhy).
     restockLow: () => {
@@ -22863,7 +22886,8 @@ export default function Home() {
         addEvent("◐", "green", `Upečeno: ${p.name}`, `${name} upekl(a) ${qty} ks z polotovaru${expired ? " a vyřadil(a) staré pečivo" : ""} · ${mmss(k.durationMs ?? 0)}`);
         logFor(k.employeeId, { tasks: 1 }, `Upekl(a) ${p.name} (${qty} ks) za ${mmss(k.durationMs ?? 0)}`);
       } else {
-        addEvent("▣", "green", `Doplněno: ${p.name}`, `${name} doplnil(a) ${qty} ks${expired ? " a vyřadil(a) prošlé" : ""} · ${mmss(k.durationMs ?? 0)}`);
+        if (k.apt) setOps((o) => ({ ...o, pal: palDropApt(palOf(o), p.id) }));
+        addEvent("▣", "green", `Doplněno: ${p.name}`, `${name} doplnil(a) ${qty} ks${k.apt ? " z palety – z aptzasu zmizelo" : ""}${expired ? " a vyřadil(a) prošlé" : ""} · ${mmss(k.durationMs ?? 0)}`);
         logFor(k.employeeId, { tasks: 1 }, `Doplnil(a) ${p.name} (${qty} ks) za ${mmss(k.durationMs ?? 0)}`);
       }
     });
@@ -23864,7 +23888,7 @@ export default function Home() {
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
                 <StockPage palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
-                  onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
+                  onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, stock: stockActions, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}
