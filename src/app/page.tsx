@@ -6275,7 +6275,7 @@ let WO_HIST: WriteOffRec[] = [];
 let DAY_HIST: DayRecord[] = [];
 // Kolik kusů se z položky odepsalo jako prošlé / zkažené za posledních 7 dní (dnešek se nepočítá).
 const woRecent = (p: { id: string }, day: number) =>
-  WO_HIST.reduce((n, w) => n + (w.productId === p.id && w.day >= day - 7 && w.day < day && (w.reason === "Prošlé" || w.reason === "Zkažené / plíseň") ? w.qty : 0), 0);
+  WO_HIST.reduce((n, w) => n + (!w.central && w.productId === p.id && w.day >= day - 7 && w.day < day && (w.reason === "Prošlé" || w.reason === "Zkažené / plíseň") ? w.qty : 0), 0);
 // Kolik se reálně prodalo za posledních až 7 celých dní (dnešek se nepočítá – ještě neskončil).
 const salesStat = (p: Product, day: number) => {
   const vals: number[] = [];
@@ -6652,6 +6652,7 @@ const WO_TONE: Record<WoReason, string> = {
 type WriteOffRec = {
   id: string; day: number; time: string; productId: string; name: string; category: Category;
   qty: number; unit: number; value: number; storeValue: number; reason: WoReason; by: string; note?: string;
+  central?: boolean; // jde za centrálou (vada zboží) – nepočítá se do odpisů prodejny
 };
 const isWriteOffs = (x: unknown) => Array.isArray(x) && x.every((w) => w && typeof w.id === "string" && typeof w.qty === "number");
 // Záznam odpisu: hodnota v nákupních cenách (za kus) + přepočet na celou prodejnu (jako ve Financích).
@@ -6759,7 +6760,7 @@ function ExpiryRound({ products, day, hour, onDiscount }: { products: Product[];
       <div className="panel-heading">
         <div>
           <h2>◷ Obchůzka trvanlivosti</h2>
-          <p>Čerstvé zboží, které končí dnes nebo zítra. Sleva je jen taková, aby se přebytek stihl prodat – cena nikdy neklesne pod nákupní, takže neproděláš. Sám to dělá člověk na čerstvosti v 8:00 a 18:00 (vypíná se v Nastavení).{todo.length ? ` Když to zlevníš, ušetříš na odpisech až ${czk2(saved)}.` : ""}</p>
+          <p>Čerstvé zboží, které končí dnes nebo zítra. Sleva je jen taková, aby se přebytek stihl prodat (maso: den před −20 %, v den spotřeby nejvíc bez ztráty) – cena nikdy neklesne pod nákupní, takže neproděláš. Sám to dělá člověk na čerstvosti v 8:00 a 18:00 (vypíná se v Nastavení).{todo.length ? ` Když to zlevníš, ušetříš na odpisech až ${czk2(saved)}.` : ""}</p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           {todo.length > 1 && <button className="start-button" onClick={() => todo.forEach((x) => onDiscount(x.p.id, x.s.pct))}>% Zlevnit vše doporučené ({todo.length})</button>}
@@ -6802,11 +6803,13 @@ function WriteOffPanel({ list, day, dateOf, clock }: { list: WriteOffRec[]; day:
   const [cat, setCat] = useState<Category | "Vše">("Vše");
   const [printing, setPrinting] = useState(false);
   const [from, to] = woRange(period, day);
-  const rows = list
+  const allRows = list
     .filter((w) => w.day >= from && w.day <= to)
     .filter((w) => reason === "Vše" || w.reason === reason)
     .filter((w) => cat === "Vše" || w.category === cat)
     .sort((a, b) => a.day - b.day || a.time.localeCompare(b.time));
+  const rows = allRows.filter((w) => !w.central); // naše odpisy (co jde za centrálou, se nepočítá)
+  const centralRows = allRows.filter((w) => w.central);
   const sum = (l: WriteOffRec[]) => l.reduce((n, w) => n + w.value, 0);
   const byReason = WO_REASONS.map((r) => ({ r, l: rows.filter((w) => w.reason === r) })).filter((x) => x.l.length);
   const maxR = Math.max(1, ...byReason.map((x) => sum(x.l)));
@@ -6825,7 +6828,7 @@ function WriteOffPanel({ list, day, dateOf, clock }: { list: WriteOffRec[]; day:
     <div className="wo">
       <style>{WO_CSS}</style>
       <div className="wo-kpis">
-        <div className="wo-kpi"><span>Odepsáno za období</span><strong>{czk2(sum(rows))}</strong><small>v nákupních cenách</small></div>
+        <div className="wo-kpi"><span>Odepsáno za období</span><strong>{czk2(sum(rows))}</strong><small>v nákupních cenách{centralRows.length ? ` · za centrálou navíc ${czk2(sum(centralRows))} (nepočítá se)` : ""}</small></div>
         <div className="wo-kpi"><span>Záznamů / kusů</span><strong>{rows.length} / {rows.reduce((n, w) => n + w.qty, 0)} ks</strong><small>{items} různých položek</small></div>
         <div className="wo-kpi"><span>Nejčastější důvod</span><strong style={{ color: top ? WO_TONE[top.r] : undefined }}>{top ? top.r : "–"}</strong><small>{top ? `${Math.round((sum(top.l) / Math.max(1, sum(rows))) * 100)} % hodnoty` : "žádné odpisy"}</small></div>
         <div className="wo-kpi"><span>Dopad na hospodaření</span><strong>{money(rows.reduce((n, w) => n + w.storeValue, 0))}</strong><small>přepočet na celou prodejnu (jako ve Financích)</small></div>
@@ -6879,14 +6882,14 @@ function WriteOffPanel({ list, day, dateOf, clock }: { list: WriteOffRec[]; day:
           </div>
         )}
 
-        {rows.length === 0 ? (
+        {allRows.length === 0 ? (
           <div className="empty-employees">Za vybrané období nejsou žádné odpisy.</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table className="wo-table">
               <thead><tr><th>Datum</th><th>Zboží</th><th>Množství</th><th>Hodnota</th><th>Důvod</th><th>Odepsal(a)</th><th>Poznámka</th></tr></thead>
               <tbody>
-                {[...rows].reverse().map((w) => (
+                {[...allRows].reverse().map((w) => (
                   <tr key={w.id}>
                     <td style={{ whiteSpace: "nowrap" }}>{dateOf(w.day)} · {w.time}</td>
                     <td><strong>{w.name}</strong><div style={{ fontSize: 11, color: "#98a2b3" }}>{w.category}</div></td>
@@ -6894,7 +6897,7 @@ function WriteOffPanel({ list, day, dateOf, clock }: { list: WriteOffRec[]; day:
                     <td style={{ whiteSpace: "nowrap" }}>{czk2(w.value)}</td>
                     <td><span className="wo-reason" style={{ color: WO_TONE[w.reason] }}><i style={{ background: WO_TONE[w.reason] }} />{w.reason}</span></td>
                     <td>{w.by}</td>
-                    <td style={{ color: "#667085" }}>{w.note ?? "–"}</td>
+                    <td style={{ color: "#667085" }}>{w.central && <strong style={{ color: "#2456b8" }}>za centrálou · </strong>}{w.note ?? "–"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -7042,7 +7045,7 @@ function makeReport(l: Leader, author: Employee | undefined, onBehalf: string | 
   const total = mine.length;
   const penalty = mine.reduce((n, p) => n + ({ expired: 14, out: 8, low: 4, soon: 2, ok: 0 } as Record<Level, number>)[lv(p)], 0);
   const score = total ? Math.max(0, Math.min(100, Math.round(100 - (penalty / total) * 6))) : 100;
-  const myWo = wos.filter((w) => l.areas.includes(w.category));
+  const myWo = wos.filter((w) => l.areas.includes(w.category) && !w.central);
   const sum = (list: WriteOffRec[]) => ({ count: list.length, qty: list.reduce((n, w) => n + w.qty, 0), value: Math.round(list.reduce((n, w) => n + w.value, 0) * 100) / 100 });
   const week = myWo.filter((w) => w.day > day - 7);
   const reasons = WO_REASONS.map((r) => ({ r, v: Math.round(week.filter((w) => w.reason === r).reduce((n, w) => n + w.value, 0) * 100) / 100 })).filter((x) => x.v > 0);
@@ -8218,6 +8221,8 @@ const smartDiscount = (p: Product, day: number, h: number) => {
   const max = safeMaxPct(p);
   const expect = sellBeforeExpiry(p, day, h);
   const surplus = Math.max(0, Math.round(p.shelf - expect));
+  // Maso: den před datem spotřeby vždy −20 %, v den spotřeby tolik, kolik jde bez ztráty.
+  if (p.category === "MASO") return { pct: max ? (p.expires > day ? Math.min(max, 20) : max) : 0, expect: Math.round(expect), surplus, max };
   if (!max || surplus < 1) return { pct: 0, expect: Math.round(expect), surplus, max };
   const boost = expect > 0.1 ? p.shelf / expect : 4;
   const raw = 100 * Math.pow(Math.max(0, boost - 1) / 2.4, 1 / 0.8);
@@ -9050,7 +9055,7 @@ const weekSummary = (ws: number, allDays: DayRecord[], txs: Tx[], wos: WriteOffR
   const rec = sumRecords(list);
   const inWeek = (d: number) => d >= from && d <= to;
   const fines = txs.filter((t) => inWeek(t.day) && t.kind === "Výdaj" && (t.category === "Sankce od centrály" || t.category.startsWith("Pokuta"))).reduce((n, t) => n + t.amount, 0);
-  const w = wos.filter((x) => inWeek(x.day));
+  const w = wos.filter((x) => inWeek(x.day) && !x.central);
   const group = <K extends string>(key: (x: WriteOffRec) => K) => {
     const m = new Map<K, { value: number; qty: number }>();
     w.forEach((x) => { const g = m.get(key(x)) ?? { value: 0, qty: 0 }; m.set(key(x), { value: g.value + x.storeValue, qty: g.qty + x.qty }); });
@@ -10960,7 +10965,7 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
     { key: "chatIncoming", name: "Zprávy od kolegů na WhatsApp", text: "Zapnuto = Lenka, vedoucí i zaměstnanci ti sami píšou: co v jejich úseku došlo nebo končí, kdo chybí na směně, porucha, nemoc, výpověď, shrnutí směny, poděkování – a občas i jen tak: rada, nápad, postřeh od zákazníků nebo pokec. Na zprávu můžeš rovnou odpovědět (např. „jo, doplň to“) a vedoucí to udělá." },
     { key: "resignations", name: "Výpovědi zaměstnanců", text: "Zapnuto = zaměstnanci můžou sami podat výpověď – častěji po výtkách a srážkách, zamítnutém volnu nebo přetížení, občas i jen tak. Najdeš je v Zaměstnanci → Personální oddělení a v Prioritách dne, kde je můžeš zkusit přemluvit." },
     { key: "eveningDiscount", name: "Večerní sleva pečiva", text: "Zapnuto = v 19:00 zlevní člověk na čerstvosti pečivo, které ten den končí. Cena neklesne pod nákupní cenu + 2 Kč (u zboží do 10 Kč stačí, aby nebylo ve ztrátě). Když na směně nikdo čerstvost nemá, sleva neproběhne a dostaneš upozornění." },
-    { key: "timedDiscount", name: "Ranní a večerní slevy čerstvého zboží", text: "Zapnuto = v 8:00 a v 18:00 projde člověk na čerstvosti zboží, které končí dnes nebo zítra (MOPRO, maso, ovoce a zelenina…). Zlevní jen to, co by se za plnou cenu nestihlo prodat, a jen o tolik, kolik je potřeba. Cena nikdy neklesne pod nákupní cenu + 1 Kč, takže na slevě neproděláš. Čím lepší má čerstvost, tím méně toho přehlédne. Ručně to najdeš v Zásobách → Obchůzka trvanlivosti." },
+    { key: "timedDiscount", name: "Ranní a večerní slevy čerstvého zboží", text: "Zapnuto = v 8:00 a v 18:00 projde člověk na čerstvosti zboží, které končí dnes nebo zítra (MOPRO, maso, ovoce a zelenina…). Zlevní jen to, co by se za plnou cenu nestihlo prodat, a jen o tolik, kolik je potřeba. Maso: den před datem spotřeby −20 %, v den spotřeby nejvíc, kolik jde bez ztráty. Cena nikdy neklesne pod nákupní cenu + 1 Kč, takže na slevě neproděláš. Čím lepší má čerstvost, tím méně toho přehlédne. Ručně to najdeš v Zásobách → Obchůzka trvanlivosti." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
     { key: "mapAuto", name: "Úkoly na mapě Obchodu řeší lidé sami", text: "Zapnuto = když se v Obchodě objeví rozbité nebo rozlité zboží, špína, plný vak ve výkupu lahví, mokrá rohož nebo problém na samoobsluze, po pár minutách to sám vezme volný člověk ze směny (pokladní zůstávají na pokladně, kdo má pauzu, toho nikdo neruší, najednou jdou nejvýš 2 lidé). Vybitou pucku dá někdo nabíjet. Vypnuto = posíláš lidi ručně z mapy." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
@@ -13937,7 +13942,7 @@ const BAKE_WAVES = [
   { h: 10, label: "10:00", share: 0.25, note: "dopolední doplnění" },
   { h: 13, label: "13:00", share: 0.2, note: "po obědě" },
   { h: 16, label: "16:00", share: 0.1, note: "na odpolední špičku – menší, ať večer nezbývá" },
-  { h: 19, label: "19:00", share: 0.05, note: "poslední pečení – jen tolik, ať do zavíračky nejsou FA (prázdná místa)" },
+  { h: 19, label: "19:00", share: 0.05, note: "poslední pečení (−2) – pečivo s náplní už ne, zbytek jen po málu, ať do zavíračky nejsou FA (prázdná místa)" },
 ] as const;
 const BAKE_LAST_H = 19; // poslední pečení v 19:00:00 – v 19:00:01 už se nepeče, jen doprodává, co je na krámě
 type BakeDay = { day: number; by: string; auto: boolean; trays: Record<string, number>; done: Record<string, number>; notes: string[] };
@@ -13980,15 +13985,19 @@ const buildBakeDay = (products: Product[], stats: BakeStats, plan: BakePlan, d: 
   return { day: d, by, auto, trays, done: {}, notes };
 };
 // Kolik kusů má pekař teď upéct: dohnat vlny plánu; mimo plán jen 1 plech, když regál dochází (do 19:00).
+const MINUS2_H = OPEN_TO - 2; // „−2“: 2 hodiny před zavíračkou
 const bakeNeedNow = (p: Product, bd: BakeDay | undefined, h: number, d: number) => {
   const t = trayOf(p);
+  const minus2 = h >= MINUS2_H;
+  if (minus2 && pecBagBlocked(p)) return 0; // −2: sladké a slané s náplní (tvaroh, šunka…) se už nepeče vůbec
   const lvl = levelOf(p, d);
   if (!bd || bd.trays[p.id] == null) return lvl === "out" || lvl === "low" ? p.max : 0;
   const plan = bd.trays[p.id];
   const done = bd.done[p.id] ?? 0;
   const due = bakeTargetBy(plan, t, h) - done;
   // Od 16:00 se peče jen tolik, kolik se do zavíračky reálně prodá (co je v regálu, se odečte) – ať večer nezbývá na odpis.
-  const late = h >= 16 ? Math.max(0, Math.ceil((rateOfSale(p, d) * Math.max(1, OPEN_TO - h) * 1.1 - p.shelf) / t) * t) : Infinity;
+  const late0 = h >= 16 ? Math.max(0, Math.ceil((rateOfSale(p, d) * Math.max(1, OPEN_TO - h) * 1.1 - p.shelf) / t) * t) : Infinity;
+  const late = minus2 ? Math.min(late0, t) : late0; // −2: zbytek jen po málu – nejvýš jeden plech
   if (due > t * 0.25) return Math.min(late, Math.ceil(due / t) * t);
   if (lvl === "out" && h <= BAKE_LAST_H && done < plan * t + t) return t; // prázdné místo (FA) ne
   if (lvl === "low" && h <= BAKE_LAST_H && done < plan * t + t) return Math.min(late, t);
@@ -21891,7 +21900,7 @@ export default function Home() {
         if (!freshOn) {
           ev("⚠", "red", "Ranní kontrola ovoce a zeleniny neproběhla", "Na směně nikdo nemá čerstvost (❦) – zaškrtni ji u někoho v plánu směn", t);
         } else {
-          let units = 0, value = 0, rotten = 0;
+          let units = 0, value = 0, rotten = 0, rotC = 0;
           const items: string[] = [];
           prods = prods.map((p) => {
             if (p.category !== "Ovoce a zelenina" || p.rescue || p.shelf <= 0) return p;
@@ -21902,9 +21911,12 @@ export default function Home() {
             const rot = Math.min(bad, Math.round(bad * (left < 0 ? 0.5 : left === 0 ? 0.2 : 0.1)));
             const save = bad - rot;
             if (rot > 0) {
-              acc = { ...acc, writeOffs: acc.writeOffs + Math.round(rot * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR) };
-              woNew.push(woRecord(p, rot, "Zkažené / plíseň", who, dh, hh, "ranní kontrola ovoce a zeleniny"));
+              // Zkažené / plesnivé ještě v trvanlivosti = vada zboží: odepíše se, ale jde za centrálou (nepočítá se nám).
+              const central = left >= 0;
+              if (!central) acc = { ...acc, writeOffs: acc.writeOffs + Math.round(rot * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR) };
+              woNew.push({ ...woRecord(p, rot, "Zkažené / plíseň", who, dh, hh, central ? "ranní kontrola – vada zboží, jde za centrálou" : "ranní kontrola ovoce a zeleniny (po datu)"), ...(central ? { central: true } : {}) });
               rotten += rot;
+              if (central) rotC += rot;
             }
             if (save > 0) { units += save; value += save * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR; items.push(`${p.name} ${save}`); }
             const shelf = p.shelf - bad;
@@ -21923,7 +21935,7 @@ export default function Home() {
             simNew.push(simAct(fe, dh, 6 * 60 + 10 + i * 2, "rescue", termProof(fe), { productId: pr?.id, productName: nm, qty: Number(it.split(" ").pop()) || 0 }));
           });
           ev("🥕", "green", bags ? `Tašky s ovocem a zeleninou: ${bags}` : "Ranní kontrola ovoce a zeleniny",
-            bags ? `${who} zachránil(a) ${units} ks (≈ ${money(value)})${rotten ? `, ${rotten} ks zkažených šlo do odpisu` : ""}` : `${who}: všechno vypadá dobře${rotten ? `, ${rotten} ks zkažených do odpisu` : ""}`, t);
+            bags ? `${who} zachránil(a) ${units} ks (≈ ${money(value)})${rotten ? `, ${rotten} ks zkažených šlo do odpisu${rotC ? ` (${rotC === rotten ? "celé" : `z toho ${rotC} ks`} za centrálou – nepočítá se nám)` : ""}` : ""}` : `${who}: všechno vypadá dobře${rotten ? `, ${rotten} ks zkažených do odpisu` : ""}`, t);
         }
       }
 
