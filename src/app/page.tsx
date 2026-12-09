@@ -3675,8 +3675,40 @@ const ivScore = (qa: IvQA[]) => { const s = qa.filter((x) => x.score > 0); retur
 const ivImpression = (score: number) => score >= 2.5 ? "výborný dojem" : score >= 1.9 ? "slušný dojem" : "slabý dojem";
 const ivColor = (score: number) => score >= 2.5 ? "#067647" : score >= 1.9 ? "#b54708" : "#b42318";
 const IV_KEEP = ["Naplánováno", "Probíhá", "Proběhl"];
+// Záznam z pohovoru – ukládá se do Dokumentů (složka Pohovory) a jde vytisknout.
+type IvRecord = {
+  id: string; cid: string; day: number; min: number; by: string; byName: string;
+  name: string; age: number; role: string; experience: string; education?: string; leadExp?: string; start?: string; expected: number;
+  qa: IvQA[]; score: number; result: string;
+};
+const ivMark = (s: number) => s >= 2.5 ? "●●● dobře" : s >= 1.75 ? "●●○ průměrně" : s > 0 ? "●○○ slabě" : "–";
+const ivArea = (qa: IvQA[], key: "lead" | "fresh" | "rel") => {
+  const l = qa.filter((x) => x.score > 0 && IV_BANK.find((b) => b.q === x.q)?.key === key);
+  return l.length ? l.reduce((n, x) => n + x.score, 0) / l.length : 0;
+};
+const ivDocHtml = (r: IvRecord) => {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const body =
+    `<h2>1. Uchazeč</h2>` + htmlTable(["Údaj", "Hodnota"], [
+      ["Jméno a příjmení", `<b>${esc(r.name)}</b>, ${r.age} let`], ["Pozice", r.role], ["Praxe", esc(r.experience)],
+      ["Vzdělání", esc(r.education ?? "–")], ["Zkušenost s vedením (podle životopisu)", esc(r.leadExp ?? "–")],
+      ["Může nastoupit", esc(r.start ?? "–")], ["Očekávaná mzda", `${money(r.expected)} hrubého měsíčně`],
+    ]) +
+    `<h2>2. Průběh pohovoru</h2>` + htmlTable(["#", "Otázka", "Odpověď uchazeče", "Hodnocení"],
+      r.qa.map((x, i) => [i + 1, esc(x.q), `<i>„${esc(x.a)}“</i>`, x.score ? ivMark(x.score) : "informace"])) +
+    `<h2>3. Hodnocení</h2>` + htmlTable(["Oblast", "Hodnocení"], [
+      ["Vedení lidí a řešení problémů", ivMark(ivArea(r.qa, "lead"))],
+      ["Objednávky, odpisy, čerstvé zboží", ivMark(ivArea(r.qa, "fresh"))],
+      ["Dostupnost (víkendy, svátky, zavírání)", ivMark(ivArea(r.qa, "rel"))],
+      ["<b>Celkový dojem</b>", `<b>${ivImpression(r.score)}</b>`],
+    ]) +
+    `<h2>4. Výsledek</h2><p style="font-size:14px"><b>${esc(r.result)}</b></p>` +
+    `<h2>5. Poznámky</h2><div style="border:1px solid #d0d5dd;height:80px;margin-bottom:10px"></div>` +
+    `<p class="n">Záznam slouží pouze pro interní potřebu prodejny. Osobní údaje uchazeče se uchovávají jen po dobu výběrového řízení.</p>`;
+  return paperHtml("Záznam z přijímacího pohovoru", `Prodejna ${MY_STORE} · ${fullDate(r.day)} v ${minToTime(r.min)} · pozice: ${r.role}`, body, `Pohovor vedl(a): ${esc(r.byName)}`);
+};
 
-function InterviewModal({ c, by, onDecide, onClose }: { c: Candidate; by: string; onDecide: (pass: boolean) => void; onClose: () => void }) {
+function InterviewModal({ c, by, onDecide, onClose, onPrint }: { c: Candidate; by: string; onDecide: (pass: boolean) => void; onClose: () => void; onPrint: () => void }) {
   const qa = c.interview?.qa ?? [];
   const [step, setStep] = useState(1);
   const done = step >= qa.length;
@@ -3711,7 +3743,9 @@ function InterviewModal({ c, by, onDecide, onClose }: { c: Candidate; by: string
             <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
               <button className="start-button" onClick={() => onDecide(true)}>✓ Prošel(a) – nabídnu místo</button>
               <button className="dismiss-button" onClick={() => onDecide(false)}>✕ Neprošel(a) – poděkovat a odmítnout</button>
+              <button className="skip-button" onClick={onPrint}>🖨 Záznam z pohovoru</button>
             </div>
+            <div style={{ fontSize: 12, color: "#667085", marginTop: 8 }}>Záznam se po rozhodnutí uloží do Dokumenty → Pohovory, kde ho najdeš i později.</div>
           </div>
         )}
       </div>
@@ -3843,8 +3877,9 @@ function makeCandidate(day: number, lead = Math.random() < 0.15): Candidate {
 
 type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[]; role?: LeadRole; startDay?: number; early?: boolean }; // startDay = den nástupu, early = dřív, než může
 
-function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, day, ivSlots, onInterview, onOpenInterview, nowMin, nameOf }: {
+function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, day, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, nameOf }: {
   day: number;
+  onPrintInterview: (candidateId: string) => void;
   ivSlots: (d: number) => { id: string; name: string; start: string; end: string }[];
   onInterview: (candidateId: string, iv: { day: number; min: number; by: string }) => void;
   onOpenInterview: (candidateId: string) => void;
@@ -3988,6 +4023,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
             {c.interview?.state === "Proběhl" && (c.interview.qa?.length ?? 0) > 0 && (
               <div style={{ margin: "2px 0 6px" }}>
                 <button className="dismiss-button" style={{ padding: "3px 9px", fontSize: 12 }} onClick={() => setQaOpen(qaOpen === c.id ? null : c.id)}>{qaOpen === c.id ? "Skrýt záznam z pohovoru" : "Záznam z pohovoru"}</button>
+                <button className="dismiss-button" style={{ padding: "3px 9px", fontSize: 12, marginLeft: 6 }} onClick={() => onPrintInterview(c.id)}>🖨 Tisk</button>
                 {qaOpen === c.id && (
                   <div style={{ marginTop: 6, padding: 10, background: "#f9fafb", border: "1px solid #eaecf0", borderRadius: 10, fontSize: 13, display: "grid", gap: 6 }}>
                     {c.interview.qa!.map((x, i) => <div key={i}><b>{x.q}</b><br /><i style={{ color: "#475467" }}>„{x.a}“</i></div>)}
@@ -4260,11 +4296,12 @@ type HireData = { name: string; contract: Contract; amount: number; position: Po
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
-function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence }: {
+function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence }: {
   onAbsence: (id: string, kind: "Nemoc" | "Dovolená", from: number, to: number) => void;
   ivSlots: (d: number) => { id: string; name: string; start: string; end: string }[];
   onInterview: (candidateId: string, iv: { day: number; min: number; by: string }) => void;
   onOpenInterview: (candidateId: string) => void;
+  onPrintInterview: (candidateId: string) => void;
   nowMin: number;
   reviewStart: number;
   onReview: (employeeId: string, r: { rating: number; goal?: string; note?: string; raise: number }) => void;
@@ -4611,7 +4648,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               <div><h2>Nábor</h2><p>Uchazeči a inzeráty</p></div>
               <button className="start-button" onClick={() => setShowForm(!showForm)}>{showForm ? "Zavřít uchazeče" : `+ Přijmout zaměstnance (${candidates.length})`}</button>
             </div>
-            {showForm && <RecruitPanel day={day} candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} ivSlots={ivSlots} onInterview={onInterview} onOpenInterview={onOpenInterview} nowMin={nowMin} nameOf={(id) => [...employees, ...former].find((e) => e.id === id)?.name ?? "Zástupkyně"} />}
+            {showForm && <RecruitPanel day={day} candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} ivSlots={ivSlots} onInterview={onInterview} onOpenInterview={onOpenInterview} onPrintInterview={onPrintInterview} nowMin={nowMin} nameOf={(id) => [...employees, ...former].find((e) => e.id === id)?.name ?? "Zástupkyně"} />}
           </div>
 
           <div className="panel subpage-panel">
@@ -12648,8 +12685,8 @@ type DocFolder = { id: string; name: string; icon: string; docs: { id: string; n
 const DOC_FOLDERS: DocFolder[] = [
   { id: "brig", name: "Brigádníci", icon: "🗀", docs: [{ id: "renewal", name: "Kdo pokračuje po Novém roce", note: "Prodloužení dohod (DPP / DPČ) – kdo zůstává a kdo končí" }] },
 ];
-function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act }: {
-  employees: Employee[]; day: number; papers: PapersState; rosters: RosterRow[];
+function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act, interviews }: {
+  employees: Employee[]; day: number; papers: PapersState; rosters: RosterRow[]; interviews: IvRecord[];
   onDuty: { id: string; name: string }[]; donateNow: { count: number; value: number; pickup: number };
   act: (action: string, id: string, arg?: string) => void;
 }) {
@@ -12658,6 +12695,32 @@ function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act
   const f = DOC_FOLDERS.find((x) => x.id === folder);
   const pf = PAPER_FOLDERS.find((x) => x.id === folder);
   const todo = papersTodo(papers, day, rosters);
+  if (folder === "iv") {
+    const list = [...interviews].sort((a, b) => b.day - a.day || b.min - a.min);
+    const allHtml = paperHtml("Pohovory – přehled", `Prodejna ${MY_STORE} · stav k ${fullDate(day)}`, htmlTable(["Datum", "Uchazeč", "Pozice", "Vedl(a)", "Dojem", "Výsledek"], list.map((r) => [`${fullDate(r.day)} ${minToTime(r.min)}`, r.name, r.role, r.byName.split(",")[0], ivImpression(r.score), r.result])));
+    return (
+      <div className="panel subpage-panel">
+        <div className="panel-heading">
+          <div><h2>Dokumenty › Pohovory</h2><p>Záznamy z přijímacích pohovorů – otázky, odpovědi uchazeče, hodnocení a výsledek. Každý jde vytisknout zvlášť.</p></div>
+          <button className="skip-button" onClick={() => setFolder(null)}>← Zpět</button>
+          {list.length > 0 && <button className="start-button" onClick={() => printHtml(allHtml)}>🖨 Přehled</button>}
+        </div>
+        {!list.length && <p style={{ color: "#667085" }}>Zatím žádný pohovor. Naplánuješ ho v Zaměstnanci → Nábor.</p>}
+        <div style={{ display: "grid", gap: 8 }}>
+          {list.map((r) => (
+            <div key={r.id} style={{ display: "flex", gap: 12, alignItems: "center", border: "1px solid #e4e7ec", borderRadius: 10, padding: "10px 14px", background: "#fff" }}>
+              <span style={{ fontSize: 26 }}>📄</span>
+              <span style={{ flex: 1 }}>
+                <strong style={{ display: "block" }}>{r.name} · {r.role}</strong>
+                <small style={{ color: "#667085" }}>{fullDate(r.day)} v {minToTime(r.min)} · vedl(a) {r.byName.split(",")[0]} · <b style={{ color: ivColor(r.score) }}>{ivImpression(r.score)}</b> · {r.result}</small>
+              </span>
+              <button className="start-button" onClick={() => printHtml(ivDocHtml(r))}>🖨 Tisk / PDF</button>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   if (pf) {
     const html = folderHtml(pf.id, papers);
     return (
@@ -12702,6 +12765,11 @@ function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act
               <small style={{ color: "#667085" }}>{x.docs.length} {czPlural(x.docs.length, "dokument", "dokumenty", "dokumentů")}</small>
             </button>
           ))}
+          <button onClick={() => setFolder("iv")} style={{ textAlign: "left", border: "1px solid #e4e7ec", borderRadius: 12, padding: 14, background: "#fffbeb", cursor: "pointer", font: "inherit" }}>
+            <div style={{ fontSize: 34 }}>📁</div>
+            <strong style={{ display: "block", fontSize: 15 }}>Pohovory</strong>
+            <small style={{ color: "#667085" }}>{interviews.length} {czPlural(interviews.length, "záznam", "záznamy", "záznamů")} z pohovorů</small>
+          </button>
           {PAPER_FOLDERS.map((x) => (
             <button key={x.id} onClick={() => setFolder(x.id)} style={{ position: "relative", textAlign: "left", border: "1px solid #e4e7ec", borderRadius: 12, padding: 14, background: "#fffbeb", cursor: "pointer", font: "inherit" }}>
               {todo[x.id] > 0 && <span style={{ position: "absolute", right: 10, top: 10, background: "#d92d20", color: "#fff", borderRadius: 999, fontSize: 11, fontWeight: 700, padding: "1px 7px" }}>{todo[x.id]}</span>}
@@ -16985,6 +17053,7 @@ export default function Home() {
     const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected) - roleCut - (offer.early ? 0.05 : 0) + (c.interview?.state === "Proběhl" ? 0.05 : 0); // po pohovoru je uchazeč víc rozhodnutý
     if (effective < 0.85) {
       setCandidates((list) => list.filter((x) => x.id !== candidateId));
+      setIvResult(c.id, "Nabídku místa odmítl(a)");
       addEvent("×", "red", `Uchazeč odmítl: ${c.name}`, roleCut >= 0.25 ? `Hlásil(a) se na ${c.wantsRole?.toLowerCase()}, ale nabídka byla bez funkce` : `Nabídka ${Math.round(effective * 100)} % očekávání byla moc nízká`);
       return setNotice(roleCut >= 0.25 ? `${c.name} nabídku odmítl(a) – hlásil(a) se na ${c.wantsRole?.toLowerCase()}, ne na běžné místo.` : `${c.name} nabídku odmítl(a) – čekal(a) víc. Uchazeč(ka) odešel/odešla.`);
     }
@@ -16995,10 +17064,26 @@ export default function Home() {
       name: c.name, contract: offer.contract, amount: offer.amount, position: offer.position,
       performance, skills: c.skills, trainingQueue: offer.trainingIds, workDays: offer.workDays, role: offer.role, startDay: offer.startDay,
     });
+    setIvResult(c.id, `Přijat(a)${offer.role ? ` jako ${offer.role.toLowerCase()}` : ""} – nástup ${fullDate(offer.startDay ?? day)}`);
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
   };
   /* --- Pohovory s uchazeči (na vedoucí funkci povinné) --- */
   const [ivShow, setIvShow] = useState<string | null>(null);
+  const [ivRecs, setIvRecs] = usePersisted<IvRecord[]>("sms-interviews-v1", [], Array.isArray);
+  const ivRecOf = (c: Candidate, iv: Interview, result: string): IvRecord => ({
+    id: crypto.randomUUID(), cid: c.id, day: iv.day, min: iv.min, by: iv.by,
+    byName: iv.by === MANAGER_ID ? "Matyáš Tibitanzl, manažer prodejny" : `${nameOf(iv.by)}, zástupkyně manažera`,
+    name: c.name, age: c.age, role: c.wantsRole ?? "HPP (bez funkce)", experience: c.experience, education: c.cv?.education, leadExp: c.cv?.leadExp,
+    start: c.cv?.start, expected: c.expected, qa: iv.qa ?? [], score: iv.score ?? ivScore(iv.qa ?? []), result,
+  });
+  const addIvRec = (r: IvRecord) => setIvRecs((l) => [r, ...l.filter((x) => x.cid !== r.cid)].slice(0, 200));
+  const setIvResult = (cid: string, result: string) => setIvRecs((l) => l.map((x) => (x.cid === cid ? { ...x, result } : x)));
+  const printInterview = (cid: string) => {
+    const r = ivRecs.find((x) => x.cid === cid);
+    const c = candidates.find((x) => x.id === cid);
+    if (r) return printHtml(ivDocHtml(r));
+    if (c?.interview?.qa) printHtml(ivDocHtml(ivRecOf(c, c.interview, "Čeká na rozhodnutí manažera")));
+  };
   // Kdo může vést pohovor: ty nebo zástupkyně manažera – jen v den, kdy jsou v Docházce na směně.
   const ivSlots = (d: number) => planOfDay(d).flatMap((sh) => sh.members
     .filter((m) => m.employeeId === MANAGER_ID || isDeputy(m.employeeId))
@@ -17016,6 +17101,7 @@ export default function Home() {
     const c = candidates.find((x) => x.id === candidateId);
     setIvShow(null);
     if (!c?.interview) return;
+    addIvRec(ivRecOf(c, c.interview, pass ? "Prošel(a) – bude mu/jí nabídnuto místo" : "Neprošel(a) – uchazeči bylo poděkováno, nepřijat(a)"));
     if (!pass) {
       setCandidates((list) => list.filter((x) => x.id !== candidateId));
       addEvent("✕", "gold", `Pohovor: ${c.name} neprošel(a)`, "Poděkoval(a) jsi a uchazeče odmítl(a)");
@@ -17058,6 +17144,7 @@ export default function Home() {
       const score = ivScore(qa);
       const rec = score >= 2;
       upd.set(c.id, { ...iv, state: "Proběhl", qa, score, verdict: rec ? "doporučuje" : "nedoporučuje" });
+      addIvRec(ivRecOf(c, { ...iv, qa, score }, `${by?.name ?? "Zástupkyně"} ${rec ? "doporučuje přijetí" : "nedoporučuje přijetí"} – čeká na rozhodnutí manažera`));
       addEvent("🗣", rec ? "green" : "gold", `Pohovor proběhl: ${c.name}`, `Vedl(a) ${by?.name} – ${rec ? "doporučuje přijmout" : "nedoporučuje"} (${ivImpression(score)})`);
       if (by) queueLead([{ who: by.id, grp: MGR_GROUP, dueMs: Date.now() + devOffset() + 20000,
         text: `Měla jsem pohovor s ${c.name} na ${roleName}. ${rec ? "Za mě dobrý, doporučuju 👍" : "Za mě spíš ne."} Rozhodni ty.`,
@@ -17070,6 +17157,7 @@ export default function Home() {
   const rejectCandidate = (candidateId: string) => {
     const c = candidates.find((x) => x.id === candidateId);
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
+    if (c?.interview?.state === "Proběhl") setIvResult(c.id, "Nepřijat(a) – uchazeč odmítnut manažerem");
     if (c) setNotice(`Životopis uchazeče ${c.name} jsi odmítl(a).`);
   };
   const advertise = (lead = false) => {
@@ -24245,7 +24333,7 @@ export default function Home() {
 
               {(() => {
                 const c = candidates.find((x) => x.id === ivShow && x.interview?.state === "Probíhá");
-                return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} /> : null;
+                return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} onPrint={() => printHtml(ivDocHtml(ivRecOf(c, c.interview!, "Čeká na rozhodnutí manažera")))} /> : null;
               })()}
               {noticeBar}
               <footer className="footer"><span>STORE MANAGER SIMULATOR <i>•</i> VÝVOJOVÁ VERZE 0.3</span><span>Data zaměstnanců se ukládají v tomto prohlížeči.</span></footer>
@@ -24315,13 +24403,13 @@ export default function Home() {
 
               {(() => {
                 const c = candidates.find((x) => x.id === ivShow && x.interview?.state === "Probíhá");
-                return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} /> : null;
+                return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} onPrint={() => printHtml(ivDocHtml(ivRecOf(c, c.interview!, "Čeká na rozhodnutí manažera")))} /> : null;
               })()}
               {activePage === "Zaměstnanci" ? (
                 <EmployeesPage employees={employees.filter((e) => !e.guestOf)} former={former.filter((e) => !e.guestOf)} setEmployees={setEmployees} plan={safePlan} plannedIds={plannedIds} setNotice={setNotice}
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
-                  ivSlots={ivSlots} onInterview={scheduleInterview} onOpenInterview={(id) => setIvShow(id)} nowMin={nowMin}
+                  ivSlots={ivSlots} onInterview={scheduleInterview} onOpenInterview={(id) => setIvShow(id)} onPrintInterview={printInterview} nowMin={nowMin}
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
                   onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign}
                   reviewStart={reviewStart ?? day} onReview={giveReview} onAbsence={setAbsence} />
@@ -24432,7 +24520,7 @@ export default function Home() {
                   </div>
                 </>
               ) : activePage === "Dokumenty" ? (
-                <DocumentsPage employees={employees} day={day} papers={papers} rosters={rosterRows} onDuty={papersOnDuty} donateNow={donateNow} act={paperAct} />
+                <DocumentsPage employees={employees} day={day} papers={papers} rosters={rosterRows} onDuty={papersOnDuty} donateNow={donateNow} act={paperAct} interviews={ivRecs} />
               ) : activePage === "WhatsApp" ? (
                 <WhatsAppPage contacts={chatContacts(staff)} onDutyOf={chatOnDuty} list={chatList} chats={chats} pending={chatPending} seen={chatSeen}
                   bossMsgs={bossMsgs} bossPending={bossPending} bossUnread={bossUnread} onSendBoss={sendToBoss} onSend={sendChat}
