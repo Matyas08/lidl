@@ -6478,7 +6478,54 @@ type StockActions = {
   restockLow: () => void;
   discount: (id: string, pct?: number) => void; // pct 0 = zrušit slevu
   workersFor: (id: string) => WorkerOption[];
+  // Doplňovací paleta: víc položek najednou (max. RPAL_MAX), proveze ji jeden člověk z krabicování/doplňování.
+  palList?: string[];
+  palToggle?: (id: string) => void;
+  palClear?: () => void;
+  palWorkers?: () => WorkerOption[];
+  palSend?: (workerId: string) => void;
 };
+const RPAL_MAX = 15;
+const RPAL_POS = "Krabicování / doplňování";
+// Lišta doplňovací palety (dole na stránce Zboží): co je na paletě, kdo ji proveze, tlačítko Poslat.
+function RestockPalBar({ products, actions }: { products: Product[]; actions: StockActions }) {
+  const [who, setWho] = useState("");
+  const [open, setOpen] = useState(false);
+  const list = actions.palList ?? [];
+  if (!list.length) return null;
+  const items = list.map((id) => products.find((p) => p.id === id)).filter((p): p is Product => !!p);
+  const pcs = items.reduce((n, p) => n + Math.max(0, Math.min(p.warehouse, p.max - p.shelf)), 0);
+  const options = actions.palWorkers?.() ?? [];
+  const usable = options.filter((o) => !o.disabled);
+  const chosen = usable.find((o) => o.id === who) ?? usable[0];
+  return (
+    <div style={{ position: "sticky", bottom: 12, zIndex: 50, marginTop: 16, background: "#fff", border: "2px solid #2456b8", borderRadius: 14, boxShadow: "0 8px 28px rgba(16,24,40,.18)", padding: "10px 14px" }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <span style={{ fontSize: 22 }}>📦</span>
+        <span style={{ flex: "1 1 200px", fontSize: 13.5 }}>
+          <strong>Doplňovací paleta · {items.length}/{RPAL_MAX} položek</strong> · cca {pcs} ks
+          <button className="skip-button" style={{ marginLeft: 8 }} onClick={() => setOpen((v) => !v)}>{open ? "Skrýt" : "Ukázat"}</button>
+        </span>
+        <select className="assign-select" value={chosen?.id ?? ""} onChange={(e) => setWho(e.target.value)} style={{ maxWidth: 320 }}>
+          {usable.length === 0 && <option value="">Nikdo volný z krabicování / doplňování</option>}
+          {options.map((o) => <option key={o.id} value={o.id} disabled={o.disabled}>{o.label}{o.disabled ? ` – ${o.reason}` : ""}</option>)}
+        </select>
+        <button className="start-button" disabled={!chosen} onClick={() => { if (chosen) actions.palSend?.(chosen.id); }}>Poslat paletu</button>
+        <button className="dismiss-button" onClick={() => actions.palClear?.()}>Zrušit</button>
+      </div>
+      {open && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+          {items.map((p) => (
+            <span key={p.id} style={{ fontSize: 12.5, background: "#f2f4f7", borderRadius: 999, padding: "4px 6px 4px 10px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+              {p.name} <small style={{ color: "#667085" }}>{p.shelf}/{p.max}</small>
+              <button className="skip-button" style={{ padding: "0 6px" }} onClick={() => actions.palToggle?.(p.id)}>×</button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 // Kdo může jít doplňovat: lidé na směně; hlavní pokladník je zamčený (je na pokladně).
 type WorkerOption = { id: string; label: string; seconds: number; disabled: boolean; reason?: string };
 
@@ -6505,6 +6552,10 @@ function StockButtons({ p, day, tasks, employees, actions }: {
       {level === "expired" && <button className="dismiss-button" onClick={() => actions.writeOff(p.id)}>Odepsat</button>}
       {(level === "out" || level === "low") && p.warehouse > 0 && !task && !picking && (
         <button className="start-button" onClick={() => setPicking(true)}>{isBake(p) ? "Poslat upéct" : "Poslat doplnit"}</button>
+      )}
+      {actions.palToggle && !isBake(p) && p.warehouse > 0 && !task && !picking && (p.shelf < p.max || actions.palList?.includes(p.id)) && (
+        <button className={actions.palList?.includes(p.id) ? "start-button" : "speed-button"} title="Přidat na doplňovací paletu (víc zboží najednou proveze jeden člověk)"
+          onClick={() => actions.palToggle?.(p.id)}>{actions.palList?.includes(p.id) ? "✓ Na paletě" : "📦 Paleta"}</button>
       )}
       {picking && !task && (
         <>
@@ -8611,6 +8662,7 @@ function StockPage({ palUi, bakeMess, onCleanBakery, pecBags, order, products, d
         </div>
       </div>
       )}
+      <RestockPalBar products={products} actions={actions} />
     </div>
   );
 }
@@ -15966,6 +16018,7 @@ export default function Home() {
     }
   }, [productsReady, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const [stockTasks, setStockTasks] = usePersisted<StockTask[]>("sms-stock-tasks-v1", [], Array.isArray);
+  const [restockPal, setRestockPal] = usePersisted<string[]>("sms-restock-pal-v1", [], Array.isArray); // doplňovací paleta (id zboží)
   // Objednávka zboží: rozpracovaný košík (zůstane uložený) a návrhy objednávek od vedoucích úseků.
   const [orderDraft, setOrderDraft] = usePersisted<OrderDraft>("sms-order-draft-v1", {}, isPlainObject);
   const [orderProps, setOrderProps] = usePersisted<OrderProposal[]>("sms-order-props-v1", [], Array.isArray);
@@ -18989,6 +19042,39 @@ export default function Home() {
         addEvent("▣", "gold", `Doplňování: ${p.name}`, `${nameOf(worker.employeeId)} (${worker.position}) jde doplnit regál · ${mmss(secs * 1000)}`);
         setNotice(`${nameOf(worker.employeeId)} jde doplnit ${p.name} – zabere to ${mmss(secs * 1000)} min.`);
       }
+    },
+    // Doplňovací paleta: manažer na ni naklade až RPAL_MAX položek a pošle s ní jednoho člověka z krabicování/doplňování.
+    palList: restockPal,
+    palToggle: (id) => {
+      if (restockPal.includes(id)) return setRestockPal((l) => l.filter((x) => x !== id));
+      if (restockPal.length >= RPAL_MAX) return setNotice(`Paleta je plná – víc než ${RPAL_MAX} položek se na ni nevejde. Pošli ji a nalož další.`);
+      setRestockPal((l) => (l.includes(id) ? l : [...l, id]));
+    },
+    palClear: () => setRestockPal([]),
+    palWorkers: () => workersFor(restockPal[0] ?? "").filter((o) => o.label.includes(`– ${RPAL_POS}`)),
+    palSend: (workerId) => {
+      const member = workShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId);
+      const e = employees.find((x) => x.id === workerId);
+      if (!member || !e || !dutyIds.has(workerId)) return setNotice("Vybraný člověk teď není na směně.");
+      if (member.position !== RPAL_POS) return setNotice(`Paletu proveze jen někdo z pozice ${RPAL_POS}.`);
+      if (stockTasks.some((t) => t.employeeId === workerId) || sessions.some((x) => x.employeeId === workerId)) return setNotice(`${e.name} teď dělá něco jiného.`);
+      const list = restockPal.map((id) => productOf(id)).filter((p): p is Product => !!p && !isBake(p) && p.warehouse > 0 && p.shelf < p.max && !stockTasks.some((t) => t.productId === p.id));
+      const skipped = restockPal.length - list.length;
+      if (!list.length) return setNotice("Na paletě není nic, co by šlo doplnit (ve skladu nic není, regál je plný, nebo už to někdo doplňuje).");
+      // Naložit paletu cca 1 min, pak jede regál po regálu – z palety je to rychlejší než chodit pro každou věc zvlášť.
+      const base = restockSeconds(e, stats[workerId], day, false);
+      const per = Math.max(20, Math.round(base * 0.55));
+      const load = 60;
+      const start = Date.now() + devOffset();
+      const created: StockTask[] = list.map((p, i) => ({
+        id: crypto.randomUUID(), productId: p.id, employeeId: workerId, doneAt: absHour + 1,
+        startMs: start + (load + i * per) * 1000, durationMs: per * 1000,
+      }));
+      setStockTasks((l) => [...l, ...created]);
+      setRestockPal([]);
+      const total = (load + list.length * per) * 1000;
+      addEvent("📦", "gold", `Doplňovací paleta: ${list.length} položek`, `${e.name} veze paletu · ${list.map((p) => p.name).join(", ")} · cca ${mmss(total)}`);
+      setNotice(`${e.name} naložil(a) paletu (${list.length} položek) a jede doplňovat – hotovo zhruba za ${mmss(total)} min.${skipped ? ` ${skipped} ${czPlural(skipped, "položka nešla", "položky nešly", "položek nešlo")} doplnit (prázdný sklad, plný regál nebo už se doplňuje).` : ""}`);
     },
     // Jedním kliknutím pošle doplnit všechno, co skoro dochází (každého člověka max. na jednu věc, pekař až 4 druhy).
     restockLow: () => {
