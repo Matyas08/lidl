@@ -107,7 +107,9 @@ type TPal = { pallets: TPallet[]; rack: { id: string; productId: string; qty: nu
 type Ops = { bake?: Record<string, BakeDay>; rescue?: Record<string, { bags: number; sold: number; units: number; by: string }>; pal?: TPal };
 
 // Stažení výrobku z prodeje (recall) – vyhlašuje hra v Dokumentech, Zebra ho potvrdí úkonem „recall“.
-type TRecall = { id: string; day: number; h: number; productId: string; name: string; category: string; batch: string; reason: string; dueH: number; state: string; who?: string; qty?: number };
+type TRecall = { id: string; day: number; h: number; productId: string; name: string; category: string; batch: string; reason: string; dueH: number; state: string; who?: string; qty?: number; share?: number }; // share = část zásoby, kterou tvoří šarže
+// Kolik kusů tvoří stahovaná šarže (stejně jako recallCut v hlavním page.tsx).
+const recallQty = (p: Product, share = 1) => { const t = p.shelf + p.warehouse; return share >= 1 ? t : Math.min(t, Math.max(t ? 1 : 0, Math.round(t * share))); };
 
 type RoleKey = "zam" | "pokl" | "sklad" | "zast" | "ved";
 const ROLE_LABEL: Record<RoleKey, string> = { zam: "ZAMĚSTNANEC", pokl: "POKLADNÍ", sklad: "SKLADNÍK", zast: "ZÁSTUPCE VEDOUCÍHO", ved: "VEDOUCÍ PRODEJNY" };
@@ -2527,13 +2529,14 @@ function RecallScreen({ ctx }: { ctx: Ctx }) {
         <div style={{ ...S.h2, color: C.red }}>⚠ {r.name}</div>
         <div style={{ fontSize: 15, marginTop: 4 }}>Šarže <b>{r.batch}</b> · stáhnout do <b>{hh(r.dueH)}</b></div>
         <div style={{ ...S.small, marginTop: 4 }}>Důvod: {r.reason}</div>
-        <div style={{ ...S.small, marginTop: 6 }}>Projdi regál, sklad i aptzas. Zboží dej stranou do skladu s cedulkou „NEPRODÁVAT – RECALL“.</div>
+        {p && <div style={{ fontSize: 15, fontWeight: 800, marginTop: 6 }}>{(r.share ?? 1) >= 1 ? `Celá zásoba: ${recallQty(p, r.share)} ks` : `Šarže ${r.batch}: asi ${recallQty(p, r.share)} ks z ${p.shelf + p.warehouse} – zbytek má jinou šarži a zůstává`}</div>}
+        <div style={{ ...S.small, marginTop: 6 }}>Projdi regál, sklad i aptzas a hledej šarži na obalu. Zboží dej stranou do skladu s cedulkou „NEPRODÁVAT – RECALL“.</div>
       </div>
       {p ? <ProductCard p={p} day={ctx.day} /> : <Empty text="Zboží už v systému není." />}
       <VerifyNote ok={ok} />
       {!ok && <ProductFinder ctx={ctx} filter={(x) => x.id === r.productId} onPick={(_x, via) => setSel({ id: r.id, via })} />}
-      <Btn color={C.red} onClick={() => { ctx.act("recall", ok ? "scan" : "none", { ...(p ? pInfo(p) : { productId: r.productId, productName: r.name }), ref: r.id, qty: p ? p.shelf + p.warehouse : 0, reason: r.batch }); ctx.toast("Staženo – protokol se zapíše ve hře", "ok"); setSel(null); }}>
-        Staženo z regálu i skladu{p ? ` (${p.shelf + p.warehouse} ks)` : ""}
+      <Btn color={C.red} onClick={() => { ctx.act("recall", ok ? "scan" : "none", { ...(p ? pInfo(p) : { productId: r.productId, productName: r.name }), ref: r.id, qty: p ? recallQty(p, r.share) : 0, reason: r.batch }); ctx.toast("Staženo – protokol se zapíše ve hře", "ok"); setSel(null); }}>
+        Staženo z regálu, skladu i aptzasu{p ? ` (${recallQty(p, r.share)} ks)` : ""}
       </Btn>
       <Btn kind="ghost" onClick={() => setSel(null)}>Zpět</Btn>
     </>
