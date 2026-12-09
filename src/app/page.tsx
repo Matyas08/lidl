@@ -7884,7 +7884,11 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
   const fresh = pal.pallets.filter((x) => x.stage === "nová").sort((a, b) => a.day - b.day || a.no - b.no);
   const apt = pal.pallets.filter((x) => x.stage === "aptzas").sort((a, b) => Number(palColdRest(a)) - Number(palColdRest(b)) || a.day - b.day || a.no - b.no);
   const aptN = apt.filter((x) => x.kind === "APTZAS").length;
-  const rackDays = [...new Set(pal.rack.map((r) => r.day))].sort((a, b) => b - a);
+  const rackRows = APTZAS_RACKS.map((rk) => ({
+    rk,
+    items: pal.rack.filter((r) => aptRackOf(pr(r.productId)?.category).no === rk.no)
+      .sort((a, b) => (pr(a.productId)?.name ?? "").localeCompare(pr(b.productId)?.name ?? "", "cs") || a.day - b.day),
+  }));
   const free = ui.people.filter((x) => !x.busy);
   const prefer = (x: { position: string }) => (PAL_WORKERS.includes(x.position) ? 0 : 1);
   const card = (pl: Pallet) => {
@@ -7979,7 +7983,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
       </div>
 
       <div className="panel subpage-panel">
-        <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>Regál aptzasu ({pal.rack.length} položek)</h2><p>Zadané přes Zebru – kdy se to tam dalo a kdo to zadal. Když stav v systému nesedí se skutečností, ukáže se to při doplňování nebo po přepočítání.</p></div>
+        <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>Regál aptzasu ({pal.rack.length} položek)</h2><p>Zadané přes Zebru, roztříděné do regálů 1–{APTZAS_RACKS.length} podle sortimentu – kdy se to tam dalo a kdo to zadal. Když stav v systému nesedí se skutečností, ukáže se to při doplňování nebo po přepočítání.</p></div>
           {pal.rack.length > 0 && ui.onRecountAll && <button className="speed-button" onClick={() => ui.onRecountAll?.("Matyáš Tibitanzl")}>▣ Přepočítat celý regál</button>}
         </div>
         {(() => {
@@ -7993,17 +7997,25 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
           );
         })()}
         {!pal.rack.length && <div className="empty-employees">Regál aptzasu je prázdný.</div>}
-        {rackDays.map((d) => (
-          <div key={d} style={{ marginBottom: 10 }}>
-            <div style={{ fontSize: 12, fontWeight: 800, color: d < day - 2 ? "#b42318" : "#475467", textTransform: "uppercase", letterSpacing: ".04em", padding: "6px 0" }}>Zadáno {dateOf(d)}{d < day - 2 ? " · leží tu dlouho" : ""}</div>
-            {pal.rack.filter((r) => r.day === d).map((r) => (
-              <div key={r.id} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
-                <div style={{ flex: 1 }}><AptItemRow p={pr(r.productId)} qty={r.booked} ui={ui} extra={`zadal(a) ${r.by}`} /></div>
-                <button className="speed-button" onClick={() => ui.onRecount(r.id, "Matyáš Tibitanzl")}>Přepočítat</button>
+        {pal.rack.length > 0 && rackRows.map(({ rk, items }) => {
+          const pcs = items.reduce((n, r) => n + r.booked, 0);
+          const old = items.some((r) => r.day < day - 2);
+          return (
+            <div key={rk.no} style={{ marginBottom: 10, border: "1px solid #e4e7ec", borderRadius: 10, padding: "8px 10px", background: items.length ? "#fff" : "#fcfcfd" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "2px 0 6px" }}>
+                <span style={{ width: 28, height: 28, borderRadius: 7, background: "#fef0c7", display: "grid", placeItems: "center", fontWeight: 800, fontSize: 13 }}>{rk.no}</span>
+                <strong style={{ fontSize: 13.5 }}>Regál {rk.no} · {rk.icon} {rk.name}</strong>
+                <span style={{ fontSize: 12, color: old ? "#b42318" : "#667085" }}>{items.length ? `${items.length} ${czPlural(items.length, "položka", "položky", "položek")} · ${pcs} ks${old ? " · něco tu leží dlouho" : ""}` : "prázdný"}</span>
               </div>
-            ))}
-          </div>
-        ))}
+              {items.map((r) => (
+                <div key={r.id} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
+                  <div style={{ flex: 1 }}><AptItemRow p={pr(r.productId)} qty={r.booked} ui={ui} extra={`zadáno ${dateOf(r.day)}${r.day < day - 2 ? " – leží tu dlouho" : ""} · ${r.by}`} /></div>
+                  <button className="speed-button" onClick={() => ui.onRecount(r.id, "Matyáš Tibitanzl")}>Přepočítat</button>
+                </div>
+              ))}
+            </div>
+          );
+        })}
         {(pal.diffs ?? []).length > 0 && (
           <div style={{ marginTop: 8 }}>
             <div style={{ fontSize: 12, fontWeight: 800, color: "#b42318", padding: "6px 0" }}>NESEDĚLY STAVY</div>
@@ -13411,6 +13423,16 @@ const palKindOf = (c: Category): PalKind | null =>
   c === "MOPRO" ? "MOPRO" : c === "MASO" ? "MASO" : c === "Nápoje" ? "VODY" : c === "Ovoce a zelenina" ? "OZ"
     : c === "Trvanlivé a koření" || c === "Sladké a slané" || c === "Drogerie" ? "TROSO" : null;
 const APTZAS_MAX = 2;
+// Regál aptzasu je rozdělený na očíslované regály podle sortimentu – zboží se ukládá tam, kam patří.
+const APTZAS_RACKS: { no: number; name: string; icon: string; cats: Category[] }[] = [
+  { no: 1, name: "Nápoje a vody", icon: "◉", cats: ["Nápoje"] },
+  { no: 2, name: "Trvanlivé a koření", icon: "▥", cats: ["Trvanlivé a koření"] },
+  { no: 3, name: "Sladké a slané", icon: "★", cats: ["Sladké a slané"] },
+  { no: 4, name: "Drogerie", icon: "◇", cats: ["Drogerie"] },
+  { no: 5, name: "Ovoce a zelenina", icon: "✿", cats: ["Ovoce a zelenina"] },
+  { no: 6, name: "Ostatní a akční zboží", icon: "🏷", cats: [] },
+];
+const aptRackOf = (c: Category | undefined) => APTZAS_RACKS.find((r) => c && r.cats.includes(c)) ?? APTZAS_RACKS[APTZAS_RACKS.length - 1];
 const APTZAS_CAP = 60; // kartonů na jeden aptzas
 type PalItem = { id: string; qty: number };
 type Pallet = {
@@ -14684,10 +14706,11 @@ const BADGES: { id: string; icon: string; name: string; text: string; xp: number
   { id: "tym-drzi", icon: "♥", name: "Tým drží", text: "30 dní nikdo neodejde po výpovědi.", xp: 50 },
   { id: "prestavba", icon: "⌂", name: "Nová prodejna", text: "Dokonči přestavbu prodejny.", xp: 60 },
 ];
+// Hodnost podle XP – jednou získaná hodnost už zůstává (lastRank), i když se XP strhnou pod její hranici.
 const rankOf = (c: Career) => {
   let r = 0;
   RANKS.forEach((x, i) => { if (c.xp >= x.xp && (i < RANKS.length - 1 || c.promoted)) r = i; });
-  return r;
+  return Math.min(RANKS.length - 1, Math.max(r, c.lastRank ?? 0));
 };
 // Výhoda „Zkušený manažer“: vyšší limit přidání bez Tomáše (nastavuje se při vykreslení hry).
 let careerRaiseBoost = false;
@@ -14696,7 +14719,8 @@ function CareerPage({ career, dateOf, onAccept }: { career: Career; dateOf: (d: 
   const r = rankOf(career);
   const next = RANKS[r + 1];
   const cur = RANKS[r];
-  const pct = next ? Math.min(100, Math.round(((career.xp - cur.xp) / (next.xp - cur.xp)) * 100)) : 100;
+  const pct = next ? Math.max(0, Math.min(100, Math.round(((career.xp - cur.xp) / (next.xp - cur.xp)) * 100))) : 100;
+  const below = career.xp < cur.xp; // XP strhnuté pod hranici hodnosti – hodnost zůstává
   const canPromote = !career.promoted && career.xp >= RANKS[RANKS.length - 1].xp;
   return (
     <div style={{ marginTop: 22 }}>
@@ -14708,6 +14732,7 @@ function CareerPage({ career, dateOf, onAccept }: { career: Career; dateOf: (d: 
             <h2 style={{ margin: "2px 0 6px" }}>{cur.name}</h2>
             <div style={{ height: 12, borderRadius: 6, background: "#eaecf0", overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: "linear-gradient(90deg, #2456b8, #7c3aed)" }} /></div>
             <div style={{ fontSize: 13, color: "#475467", marginTop: 4 }}>{career.xp} XP{next ? ` · do hodnosti „${next.name}“ chybí ${Math.max(0, next.xp - career.xp)} XP` : " · nejvyšší hodnost"}</div>
+            {below && <div style={{ fontSize: 12.5, color: "#b54708", marginTop: 4 }}>⚠ XP ti klesly pod hranici hodnosti ({cur.xp} XP) – hodnost „{cur.name}“ ti ale zůstává.</div>}
           </div>
           {canPromote && <button className="start-button" onClick={onAccept}>🎉 Přijmout povýšení</button>}
         </div>
