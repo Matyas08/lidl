@@ -3624,7 +3624,100 @@ type Candidate = {
   workDays?: number[]; // brigádník: kdy může chodit
   wantsRole?: LeadRole; // hlásí se na vedoucí funkci
   cv?: CV; // krátký životopis
+  interview?: Interview; // pohovor (na vedoucí funkci povinný)
+  leadReal?: number; // skutečná schopnost vést lidi 1–5 (životopis ji neukáže – pozná se až u pohovoru)
 };
+/* ---------- Pohovor s uchazečem (na vedoucího / zástupce vedoucího směny povinný) ---------- */
+type IvQA = { q: string; a: string; score: number }; // score 1–3, 0 = jen informace
+type Interview = {
+  day: number; min: number; by: string; // kdy (herní den, minuta dne) a kdo vede (manažer nebo zástupkyně)
+  state: "Naplánováno" | "Probíhá" | "Proběhl" | "Nepřišel" | "Zrušeno";
+  qa?: IvQA[]; score?: number; verdict?: "doporučuje" | "nedoporučuje"; note?: string;
+};
+const IV_BANK: { q: string; key: "lead" | "fresh" | "rel"; a: [string[], string[], string[]] }[] = [
+  { q: "Ráno vám dva lidi zavolají, že nepřijdou. Co uděláte?", key: "lead", a: [
+    ["Asi bych to nějak zvládl(a) sám/sama, nějak to dopadne.", "Zavolal(a) bych manažerovi, ať to vyřeší on."],
+    ["Obvolám lidi, jestli někdo nemůže přijít, a zbytek nějak přeházím.", "Zkusím sehnat brigádníka a práci rozdělím mezi ostatní."],
+    ["Hned projdu, kdo má volno a hodiny v pořádku, a obvolám ho. Mezitím přeskupím směnu – pokladny mají přednost, doplňování počká – a manažerovi napíšu, jak jsem to vyřešil(a).", "Napíšu do skupiny brigádníků, lidi přesunu podle priorit a sám/sama skočím tam, kde to nejvíc hoří."]] },
+  { q: "Tým nestíhá a lidi jsou naštvaní. Jak je dostanete zpátky?", key: "lead", a: [
+    ["Řeknu jim, ať přidají, od toho tam jsou.", "To se musí vydržet, takhle to v obchodě prostě chodí."],
+    ["Pomůžu jim a pak to s nimi proberu.", "Zkusím je trochu povzbudit a rozdělit práci líp."],
+    ["Zastavím se s nimi na pět minut, řekneme si, co je teď nejdůležitější, a zbytek odložíme. Po směně jim poděkuju a řešíme, proč se to stalo.", "Rozdělím práci podle toho, kdo co umí, jdu do toho s nimi a na konci směny řeknu, co se povedlo – lidi potřebují vidět výsledek."]] },
+  { q: "Kolega vám před zákazníky odporuje. Jak to řešíte?", key: "lead", a: [
+    ["Na místě mu řeknu, že tady velím já.", "Asi bych to nechal(a) být, nechci konflikty."],
+    ["Řeknu mu, ať to probereme potom, a pak si s ním promluvím.", "Uklidním to a později mu vysvětlím, proč to chci takhle."],
+    ["Před zákazníky nic neřeším, klidně to ukončím a po chvíli si ho vezmu stranou do zázemí. Vyslechnu ho – třeba má pravdu – ale dohodneme se, že takhle ne.", "Nenechám to eskalovat, v klidu si to vyříkáme mezi čtyřma očima. Když se to opakuje, dám vědět manažerovi."]] },
+  { q: "Jakou máte zkušenost s objednávkami, odpisy a čerstvým zbožím?", key: "fresh", a: [
+    ["Moc ne, objednávky vždycky dělal někdo jiný.", "Odpisy jsem nikdy neřešil(a)."],
+    ["Základy znám, objednávky jsem dělal(a) podle návrhu systému.", "Kontrolu data jsem dělal(a), objednávky občas."],
+    ["Objednával(a) jsem podle prodejů a hlídal(a) odpisy – co končí, to se zlevní ráno a večer, a příště se objedná míň.", "Čerstvost jsem měl(a) na starost – válcování, kontrola data každé ráno, slevy a objednávky podle toho, co se odepisuje."]] },
+  { q: "Můžete chodit i o víkendech, svátcích a zavírat?", key: "rel", a: [
+    ["O víkendech moc nemůžu, to bych potřeboval(a) volno.", "Zavírat nerad(a), večer mám jiné povinnosti."],
+    ["Víkendy občas jo, ale ne každý týden.", "Zavírat můžu, svátky bych radši ne."],
+    ["Ano, s tím počítám, na směny jsem zvyklý(á).", "Jasně, víkendy i zavírání jsou v obchodě normální. Jen dovolenou si chci plánovat dopředu."]] },
+];
+// Odpovědi u pohovoru: podle skutečné schopnosti (u otázek na vedení podle leadReal, jinak podle dovedností) s trochou náhody.
+const ivLead = (c: Candidate) => c.leadReal ?? Math.max(1, Math.min(5, Math.round((c.wantsRole ? skillAvg(c.skills) : skillAvg(c.skills) - 1) + (Math.random() * 2 - 1.2))));
+const ivQuestions = (c: Candidate): IvQA[] => {
+  const L = c.leadReal ?? 3;
+  const val = (key: string) => key === "lead" ? L : key === "fresh" ? (c.skills.cerstvost + c.skills.sklad) / 2 : c.skills.spolehlivost;
+  const lead = pickN(IV_BANK.filter((x) => x.key === "lead"), 2);
+  const qs = [...lead, ...IV_BANK.filter((x) => x.key !== "lead")];
+  const out: IvQA[] = qs.map((x) => {
+    const v = val(x.key) + (Math.random() * 1.6 - 0.8);
+    const s = v >= 3.8 ? 3 : v >= 2.6 ? 2 : 1;
+    return { q: x.q, a: pick(x.a[s - 1]), score: s };
+  });
+  out.push({ q: "Kolik byste chtěl(a) a kdy můžete nastoupit?", a: `Představuju si ${money(c.expected)} hrubého. Nastoupit můžu ${c.cv?.start ?? "ihned"}.`, score: 0 });
+  return out;
+};
+const ivScore = (qa: IvQA[]) => { const s = qa.filter((x) => x.score > 0); return s.length ? s.reduce((n, x) => n + x.score, 0) / s.length : 2; };
+const ivImpression = (score: number) => score >= 2.5 ? "výborný dojem" : score >= 1.9 ? "slušný dojem" : "slabý dojem";
+const ivColor = (score: number) => score >= 2.5 ? "#067647" : score >= 1.9 ? "#b54708" : "#b42318";
+const IV_KEEP = ["Naplánováno", "Probíhá", "Proběhl"];
+
+function InterviewModal({ c, by, onDecide, onClose }: { c: Candidate; by: string; onDecide: (pass: boolean) => void; onClose: () => void }) {
+  const qa = c.interview?.qa ?? [];
+  const [step, setStep] = useState(1);
+  const done = step >= qa.length;
+  const score = ivScore(qa);
+  const leadQ = qa.filter((x, i) => i < 2 && x.score > 0);
+  const leadEst = leadQ.length ? Math.round(1 + ((leadQ.reduce((n, x) => n + x.score, 0) / leadQ.length - 1) / 2) * 4) : 3;
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 9000, background: "rgba(16,24,40,.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div style={{ background: "#fff", borderRadius: 16, width: "min(640px, 100%)", maxHeight: "90vh", overflow: "auto", padding: 20, boxShadow: "0 20px 50px rgba(0,0,0,.3)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "start" }}>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#1d4ed8", textTransform: "uppercase" }}>🗣 Pohovor · {c.wantsRole ?? "HPP"}</div>
+            <h2 style={{ margin: "2px 0 0" }}>{c.name}, {c.age} let</h2>
+            <div style={{ fontSize: 13, color: "#667085" }}>{c.experience} · vedeš {by} · kancelář manažera</div>
+          </div>
+          <button className="dismiss-button" onClick={onClose}>Dokončit později</button>
+        </div>
+        <div style={{ marginTop: 14, display: "grid", gap: 10 }}>
+          {qa.slice(0, step).map((x, i) => (
+            <div key={i} style={{ border: "1px solid #eaecf0", borderRadius: 10, padding: 10 }}>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>Ty: {x.q}</div>
+              <div style={{ marginTop: 4, fontSize: 14, color: "#344054", fontStyle: "italic" }}>„{x.a}“</div>
+            </div>
+          ))}
+        </div>
+        {!done ? (
+          <button className="start-button" style={{ marginTop: 14 }} onClick={() => setStep((s) => s + 1)}>Další otázka ({step}/{qa.length})</button>
+        ) : (
+          <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: "#f9fafb", border: "1px solid #eaecf0" }}>
+            <div style={{ fontSize: 14 }}>Celkový dojem: <strong style={{ color: ivColor(score) }}>{ivImpression(score)}</strong></div>
+            <div style={{ fontSize: 13, color: "#475467", marginTop: 4 }}>Vedení lidí (tvůj odhad z odpovědí): <strong style={{ letterSpacing: 2 }}>{dots(Math.max(1, Math.min(5, leadEst)))}</strong> · v životopise: {c.cv?.leadExp ?? "bez zkušenosti s vedením"}</div>
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              <button className="start-button" onClick={() => onDecide(true)}>✓ Prošel(a) – nabídnu místo</button>
+              <button className="dismiss-button" onClick={() => onDecide(false)}>✕ Neprošel(a) – poděkovat a odmítnout</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 type LeadRole = "Vedoucí směny" | "Zástupce vedoucího";
 type CV = {
   education: string; jobs: { where: string; role: string; years: string }[]; strengths: string[]; weakness: string;
@@ -3750,8 +3843,13 @@ function makeCandidate(day: number, lead = Math.random() < 0.15): Candidate {
 
 type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[]; role?: LeadRole; startDay?: number; early?: boolean }; // startDay = den nástupu, early = dřív, než může
 
-function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, day }: {
+function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, day, ivSlots, onInterview, onOpenInterview, nowMin, nameOf }: {
   day: number;
+  ivSlots: (d: number) => { id: string; name: string; start: string; end: string }[];
+  onInterview: (candidateId: string, iv: { day: number; min: number; by: string }) => void;
+  onOpenInterview: (candidateId: string) => void;
+  nowMin: number;
+  nameOf: (id: string) => string;
   candidates: Candidate[];
   trainings: Training[];
   onOffer: (candidateId: string, offer: Offer) => void;
@@ -3767,6 +3865,46 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
   const [cvOpen, setCvOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "lead" | "other">("all");
   const [startDay, setStartDay] = useState(day);
+  const [ivFor, setIvFor] = useState<string | null>(null);
+  const [ivDay, setIvDay] = useState(day);
+  const [ivKey, setIvKey] = useState("");
+  const [qaOpen, setQaOpen] = useState<string | null>(null);
+  // Termíny pohovoru: jen dny, kdy máš směnu ty nebo zástupkyně, a čas uvnitř té směny (ne první půlhodinu a ne poslední hodinu).
+  const ivTimes = (d: number) => {
+    const seen = new Set<string>();
+    return ivSlots(d).flatMap((s) => {
+      const a = toMin(s.start), b0 = toMin(s.end);
+      const b = Math.min(b0 <= a ? b0 + 1440 : b0, OPEN_TO * 60);
+      const out: { by: string; name: string; min: number; key: string }[] = [];
+      for (let m = Math.ceil((a + 30) / 30) * 30; m <= b - 60; m += 30) {
+        const key = `${s.id}|${m}`;
+        if ((d > day || m >= nowMin + 30) && !seen.has(key)) { seen.add(key); out.push({ by: s.id, name: s.name, min: m, key }); }
+      }
+      return out;
+    }).sort((x, y) => x.min - y.min);
+  };
+  const ivDays = Array.from({ length: 14 }, (_, i) => day + i).filter((d) => ivTimes(d).length > 0);
+  const openIv = (c: Candidate) => {
+    if (ivFor === c.id) return setIvFor(null);
+    setOpenId(null);
+    setIvFor(c.id);
+    const d0 = ivDays[0] ?? day;
+    setIvDay(d0);
+    setIvKey(ivTimes(d0)[0]?.key ?? "");
+  };
+  const ivLine = (c: Candidate) => {
+    const iv = c.interview;
+    if (!iv) return null;
+    const who = iv.by === MANAGER_ID ? "ty" : nameOf(iv.by).split(" ")[0];
+    const when = `${iv.day === day ? "dnes" : iv.day === day + 1 ? "zítra" : `${DAY_SHORT[weekdayIndex(iv.day)]} ${fullDate(iv.day)}`} v ${minToTime(iv.min)}`;
+    const txt = iv.state === "Naplánováno" ? `📅 Pohovor ${when} · vede ${who} · termín potvrdil(a)`
+      : iv.state === "Probíhá" ? `🗣 Pohovor právě probíhá – uchazeč čeká v kanceláři`
+      : iv.state === "Proběhl" ? `✓ Pohovor proběhl (${when.replace(/ v .*/, "")}, vedl(a) ${who}) · ${ivImpression(iv.score ?? 2)}${iv.by !== MANAGER_ID ? ` · ${who} ${iv.verdict ?? "doporučuje"}` : ""}`
+      : iv.state === "Nepřišel" ? `✕ Na pohovor nepřišel(a) – můžeš dát nový termín`
+      : `✕ Pohovor se nekonal${iv.note ? ` (${iv.note})` : ""} – dej nový termín`;
+    const col = iv.state === "Proběhl" ? ivColor(iv.score ?? 2) : iv.state === "Naplánováno" || iv.state === "Probíhá" ? "#1d4ed8" : "#b42318";
+    return <div style={{ fontSize: 12.5, fontWeight: 700, color: col, margin: "4px 0 2px" }}>{txt}</div>;
+  };
   // Kdy může uchazeč nejdřív nastoupit (podle životopisu): ihned, od příštího týdne, za 2 týdny, po výpovědní lhůtě, od 1. příštího měsíce.
   const earliest = (c: Candidate) => {
     const t = c.cv?.start ?? "ihned";
@@ -3802,6 +3940,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
     const n = Math.round(Number(amount));
     if (!Number.isFinite(n) || n <= 0) return;
     const asLead = contract === "HPP" && role ? role : undefined;
+    if (asLead && c.interview?.state !== "Proběhl") return;
     onOffer(c.id, { contract, amount: n, position: asLead ? "Vedení směny" : position, trainingIds: chosen, workDays: contract === "HPP" ? undefined : c.workDays ?? [0, 2, 4], role: asLead, startDay: Math.max(day, startDay), early: startDay < earliest(c) });
     setOpenId(null);
   };
@@ -3836,9 +3975,56 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
                 <small style={{ color: "#667085" }}>„{c.about}“ · chce {c.contract}, {c.contract === "HPP" ? `${money(c.expected)} měsíčně` : `${money(c.expected)} za hodinu`} · hodí se na: {c.position}{c.workDays ? ` · může chodit: ${daysText(c.workDays)}` : ""}</small>
               </span>
               {c.cv && <button className="skip-button" onClick={() => setCvOpen(cvOpen === c.id ? null : c.id)}>{cvOpen === c.id ? "Skrýt životopis" : "📄 Životopis"}</button>}
-              <button className="start-button" onClick={() => open(c)}>{isOpen ? "Zavřít" : "Vybrat"}</button>
+              {c.interview?.state === "Probíhá" ? <button className="start-button" onClick={() => onOpenInterview(c.id)}>🗣 Pokračovat v pohovoru</button>
+                : c.wantsRole && c.interview?.state !== "Proběhl" ? <button className="start-button" onClick={() => openIv(c)}>{ivFor === c.id ? "Zavřít" : c.interview?.state === "Naplánováno" ? "📅 Změnit termín" : c.interview ? "📅 Nový termín pohovoru" : "📅 Naplánovat pohovor"}</button>
+                : <>
+                  {c.contract === "HPP" && !c.interview && <button className="skip-button" onClick={() => openIv(c)}>{ivFor === c.id ? "Zavřít" : "📅 Pohovor"}</button>}
+                  <button className="start-button" onClick={() => { setIvFor(null); open(c); }}>{isOpen ? "Zavřít" : "Vybrat"}</button>
+                </>}
               <button className="dismiss-button" onClick={() => onReject(c.id)}>Odmítnout</button>
             </div>
+            {ivLine(c)}
+            {c.wantsRole && !c.interview && <div style={{ fontSize: 12, color: "#667085", margin: "2px 0" }}>Na vedoucí funkci se nejdřív dělá pohovor – naplánuj ho na den, kdy máš směnu ty nebo zástupkyně.</div>}
+            {c.interview?.state === "Proběhl" && (c.interview.qa?.length ?? 0) > 0 && (
+              <div style={{ margin: "2px 0 6px" }}>
+                <button className="dismiss-button" style={{ padding: "3px 9px", fontSize: 12 }} onClick={() => setQaOpen(qaOpen === c.id ? null : c.id)}>{qaOpen === c.id ? "Skrýt záznam z pohovoru" : "Záznam z pohovoru"}</button>
+                {qaOpen === c.id && (
+                  <div style={{ marginTop: 6, padding: 10, background: "#f9fafb", border: "1px solid #eaecf0", borderRadius: 10, fontSize: 13, display: "grid", gap: 6 }}>
+                    {c.interview.qa!.map((x, i) => <div key={i}><b>{x.q}</b><br /><i style={{ color: "#475467" }}>„{x.a}“</i></div>)}
+                  </div>
+                )}
+              </div>
+            )}
+            {ivFor === c.id && (
+              <div className="employee-form" style={{ display: "block" }}>
+                <h3>Pohovor – {c.name}</h3>
+                {ivDays.length === 0 ? (
+                  <div style={{ fontSize: 13, color: "#b42318" }}>V příštích 14 dnech nemáš ty ani Lenka nebo Markéta v Docházce žádnou směnu. Nejdřív se zapiš do směn, pak jde pohovor naplánovat.</div>
+                ) : (
+                  <>
+                    <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                      <label>Den
+                        <select value={ivDay} onChange={(e) => { const d = Number(e.target.value); setIvDay(d); setIvKey(ivTimes(d)[0]?.key ?? ""); }}>
+                          {ivDays.map((d) => <option key={d} value={d}>{startLabel(d)}</option>)}
+                        </select>
+                      </label>
+                      <label>Čas a kdo vede
+                        <select value={ivKey} onChange={(e) => setIvKey(e.target.value)}>
+                          {ivTimes(ivDay).map((t) => <option key={t.key} value={t.key}>{minToTime(t.min)} · {t.by === MANAGER_ID ? "ty" : t.name}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                    <div style={{ fontSize: 12, color: "#667085", margin: "6px 0 10px" }}>Nabízí se jen dny a časy, kdy jsi na směně ty nebo zástupkyně manažera. Když vedeš pohovor ty, v daný čas se ti otevře. Když ho vede zástupkyně, udělá ho sama a napíše ti do skupiny Manažeři, jak dopadl.</div>
+                    <button className="start-button" disabled={!ivKey} onClick={() => {
+                      const t = ivTimes(ivDay).find((x) => x.key === ivKey);
+                      if (!t) return;
+                      onInterview(c.id, { day: ivDay, min: t.min, by: t.by });
+                      setIvFor(null);
+                    }}>📅 Naplánovat pohovor</button>
+                  </>
+                )}
+              </div>
+            )}
             {cvOpen === c.id && c.cv && (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10, margin: "8px 0", padding: 12, background: "#f9fafb", border: "1px solid #eaecf0", borderRadius: 10, fontSize: 13, color: "#344054" }}>
                 <div>
@@ -3926,6 +4112,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
                     {contract !== c.contract && `Chtěl/a ${c.contract} – jiná smlouva ho/ji trochu odradí. `}
                     {c.wantsRole && (contract !== "HPP" || !role) && `Hlásí se na ${c.wantsRole.toLowerCase()} – bez funkce nabídku nejspíš odmítne. `}
                     {c.wantsRole === "Vedoucí směny" && role === "Zástupce vedoucího" && contract === "HPP" && "Chtěl/a vedoucího směny – nižší funkce ho/ji trochu odradí. "}
+                    {role && contract === "HPP" && c.interview?.state !== "Proběhl" && <b style={{ color: "#b42318" }}>Na vedoucí funkci nejdřív pohovor – zavři nabídku a klikni „📅 Pohovor“. </b>}
                     {!c.wantsRole && role && contract === "HPP" && (c.skills.spolehlivost < 4 ? "Pozor: nemá zkušenost s vedením a spolehlivost má nízkou. " : "Nemá zkušenost s vedením – bude se to teprve učit. ")}
                     {ratioPreview < 85 ? `Nabízíš ${ratioPreview} % toho, co čeká – nejspíš odmítne.`
                       : ratioPreview < 100 ? `Nabízíš ${ratioPreview} % – přijme, ale nebude moc motivovaný/á.`
@@ -3933,7 +4120,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
                       : "Odpovídá očekávání."}
                   </div>
                 </div>
-                <button className="start-button" type="submit">Nabídnout místo</button>
+                <button className="start-button" type="submit" disabled={!!(contract === "HPP" && role && c.interview?.state !== "Proběhl")}>Nabídnout místo</button>
               </form>
             )}
           </div>
@@ -4073,8 +4260,12 @@ type HireData = { name: string; contract: Contract; amount: number; position: Po
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
-function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence }: {
+function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence }: {
   onAbsence: (id: string, kind: "Nemoc" | "Dovolená", from: number, to: number) => void;
+  ivSlots: (d: number) => { id: string; name: string; start: string; end: string }[];
+  onInterview: (candidateId: string, iv: { day: number; min: number; by: string }) => void;
+  onOpenInterview: (candidateId: string) => void;
+  nowMin: number;
   reviewStart: number;
   onReview: (employeeId: string, r: { rating: number; goal?: string; note?: string; raise: number }) => void;
   onDiscipline: (employeeId: string, kind: DiscKind, reason: string, amount?: number) => void;
@@ -4420,7 +4611,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               <div><h2>Nábor</h2><p>Uchazeči a inzeráty</p></div>
               <button className="start-button" onClick={() => setShowForm(!showForm)}>{showForm ? "Zavřít uchazeče" : `+ Přijmout zaměstnance (${candidates.length})`}</button>
             </div>
-            {showForm && <RecruitPanel day={day} candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} />}
+            {showForm && <RecruitPanel day={day} candidates={candidates} trainings={trainings} onOffer={onOffer} onReject={onReject} onAdvertise={onAdvertise} ivSlots={ivSlots} onInterview={onInterview} onOpenInterview={onOpenInterview} nowMin={nowMin} nameOf={(id) => [...employees, ...former].find((e) => e.id === id)?.name ?? "Zástupkyně"} />}
           </div>
 
           <div className="panel subpage-panel">
@@ -16789,14 +16980,15 @@ export default function Home() {
     if (!comparable && offer.contract === "HPP" && offer.amount < 1000) {
       return setNotice("U HPP zadej měsíční mzdu, ne hodinovou sazbu.");
     }
+    if (offer.role && c.interview?.state !== "Proběhl") return setNotice(`Na funkci ${offer.role.toLowerCase()} nejdřív udělej s ${c.name} pohovor (Nábor → 📅 Pohovor).`);
     const roleCut = c.wantsRole ? (!offer.role ? 0.25 : c.wantsRole === "Vedoucí směny" && offer.role === "Zástupce vedoucího" ? 0.06 : 0) : 0;
-    const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected) - roleCut - (offer.early ? 0.05 : 0);
+    const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected) - roleCut - (offer.early ? 0.05 : 0) + (c.interview?.state === "Proběhl" ? 0.05 : 0); // po pohovoru je uchazeč víc rozhodnutý
     if (effective < 0.85) {
       setCandidates((list) => list.filter((x) => x.id !== candidateId));
       addEvent("×", "red", `Uchazeč odmítl: ${c.name}`, roleCut >= 0.25 ? `Hlásil(a) se na ${c.wantsRole?.toLowerCase()}, ale nabídka byla bez funkce` : `Nabídka ${Math.round(effective * 100)} % očekávání byla moc nízká`);
       return setNotice(roleCut >= 0.25 ? `${c.name} nabídku odmítl(a) – hlásil(a) se na ${c.wantsRole?.toLowerCase()}, ne na běžné místo.` : `${c.name} nabídku odmítl(a) – čekal(a) víc. Uchazeč(ka) odešel/odešla.`);
     }
-    const base = 50 + skillAvg(c.skills) * 6 + (skillFor(c.skills, offer.position) - 3) * 4;
+    const base = 50 + skillAvg(c.skills) * 6 + (skillFor(c.skills, offer.position) - 3) * 4 + (offer.role ? ((c.leadReal ?? 3) - 3) * 4 : 0);
     const mood = effective < 1 ? -5 : effective >= 1.1 ? 3 : 0;
     const performance = Math.max(40, Math.min(98, Math.round(base + mood)));
     hireEmployee({
@@ -16805,6 +16997,76 @@ export default function Home() {
     });
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
   };
+  /* --- Pohovory s uchazeči (na vedoucí funkci povinné) --- */
+  const [ivShow, setIvShow] = useState<string | null>(null);
+  // Kdo může vést pohovor: ty nebo zástupkyně manažera – jen v den, kdy jsou v Docházce na směně.
+  const ivSlots = (d: number) => planOfDay(d).flatMap((sh) => sh.members
+    .filter((m) => m.employeeId === MANAGER_ID || isDeputy(m.employeeId))
+    .map((m) => ({ id: m.employeeId, name: nameOf(m.employeeId), start: sh.start, end: sh.end })));
+  const scheduleInterview = (candidateId: string, iv: { day: number; min: number; by: string }) => {
+    const c = candidates.find((x) => x.id === candidateId);
+    if (!c) return;
+    const leadReal = ivLead(c);
+    setCandidates((list) => list.map((x) => (x.id === candidateId ? { ...x, leadReal, interview: { ...iv, state: "Naplánováno" } } : x)));
+    const who = iv.by === MANAGER_ID ? "ty" : nameOf(iv.by);
+    addEvent("📅", "gold", `Pohovor naplánován: ${c.name}`, `${dateOf(iv.day)} v ${minToTime(iv.min)} · vede ${who} · uchazeč termín potvrdil`);
+    setNotice(`Pohovor s ${c.name} je ${iv.day === day ? "dnes" : dateOf(iv.day)} v ${minToTime(iv.min)}${iv.by === MANAGER_ID ? "" : ` – vede ${nameOf(iv.by)}`}. Uchazeč termín potvrdil.`);
+  };
+  const finishInterview = (candidateId: string, pass: boolean) => {
+    const c = candidates.find((x) => x.id === candidateId);
+    setIvShow(null);
+    if (!c?.interview) return;
+    if (!pass) {
+      setCandidates((list) => list.filter((x) => x.id !== candidateId));
+      addEvent("✕", "gold", `Pohovor: ${c.name} neprošel(a)`, "Poděkoval(a) jsi a uchazeče odmítl(a)");
+      return setNotice(`${c.name} jsi po pohovoru odmítl(a).`);
+    }
+    const score = ivScore(c.interview.qa ?? []);
+    setCandidates((list) => list.map((x) => (x.id === candidateId && x.interview ? { ...x, interview: { ...x.interview, state: "Proběhl", score, verdict: "doporučuje" } } : x)));
+    addEvent("✓", "green", `Pohovor: ${c.name} prošel(a)`, "Teď mu/jí v Náboru nabídni místo");
+    setActivePage("Zaměstnanci");
+    setNotice(`${c.name} prošel(a) pohovorem. V Zaměstnanci → Nábor u něj/ní klikni „Vybrat“ a nabídni místo.`);
+  };
+  // Když nastane čas pohovoru: uchazeč přijde (občas ne). Tvůj pohovor se otevře, zástupkyně ho udělá sama a napíše do Manažerů.
+  useEffect(() => {
+    if (!clockReady) return;
+    const due = candidates.filter((c) => c.interview?.state === "Naplánováno" && (c.interview.day < day || (c.interview.day === day && nowMin >= c.interview.min)));
+    if (!due.length) return;
+    const upd = new Map<string, Interview>();
+    due.forEach((c) => {
+      const iv = c.interview!;
+      const roleName = (c.wantsRole ?? "HPP").toLowerCase();
+      const by = employees.find((e) => e.id === iv.by);
+      if (iv.by !== MANAGER_ID && (!by || by.status === "Nemoc" || by.status === "Dovolená")) {
+        upd.set(c.id, { ...iv, state: "Zrušeno", note: `${by?.name ?? "zástupkyně"} nebyla v práci` });
+        addEvent("✕", "red", `Pohovor se nekonal: ${c.name}`, `${by?.name ?? "Zástupkyně"} nebyla v práci – naplánuj nový termín`);
+        return;
+      }
+      if (Math.random() < 0.08) {
+        upd.set(c.id, { ...iv, state: "Nepřišel" });
+        addEvent("✕", "red", `Uchazeč nepřišel na pohovor: ${c.name}`, "Můžeš dát nový termín, nebo životopis odmítnout");
+        if (by && iv.by !== MANAGER_ID) queueLead([{ who: by.id, grp: MGR_GROUP, dueMs: Date.now() + devOffset() + 15000, text: `${c.name} na pohovor nepřišel(a) 🤷`, prompt: `Měla jsi v ${minToTime(iv.min)} pohovor s uchazečem ${c.name} na ${roleName}, ale nepřišel(a) a nedal(a) vědět. Napiš to Matyášovi krátce (1–2 věty).`, noCtx: true, user: `${c.name} nepřišel(a)` }]);
+        return;
+      }
+      const qa = ivQuestions(c);
+      if (iv.by === MANAGER_ID) {
+        upd.set(c.id, { ...iv, state: "Probíhá", qa });
+        setIvShow(c.id);
+        addEvent("🗣", "gold", `Pohovor: ${c.name}`, "Uchazeč čeká v kanceláři – pohovor vedeš ty");
+        return;
+      }
+      const score = ivScore(qa);
+      const rec = score >= 2;
+      upd.set(c.id, { ...iv, state: "Proběhl", qa, score, verdict: rec ? "doporučuje" : "nedoporučuje" });
+      addEvent("🗣", rec ? "green" : "gold", `Pohovor proběhl: ${c.name}`, `Vedl(a) ${by?.name} – ${rec ? "doporučuje přijmout" : "nedoporučuje"} (${ivImpression(score)})`);
+      if (by) queueLead([{ who: by.id, grp: MGR_GROUP, dueMs: Date.now() + devOffset() + 20000,
+        text: `Měla jsem pohovor s ${c.name} na ${roleName}. ${rec ? "Za mě dobrý, doporučuju 👍" : "Za mě spíš ne."} Rozhodni ty.`,
+        prompt: `Právě jsi vedla pracovní pohovor s uchazečem ${c.name} (${c.age} let, ${c.experience}) na pozici ${roleName}. Dojem: ${ivImpression(score)}. Co zaznělo: ${qa.map((x) => `${x.q} → ${x.a}`).join(" | ")}. ${rec ? "Doporučuješ ho/ji přijmout" : "Nedoporučuješ ho/ji"}. Napiš Matyášovi krátce (2–3 věty), jak pohovor dopadl, co tě zaujalo a jestli doporučuješ. Rozhodnutí o přijetí je na něm.`,
+        noCtx: true, user: `Pohovor s ${c.name}` }]);
+    });
+    setCandidates((list) => list.map((c) => (upd.has(c.id) ? { ...c, interview: upd.get(c.id) } : c)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockReady, day, hour, minute, candidates]);
   const rejectCandidate = (candidateId: string) => {
     const c = candidates.find((x) => x.id === candidateId);
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
@@ -22546,9 +22808,10 @@ export default function Home() {
 
       // Dopoledne v 9:00 chodí nové životopisy; staří uchazeči po týdnu najdou jinou práci.
       if (h === 9 && S.candidates) {
-        const gone = candList.filter((c) => c.arrived < d - 7);
+        const stays = (c: Candidate) => c.arrived >= d - 7 || (!!c.interview && IV_KEEP.includes(c.interview.state) && c.arrived >= d - 21);
+        const gone = candList.filter((c) => !stays(c));
         if (gone.length) ev("×", "gold", "Uchazeči odešli", `${gone.map((c) => c.name).join(", ")} – našli jinou práci`, t);
-        candList = candList.filter((c) => c.arrived >= d - 7);
+        candList = candList.filter(stays);
         const count = k === 1 ? (chance(0.5) ? 1 : 0) : k === 2 ? 1 + (chance(0.3) ? 1 : 0) : 2;
         const fresh = Array.from({ length: count }, () => makeCandidate(d));
         if (fresh.length && candList.length < 12) {
@@ -23275,6 +23538,12 @@ export default function Home() {
       const cov = coverageOf(sh.members, expectedForDay(employees, leaves, day, loans), needsOf(sh));
       if (cov.missing.length) people.push({ text: `${sh.name} ${sh.start}–${sh.end}: chybí ${missingText(cov)}`, tone: "red", go: go("Plán směn"), goLabel: "Plán směn" });
     });
+    candidates.filter((c) => c.interview && (c.interview.state === "Probíhá" || (c.interview.state === "Naplánováno" && c.interview.day <= day + 1))).forEach((c) => {
+      const iv = c.interview!;
+      people.push(iv.state === "Probíhá"
+        ? { text: `Pohovor právě probíhá: ${c.name} čeká v kanceláři`, tone: "red", go: () => setIvShow(c.id), goLabel: "Pohovor" }
+        : { text: `Pohovor ${iv.day === day ? "dnes" : "zítra"} v ${minToTime(iv.min)}: ${c.name} (${(c.wantsRole ?? "HPP").toLowerCase()}) · vede ${iv.by === MANAGER_ID ? "ty" : nameOf(iv.by)}`, tone: "gold", go: go("Zaměstnanci"), goLabel: "Nábor" });
+    });
     const resigns = employees.filter((e) => e.resign?.state === "Podaná");
     if (resigns.length) people.push({ text: `Výpověď: ${resigns.map((e) => e.name).join(", ")}`, tone: "red", go: go("Zaměstnanci"), goLabel: "Přemluvit" });
     const dueR = employees.filter(canReview).filter((e) => reviewDueDay(e, reviewStart ?? day) <= day + REVIEW_SOON);
@@ -23974,6 +24243,10 @@ export default function Home() {
                 </div>
               </div>
 
+              {(() => {
+                const c = candidates.find((x) => x.id === ivShow && x.interview?.state === "Probíhá");
+                return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} /> : null;
+              })()}
               {noticeBar}
               <footer className="footer"><span>STORE MANAGER SIMULATOR <i>•</i> VÝVOJOVÁ VERZE 0.3</span><span>Data zaměstnanců se ukládají v tomto prohlížeči.</span></footer>
             </>
@@ -24040,10 +24313,15 @@ export default function Home() {
                   : "Tato část se bude postupně měnit na plně funkční manažerský systém."}
               </p>
 
+              {(() => {
+                const c = candidates.find((x) => x.id === ivShow && x.interview?.state === "Probíhá");
+                return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} /> : null;
+              })()}
               {activePage === "Zaměstnanci" ? (
                 <EmployeesPage employees={employees.filter((e) => !e.guestOf)} former={former.filter((e) => !e.guestOf)} setEmployees={setEmployees} plan={safePlan} plannedIds={plannedIds} setNotice={setNotice}
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
+                  ivSlots={ivSlots} onInterview={scheduleInterview} onOpenInterview={(id) => setIvShow(id)} nowMin={nowMin}
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
                   onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign}
                   reviewStart={reviewStart ?? day} onReview={giveReview} onAbsence={setAbsence} />
