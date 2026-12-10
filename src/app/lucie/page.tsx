@@ -16,8 +16,14 @@ export default function LucieGame() {
   const [err, setErr] = useState("");
   useEffect(() => {
     try { setAuth(localStorage.getItem(CO_AUTH_KEY) ?? ""); } catch { /* nic */ }
-    const store = new URLSearchParams(window.location.search).get("prodejna") === "kohinoor" ? STORES.kohinoor : STORES.vltava;
-    void coReadKey(keyFor(CO_SNAP_KEY, store)).then((v) => setSnap((v as CoSnap | null) ?? null));
+    // Která prodejna: ta, kde má manažer spoluhráče zapnutého (když jsou obě, novější).
+    const q = new URLSearchParams(window.location.search).get("prodejna");
+    void Promise.all([coReadKey(keyFor(CO_SNAP_KEY, STORES.kohinoor)), coReadKey(keyFor(CO_SNAP_KEY, STORES.vltava))]).then(([k, v]) => {
+      const ks = k as CoSnap | null, vs = v as CoSnap | null;
+      const pickK = q ? q === "kohinoor" : !!ks?.on && (!vs?.on || (ks.at ?? 0) >= (vs.at ?? 0));
+      if (pickK && q !== "kohinoor") { window.location.replace("/lucie?prodejna=kohinoor"); return; }
+      setSnap((pickK ? ks : vs) ?? null);
+    });
   }, []);
   if (snap === "load") return <Box><p>Načítám prodejnu…</p></Box>;
   if (!snap || !snap.on) return <Box><h2>Zatím zavřeno 🔒</h2><p>Matyáš ještě nezapnul hraní za zástupkyni (ve hře: Lidé → Spoluhráč).</p></Box>;

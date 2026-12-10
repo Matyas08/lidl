@@ -29,14 +29,19 @@ export default function LuciePage() {
   const [storeId, setStoreId] = useState<StoreId>("vltava");
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("prodejna");
-    if (q === "kohinoor" || q === "vltava") setStoreId(q);
-    setMounted(true);
+    if (q === "kohinoor" || q === "vltava") { setStoreId(q); setMounted(true); return; }
+    void Promise.all([coReadKey(keyFor(CO_SNAP_KEY, STORES.kohinoor)), coReadKey(keyFor(CO_SNAP_KEY, STORES.vltava))]).then(([k, v]) => {
+      const ks = k as CoSnap | null, vs = v as CoSnap | null;
+      if (ks?.on && (!vs?.on || (ks.at ?? 0) >= (vs.at ?? 0))) setStoreId("kohinoor");
+      setMounted(true);
+    });
   }, []);
   if (!mounted) return <div style={{ padding: 40, fontFamily: "system-ui" }}>Načítám…</div>;
   return <App storeId={storeId} />;
 }
 
 function App({ storeId }: { storeId: StoreId }) {
+  const storeHref = (path: string) => (storeId === "kohinoor" ? `${path}?prodejna=kohinoor` : path);
   const profile = STORES[storeId];
   const K = useMemo(() => ({ snap: keyFor(CO_SNAP_KEY, profile), acts: keyFor(CO_ACT_KEY, profile) }), [profile]);
   const [snap, setSnap] = useState<CoSnap | null>(null);
@@ -141,7 +146,7 @@ function App({ storeId }: { storeId: StoreId }) {
         {([["domu", "⌂", "Přehled", 0], ["zpravy", "✆", "Zprávy", unreadAll], ["ukoly", "☑", "Úkoly", openTasks.length], ["smeny", "◷", "Směny", snap.holes.length]] as [Tab, string, string, number][]).map(([k, ic, lab, n]) => (
           <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}><span className="ic">{ic}</span>{lab}{n > 0 && <i>{n > 9 ? "9+" : n}</i>}</button>
         ))}
-        <a href="/lucie" className="full"><span className="ic">▦</span>Celá hra</a>
+        <a href={storeHref("/lucie")} className="full"><span className="ic">▦</span>Celá hra</a>
         <a href="/terminal" className="zebra"><span className="ic">▤</span>Zebra</a>
       </nav>
     </Shell>

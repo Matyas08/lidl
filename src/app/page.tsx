@@ -15514,7 +15514,7 @@ function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekS
 
 /* ---------- Kariéra manažera: zkušenosti, hodnosti s výhodami, odznaky a povýšení ---------- */
 type CareerLog = { day: number; text: string; xp: number };
-type Career = { start?: number; xp: number; log: CareerLog[]; badges: Record<string, number>; seen: string[]; cleanStreak?: number; staffStreak?: number; lastRank?: number; offered?: boolean; promoted?: number; moved?: boolean }; // moved = manažer přestoupil Kohinoor → Vltava
+type Career = { start?: number; xp: number; log: CareerLog[]; badges: Record<string, number>; seen: string[]; cleanStreak?: number; staffStreak?: number; lastRank?: number; offered?: boolean; promoted?: number; moved?: boolean; back?: boolean }; // moved = manažer přestoupil Kohinoor → Vltava, back = vrátil se a Kohinoor zase vede on
 const EMPTY_CAREER: Career = { xp: 0, log: [], badges: {}, seen: [] };
 const RANKS: { name: string; xp: number; perk: string }[] = [
   { name: "Manažer prodejny", xp: 0, perk: "Začátek kariéry – ukaž, co umíš." },
@@ -15583,7 +15583,7 @@ function MinigamesPage({ stats, restock, pallets, fruit, onPlay }: {
 }
 
 // Přestup manažera na jinou prodejnu (Kariéra). Na Kohinooru nabídka od Tomáše, potom přepínání mezi prodejnami.
-function TransferCard({ moved, onAccept, onSwitch }: { moved: boolean; onAccept: () => void; onSwitch: () => void }) {
+function TransferCard({ moved, back, onAccept, onSwitch, onReturn }: { moved: boolean; back: boolean; onAccept: () => void; onSwitch: () => void; onReturn: () => void }) {
   const vl = STORE_PROFILES.vltava, ko = STORE_PROFILES.kohinoor;
   const box: React.CSSProperties = { display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap", padding: 20, marginBottom: 18, borderRadius: 16 };
   if (STORE.id === "kohinoor" && !moved) {
@@ -15599,6 +15599,21 @@ function TransferCard({ moved, onAccept, onSwitch }: { moved: boolean; onAccept:
       </section>
     );
   }
+  if (back) {
+    return (
+      <section className="panel transfer-card" style={box}>
+        <div style={{ fontSize: 34 }}>{STORE.id === "kohinoor" ? "🏠" : "🗂"}</div>
+        <div style={{ flex: "1 1 320px", minWidth: 0 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", color: "#667085" }}>MOJE PRODEJNY</div>
+          <h2 style={{ margin: "4px 0" }}>{STORE.id === "kohinoor" ? `Zpátky doma: ${ko.name}` : `${vl.name} – archiv`}</h2>
+          <p style={{ margin: 0 }}>{STORE.id === "kohinoor"
+            ? `Kohinoor zase vedeš ty. ${vl.name} převzala ${vl.dep1.full} – můžeš se tam kdykoli podívat jako do archivu.`
+            : `Vltavu teď vede ${vl.dep1.full}. Ty jsi zpátky na ${ko.name.replace("ČB – ", "Kohinooru")} – tady je jen archiv.`}</p>
+        </div>
+        <button className="start-button" onClick={onSwitch}>{STORE.id === "kohinoor" ? `Podívat se na ${vl.name}` : `Zpátky na ${ko.name}`}</button>
+      </section>
+    );
+  }
   const here = STORE, other = STORE.id === "vltava" ? ko : vl;
   return (
     <section className="panel transfer-card" style={box}>
@@ -15608,7 +15623,10 @@ function TransferCard({ moved, onAccept, onSwitch }: { moved: boolean; onAccept:
         <h2 style={{ margin: "4px 0" }}>Teď řídíš: {here.name}</h2>
         <p style={{ margin: 0 }}>{STORE.id === "vltava" ? `${ko.name} zůstává uložený jako archiv – vedení převzala ${ko.dep2.full}. Můžeš se tam kdykoli podívat.` : `Tvoje nová prodejna je ${vl.name}. Kohinoor je uložený jako archiv – hra tu běží dál, dokud se nevrátíš na Vltavu.`}</p>
       </div>
-      <button className="start-button" onClick={onSwitch}>Přepnout na {other.name}</button>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="start-button" onClick={onReturn} style={{ background: "#16743a" }}>Vrátit se na {ko.name} natrvalo</button>
+        <button className="dismiss-button" onClick={onSwitch}>Jen se podívat na {other.name}</button>
+      </div>
     </section>
   );
 }
@@ -21732,6 +21750,36 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clockReady, staffReady, migReady, careerReady]);
 
+  /* --- Návrat na Kohinoor: manažer se vrací a prodejnu zase vede on (ne zástupkyně) --- */
+  const returnHome = () => {
+    if (!window.confirm(`Vrátit se natrvalo na ${STORE_PROFILES.kohinoor.name}? Kohinoor zase povedeš ty, Vltavu převezme ${STORE_PROFILES.vltava.dep1.full}.`)) return;
+    setCareer((c) => ({ ...c, back: true, log: [...c.log, { day, text: "Návrat na ČB Kohinoor – prodejnu zase vedu já", xp: 0 }] }));
+    if (STORE.id === "vltava") {
+      setChats((c) => ({ ...c, [LEAD_GROUP]: [...(c[LEAD_GROUP] ?? []), { id: crypto.randomUUID(), from: "me" as const, text: `Lidi, vracím se zpátky na Kohinoor. Vltavu od teď vede ${STORE_PROFILES.vltava.dep1.full}. Díky za všechno, bylo to s vámi fajn 🙏`, stamp, ms: Date.now() + devOffset() }].slice(-400) }));
+      window.setTimeout(() => switchStore("kohinoor"), 300);
+    }
+  };
+  useEffect(() => {
+    const KEY = "navrat-kohinoor-v1";
+    if (STORE.id !== "kohinoor" || !career.back || !clockReady || !careerReady || !migReady || !staffReady || !chatsReady || migDone.includes(KEY)) return;
+    setMigDone((l) => [...l, KEY]);
+    const ms = Date.now() + devOffset();
+    setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Vítej zpátky na Kohinooru, Matyáši 🙂 Prodejnu zase vedeš ty – ${D2.first} ji za tebe pohlídala, ať ti ji předá. Vltavu převzala ${STORE_PROFILES.vltava.dep1.full}. Kdyby cokoli, ozvi se.`, stamp, ms, topic: "Kariéra" }].slice(-400));
+    setChats((c) => ({
+      ...c,
+      [MGR_GROUP]: [...(c[MGR_GROUP] ?? []),
+        { id: crypto.randomUUID(), from: "them" as const, who: MARKETA_ID, text: `Šéfe, vítej zpátky! 🙌 Předávám ti Kohinoor – vedení je zase na tobě, já jedu dál jako zástupkyně. Rozpis na tenhle týden je hotový, zbytek ti dopíšu.`, stamp, ms: ms + 1 },
+        { id: crypto.randomUUID(), from: "them" as const, who: LENKA_ID, text: `No konečně 😄 Vítej doma!`, stamp, ms: ms + 2 }].slice(-400),
+    }));
+    const leads = leadMembers().filter((c2) => !isDeputy(c2.id));
+    queueLead(leads.slice(0, 3).map((c2, i) => ({ who: c2.id, grp: LEAD_GROUP, dueMs: ms + 20000 + i * 25000,
+      text: pick(["Vítej zpátky, šéfe! 👋", "Tak jsi zpátky? Super 😄", "Vítej doma, chyběl jsi tu!"]),
+      prompt: "Manažer Matyáš se právě vrátil z prodejny ČB Vltava zpátky na Kohinoor a prodejnu zase vede on. Přivítej ho ve skupině jednou krátkou větou (neformálně, klidně s vtipem)." })));
+    addEvent("🏠", "green", "Zpátky na Kohinooru", `Prodejnu zase vedeš ty. ${D2.first} ti předala vedení, Vltavu převzala ${STORE_PROFILES.vltava.dep1.full}.`);
+    setNotice("Vítej zpátky na Kohinooru – prodejnu zase vedeš ty.");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [career.back, clockReady, careerReady, migReady, staffReady, chatsReady]);
+
   /* --- Přestavba prodejny --- */
   // Po dokončené přestavbě přijde nové zboží. Čeká bokem, dokud ho nerozložíš do dílů regálu (NOVÉ ZBOŽÍ 📦).
   useEffect(() => {
@@ -25859,7 +25907,7 @@ function Game() {
                   onPlay={(kind, id) => setMgOpen({ kind, productId: kind === "regal" ? id : undefined, palletId: kind === "paleta" ? id : undefined })} />
               ) : activePage === "Kariéra" ? (
                 <>
-                  <TransferCard moved={!!career.moved} onAccept={startTransfer} onSwitch={() => switchStore(otherStore)} />
+                  <TransferCard moved={!!career.moved} back={!!career.back} onAccept={startTransfer} onSwitch={() => switchStore(otherStore)} onReturn={returnHome} />
                   <CareerPage career={career} dateOf={dateOf} onAccept={acceptPromotion} />
                 </>
               ) : activePage === "Přestavba" ? (
