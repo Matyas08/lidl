@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
-import { STORE, STORES as STORE_PROFILES, keyFor, ACTIVE_STORE_KEY, syncTakenNames, freshName as uniqueName, WOMEN, MEN, SURNAMES } from "./stores";
+import { STORE, STORES as STORE_PROFILES, keyFor, isGlobalKey, isActiveStoreKey, ACTIVE_STORE_KEY, syncTakenNames, freshName as uniqueName, WOMEN, MEN, SURNAMES } from "./stores";
 import type { StoreId } from "./stores";
 import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "./minigames";
 import type { MgKind, RestockResult, PalletResult, TillResult, SortResult } from "./minigames";
@@ -674,6 +674,33 @@ async function readLocalBig(key: string): Promise<unknown> {
   const saved = localStorage.getItem(key);
   return saved ? JSON.parse(saved) : null;
 }
+/* --- Úklid běžného úložiště (localStorage má jen ~5 MB) ---
+ * Po přestupu na Vltavu jsou v prohlížeči data dvou prodejen. Data prodejny, kterou zrovna nehraješ, a největší klíče
+ * se přesunou do velkého úložiště (IndexedDB) – hra i Zebra je čtou dál stejně, jen místo v localStorage se uvolní. */
+async function compactLocal() {
+  if (typeof window === "undefined") return;
+  const sizeOf = (k: string) => (k.length + (localStorage.getItem(k) ?? "").length) * 2;
+  const keys = Object.keys(localStorage).filter((k) => k.startsWith("sms-") && k !== IDB_KEYS && k !== UNSYNCED_KEY && !isGlobalKey(k));
+  const move = async (k: string) => {
+    const raw = localStorage.getItem(k);
+    if (raw == null) return;
+    let v: unknown;
+    try { v = JSON.parse(raw); } catch { return; }
+    if (await idbSet(k, v)) {
+      const set = idbKeySet();
+      set.add(k);
+      writeIdbKeys();
+      localStorage.removeItem(k);
+    }
+  };
+  for (const k of keys.filter((x) => !isActiveStoreKey(x))) await move(k);
+  const total = () => Object.keys(localStorage).reduce((n, k) => n + sizeOf(k), 0);
+  if (total() > 3.8 * 1048576) {
+    const big = keys.filter((k) => isActiveStoreKey(k) && localStorage.getItem(k) != null).sort((a, b) => sizeOf(b) - sizeOf(a));
+    for (const k of big) { if (total() <= 3 * 1048576) break; if (sizeOf(k) < 50000) break; await move(k); }
+  }
+}
+if (typeof window !== "undefined") window.setTimeout(() => { void compactLocal(); }, 4000);
 let remoteEmpty = false; // databáze pro tuto prodejnu je úplně prázdná (první připojení) → data se do ní nahrají z prohlížeče
 let importing = false; // probíhá nahrání zálohy – nic jiného se neukládá
 
@@ -11364,7 +11391,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
   const score = 58 + Math.floor(Math.random() * 38);
   templates.push(
     { w: 3, make: () => mail("Centrála", RM, "Návštěva prodejny – zítra dopoledne", "Kontrola vedení", "Vysoká",
-      "Zítra kolem 10:00 se u vás zastavím. Chci vidět: čistý vstup a vozíky, plné ovoce a zeleninu bez nahnilých kusů, pekárnu plnou i odpoledne, správné cenovky u akcí a obsazené pokladny podle plánu. Dejte prosím vědět, že je vše připraveno.", 20) },
+      "Zítra kolem 10:00 se u vás rád zastavím. Projdeme spolu: čistý vstup a vozíky, plné ovoce a zeleninu bez nahnilých kusů, pekárnu plnou i odpoledne, správné cenovky u akcí a obsazené pokladny podle plánu. Dejte prosím vědět, že je vše připraveno.", 20) },
     { w: 2, make: () => mail("Centrála", RM, "Týdenní reporting – tržby, odpisy, personál", "Zpráva", "Normální",
       "Pošlete mi do pátku krátké shrnutí týdne: tržby proti plánu, odpisy (hlavně ovoce, zelenina, pečivo), absence a přesčasy. U odchylek prosím uveďte důvod a co s tím uděláte.", 36) },
     { w: 2, make: () => mail("Centrála", RM, `Mystery shopping – výsledek ${score} %`, "Kontrola vedení", score < 75 ? "Vysoká" : "Normální",
@@ -12221,12 +12248,12 @@ function bossReply(text: string, topic: string | undefined, c: BossCtx, history:
   if (has("děkuj", "díky", "dík") && !question && raw.length < 80) return any(["Není zač 👍", "Rádo se stalo, kdyby něco, piš.", "V pohodě, držím palce!"]);
   if (/^(ok|okay|jasně|dobře|rozumím|beru|super|platí)[\s!.,👍]*$/i.test(raw)) return any(["👍", "Super, dej vědět, jak to dopadlo.", "Díky, počkám na výsledek."]);
   if (/^(ano|jo|jj)[\s!.]*$/i.test(raw)) return lastBoss.includes("?") ? "Dobře, tak to tak udělej a pak mi dej vědět." : "Ok 👍";
-  if (/^(ne|nee|nene)[\s!.]*$/i.test(raw)) return "Dobře, a jak to tedy chceš vyřešit? Napiš mi návrh.";
+  if (/^(ne|nee|nene)[\s!.]*$/i.test(raw)) return "V pohodě. Jak bys to chtěl vyřešit ty? Klidně mi napiš návrh.";
 
   // Schvalování – konkrétní věci
   if (has("přesčas")) return question || has("schvál", "můžu", "mohu", "povol")
     ? `${c.staffCount < 8 ? "Ano, přesčasy ti na tenhle týden schvaluju – lidí máš málo. " : "Přesčasy schválím, ale jen na nejnutnější směny. "}Hlídej, ať nikdo nepřekročí 11 h odpočinku mezi směnami a ať je to vidět v docházce.`
-    : "Beru na vědomí. Přesčasy ať jsou výjimka – pokud se to opakuje, potřebuješ nabrat brigádníky.";
+    : "Díky, že dáváš vědět. Ať jsou přesčasy spíš výjimka – kdyby se to opakovalo, pomůžu ti s náborem brigádníků.";
   if (has("expres")) return `${c.cash > 50000 ? "Expres ti schvaluju" : "Na expres moc peněz nemáš, ale"} – jen na to, co opravdu chybí v regálu${c.outItems ? ` (teď je prázdných ${c.outItems} položek)` : ""}. Běžné věci objednávej do 22:00 na ranní závoz.`;
   if (has("servis", "oprav", "technik", "porucha", "porouch", "nejde", "nefung", "nefunk", "rozbit", "chlad", "pec", "kasa")) return has("chlad", "mraz", "box")
     ? "Servis ti schvaluju, objednej ho hned jako prioritu. Zboží zatím přesuň do chladírny a co nevydrží, odepiš s důvodem „Zkažené“. Pošli mi pak číslo servisního požadavku."
@@ -12236,7 +12263,7 @@ function bossReply(text: string, topic: string | undefined, c: BossCtx, history:
   if (has("dovolen", "volno")) return question ? "Dovolenou schvaluj ty podle plánu směn – jen ať v ten den máš 2 lidi z vedení a pekaře. Jestli jde o tebe, napiš mi termín a já to potvrdím." : "Dobře, hlavně ať je plán směn pokrytý.";
   if (has("zvýš", "přidat na mzd", "přidat plat", "navýš", "zvýšení", "odměn", "bonus", "prémi")) return `${num ? `${Number(num).toLocaleString("cs-CZ")} Kč` : "Navýšení"} beru jako návrh. ${c.yesterdayResult !== null && c.yesterdayResult < 0 ? "Teď ale prodejna není v plusu, takže s tím počkáme, až se čísla zlepší." : "Pošli mi k tomu krátké zdůvodnění (výkon, spolehlivost) a do konce měsíce ti dám vědět."}`;
   if (has("nábor", "nabrat", "přijmout", "inzer", "nový zaměstnan", "nové lidi")) return `Nábor schvaluju${c.staffCount < 10 ? ", lidí máš opravdu málo" : ""}. Ber hlavně brigádníky na odpoledne a víkendy a každého nového HPP dej hned k trenérovi. Inzerát spusť přes Zaměstnance → nábor.`;
-  if (has("propust", "výpověď", "ukončit", "vyhodit")) return "S tím opatrně. Nejdřív s ním/ní promluv a udělej zápis. Pokud se to opakuje, pošli mi podklady a probereme to s HR – sám nic neukončuj.";
+  if (has("propust", "výpověď", "ukončit", "vyhodit")) return "Tohle bych nedělal ve spěchu. Nejdřív si s ním/ní v klidu promluv a udělej krátký zápis. Když se to bude opakovat, pošli mi podklady a probereme to spolu s HR.";
 
   // Problémy podle témat
   if (has("lidi", "personál", "chybí", "nemoc", "nemocn", "směn", "výpomoc", "brigád", "nestíhá", "málo lidí")) {
@@ -12247,17 +12274,17 @@ function bossReply(text: string, topic: string | undefined, c: BossCtx, history:
         `Jasně. Nejdřív ať ${D1.first} přeskládá plán, aby byla obsazená hlavní pokladna, 2 lidi z vedení a pekař. Na zbytek si půjč brigádníky z okolních prodejen a přesčasy ti v nejhorším schválím.`,
       ]);
   }
-  if (has("prošl", "datum", "expir", "čerstv", "plísň", "zkažen", "nahnil")) return `${c.expired ? `V systému vidím ${c.expired} položek po datu – ať je někdo hned vyřadí a zapíše do odpisů s důvodem. ` : ""}Do každé směny chci kontrolu čerstvosti – ať to dělá člověk se zaměřením Čerstvost. Čerstvé objednávej menší a častěji.`;
+  if (has("prošl", "datum", "expir", "čerstv", "plísň", "zkažen", "nahnil")) return `${c.expired ? `V systému vidím ${c.expired} položek po datu – ať je někdo hned vyřadí a zapíše do odpisů s důvodem. ` : ""}Pomůže, když bude v každé směně kontrola čerstvosti – ať to dělá člověk se zaměřením Čerstvost. Čerstvé objednávej menší a častěji.`;
   if (has("odpis")) return `${c.writeOffsYesterday ? `Včera byly odpisy ${money(c.writeOffsYesterday)}. ` : ""}Cíl je pod 1,5 % tržeb. Pošli mi protokol (Zásoby → Odpisy → Tisk) a napiš, co s tím uděláš – nejčastěji pomůže menší objednávka čerstvého a dřív zlevnit.`;
   if (has("zboží", "dodáv", "objedn", "sklad", "palet", "došl", "prázdn", "regál")) return `${c.outItems ? `Vidím, že ti teď chybí ${c.outItems} položek v regálu. ` : ""}Objednávej do 22:00 na ranní závoz podle doporučení v Objednávce zboží, a co hoří, dej expres. Když je zpoždění dodávky, napiš, co konkrétně chybí, a zkusím to sehnat z Vltavy.`;
-  if (has("pekár", "pečiv", "rohlík", "péct")) return "Pekárna musí být plná celý den, hlavně ráno a od 15:00. Ať peče jen člověk se zaměřením Pekárna, do pece dávej 4 druhy najednou a polotovary objednávej s rezervou.";
+  if (has("pekár", "pečiv", "rohlík", "péct")) return "Pekárna je nejlepší, když je plná celý den, hlavně ráno a od 15:00. Ať peče jen člověk se zaměřením Pekárna, do pece dávej 4 druhy najednou a polotovary objednávej s rezervou.";
   if (has("stížn", "zákazník", "reklamac", "fronta", "nepříjem")) return has("fronta", "pokladn")
-    ? "Fronty jsou pro mě priorita. Při víc než 3 lidech ve frontě musí někdo odběhnout na pokladnu 2–4 – nastav to u směny (₭ 2–4)."
+    ? "Fronty jsou pro zákazníky to nejhorší. Při víc než 3 lidech ve frontě musí někdo odběhnout na pokladnu 2–4 – nastav to u směny (₭ 2–4)."
     : `Zákazníkovi se omluv, vrať peníze a nabídni malou kompenzaci. Se zaměstnancem si promluv ty nebo ${D1.first} a pošli mi krátký zápis, ať to mám, kdyby to šlo výš.`;
-  if (has("ztrát", "tržb", "čísl", "finan", "náklad", "mzd", "rozpočet", "výsled", "peníz", "účet")) return `${pro}na účtu máš ${money(c.cash)}. ${c.yesterdayResult !== null && c.yesterdayResult < 0 ? "Potřebuju, abys stáhl mzdy ve slabých hodinách a hlídal odpisy." : "Drž to tak – hlavně plné pokladny ve špičce a čerstvé zboží bez odpisů."}`;
+  if (has("ztrát", "tržb", "čísl", "finan", "náklad", "mzd", "rozpočet", "výsled", "peníz", "účet")) return `${pro}na účtu máš ${money(c.cash)}. ${c.yesterdayResult !== null && c.yesterdayResult < 0 ? "Zkus stáhnout hodiny ve slabých časech a pohlídat odpisy, to se projeví nejrychlejc. Kdyby něco, projdeme to spolu." : "Drž to tak – hlavně plné pokladny ve špičce a čerstvé zboží bez odpisů."}`;
   if (has(D1.first.toLowerCase().slice(0, 4), "zástup")) return `${D1.dat} klidně deleguj víc – plán směn, zaučování nováčků a kontrolu zboží zvládne. Ty se drž čísel a lidí.`;
-  if (has("návštěv", "přijed", "zastav", "kontrol")) return "Zastavím se během týdne dopoledne. Chci vidět čistý vstup, plné ovoce a pekárnu, správné cenovky a obsazené pokladny podle plánu.";
-  if (has("školen", "zaučen", "trenér", "nováč")) return "Každý nový HPP musí mít trenéra a s ním být na směně, ať je za týden samostatný. Povinná školení ať si lidi dodělají i doma ve volnu.";
+  if (has("návštěv", "přijed", "zastav", "kontrol")) return "Rád se během týdne dopoledne zastavím. Projdeme spolu čistý vstup, plné ovoce a pekárnu, správné cenovky a obsazené pokladny podle plánu.";
+  if (has("školen", "zaučen", "trenér", "nováč")) return "Každý nový HPP by měl mít trenéra a chodit s ním na směny, ať je za týden samostatný. Povinná školení ať si lidi v klidu dodělají, klidně i v pracovní době.";
 
   // Obecně
   if (question) return any([
@@ -12266,8 +12293,8 @@ function bossReply(text: string, topic: string | undefined, c: BossCtx, history:
   ]);
   return any([
     "Díky za info. Co navrhuješ jako řešení?",
-    "Beru na vědomí. Dej vědět, jestli s tím potřebuješ pomoct, nebo to zvládneš sám.",
-    `Ok, díky. ${c.expired > 2 ? `Mimochodem – vidím ${c.expired} položek po datu, ať je někdo vyřadí.` : "Kdyby se to zhoršilo, ozvi se."}`,
+    "Díky za info. Dej vědět, jestli s tím chceš pomoct – rád se zapojím.",
+    `Ok, díky. ${c.expired > 2 ? `Jen drobnost – vidím ${c.expired} položek po datu, ať je někdo vyřadí, až bude chvilka.` : "Kdyby se to zhoršilo, ozvi se."}`,
   ]);
 }
 
@@ -20355,13 +20382,13 @@ function Game() {
     const late = (o.reprices ?? []).filter((r) => r.state === "Nové" && day > r.from + 1);
     if (late.length) {
       o = { ...o, reprices: (o.reprices ?? []).map((r) => (late.includes(r) ? { ...r, state: "Pozdě" as const } : r)) };
-      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Matyáši, centrála mi hlásí, že jsi nepotvrdil přecenění od ${dateOf(late[0].from)}. Ať jsou cenovky vyměněné a příště to potvrď včas.`, stamp, ms: Date.now() + devOffset(), topic: "Přecenění" }].slice(-400));
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Ahoj Matyáši, centrála mi píše, že ještě není potvrzené přecenění od ${dateOf(late[0].from)}. Mrkni prosím, jestli jsou cenovky vyměněné, a potvrď to, až budeš mít chvilku 🙂`, stamp, ms: Date.now() + devOffset(), topic: "Přecenění" }].slice(-400));
     }
     // 5) Report: v úterý Tomáš připomene chybějící pondělní report.
     const wk = mondayOf(day);
     if (weekdayIndex(day) === 1 && hour >= 9 && wk > (o.start ?? day) && !(o.reports ?? []).some((r) => r.week === wk) && !(o.nagged ?? []).includes(wk)) {
       o = { ...o, nagged: [...(o.nagged ?? []), wk].slice(-20) };
-      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: "Matyáši, nemám od tebe pondělní report. Pošli ho prosím ještě dnes (Kancelář → Report pro Tomáše).", stamp, ms: Date.now() + devOffset(), topic: "Report" }].slice(-400));
+      setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: "Ahoj Matyáši, ještě mi nedorazil pondělní report. Kdybys ho dnes stihl poslat, budu rád (Kancelář → Report pro Tomáše).", stamp, ms: Date.now() + devOffset(), topic: "Report" }].slice(-400));
     }
     setOffice(o);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -20558,12 +20585,12 @@ function Game() {
     const v = visitCur;
     if (!v.findings.length) {
       setMgmt((o) => mgmtXp({ ...o, visits: (o.visits ?? []).map((x) => (x.id === v.id ? { ...x, state: "Hotovo" as const, fixedN: 0, xp: 20 } : x)) }, 20, "Návštěva Tomáše bez připomínek"));
-      bossSays("Prošel jsem celou prodejnu a nemám co vytknout 👏 Takhle to chci vidět pořád. Pozdravuj tým.", "Návštěva");
+      bossSays("Prošel jsem celou prodejnu a nemám co vytknout 👏 Paráda, pozdravuj tým.", "Návštěva");
       addEvent("🚶", "green", "Tomáš odjel – bez připomínek", "+20 XP");
       return;
     }
     setMgmt((o) => ({ ...o, visits: (o.visits ?? []).map((x) => (x.id === v.id ? { ...x, state: "Opravuje se" as const } : x)) }));
-    bossSays(`Díky za provedení prodejnou. Co chci mít opravené do zítřka ${pad(v.dueAbs % 24)}:00:\n${v.findings.map((f) => `• ${f.area}: ${f.text}`).join("\n")}\nZítra se přijdu podívat.`, "Návštěva");
+    bossSays(`Díky za provedení prodejnou, je to fajn. Pár drobností, které by bylo dobré opravit do zítřka ${pad(v.dueAbs % 24)}:00:\n${v.findings.map((f) => `• ${f.area}: ${f.text}`).join("\n")}\nZítra se zastavím, jak to dopadlo.`, "Návštěva");
     addEvent("🚶", "gold", `Tomáš odjel – ${v.findings.length} ${czPlural(v.findings.length, "připomínka", "připomínky", "připomínek")}`, `Opravit do zítřka ${pad(v.dueAbs % 24)}:00 · Řízení → Návštěva Tomáše`);
     setNotice(`Tomáš odjel. Máš ${v.findings.length} ${czPlural(v.findings.length, "připomínku", "připomínky", "připomínek")} k opravě do zítřka (Řízení → Návštěva Tomáše).`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -20610,7 +20637,7 @@ function Game() {
         const why: Record<string, string> = { plneni: `tržby jen na ${me.plneni.toFixed(1).replace(".", ",")} % prognózy`, wo: `odpisy ${me.wo.toFixed(1).replace(".", ",")} %`, wait: `čekání u pokladen ${me.wait.toFixed(1).replace(".", ",")} min`, sick: `nemocnost ${me.sick.toFixed(1).replace(".", ",")} %` };
         bossSays(me.rank === 1
           ? `Žebříček regionu za minulý týden: ${STORE_SHORT} je PRVNÍ 🥇 Gratuluju celému týmu! Pořadí: ${top}.`
-          : lastP ? `Žebříček regionu za minulý týden: ${STORE_SHORT} je POSLEDNÍ (${me.rank}. z ${rows.length}). Tohle nechci vidět – hlavně ${why[worst.k]}. Pošli mi do středy, co s tím uděláš. Pořadí: ${top}.`
+          : lastP ? `Žebříček regionu za minulý týden: ${STORE_SHORT} je POSLEDNÍ (${me.rank}. z ${rows.length}). Nevadí, zvedneme to – nejvíc pomůže zlepšit ${why[worst.k]}. Pošli mi do středy, jak bys to chtěl udělat. Pořadí: ${top}.`
           : `Žebříček regionu za minulý týden: ${STORE_SHORT} ${me.rank}. z ${rows.length}. Nejvíc tě táhne dolů ${why[worst.k]}. Nahoře: ${top}.`, "Žebříček");
         addEvent("🏆", me.rank <= 3 ? "green" : lastP ? "red" : "gold", `Žebříček regionu: ${me.rank}. místo`, `${rows.length} prodejen · ${me.pts} bodů`);
         o = mgmtXp(o, me.rank === 1 ? 40 : me.rank <= 3 ? 20 : lastP ? -25 : 0, `Žebříček regionu: ${me.rank}. místo`);
@@ -20702,7 +20729,7 @@ function Game() {
       const name = nameOf(f.empId);
       o = { ...o, fraud: null, lastFraud: day, probes: [...(o.probes ?? []), { id: crypto.randomUUID(), empId: f.empId, name, day, dueAbs: absHour, state: "Prokázáno" as const, loss: f.loss, byTomas: true, result: "Centrála při kontrole storen našla, že po zaplacení stornuje položky a peníze si nechává." }] };
       o = mgmtXp(o, -25, `Podvod na pokladně našla centrála (${name})`);
-      bossSays(`Matyáši, centrála při kontrole storen našla podvod u ${name} – škoda zatím asi ${money(f.loss)}. Proč sis toho nevšiml v kontrole pokladních? Vyřeš to s ${name.split(" ")[0]} ještě dnes.`, "Pokladny");
+      bossSays(`Matyáši, centrála při kontrole storen našla podvod u ${name} – škoda zatím asi ${money(f.loss)}. Takové věci se špatně hledají, ale zkus se na kontroly pokladních teď víc zaměřit. Vyřeš to prosím s ${name.split(" ")[0]} ještě dnes.`, "Pokladny");
       addEvent("!", "red", `Centrála našla podvod: ${name}`, `Škoda ${money(f.loss)} · Řízení → Kontrola pokladních`);
     }
     // 6) Rozvoj lidí: kurz, Tomášovo schválení, učení na směnách a připravenost.
@@ -20720,7 +20747,7 @@ function Game() {
         const st = devSteps(q, e, workedOf(e.id, q.start)).filter((s) => s.key !== "tomas");
         const yes = st.every((s) => s.ok) && e.performance >= 85;
         q = yes ? { ...q, tomasAbs: undefined, done: { ...q.done, tomas: day } } : { ...q, tomasAbs: undefined, tomasNo: day };
-        bossSays(yes ? `${e.name} na vedoucího směny? Jo, souhlasím 👍 Výsledky má dobré. Klidně ho/ji povyš, až uznáš za vhodné.` : `S ${e.name} bych ještě počkal – chci vidět lepší výkon (teď ${e.performance} %). Zkus to znovu za týden.`, "Rozvoj");
+        bossSays(yes ? `${e.name} na vedoucího směny? Jo, souhlasím 👍 Výsledky má dobré. Klidně ho/ji povyš, až uznáš za vhodné.` : `S ${e.name} bych ještě chvilku počkal – výkon je teď ${e.performance} %, ať se trochu zlepší. Zkus to znovu za týden.`, "Rozvoj");
       }
       // Učí se na směnách po boku vedoucích (vyhodnotí se jednou denně po zavíračce).
       if (q.done.talk && hour >= 21 && q.tick !== day) {
@@ -20752,7 +20779,7 @@ function Game() {
       const place = pick(REG_PLACES);
       const topics = pickN(REG_TOPICS, 3);
       o = { ...o, meetings: [...(o.meetings ?? []), { id: crypto.randomUUID(), day: nm, announced: day, place, topics, tasks: [] }].slice(-12) };
-      bossSays(`Ahoj Matyáši, ${nm === day ? "dnes" : `v ${weekdayOf(nm).toLowerCase()} ${dateOf(nm)}`} v 10:00 je porada manažerů regionu (${place}). Témata: ${topics.join(", ")}. Připrav si čísla, rozdám úkoly.`, "Porada");
+      bossSays(`Ahoj Matyáši, ${nm === day ? "dnes" : `v ${weekdayOf(nm).toLowerCase()} ${dateOf(nm)}`} v 10:00 je porada manažerů regionu (${place}). Témata: ${topics.join(", ")}. Vezmi si čísla, ať to máme rychle.`, "Porada");
     }
     o = { ...o, meetings: (o.meetings ?? []).map((m) => {
       if (m.held || day < m.day || (day === m.day && hour < 10)) return m;
@@ -20760,7 +20787,7 @@ function Game() {
       const promoEnd = campaignRuns(m.day, m.day + 10).some((r) => r.until >= m.day && r.until <= m.day + 7);
       const pool = (Object.keys(REG_TASKS) as RegTaskKind[]).filter((k) => (k !== "nastupce" || !activeDev) && (k !== "akce" || promoEnd));
       const tasks: RegTask[] = pickN(pool, 3).map((kind) => { const due = m.day + pick([5, 7, 9]); return { id: crypto.randomUUID(), kind, due, text: REG_TASKS[kind](dateOf(due)), state: "Zadáno" as const }; });
-      bossSays(`Díky za účast na poradě. Úkoly pro ${STORE_SHORT}:\n${tasks.map((t) => `• ${t.text}`).join("\n")}\nNesplněné úkoly půjdou do měsíčního hodnocení.`, "Porada");
+      bossSays(`Díky za účast na poradě. Úkoly pro ${STORE_SHORT}:\n${tasks.map((t) => `• ${t.text}`).join("\n")}\nKdyby s něčím byla potíž, napiš.`, "Porada");
       officeMail("Region Jih – Tomáš Buřič", `Zápis z porady manažerů ${dateOf(m.day)}`, `Ahoj,\n\nzápis z porady manažerů regionu Jih (${m.place}). Témata: ${m.topics.join(", ")}.\n\nÚkoly pro prodejnu ${MY_STORE}:\n${tasks.map((t) => `• ${t.text}`).join("\n")}\n\nPlnění hlídám průběžně (Řízení → Porada manažerů).\n\nTomáš`, "Vysoká");
       addEvent("☰", "gold", "Porada manažerů regionu", `${tasks.length} úkolů pro prodejnu`);
       return { ...m, held: true, tasks };
@@ -20800,7 +20827,7 @@ function Game() {
     results.forEach(({ t, ok, note }) => {
       o = mgmtXp(o, ok ? 15 : -15, `Úkol z porady manažerů ${ok ? "splněn" : "nesplněn"}: ${t.text}`.slice(0, 120));
       addEvent("☰", ok ? "green" : "red", `Úkol z porady ${ok ? "splněn" : "nesplněn"}`, `${t.text}${note ? ` (${note})` : ""}`.slice(0, 160));
-      bossSays(ok ? `Vidím splněný úkol z porady: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)} 👍` : `Matyáši, úkol z porady není splněný: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)}${note ? ` (${note})` : ""}. Promítne se to do hodnocení.`, "Porada");
+      bossSays(ok ? `Vidím splněný úkol z porady: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)} 👍` : `Matyáši, úkol z porady není splněný: ${t.text.charAt(0).toLowerCase()}${t.text.slice(1)}${note ? ` (${note})` : ""}. Zkus to prosím dotáhnout, započítá se to do hodnocení.`, "Porada");
     });
     // 8) Návštěva Tomáše: první za den–dva, pak zhruba každé 1,5–2 týdny; někdy se ohlásí, někdy ne.
     if (o.nextVisit == null) o = { ...o, nextVisit: day * 24 + 10 + Math.floor(Math.random() * 6), nextAnnounce: chance(0.6) };
@@ -20830,7 +20857,7 @@ function Game() {
       const xp = bad.length ? -Math.min(40, bad.length * 8) : 25;
       o = mgmtXp({ ...o, visits: (o.visits ?? []).map((v) => (v.id === due.id ? { ...v, state: "Hotovo" as const, findings: fixed, fixedN: n, xp } : v)) }, xp, `Návštěva Tomáše: opraveno ${n}/${fixed.length}`);
       bossSays(bad.length
-        ? `Kontrola po včerejší návštěvě: opraveno ${n} z ${fixed.length}. Pořád nesedí: ${bad.map((f) => f.text.split(".")[0].toLowerCase()).join("; ")}. Zapisuju si to do hodnocení.`
+        ? `Kontrola po včerejší návštěvě: opraveno ${n} z ${fixed.length}. Ještě zbývá: ${bad.map((f) => f.text.split(".")[0].toLowerCase()).join("; ")}. Dotáhni to prosím, ať to máme hotové.`
         : `Kontrola po včerejší návštěvě: všechno opravené 👍 Díky, přesně tak.`, "Návštěva");
       addEvent("🚶", bad.length ? "red" : "green", `Tomáš zkontroloval opravy: ${n}/${fixed.length}`, bad.length ? `${bad.length} neopraveno · ${xp} XP` : `+${xp} XP`);
     }
@@ -21704,7 +21731,7 @@ function Game() {
         // Slabá noc = přestavba se protáhne o noc (nejvýš na 5 nocí).
         if (pct < 80 && x.nights < 5) {
           x = { ...x, nights: x.nights + 1 };
-          setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Matyáši, v noci na přestavbě bylo málo lidí${lead ? "" : " a chyběl vedoucí"}. Protáhne se to o noc a prodejna pojede déle v omezeném režimu.`, stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
+          setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Matyáši, v noci na přestavbě bylo trochu málo lidí${lead ? "" : " a chyběl vedoucí"}, takže se to protáhne o noc. Nevadí, zkusme na další noc přidat lidi a dotáhneme to.`, stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
         }
       }
       }
@@ -21718,7 +21745,7 @@ function Game() {
           addEvent("⌂", "green", "Přestavba prodejny dokončena", "Dva týdny bude nová prodejna lákat víc zákazníků");
         } else if (x.nagDay !== day) {
           x = { ...x, nagDay: day };
-          setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Noci jsou odpracované, ale v prodejně pořád chybí: ${missing.map((q) => q.text.toLowerCase()).join(", ")}. Dodělej to ve stavěcím režimu, dokud to nebude, jedeme v omezeném provozu.`, stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
+          setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: `Noci jsou odpracované, ale v prodejně pořád chybí: ${missing.map((q) => q.text.toLowerCase()).join(", ")}. Dodělej to prosím ve stavěcím režimu – do té doby pojedeme v omezeném provozu. Kdybys potřeboval lidi, ozvi se.`, stamp, ms: Date.now() + devOffset(), topic: "Přestavba" }].slice(-400));
         }
       }
       return x;
@@ -22991,10 +23018,10 @@ function Game() {
         const text = score >= 85
           ? `Hodnocení za ${m}. měsíc: ${score}/100 👏 Výborná práce celé prodejny. Posílám bonus ${money(reward)} pro tým – rozděl ho, jak uznáš za vhodné.`
           : score >= 75
-            ? `Hodnocení za ${m}. měsíc: ${score}/100. Dobré, posílám malý bonus ${money(reward)}.${weak.length ? ` Příště chci lepší: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}.` : ""}`
+            ? `Hodnocení za ${m}. měsíc: ${score}/100. Dobré, posílám malý bonus ${money(reward)}.${weak.length ? ` Ještě je kam růst: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}.` : ""}`
             : score >= 60
-              ? `Hodnocení za ${m}. měsíc: ${score}/100. Průměr, žádný bonus. Hlavně: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ") || "drobnosti všude"}. Chci vidět zlepšení.`
-              : `Hodnocení za ${m}. měsíc: ${score}/100. Tohle je slabé a dostáváš ode mě písemnou výtku. Problém: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}. Příští měsíc to chci výrazně lepší, jinak to budeme řešit výš.`;
+              ? `Hodnocení za ${m}. měsíc: ${score}/100. Solidní základ, tentokrát bez bonusu. Zaměřil bych se hlavně na: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ") || "drobnosti všude"}. Věřím, že příště to bude lepší 💪`
+              : `Hodnocení za ${m}. měsíc: ${score}/100. Tenhle měsíc se moc nepovedl, musím ti k tomu bohužel dát písemnou výtku. Nejvíc to táhlo dolů: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}. Sedneme si k tomu spolu a dáme to dohromady – rád pomůžu.`;
         O = { ...O, evals: [...(O.evals ?? []).slice(-11), { month: m, day: dh, score, items, reward, text }] };
         if (reward) { money_ += reward; tx(dh, "Příjem", "Bonus od regionu", reward, `Hodnocení ${m}. měsíce: ${score}/100`, `${pad(h)}:00`); }
         bossNew.push({ id: crypto.randomUUID(), from: "boss", text, stamp: tStamp, ms: Date.now() + bossNew.length, topic: "Hodnocení" });

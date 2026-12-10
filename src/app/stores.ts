@@ -58,6 +58,11 @@ export const STORE: StoreProfile = STORES[readActiveStore()];
 // Klíče společné pro všechny prodejny (kariéra, vzhled, nastavení prohlížeče).
 const GLOBAL_KEYS = new Set([ACTIVE_STORE_KEY, "sms-career-v1", "sms-idb-keys", "sms-unsynced", "sms-dev-offset", "sms-plan-layout", "sms-theme", "sms-terminal-user"]);
 
+export const isGlobalKey = (key: string) => GLOBAL_KEYS.has(key);
+// Patří uložený klíč aktivní prodejně? (Kohinoor = bez předpony, ostatní „sms-@…/“.)
+export const isActiveStoreKey = (key: string, store: StoreProfile = STORE) =>
+  !key.startsWith("sms-") || GLOBAL_KEYS.has(key) ? true : store.prefix ? key.startsWith(`sms-${store.prefix}`) : !key.startsWith("sms-@");
+
 export function keyFor(key: string, store: StoreProfile = STORE): string {
   if (!store.prefix || !key.startsWith("sms-") || GLOBAL_KEYS.has(key) || key.startsWith("sms-@")) return key;
   return `sms-${store.prefix}${key.slice(4)}`;
