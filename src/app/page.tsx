@@ -13,6 +13,8 @@ import { EMPTY_SHOP, isShop, REGULARS, MODS, ShopPage } from "./prodejna";
 import type { ShopState, ModId, ForecastDay, NightRow } from "./prodejna";
 import { EMPTY_FUN, isFun, CHALLENGES, FUN_BADGES, challengesFor, gradeOf, FunPage, ShiftBar, FUN_CSS } from "./fun";
 import type { FunState, ChallengeId, ShiftTask } from "./fun";
+import { CO_STATE_KEY, CO_SNAP_KEY, CO_ACT_KEY, CO_DEFAULT, isCoAction, CoPanel } from "./cohrac";
+import type { CoState, CoSnap, CoAction, CoMsg, CoHole } from "./cohrac";
 import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing } from "./StoreMap";
 import type { HaccpRec } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
@@ -12489,6 +12491,20 @@ const matchOfferShift = (t: string, shifts: Shift[]): Shift | null => {
 type ChatPending = { id: string; contactId: string; text: string; dueMs: number };
 type ChatContact = { id: string; name: string; role: string; about: string; personality: string; areas: Category[]; kind: "lead" | "emp"; brig?: boolean };
 const isPlainObject = (x: unknown) => !!x && typeof x === "object" && !Array.isArray(x);
+/* Spoluhráč (cohrac.tsx): když zástupkyni hraje skutečný člověk, hra za ni nepíše žádné zprávy.
+ * Nové zprávy „od ní“ projdou jen s id „co-…“ (poslala je opravdu ona z /lucie). */
+const CO_HUMAN: { id: string | null } = { id: null };
+function coFilterChats(prev: Record<string, ChatMsg[]>, next: Record<string, ChatMsg[]>, hid: string): Record<string, ChatMsg[]> {
+  let out: Record<string, ChatMsg[]> | null = null;
+  for (const cid of Object.keys(next)) {
+    const list = next[cid];
+    if (list === prev[cid]) continue;
+    const old = new Set((prev[cid] ?? []).map((m) => m.id));
+    const bad = (m: ChatMsg) => !old.has(m.id) && m.from === "them" && !m.sys && !m.id.startsWith("co-") && (m.who === hid || (cid === hid && !m.who));
+    if (list.some(bad)) { out = out ?? { ...next }; out[cid] = list.filter((m) => !bad(m)); }
+  }
+  return out ?? next;
+}
 const BOSS_CHAT = "boss";
 const chatContacts = (staff: Employee[]): ChatContact[] => {
   const out: ChatContact[] = [];
@@ -16419,7 +16435,7 @@ const NAV_GROUPS: NavGroup[] = [
   { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Kariéra", page: "Kariéra" }, { label: "Výzvy a šichta", page: "Výzvy" }] },
   { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "◈", label: "Minihry", tabs: [{ label: "Minihry", page: "Minihry" }] },
-  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Rozhovory a příběhy", page: "Rozhovory" }] },
+  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
   { icon: "☑", label: "Provoz", tabs: [{ label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Denní report", page: "Reporty" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }] },
@@ -16774,7 +16790,16 @@ function Game() {
   const bossInflight = useRef<Set<string>>(new Set());
   const [bossSeen, setBossSeen] = usePersisted<number>("sms-boss-seen-v1", 0, (x) => typeof x === "number");
   // WhatsApp s Lenkou a vedoucími.
-  const [chats, setChats, chatsReady] = usePersisted<Record<string, ChatMsg[]>>("sms-chats-v1", {}, isPlainObject);
+  const [chats, setChatsRaw, chatsReady] = usePersisted<Record<string, ChatMsg[]>>("sms-chats-v1", {}, isPlainObject);
+  const setChats: typeof setChatsRaw = (u) => setChatsRaw((prev) => {
+    const next = typeof u === "function" ? u(prev) : u;
+    return CO_HUMAN.id ? coFilterChats(prev, next, CO_HUMAN.id) : next;
+  });
+  // Spoluhráč: zástupkyni manažera hraje skutečný člověk na /lucie (viz cohrac.tsx).
+  const [co, setCo, coReady] = usePersisted<CoState>(CO_STATE_KEY, CO_DEFAULT, isPlainObject);
+  const [coSnap, setCoSnap] = usePersisted<CoSnap | null>(CO_SNAP_KEY, null, (x) => x === null || isPlainObject(x));
+  const coId = co.on ? MARKETA_ID : null;
+  CO_HUMAN.id = coId;
   const [chatPending, setChatPending] = usePersisted<ChatPending[]>("sms-chat-pending-v1", [], Array.isArray);
   const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [], Array.isArray);
   const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
@@ -18300,6 +18325,7 @@ function Game() {
     const ms = Date.now() + devOffset();
     setChats((c) => ({ ...c, [cid]: [...(c[cid] ?? []), { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms }].slice(-300) }));
     setChatList((l) => (l.includes(cid) ? l : [cid, ...l]));
+    if (cid === coId) return; // odpoví skutečný člověk z /lucie
     const on = chatOnDuty(cid);
     setChatPending((l) => [...l, { id: crypto.randomUUID(), contactId: cid, text, dueMs: ms + (on ? 10000 + Math.random() * 20000 : 60000 + Math.random() * 120000) }]);
   };
@@ -18539,6 +18565,7 @@ function Game() {
     onDuty ? "Teď jsi v práci na směně." : "Teď nejsi v práci (píšeš z domu nebo z volna).",
   ];
   const queueLead = (items: Omit<LeadPending, "id">[]) => {
+    items = items.filter((x) => x.who !== CO_HUMAN.id);
     if (items.length) setLeadPending((l) => [...l, ...items.map((x) => ({ ...x, id: crypto.randomUUID() }))]);
   };
   const postLeadSys = (texts: string[], grp = LEAD_GROUP) => {
@@ -18601,7 +18628,7 @@ function Game() {
   const sendLeadGroup = (text: string, grp = LEAD_GROUP) => {
     const ms = Date.now() + devOffset();
     setChats((c) => ({ ...c, [grp]: [...(c[grp] ?? []), { id: crypto.randomUUID(), from: "me" as const, text, stamp, ms }].slice(-400) }));
-    const mem = grp === MGR_GROUP ? mgrMembers() : leadMembers();
+    const mem = (grp === MGR_GROUP ? mgrMembers() : leadMembers()).filter((c) => c.id !== coId);
     if (!mem.length) return;
     const tn = normCz(text);
     const it = parseChat(text, products);
@@ -18877,7 +18904,7 @@ function Game() {
   /* --- Zástupkyně (Lenka, Markéta) řídí provoz, když jsou na směně – stejně jako ty --- */
   // Díry ve směnách, report pro Tomáše, předávky, výpomoc, průšvihy, odpisy a stavy, nábor brigádníků, školení a porady.
   // Co udělají, napíšou do skupiny Vedení a každá věc ti přidá XP do kariéry.
-  const depOnDuty = () => DEPUTY_IDS.map((id) => staff.find((e) => e.id === id))
+  const depOnDuty = () => DEPUTY_IDS.filter((id) => id !== coId).map((id) => staff.find((e) => e.id === id))
     .filter((e): e is Employee => !!e && e.terminatedDay == null && dutyIds.has(e.id) && isPresent(e));
   const hhmm = (m: number) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
   useEffect(() => {
@@ -18885,7 +18912,7 @@ function Game() {
     if ({ ...DEFAULT_AUTO, ...autoSettings }.deputyAuto === false) return;
     const deps = depOnDuty();
     // Docházku (díry ve směnách) řeší i z domu – když nejsou na směně, mají volno nebo dovolenou.
-    const allDeps = DEPUTY_IDS.map((id) => staff.find((e) => e.id === id)).filter((e): e is Employee => !!e && e.terminatedDay == null);
+    const allDeps = DEPUTY_IDS.filter((id) => id !== coId).map((id) => staff.find((e) => e.id === id)).filter((e): e is Employee => !!e && e.terminatedDay == null);
     if (!allDeps.length) return;
     const gapDeps = deps.length ? deps : allDeps;
     const gapDep = (i = 0) => gapDeps[i % gapDeps.length];
@@ -21892,6 +21919,184 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [day, hour, clockReady, safePlan, ops.till]);
   const logSim = (list: TermAction[]) => { if (list.length) setSimActs((l) => [...l, ...list].sort((a, b) => a.at - b.at).slice(-TERM_SIM_MAX)); };
+  /* --- Spoluhráč: úkony skutečné zástupkyně z /lucie a snímek toho, co vidí --- */
+  const [coActs, setCoActs] = useState<CoAction[]>([]);
+  const coSeenRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!co.on) return;
+    let alive = true;
+    const key = keyFor(CO_ACT_KEY);
+    const read = async () => {
+      const local = async (): Promise<unknown> => { try { return await readLocalBig(key); } catch { return null; } };
+      let value: unknown = null;
+      if (supabase) {
+        try {
+          const { data, error } = await supabase.from("app_state").select("value").eq("store_id", STORE_ID).eq("key", key).limit(1);
+          value = error ? await local() : ((data ?? []) as { value: unknown }[])[0]?.value ?? null;
+        } catch { value = await local(); }
+      } else value = await local();
+      if (!alive || !Array.isArray(value)) return;
+      const list = value.filter(isCoAction);
+      setCoActs((cur) => (cur.length === list.length && cur[cur.length - 1]?.id === list[list.length - 1]?.id ? cur : list));
+    };
+    void read();
+    const id = window.setInterval(() => { void read(); }, 6000);
+    const onStorage = (e: StorageEvent) => { if (e.key === key) void read(); };
+    const onChan = (e: MessageEvent) => { if (e.data?.key === key) void read(); };
+    window.addEventListener("storage", onStorage);
+    syncChan?.addEventListener("message", onChan);
+    return () => { alive = false; window.clearInterval(id); window.removeEventListener("storage", onStorage); syncChan?.removeEventListener("message", onChan); };
+  }, [co.on]);
+  useEffect(() => {
+    if (!co.on || !coReady || !chatsReady || !staffReady || !dayPlansReady || !clockReady) return;
+    const done = new Set(co.applied);
+    const fresh = coActs.filter((a) => !done.has(a.id) && !coSeenRef.current.has(a.id));
+    if (!fresh.length) return;
+    fresh.forEach((a) => coSeenRef.current.add(a.id));
+    const hid = MARKETA_ID;
+    const me = staff.find((e) => e.id === hid);
+    const first = D2.first;
+    let c2: CoState = { ...co, applied: [...co.applied, ...fresh.map((a) => a.id)].slice(-400) };
+    const log = (text: string, pts = 0) => { c2 = { ...c2, points: c2.points + pts, log: [...(c2.log ?? []), { ms: Date.now() + devOffset(), text }].slice(-60) }; };
+    const addMsg = (cid: string, m: ChatMsg) => setChatsRaw((c) => ({ ...c, [cid]: [...(c[cid] ?? []), m].slice(-400) }));
+    fresh.forEach((a, i) => {
+      const ms = Date.now() + devOffset() + i;
+      if (a.type === "ping") { c2 = { ...c2, lastSeen: Math.max(c2.lastSeen ?? 0, a.at) }; return; }
+      c2 = { ...c2, lastSeen: Math.max(c2.lastSeen ?? 0, a.at) };
+      if (a.type === "msg") {
+        const text = a.text.trim().slice(0, 1200);
+        if (!text) return;
+        if (a.to === "dm") {
+          addMsg(hid, { id: `co-${a.id}`, from: "them", text, stamp, ms });
+          setChatList((l) => (l.includes(hid) ? l : [hid, ...l]));
+          addEvent("✆", "gold", `WhatsApp: ${D2.full}`, text.length > 90 ? `${text.slice(0, 90)}…` : text);
+        } else {
+          const grp = a.to === "lead" ? LEAD_GROUP : MGR_GROUP;
+          addMsg(grp, { id: `co-${a.id}`, from: "them", who: hid, text, stamp, ms });
+          addEvent("✆", "gold", `WhatsApp · ${grp === MGR_GROUP ? "Manažeři" : "Vedení"}: ${D2.full}`, text.length > 90 ? `${text.slice(0, 90)}…` : text);
+          // Někdo ze skupiny jí odpoví (vedoucí na směně úkol opravdu udělá).
+          const mem = (grp === MGR_GROUP ? mgrMembers() : leadMembers()).filter((c) => c.id !== hid && c.id !== MANAGER_ID);
+          const on = mem.filter((c) => chatOnDuty(c.id));
+          const who = on.length ? pick(on) : mem.length && chance(0.6) ? pick(mem) : null;
+          if (who) queueLead([{ who: who.id, grp, dueMs: ms + (chatOnDuty(who.id) ? 9000 + Math.random() * 15000 : 40000 + Math.random() * 60000), text: pick(["👍", "Jasně, beru 👌", "Ok, mrknu na to."]),
+            user: text, order: grp === LEAD_GROUP,
+            prompt: `Do skupiny napsala zástupkyně manažera ${D2.full} (je to poslední zpráva, ne Matyáš). Odpověz jí ty – krátce, 1–2 věty, neformálně. Když chce, ať se něco udělá, a ty jsi to udělal(a), řekni co konkrétně.` }]);
+        }
+        return;
+      }
+      if (a.type === "task") {
+        const t = c2.tasks.find((x) => x.id === a.taskId);
+        if (!t || t.state !== "Nový") return;
+        c2 = { ...c2, tasks: c2.tasks.map((x) => (x.id === t.id ? { ...x, state: a.state, note: a.note?.slice(0, 300), doneMs: ms } : x)) };
+        addMsg(hid, { id: `co-${a.id}`, from: "them", text: a.state === "Hotovo" ? `✅ Hotovo: ${t.text}${a.note ? `\n${a.note}` : ""}` : `⚠ Tohle nepůjde: ${t.text}${a.note ? `\n${a.note}` : ""}`, stamp, ms });
+        addEvent("📋", a.state === "Hotovo" ? "green" : "red", a.state === "Hotovo" ? `${first} splnila úkol` : `${first} vrátila úkol`, t.text);
+        log(`${a.state === "Hotovo" ? "Splnila" : "Vrátila"} úkol: ${t.text}`, a.state === "Hotovo" ? 10 : 0);
+        return;
+      }
+      if (a.type === "fill") {
+        const s0 = planOfDay(a.d).find((x) => x.id === a.shiftId);
+        const e = employees.find((x) => x.id === a.empId);
+        const fail = (why: string) => { log(`Nepovedlo se zapsat ${e?.name ?? "člověka"} do směny: ${why}`); };
+        if (!s0 || !e || a.d < day) return fail("směna už neplatí");
+        if (planOfDay(a.d).some((x) => x.members.some((m) => m.employeeId === e.id))) return fail("ten den už má směnu");
+        const issue = offerIssue(e, a.d, s0);
+        if (issue) return fail(issue.replace(/^mám /, "má ").replace(/^jsem /, "je "));
+        const ok = positionsFor(e, undefined, s0).map((x) => x.name);
+        const pos = (ok.includes(a.as as Position) ? a.as : ok[0]) as Position;
+        if (!pos) return fail("na tuhle směnu nemá vhodnou pozici");
+        let late: string | undefined;
+        if (a.d === day && !isOvernight(s0) && nowMin >= toMin(s0.start)) {
+          const fromMin = Math.ceil((nowMin + 45) / 30) * 30;
+          if (toMin(s0.end) - fromMin < 120) return fail("směna už skoro končí");
+          late = `${pad(Math.floor(fromMin / 60) % 24)}:${pad(fromMin % 60)}`;
+        }
+        const m: Member = { employeeId: e.id, position: pos, coversCash: false, ...(late ? { from: late, to: s0.end } : {}) };
+        setDayPlans((dp) => ({ ...dp, [String(a.d)]: (dp[String(a.d)] ?? plan).map((x) => (x.id === s0.id ? { ...x, members: [...x.members.filter((y) => y.employeeId !== e.id), m] } : x)) }));
+        const lab = `${a.d === day ? "dnes" : a.d === day + 1 ? "zítra" : `${weekdayOf(a.d).toLowerCase()} ${dateOf(a.d)}`} ${s0.name.toLowerCase()}`;
+        logFor(e.id, {}, `${first} tě zapsala na směnu: ${lab} ${late ?? s0.start}–${s0.end} (${pos})`);
+        addEvent("♙", "green", `${first} zapsala do směny ${e.name}`, `${lab} · ${pos.toLowerCase()}`);
+        log(`Zapsala ${e.name} → ${lab} (${pos.toLowerCase()})`, 3);
+      }
+    });
+    if (me && fresh.some((a) => a.type !== "ping")) { /* body a log jsou v c2 */ }
+    setCo(c2);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coActs, co.on, coReady, chatsReady, staffReady, dayPlansReady, clockReady]);
+  // Snímek pro /lucie – co skutečná zástupkyně vidí. Přepíše se, jen když se něco změní.
+  const coSnapRef = useRef("");
+  useEffect(() => {
+    if (!coReady || !chatsReady || !staffReady || !dayPlansReady || !clockReady) return;
+    if (!co.on) { if (coSnap?.on) setCoSnap({ ...coSnap, on: false }); return; }
+    const hid = MARKETA_ID;
+    const me = staff.find((e) => e.id === hid);
+    const nm = (id?: string) => (id === MANAGER_ID ? "Matyáš" : staff.find((e) => e.id === id)?.name ?? "Kolega");
+    const tm = (ms: number) => new Date(ms).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" });
+    const mapMsgs = (cid: string, list: ChatMsg[] = []): CoMsg[] => list.slice(-60).map((m) => ({
+      id: m.id, ms: m.ms, time: `${new Date(m.ms).toLocaleDateString("cs-CZ", { day: "numeric", month: "numeric" })} ${tm(m.ms)}`, text: m.text,
+      from: m.sys ? "sys" : m.from === "me" ? "boss" : m.who === hid || (cid === hid && !m.who) ? "me" : "other",
+      who: m.sys ? "" : m.from === "me" ? "Matyáš" : m.who === hid || (cid === hid && !m.who) ? D2.first : nm(m.who),
+    }));
+    const dayLab = (d: number) => `${d === day ? "Dnes" : d === day + 1 ? "Zítra" : weekdayOf(d)} ${dateOf(d)}`;
+    // Díry ve směnách na týden dopředu (i úplně prázdné směny – rozpis může dělat ona).
+    const holes: CoHole[] = [];
+    for (let d = day; d < day + 7 && holes.length < 24; d++) {
+      const st = d === day ? employees : expectedForDay(employees, leaves, d, loans);
+      planOfDay(d).filter((s) => !s.inventory).forEach((s0) => {
+        if (d === day && !isOvernight(s0) && nowMin >= toMin(s0.end) - 120) return;
+        const cov = coverageOf(s0.members, st, needsOf(s0));
+        const miss = cov.missing.filter((x) => x.label !== "pokladny 2–4");
+        if (!miss.length) return;
+        const want = miss.map((x) => x.position).filter((x): x is Position => !!x);
+        const cands = st
+          .filter((e) => isPresent(e) && e.terminatedDay == null && e.id !== MANAGER_ID && e.id !== hid && !e.guestOf && !e.external && (e.hiredDay ?? 1) <= d)
+          .filter((e) => !planOfDay(d).some((x) => x.members.some((m) => m.employeeId === e.id)))
+          .map((e) => {
+            if (offerIssue(e, d, s0)) return null;
+            const ok = positionsFor(e, undefined, s0).map((x) => x.name);
+            const as = want.find((w) => ok.includes(w)) ?? (ok.includes("Krabicování / doplňování") ? "Krabicování / doplňování" : ok.includes("Brigádník") ? "Brigádník" : ok[0]);
+            if (!as) return null;
+            let wk = 0;
+            for (let k = mondayOf(d); k < mondayOf(d) + 7; k++) {
+              const s2 = planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
+              const mm = s2?.members.find((m) => m.employeeId === e.id);
+              if (s2 && mm) wk += memberHours(s2, mm);
+            }
+            const fits = want.includes(as as Position);
+            return { e, as, wk, fits };
+          })
+          .filter((x): x is { e: Employee; as: Position; wk: number; fits: boolean } => !!x)
+          .sort((a2, b2) => Number(b2.fits) - Number(a2.fits) || a2.wk - b2.wk || b2.e.performance - a2.e.performance)
+          .slice(0, 10)
+          .map((x) => ({ id: x.e.id, name: x.e.name, as: x.as, note: `${x.e.contract}${x.e.role ? ` · ${x.e.role}` : ""} · tento týden ${Math.round(x.wk)} h` }));
+        holes.push({ d, dayLabel: dayLab(d), shiftId: s0.id, shift: s0.name, time: `${s0.start}–${s0.end}`, missing: miss.map((x) => `${x.count}× ${x.label}`), cands });
+      });
+    }
+    const myShifts: CoSnap["myShifts"] = [];
+    for (let d = day; d < day + 7; d++) {
+      const s2 = planOfDay(d).find((x) => x.members.some((m) => m.employeeId === hid));
+      const mm = s2?.members.find((m) => m.employeeId === hid);
+      if (s2 && mm) myShifts.push({ label: dayLab(d), shift: s2.name, time: `${mm.from ?? s2.start}–${mm.to ?? s2.end}` });
+    }
+    const yRec = days.find((r) => r.day === day - 1);
+    const snap: CoSnap = {
+      v: 1, at: 0, on: true, pin: co.pin, store: MY_STORE, date: `${weekdayOf(day)} ${dateOf(day)}`, day, clock, open: isOpenHour(hour),
+      me: { name: D2.full, first: D2.first, role: me?.role ?? "Zástupce manažera", onDuty: dutyIds.has(hid), shiftToday: myShifts[0]?.label.startsWith("Dnes") ? `${myShifts[0].shift} ${myShifts[0].time}` : null },
+      boss: "Matyáš Tibitanzl", myShifts,
+      team: activeShifts.flatMap((sh) => sh.members.map((m) => ({ name: nm(m.employeeId), pos: m.position, shift: sh.name, here: dutyIds.has(m.employeeId) }))).slice(0, 30),
+      stats: {
+        out: products.filter((p) => levelOf(p, day) === "out").length, low: products.filter((p) => levelOf(p, day) === "low").length,
+        expired: products.filter((p) => levelOf(p, day) === "expired").length, queue: tillLive ? Math.max(0, tillLive.need - tillLive.open) : 0,
+        revenueYesterday: yRec ? yRec.revenue : null, customersToday: today.customers, revenueToday: Math.round(today.revenue),
+      },
+      chats: { dm: mapMsgs(hid, chats[hid]), lead: mapMsgs(LEAD_GROUP, chats[LEAD_GROUP]), mgr: mapMsgs(MGR_GROUP, chats[MGR_GROUP]) },
+      tasks: co.tasks.slice(-40), holes, applied: co.applied.slice(-200), points: co.points, news: (co.log ?? []).slice(-15),
+    };
+    const sig = JSON.stringify(snap);
+    if (sig === coSnapRef.current) return;
+    coSnapRef.current = sig;
+    setCoSnap({ ...snap, at: Date.now() });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [co, chats, absHour, minute - (minute % 5), dayPlans, plan, employees, leaves, coReady, chatsReady, staffReady, dayPlansReady, clockReady]);
   const termSeen = useRef(new Set<string>());
   useEffect(() => {
     let alive = true;
@@ -25472,6 +25677,8 @@ function Game() {
                   ? "Předpověď tržeb na týden, štamgasti, modernizace od centrály a noční příjem před akčními dny."
                   : activePage === "Výzvy"
                   ? "Tři výzvy na každý den, večerní vysvědčení se známkou, odznaky a šichta – 15 minut naplno."
+                  : activePage === "Spoluhráč"
+                  ? `${D2.full} může hrát jako skutečný člověk na svém mobilu – píše ti, plní úkoly a doplňuje směny.`
                   : activePage === "Rozhovory"
                   ? "Lidé za tebou chodí s prosbami a problémy, telefon zvoní a občas se rozjede delší příběh. Tvoje rozhodnutí mají následky."
                   : activePage === "Minihry"
@@ -25533,6 +25740,16 @@ function Game() {
                   rescue={<RescuePanel rescue={ops.rescue} day={day} dateOf={dateOf} freshName={freshName} />} />
               ) : activePage === "Můj den" ? (
                 (() => { const b = buildBrief(); return <MyDayPage title={b.title} sub={b.sub} sections={b.sections} autoOpen={autoSettings.briefing !== false} setAutoOpen={(v) => setAutoSettings((x) => ({ ...x, briefing: v }))} />; })()
+              ) : activePage === "Spoluhráč" ? (
+                <CoPanel st={co} name={D2.full} first={D2.first} dbOn={!!supabase} day={day} dateOf={dateOf}
+                  onToggle={(on) => { setCo((c) => ({ ...c, on })); addEvent("👤", "gold", on ? `${D2.full} teď hraje jako skutečný člověk` : `${D2.full} je zase řízená hrou`, on ? "Přihlásí se na adrese /lucie" : ""); }}
+                  onPin={(pin) => setCo((c) => ({ ...c, pin }))}
+                  onAdd={(text, due) => {
+                    const t = { id: crypto.randomUUID(), text, day, ms: Date.now() + devOffset(), due, state: "Nový" as const };
+                    setCo((c) => ({ ...c, tasks: [...c.tasks, t].slice(-80) }));
+                    setChatsRaw((c) => ({ ...c, [MARKETA_ID]: [...(c[MARKETA_ID] ?? []), { id: `co-t-${t.id}`, from: "me" as const, text: `📋 Nový úkol: ${text}`, stamp, ms: t.ms }].slice(-300) }));
+                  }}
+                  onRemove={(id) => setCo((c) => ({ ...c, tasks: c.tasks.filter((t) => t.id !== id) }))} />
               ) : activePage === "Rozhovory" ? (
                 <PeoplePage st={ppl} staff={persons} nameOf={nameOf} day={day} dateOf={dateOf} together={pplTogether}
                   onOpen={(id) => setTalkOpen(id)} onCallBack={(id) => { setTalk(id, { state: "open" }); setTalkOpen(id); }} onAccuse={accuse} />
