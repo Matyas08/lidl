@@ -21,7 +21,7 @@ export type StoreProfile = {
 
 const P = (full: string, dat: string, acc: string, ins: string): PersonNames => {
   const first = full.split(" ")[0];
-  return { full, first, dat, acc, ins, female: /a$/.test(first) };
+  return { full, first, dat, acc, ins, female: /[ae]$/.test(first) };
 };
 
 export const STORES: Record<StoreId, StoreProfile> = {
@@ -35,7 +35,7 @@ export const STORES: Record<StoreId, StoreProfile> = {
   vltava: {
     id: "vltava", name: "ČB – Vltava", city: "České Budějovice", prefix: "@vltava/",
     dep1: P("Šárka Linhartová", "Šárce", "Šárku", "Šárkou"),
-    dep2: P("Kamila Lhotáková", "Kamile", "Kamilu", "Kamilou"),
+    dep2: P("Lucie Pilařová", "Lucii", "Lucii", "Lucií"), // od 10. 12. 2026 místo Kamily Lhotákové (ta je vedoucí směny)
     tech: P("Radek Koubek", "Radkovi", "Radka", "Radkem"),
     km: { "ČB – Kohinoor": 4, "Srubec": 8, "Týn nad Vltavou": 30, "Trhové Sviny": 27, "Vodňany": 27, "Písek": 49, "Vimperk": 67 },
   },
