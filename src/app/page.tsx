@@ -16492,22 +16492,19 @@ function MgmtPage(props: {
   );
 }
 
-// Hlavní menu: 8 skupin, každá má své záložky (stránky). Nastavení a terminál jsou dole u profilu.
+// Hlavní menu: 7 skupin, každá má své záložky (stránky). Terminál a Nastavení jsou pod menu v jednom řádku.
 type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab; mg?: MgmtTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
+const mgTab = (t: MgmtTab, label: string = t): NavTab => ({ label, page: "Řízení", mg: t });
+const ofTab = (t: OfficeTab, label: string = t): NavTab => ({ label, page: "Kancelář", office: t });
 const NAV_GROUPS: NavGroup[] = [
-  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Kariéra", page: "Kariéra" }, { label: "Výzvy a šichta", page: "Výzvy" }] },
-  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Přestavba", page: "Přestavba" }] },
-  { icon: "◈", label: "Minihry", tabs: [{ label: "Minihry", page: "Minihry" }] },
-  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
+  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }, { label: "Výzvy a šichta", page: "Výzvy" }] },
+  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Minihry", page: "Minihry" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
+  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
-  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }] },
-  { icon: "☑", label: "Provoz", tabs: [{ label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Denní report", page: "Reporty" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }] },
-  { icon: "✎", label: "Kancelář", tabs: OFFICE_TABS.map((t) => ({ label: t, page: "Kancelář", office: t })) },
-  { icon: "◎", label: "Řízení", tabs: MGMT_TABS.map((t) => ({ label: t, page: "Řízení", mg: t })) },
-  { icon: "🗀", label: "Dokumenty", tabs: [{ label: "Dokumenty", page: "Dokumenty" }] },
+  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Převody zboží"), ofTab("Přecenění")] },
+  { icon: "✎", label: "Kancelář", tabs: [{ label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), ofTab("Porada vedoucích"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
   { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
-  { icon: "♧", label: "Statistiky", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }] },
 ];
 // Ikony menu (čárové SVG, barva podle textu).
 const NAV_SVG: Record<string, string> = {
@@ -16535,6 +16532,24 @@ function NavIcon({ name, fallback }: { name: string; fallback?: string }) {
     </svg>
   );
 }
+// Krátký popis pod nadpisem pro záložky, které sdílejí jednu stránku.
+const TAB_DESC: Record<string, string> = {
+  "Žebříček regionu": "Jak si stojíš proti ostatním prodejnám regionu Jih.",
+  "Prognóza": "Odhad prodeje na příští týden podle historie a akcí.",
+  "Akce z letáku": "Příprava a vyhodnocení akcí z letáku.",
+  "Kontrola pokladních": "Storna, podezřelé transakce a manka pokladních.",
+  "Rozvoj lidí": "Plán rozvoje a nástupnictví – koho připravuješ na vedoucího nebo zástupce.",
+  "Porada manažerů": "Porady manažerů regionu s úkoly od Tomáše.",
+  "Návštěva Tomáše": "Tomáš přijede na prodejnu – připrav se a oprav, co najde.",
+  "Výkazy k podpisu": "Docházkové listy za měsíc k podpisu – nepodepsané zdrží výplaty.",
+  "Report pro Tomáše": "Týdenní report pro regionálního manažera.",
+  "Porada vedoucích": "Porada s vedoucími – úkoly, které opravdu udělají.",
+  "Převody zboží": "Převody zboží mezi prodejnami.",
+  "Přecenění": "Přecenění od centrály a výměna cenovek.",
+  "Pokladny a fronty": "Otevřené pokladny, fronty a uzávěrka pokladen.",
+  "Předávka směny": "Předávka mezi ranní a odpolední směnou.",
+  "Kontroly": "Kontroly zvenku – audit, ČOI, hygiena, kontrolní nákupy.",
+};
 const SETTINGS_GROUP: NavGroup = { icon: "⚙", label: "Nastavení", tabs: [{ label: "Nastavení", page: "Nastavení" }] };
 const groupOfPage = (page: string): NavGroup => NAV_GROUPS.find((g) => g.tabs.some((t) => t.page === page)) ?? SETTINGS_GROUP;
 
@@ -17080,8 +17095,9 @@ function Game() {
   // Neuzavřený minulý měsíc se připomíná jen první týden nového měsíce.
   const prevMonthOpen = curMonth > 1 && day <= firstDayOf(curMonth) + 6 && !(ops.months ?? []).some((x) => x.month === curMonth - 1) && payrolls.some((x) => x.month === curMonth - 1);
   // Menu: aktivní skupina a záložka, odznaky po záložkách.
-  const activeGroup = groupOfPage(activePage);
-  const activeTab = activeGroup.tabs.find((t) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab) && (!t.mg || t.mg === mgmtTab)) ?? activeGroup.tabs.find((t) => t.page === activePage);
+  const tabMatch = (t: NavTab) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab) && (!t.mg || t.mg === mgmtTab);
+  const activeGroup = NAV_GROUPS.find((g) => g.tabs.some(tabMatch)) ?? groupOfPage(activePage);
+  const activeTab = activeGroup.tabs.find(tabMatch) ?? activeGroup.tabs.find((t) => t.page === activePage);
   const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); setActivePage(t.page); };
   const pplBadgeRef = useRef(0);
   const navBadge = (t: NavTab): number => {
@@ -25325,14 +25341,15 @@ function Game() {
             );
           })}
           <div aria-hidden="true" style={{ height: 1, background: "rgba(255,255,255,.12)", margin: "8px 10px" }} />
-          <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none", whiteSpace: "nowrap" }} title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně">
-            <span className="nav-icon"><NavIcon name="Terminál" /></span>
-            <span>Terminál TC56 ↗</span>
-          </a>
-          <button className={`nav-item ${activePage === "Nastavení" ? "active" : ""}`} onClick={() => setActivePage("Nastavení")} style={{ whiteSpace: "nowrap" }} title="Nastavení automatiky prodejny">
-            <span className="nav-icon"><NavIcon name="Nastavení" /></span>
-            <span>Nastavení</span>
-          </button>
+          <div style={{ display: "flex", gap: 4 }}>
+            <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně">
+              <span className="nav-icon"><NavIcon name="Terminál" /></span>
+              <span>Zebra ↗</span>
+            </a>
+            <button className={`nav-item ${activePage === "Nastavení" ? "active" : ""}`} onClick={() => setActivePage("Nastavení")} style={{ whiteSpace: "nowrap", flex: "0 0 auto", width: "auto" }} title="Nastavení" aria-label="Nastavení">
+              <span className="nav-icon"><NavIcon name="Nastavení" /></span>
+            </button>
+          </div>
         </nav>
 
         <div className="sidebar-bottom">
@@ -25808,11 +25825,11 @@ function Game() {
                   : activePage === "Přestavba"
                   ? "Přestavba prodejny podle nového planogramu od centrály: noční party a změny ve stavěcím režimu mapy."
                   : activePage === "Řízení"
-                  ? "Řízení prodejny: žebříček regionu Jih, prognóza prodeje, akce z letáku, kontrola pokladních, rozvoj lidí a porady manažerů s Tomášem."
+                  ? (TAB_DESC[mgmtTab] ?? "")
                   : activePage === "Kancelář"
-                  ? "Papírování manažera: výkazy k podpisu, týdenní report pro Tomáše, porady vedoucích s úkoly, převody zboží mezi prodejnami a přecenění od centrály."
+                  ? (TAB_DESC[officeTab] ?? "")
                   : activePage === "Provoz"
-                  ? "Každodenní práce vedoucích směn: pokladny a fronty, uzávěrka pokladen, předávka směny a kontroly zvenku."
+                  ? (TAB_DESC[opsTab] ?? "Každodenní práce vedoucích směn: pokladny a fronty, uzávěrka pokladen, předávka směny a kontroly zvenku.")
                   : activePage === "Uzávěrka měsíce"
                   ? "Potvrzení docházky za měsíc – hodiny, přesčasy, nemoci, dovolené a bonusy jako podklady pro mzdy."
                   : activePage === "Reporty"
