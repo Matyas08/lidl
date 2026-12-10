@@ -1729,7 +1729,6 @@ p {
   background: #f2f4f7;
   color: #98a2b3;
 }
-@import "tailwindcss";
 
 /* ========================================
    STORE MANAGER SIMULATOR
@@ -3434,4 +3433,199 @@ p {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 14px;
+}
+
+/* ========================================
+   VZHLED 2.0 (prosinec 2026)
+   Stejné rozložení a funkce, jen čistší a přehlednější:
+   písmo Inter, měkčí karty, výraznější menu, lepivá horní lišta.
+   Každá prodejna má vlastní barvu akcentu (Kohinoor modrá, Vltava tyrkysová).
+======================================== */
+
+:root {
+  --background: #f3f5f9;
+  --border: #e4e8ef;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --sidebar: #0f1623;
+  --sidebar-muted: #9aa6b8;
+  --accent: #3b82f6;
+  --accent-soft: rgb(59 130 246 / 16%);
+  --radius: 14px;
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 5%), 0 1px 3px rgb(16 24 40 / 4%);
+  --shadow-md: 0 6px 18px rgb(16 24 40 / 7%);
+}
+.app-shell.store-vltava {
+  --accent: #14b8a6;
+  --accent-soft: rgb(20 184 166 / 16%);
+}
+
+body {
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.005em;
+}
+h1 { font-weight: 800; letter-spacing: -0.02em; }
+h2, h3 { font-weight: 700; letter-spacing: -0.01em; }
+
+/* --- menu vlevo --- */
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  background: linear-gradient(180deg, #111a2b 0%, #0c121d 100%);
+  border-right: 1px solid rgb(255 255 255 / 4%);
+  scrollbar-width: thin;
+  scrollbar-color: #2a3446 transparent;
+}
+.brand-mark {
+  background: linear-gradient(135deg, var(--accent), #1e3a8a);
+  border-radius: 12px;
+  box-shadow: 0 6px 16px var(--accent-soft);
+  letter-spacing: -0.02em;
+}
+.store-switcher {
+  width: 100%;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 4%);
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.store-switcher:hover { background: rgb(255 255 255 / 8%); border-color: var(--accent); }
+.store-icon { background: var(--accent-soft); color: var(--accent); border-radius: 10px; }
+.nav-caption { color: #6b778a; }
+.nav-item {
+  position: relative;
+  border-radius: 10px;
+  font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.nav-item:hover { background: rgb(255 255 255 / 6%); }
+.nav-item.active {
+  background: var(--accent-soft);
+  color: #ffffff;
+  font-weight: 600;
+}
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  top: 9px;
+  bottom: 9px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: var(--accent);
+}
+.nav-badge { background: var(--accent); box-shadow: 0 0 0 3px rgb(15 22 35 / 60%); }
+.campaign-card { border-color: rgb(255 255 255 / 8%); background: rgb(255 255 255 / 4%); border-radius: 12px; }
+.campaign-icon { background: var(--accent-soft); color: var(--accent); }
+.progress-value { background: var(--accent); }
+.avatar { background: linear-gradient(135deg, var(--accent), #1e3a8a); }
+.profile { border-top-color: rgb(255 255 255 / 8%); }
+
+/* --- horní lišta --- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgb(255 255 255 / 82%);
+  backdrop-filter: saturate(160%) blur(10px);
+  -webkit-backdrop-filter: saturate(160%) blur(10px);
+}
+.icon-button { border-radius: 10px; transition: background 0.15s ease, border-color 0.15s ease; }
+.icon-button:hover { border-color: #cfd6e2; }
+.live-indicator { background: #ecfdf3; color: #067647; }
+
+/* --- karty a panely --- */
+.panel {
+  border-color: var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 0.2s ease;
+}
+.panel:hover { box-shadow: var(--shadow-md); }
+.stat-card { border-radius: var(--radius); }
+.stat-icon { border-radius: 12px; }
+.panel-heading h2 { font-size: 17px; }
+.eyebrow { color: var(--primary); }
+.eyebrow-line { background: var(--primary); border-radius: 2px; }
+
+/* --- tlačítka --- */
+.start-button, .skip-button, .text-button, .row-action { border-radius: 10px; }
+.start-button {
+  box-shadow: 0 1px 2px rgb(16 24 40 / 10%), inset 0 1px 0 rgb(255 255 255 / 12%);
+  transition: background 0.15s ease, transform 0.08s ease, box-shadow 0.15s ease;
+}
+.start-button:hover { box-shadow: 0 4px 12px rgb(37 99 235 / 28%); }
+.start-button:active, .skip-button:active { transform: translateY(1px); }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+input, select, textarea { border-radius: 9px; }
+
+/* --- tabulky zaměstnanců --- */
+.employee-row { transition: background 0.12s ease; }
+.employee-row:hover { background: #f8fafc; }
+.table-header { letter-spacing: 0.06em; color: #667085; }
+
+/* --- posuvníky --- */
+* { scrollbar-width: thin; scrollbar-color: #c7cfdb transparent; }
+
+/* --- přestup: rozloučení s prodejnou --- */
+.farewell-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(8 12 20 / 62%);
+  backdrop-filter: blur(3px);
+}
+.farewell-modal {
+  width: min(620px, 100%);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #ffffff;
+  box-shadow: 0 30px 70px rgb(0 0 0 / 35%);
+}
+.farewell-head {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 20px 22px;
+  background: linear-gradient(120deg, #0f2a5c, #2563eb);
+  color: #ffffff;
+}
+.farewell-head h2 { margin: 0; color: #ffffff; }
+.farewell-head p { margin: 2px 0 0; color: rgb(255 255 255 / 80%); }
+.farewell-list { display: flex; flex-direction: column; gap: 10px; padding: 18px 22px; overflow-y: auto; background: #e9eef3; }
+.farewell-msg {
+  align-self: flex-start;
+  max-width: 88%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 13px;
+  border-radius: 4px 14px 14px 14px;
+  background: #ffffff;
+  box-shadow: var(--shadow-sm);
+  font-size: 13.5px;
+}
+.farewell-msg b { color: #0f766e; font-size: 12px; }
+.farewell-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--border); }
+
+@media (max-width: 900px) {
+  .sidebar { position: static; height: auto; }
+  .nav-item.active::before { display: none; }
 }

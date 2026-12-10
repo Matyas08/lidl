@@ -22,6 +22,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createClient } from "@supabase/supabase-js";
+import { STORE, keyFor } from "../stores";
 
 /* ================================================================== */
 /*  Databáze                                                           */
@@ -29,10 +30,11 @@ import { createClient } from "@supabase/supabase-js";
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const STORE_ID = process.env.NEXT_PUBLIC_STORE_ID || "prodejna-014";
-const STORE_LABEL = `PRODEJNA ${(STORE_ID.match(/\d+/) || ["014"])[0]}`;
+const STORE_LABEL = `PRODEJNA ${(STORE_ID.match(/\d+/) || ["014"])[0]}${STORE.id === "vltava" ? " · VLTAVA" : ""}`;
 const db = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
-const K = {
+// Klíče aktivní prodejny (po přestupu na ČB Vltava má každá prodejna svá data – viz stores.ts).
+const K_RAW = {
   actions: "sms-terminal-actions-v1", // úkony z terminálu (zapisuje terminál, čte hra)
   records: "sms-terminal-records-v1", // úkoly a zprávy (jen terminál)
   applied: "sms-terminal-applied-v1", // které úkony už hra zpracovala (zapisuje hra)
@@ -52,6 +54,7 @@ const K = {
   layout: "sms-store-layout-v1", // rozložení prodejny (regály) – „Kde to je?“
   papers: "sms-papers-v1", // papírování (zapisuje hra) – stažení výrobků z prodeje (recall)
 };
+const K = Object.fromEntries(Object.entries(K_RAW).map(([k, v]) => [k, keyFor(v)])) as typeof K_RAW;
 const USER_KEY = "sms-terminal-user";
 const SYNC_MS = 8000;
 const MAX_ACTIONS = 600;

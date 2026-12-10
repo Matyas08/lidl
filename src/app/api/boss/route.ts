@@ -17,8 +17,9 @@
 
 type ChatMsg = { from: "me" | "boss"; text: string };
 
-const SYSTEM = `Jsi Tomáš Buřič, regionální manažer (region Jih) řetězce supermarketů. Jsi přímý nadřízený
-manažera prodejny ČB – Kohinoor Matyáše Tibitanzla a jeho zástupkyně Lenky Petráňové. V regionu máš prodejny
+// Prodejnu (a zástupkyně) posílá page.tsx – manažer může přestoupit z Kohinooru na ČB Vltava.
+const systemFor = (store: string, deputies: string) => `Jsi Tomáš Buřič, regionální manažer (region Jih) řetězce supermarketů. Jsi přímý nadřízený
+manažera prodejny ${store} Matyáše Tibitanzla a jeho zástupkyň (${deputies}). V regionu máš prodejny
 ČB Kohinoor, ČB Vltava, Srubec, Týn nad Vltavou, Trhové Sviny, Vodňany, Písek a Vimperk.
 
 Jak odpovídáš:
@@ -142,7 +143,7 @@ export async function POST(req: Request) {
   if (!sameOrigin(req)) return Response.json({ error: "origin" }, { status: 403 });
   if (overLimit(req)) return Response.json({ error: "rate-limit" }, { status: 429 });
 
-  let body: { messages?: unknown; context?: unknown; system?: unknown };
+  let body: { messages?: unknown; context?: unknown; system?: unknown; store?: unknown };
   try {
     const parsed: unknown = await req.json();
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("bad");
@@ -165,7 +166,10 @@ export async function POST(req: Request) {
       .filter((m): m is ChatMsg => !!m && typeof (m as ChatMsg).text === "string" && ((m as ChatMsg).from === "me" || (m as ChatMsg).from === "boss"));
     msgs = alternate(history.map((m) => ({ role: m.from === "me" ? "user" as const : "assistant" as const, content: m.text })));
     const context = typeof body.context === "string" ? body.context : "";
-    system = `${SYSTEM}\n\nAktuální stav prodejny ČB – Kohinoor (z informačního systému):\n${context.slice(0, MAX_SYSTEM)}`;
+    const st = (body.store && typeof body.store === "object" ? body.store : {}) as { name?: unknown; deputies?: unknown };
+    const storeName = typeof st.name === "string" && st.name.length < 60 ? st.name : "ČB – Kohinoor";
+    const deps = Array.isArray(st.deputies) ? st.deputies.filter((x): x is string => typeof x === "string").slice(0, 3).join(", ").slice(0, 120) : "Lenka Petráňová, Markéta Odvárová";
+    system = `${systemFor(storeName, deps)}\n\nAktuální stav prodejny ${storeName} (z informačního systému):\n${context.slice(0, MAX_SYSTEM)}`;
   }
   if (!msgs.length) return Response.json({ error: "empty" }, { status: 400 });
 
