@@ -15519,7 +15519,7 @@ const EMPTY_CAREER: Career = { xp: 0, log: [], badges: {}, seen: [] };
 const RANKS: { name: string; xp: number; perk: string }[] = [
   { name: "Manažer prodejny", xp: 0, perk: "Začátek kariéry – ukaž, co umíš." },
   { name: "Zkušený manažer", xp: 250, perk: "Přidání po pohovoru do 2 500 Kč měsíčně (u brigádníků do 15 Kč/h) schvaluješ sám, bez Tomáše." },
-  { name: "Vedoucí manažer", xp: 700, perk: "Převody zboží bez poplatku za dopravu a okolní prodejny ti vyhoví častěji." },
+  { name: "Vedoucí manažer", xp: 700, perk: "Nový titul – v regionu tě berou jako zkušeného šéfa." },
   { name: "Top manažer regionu", xp: 1400, perk: "Bonus za měsíční hodnocení od Tomáše je o 20 % vyšší." },
   { name: "Zástupce oblastního manažera", xp: 2500, perk: "Povýšení! Jednorázová odměna 30 000 Kč pro prodejnu a nový titul. Prodejnu dál vedeš ty." },
 ];
@@ -16498,11 +16498,11 @@ type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const mgTab = (t: MgmtTab, label: string = t): NavTab => ({ label, page: "Řízení", mg: t });
 const ofTab = (t: OfficeTab, label: string = t): NavTab => ({ label, page: "Kancelář", office: t });
 const NAV_GROUPS: NavGroup[] = [
-  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }, { label: "Výzvy a šichta", page: "Výzvy" }] },
-  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Minihry", page: "Minihry" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
+  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }] },
+  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
-  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Převody zboží"), ofTab("Přecenění")] },
+  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
   { icon: "✎", label: "Kancelář", tabs: [{ label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), ofTab("Porada vedoucích"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
   { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
 ];
@@ -16544,7 +16544,6 @@ const TAB_DESC: Record<string, string> = {
   "Výkazy k podpisu": "Docházkové listy za měsíc k podpisu – nepodepsané zdrží výplaty.",
   "Report pro Tomáše": "Týdenní report pro regionálního manažera.",
   "Porada vedoucích": "Porada s vedoucími – úkoly, které opravdu udělají.",
-  "Převody zboží": "Převody zboží mezi prodejnami.",
   "Přecenění": "Přecenění od centrály a výměna cenovek.",
   "Pokladny a fronty": "Otevřené pokladny, fronty a uzávěrka pokladen.",
   "Předávka směny": "Předávka mezi ranní a odpolední směnou.",
@@ -21220,7 +21219,8 @@ function Game() {
     const open = hour >= OPEN_FROM && hour < OPEN_TO;
     const byId = new Map(persons.map((p) => [p.id, p]));
     const notes: string[] = [];
-    if (!st.relSeeded && persons.length >= 6) st = { ...st, rel: seedRelations(persons, day, STORE.id), relSeeded: true };
+    // Vztahy „Kdo s kým (ne)může“ jsou na přání vypnuté – nic se nevytváří, hádky ani kamarádi na směně nejsou.
+    if (st.rel.length) st = { ...st, rel: [] };
     const busy = (id: string) => st.talks.some((t) => t.empId === id && (t.state === "open" || t.state === "ringing"));
     if (open) {
       // Životní situace: nejvýš 3 otevřené rozhovory najednou.
@@ -21464,7 +21464,7 @@ function Game() {
   /* --- Etapa 4: štamgasti, předpověď tržeb, modernizace od centrály, noční příjem --- */
   const [shop, setShop, shopReady] = usePersisted<ShopState>("sms-shop-v1", EMPTY_SHOP, isShop);
   MODS_LIVE = shop.mods.filter((m) => m.state === "hotovo").map((m) => m.id);
-  const regulars = REGULARS[STORE.id] ?? [];
+  const regulars = (REGULARS[STORE.id] ?? []).slice(0, 0); // Štamgasti jsou na přání vypnutí.
   const NIGHT = "Noční příjem";
   const nightRows: NightRow[] = Array.from({ length: 10 }, (_, i) => day + 1 + i).filter((d) => isPromoDay(d)).map((d) => {
     const sh = planOfDay(d - 1).find((x) => x.name === NIGHT);
@@ -21559,8 +21559,9 @@ function Game() {
   const [shiftRun, setShiftRun] = useState<ShiftRun | null>(null);
   const funXp = (xp: number, text: string) => setMgmt((o) => mgmtXp(o, xp, text));
   const mgCount = (kind: string) => mgStats.log.filter((l) => l.kind === kind).length;
+  const FUN_ON = false; // Výzvy, známky, odznaky a šichta jsou na přání vypnuté.
   useEffect(() => {
-    if (!clockReady || !funReady || !productsReady || !mapStateReady || !pplReady) return;
+    if (!FUN_ON || !clockReady || !funReady || !productsReady || !mapStateReady || !pplReady) return;
     const key = `h${absHour}`;
     if (fun.seen.includes(key)) return;
     let st: FunState = { ...fun, seen: [...fun.seen, key].slice(-300) };
@@ -25070,8 +25071,6 @@ function Game() {
     if (failed) paper.push({ text: `${failed} nesplněných úkolů z porad`, tone: "red", go: goOffice("Porada vedoucích"), goLabel: "Porady" });
     const openT = (office.tasks ?? []).filter((t) => t.state === "Zadáno").length;
     if (openT) paper.push({ text: `${openT} úkolů z porad rozpracovaných`, tone: "gray", go: goOffice("Porada vedoucích"), goLabel: "Porady" });
-    const onWay = (office.transfers ?? []).filter((t) => t.state === "Na cestě" || t.state === "Čeká na odpověď").length;
-    if (onWay) paper.push({ text: `${onWay} ${czPlural(onWay, "převod", "převody", "převodů")} zboží běží`, tone: "gray", go: goOffice("Převody zboží"), goLabel: "Převody" });
     if (fixesInMonth(curMonth)) paper.push({ text: `${fixesInMonth(curMonth)} korektur docházky čeká`, tone: "gold", go: () => { setActivePage("Plán směn"); setShiftView("fix"); }, goLabel: "Korektury" });
 
     const store: BriefItem[] = [];
@@ -25278,7 +25277,6 @@ function Game() {
       <style>{MG_CSS}</style>
       <style>{PEOPLE_CSS}</style>
       <style>{FUN_CSS}</style>
-      {shiftRun && <ShiftBar startedAt={shiftRun.at} tasks={shiftTasks} onEnd={endShift} />}
       {ringing && !talkNow && <PhoneRing key={ringing.id} call={ringing} onAnswer={() => { setTalk(ringing.id, { state: "open" }); setTalkOpen(ringing.id); }} onMiss={() => setTalk(ringing.id, { state: "missed" })} />}
       {talkNow && talkNow.state !== "done" && <TalkModal talk={talkNow} onPick={(k) => resolveTalk(talkNow.id, k)} onClose={() => { if (talkNow.channel === "phone") setTalk(talkNow.id, { state: "missed" }); setTalkOpen(null); }} />}
       {mgOpen?.kind === "regal" && (() => { const p = products.find((x) => x.id === mgOpen.productId); return p ? <RestockGame product={p} warehouse={p.warehouse} freeSpace={p.max - p.shelf} onClose={() => setMgOpen(null)} onDone={(r) => mgDone.regal(r, p.id)} /> : null; })()}
@@ -25912,16 +25910,11 @@ function Game() {
                   }}
                   onRemove={(id) => setCo((c) => ({ ...c, tasks: c.tasks.filter((t) => t.id !== id) }))} onDecide={coDecide} />
               ) : activePage === "Rozhovory" ? (
-                <PeoplePage st={ppl} staff={persons} nameOf={nameOf} day={day} dateOf={dateOf} together={pplTogether}
+                <PeoplePage st={{ ...ppl, rel: [] }} staff={persons} nameOf={nameOf} day={day} dateOf={dateOf} together={[]}
                   onOpen={(id) => setTalkOpen(id)} onCallBack={(id) => { setTalk(id, { state: "open" }); setTalkOpen(id); }} onAccuse={accuse} />
               ) : activePage === "Prodejna" ? (
                 <ShopPage regulars={regulars} st={shop} day={day} forecast={forecast} nights={nightRows} mods={shop.mods}
                   onAddNight={addNight} onAcceptMod={acceptMod} onRejectMod={rejectMod} nameDay={(d) => `${weekdayOf(d)} ${dateOf(d)}`} />
-              ) : activePage === "Výzvy" ? (
-                <FunPage st={fun} day={day} nameDay={(d) => `${weekdayOf(d)} ${dateOf(d)}`} onStartShift={startShift} shiftRunning={!!shiftRun} mgPlays={mgStats.plays} />
-              ) : activePage === "Minihry" ? (
-                <MinigamesPage stats={mgStats} restock={mgRestockList} pallets={mgPallets.map((pl) => ({ id: pl.id, name: palName(pl) }))} fruit={mgFruit.length}
-                  onPlay={(kind, id) => setMgOpen({ kind, productId: kind === "regal" ? id : undefined, palletId: kind === "paleta" ? id : undefined })} />
               ) : activePage === "Kariéra" ? (
                 <>
                   <TransferCard moved={!!career.moved} back={!!career.back} onAccept={startTransfer} onSwitch={() => switchStore(otherStore)} onReturn={returnHome} />
