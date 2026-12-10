@@ -554,6 +554,70 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let flushing = false;
 let retryMs = 0;
 
+/* --- Velké úložiště v prohlížeči (IndexedDB) ---
+ * localStorage má jen ~5 MB. Když se do něj klíč nevejde, uloží se do IndexedDB (stovky MB) a v localStorage
+ * zůstane jen seznam takových klíčů (sms-idb-keys). Stejnou logiku má i Zebra (terminal/page.tsx), ať data vidí. */
+const IDB_KEYS = "sms-idb-keys";
+let idbKeys: Set<string> | null = null;
+function idbKeySet(): Set<string> {
+  if (!idbKeys) {
+    try { const r: unknown = JSON.parse(localStorage.getItem(IDB_KEYS) || "[]"); idbKeys = new Set(Array.isArray(r) ? r.filter((k): k is string => typeof k === "string") : []); }
+    catch { idbKeys = new Set(); }
+  }
+  return idbKeys;
+}
+const writeIdbKeys = () => { try { localStorage.setItem(IDB_KEYS, JSON.stringify(Array.from(idbKeySet()))); } catch { /* nic */ } };
+let idbP: Promise<IDBDatabase | null> | null = null;
+const idbOpen = (): Promise<IDBDatabase | null> => {
+  if (!idbP) idbP = new Promise((ok) => {
+    try {
+      const r = indexedDB.open("sms-store", 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore("kv"); };
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => ok(null);
+    } catch { ok(null); }
+  });
+  return idbP;
+};
+const idbGet = async (key: string): Promise<unknown> => {
+  const db = await idbOpen();
+  if (!db) return null;
+  return new Promise((ok) => { try { const q = db.transaction("kv").objectStore("kv").get(key); q.onsuccess = () => ok(q.result ?? null); q.onerror = () => ok(null); } catch { ok(null); } });
+};
+const idbSet = async (key: string, value: unknown): Promise<boolean> => {
+  const db = await idbOpen();
+  if (!db) return false;
+  return new Promise((ok) => { try { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(value, key); t.oncomplete = () => ok(true); t.onerror = () => ok(false); } catch { ok(false); } });
+};
+const idbDel = async (key: string) => {
+  const db = await idbOpen();
+  if (!db) return;
+  try { db.transaction("kv", "readwrite").objectStore("kv").delete(key); } catch { /* nic */ }
+};
+// Změny ve velkém úložišti oznamuje kanál (událost „storage“ funguje jen pro localStorage) – hra v jiné kartě i Zebra si je převezmou.
+const syncChan: BroadcastChannel | null = typeof window !== "undefined" && "BroadcastChannel" in window ? new BroadcastChannel("sms-sync") : null;
+const STORAGE_STATE = { failed: 0 }; // kolikrát se nepovedlo uložit ani do velkého úložiště
+function writeLocalBig(key: string, value: unknown) {
+  let json: string;
+  try { json = JSON.stringify(value); } catch { return; }
+  try {
+    localStorage.setItem(key, json);
+    if (idbKeySet().delete(key)) { writeIdbKeys(); void idbDel(key); }
+    return;
+  } catch { /* localStorage je plný → velké úložiště */ }
+  try { localStorage.removeItem(key); } catch { /* nic */ }
+  const s = idbKeySet();
+  if (!s.has(key)) { s.add(key); writeIdbKeys(); }
+  void idbSet(key, value).then((ok) => { if (ok) syncChan?.postMessage({ key }); else STORAGE_STATE.failed++; });
+}
+async function readLocalBig(key: string): Promise<unknown> {
+  if (idbKeySet().has(key)) return idbGet(key);
+  const saved = localStorage.getItem(key);
+  return saved ? JSON.parse(saved) : null;
+}
+let remoteEmpty = false; // databáze pro tuto prodejnu je úplně prázdná (první připojení) → data se do ní nahrají z prohlížeče
+let importing = false; // probíhá nahrání zálohy – nic jiného se neukládá
+
 // Klíče, jejichž poslední změna ještě není potvrzená databází. Přežije zavření stránky:
 // při dalším otevření se taková změna vezme z prohlížeče a pošle se znovu (jinak by ji přepsal starší stav z databáze).
 const UNSYNCED_KEY = "sms-unsynced";
@@ -615,10 +679,10 @@ async function flushSaves(closing = false) {
 
 // Zařadí hodnotu k uložení (prohlížeč hned, databáze dávkově). Stejnou hodnotu podruhé neukládá.
 function queueSave(key: string, value: unknown) {
-  if (storageLocked) return;
+  if (storageLocked || importing) return;
   if (lastQueued.has(key) && lastQueued.get(key) === value) return;
   lastQueued.set(key, value);
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* plné úložiště */ }
+  writeLocalBig(key, value);
   if (!supabase) return;
   remoteCache?.set(key, value);
   pendingSaves.set(key, value);
@@ -653,6 +717,7 @@ function loadRemote(): Promise<Map<string, unknown> | null> {
           return null;
         }
         remoteCache = new Map(((data ?? []) as { key: string; value: unknown }[]).map((r) => [r.key, r.value]));
+        remoteEmpty = remoteCache.size === 0;
         return remoteCache;
       } catch {
         console.warn("Supabase: načtení se nepovedlo, použije se záloha v prohlížeči");
@@ -666,18 +731,19 @@ function loadRemote(): Promise<Map<string, unknown> | null> {
 const storage = {
   async load(key: string): Promise<unknown> {
     const remote = await loadRemote();
-    const readLocal = (): unknown => {
-      const saved = localStorage.getItem(key);
-      return saved ? JSON.parse(saved) : null;
-    };
+    const readLocal = () => readLocalBig(key);
     let value: unknown = null;
     if (!remote) {
       // Bez databáze (nebo když je nedostupná) se použije záloha v prohlížeči.
-      value = readLocal();
+      value = await readLocal();
+    } else if (remoteEmpty) {
+      // První připojení databáze: je prázdná, tak se do ní nahraje dosavadní hra z prohlížeče (nezačíná se od nuly).
+      try { value = await readLocal(); } catch { value = null; }
+      if (value !== null) { pendingSaves.set(key, value); scheduleFlush(); }
     } else if (unsyncedKeys().has(key)) {
       // Změna z minula, kterou se nepodařilo odeslat: má přednost před databází a pošle se znovu.
       let local: unknown = null;
-      try { local = readLocal(); } catch { /* poškozená záloha */ }
+      try { local = await readLocal(); } catch { /* poškozená záloha */ }
       if (local !== null) {
         value = local;
         remote.set(key, local);
@@ -691,7 +757,7 @@ const storage = {
     } else {
       // Databáze je hlavní zdroj: když v ní záznam není, začíná se od nuly (ne ze zálohy v prohlížeči).
       value = remote.get(key) ?? null;
-      if (value !== null) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* plné úložiště */ } }
+      if (value !== null) writeLocalBig(key, value);
     }
     if (value !== null) lastQueued.set(key, value);
     return value;
@@ -706,6 +772,8 @@ const storage = {
     unsynced = new Set();
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     Object.keys(localStorage).filter((k) => k.startsWith("sms-")).forEach((k) => localStorage.removeItem(k));
+    idbKeys = new Set();
+    try { indexedDB.deleteDatabase("sms-store"); } catch { /* nic */ }
     if (supabase) {
       const { error } = await supabase.from("app_state").delete().eq("store_id", STORE_ID);
       if (error) throw new Error(error.message);
@@ -756,11 +824,107 @@ function usePersisted<T>(key: string, initial: T | (() => T), valid: (x: unknown
       setValue(parsed as T);
     };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    // Klíče ve velkém úložišti (IndexedDB) hlásí kanál sms-sync.
+    const onChan = (e: MessageEvent) => {
+      if (!e.data || e.data.key !== key || storageLocked) return;
+      void idbGet(key).then((parsed) => {
+        if (parsed == null || !valid(parsed)) return;
+        lastQueued.set(key, parsed);
+        setValue(parsed as T);
+      });
+    };
+    syncChan?.addEventListener("message", onChan);
+    return () => { window.removeEventListener("storage", onStorage); syncChan?.removeEventListener("message", onChan); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, ready]);
   return [value, setValue, ready] as const;
 }
+/* --- Záloha hry do souboru a obnova ze zálohy --- */
+async function backupData(): Promise<Record<string, unknown>> {
+  const data: Record<string, unknown> = {};
+  for (const k of Object.keys(localStorage)) {
+    if (!k.startsWith("sms-") || k === IDB_KEYS || k === UNSYNCED_KEY) continue;
+    try { data[k] = JSON.parse(localStorage.getItem(k) || "null"); } catch { /* nic */ }
+  }
+  for (const k of Array.from(idbKeySet())) data[k] = await idbGet(k);
+  liveValues.forEach((get, k) => { data[k] = get(); }); // nejčerstvější stav z běžící hry
+  return data;
+}
+async function downloadBackup() {
+  const data = await backupData();
+  const d = new Date();
+  const blob = new Blob([JSON.stringify({ app: "store-manager-simulator", v: 1, store: STORE_ID, at: d.toISOString(), data })], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `zaloha-prodejny-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function restoreBackup(text: string): Promise<string | null> {
+  let parsed: { app?: string; data?: Record<string, unknown> };
+  try { parsed = JSON.parse(text); } catch { return "Soubor není platná záloha (nejde přečíst)."; }
+  if (parsed.app !== "store-manager-simulator" || !parsed.data || typeof parsed.data !== "object") return "Tohle není záloha ze Store Manager Simulatoru.";
+  importing = true;
+  pendingSaves.clear();
+  const open = unsyncedKeys();
+  Object.entries(parsed.data).forEach(([k, v]) => {
+    if (!k.startsWith("sms-") || v == null) return;
+    writeLocalBig(k, v);
+    if (supabase) { pendingSaves.set(k, v); open.add(k); }
+  });
+  writeUnsynced();
+  await new Promise((r) => setTimeout(r, 300)); // dopsat velké úložiště
+  if (supabase) await flushSaves();
+  storageLocked = true; // po obnovení stránky se načte záloha
+  location.reload();
+  return null;
+}
+async function storageReport() {
+  let local = 0;
+  for (const k of Object.keys(localStorage)) local += (k.length + (localStorage.getItem(k) ?? "").length) * 2;
+  let usage = 0, quota = 0;
+  try { const e = await navigator.storage?.estimate?.(); usage = e?.usage ?? 0; quota = e?.quota ?? 0; } catch { /* nic */ }
+  return { local, big: idbKeySet().size, usage, quota, db: !!supabase, pending: pendingSaves.size, failed: STORAGE_STATE.failed };
+}
+function StoragePanel() {
+  const [rep, setRep] = useState<Awaited<ReturnType<typeof storageReport>> | null>(null);
+  const [msg, setMsg] = useState("");
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => { const run = () => { void storageReport().then(setRep); }; run(); const id = window.setInterval(run, 5000); return () => window.clearInterval(id); }, []);
+  const mb = (b: number) => `${(b / 1048576).toFixed(b < 1048576 ? 2 : 1).replace(".", ",")} MB`;
+  const localPct = rep ? Math.min(100, (rep.local / (5 * 1048576)) * 100) : 0;
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Úložiště a záloha</h2>
+          <p>{rep?.db ? "Hra se ukládá do databáze (Supabase) a zároveň do prohlížeče jako záloha – data vidí i Zebra na jiném zařízení." : "Hra se ukládá jen do tohoto prohlížeče. Co se nevejde do běžného úložiště (~5 MB), jde automaticky do velkého úložiště prohlížeče. Pro jistotu si občas stáhni zálohu."}</p>
+        </div>
+      </div>
+      {rep && (
+        <div className="coverage" style={{ marginBottom: 10 }}>
+          <div className={`coverage-item ${localPct > 85 ? "low" : ""}`}><span>Běžné úložiště</span><strong>{mb(rep.local)} z ~5 MB ({Math.round(localPct)} %)</strong></div>
+          <div className="coverage-item"><span>Velké úložiště</span><strong>{rep.big ? `${rep.big} ${czPlural(rep.big, "klíč", "klíče", "klíčů")}` : "nepoužito"}{rep.quota ? ` · prohlížeč ${mb(rep.usage)} z ${mb(rep.quota)}` : ""}</strong></div>
+          <div className={`coverage-item ${rep.db && rep.pending ? "low" : ""}`}><span>Databáze</span><strong>{rep.db ? (rep.pending ? `čeká ${rep.pending} změn na odeslání` : "vše uloženo ✓") : "nepřipojená"}</strong></div>
+          {rep.failed > 0 && <div className="coverage-item low"><span>Chyby ukládání</span><strong>{rep.failed}× – stáhni zálohu!</strong></div>}
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="start-button" onClick={() => { void downloadBackup(); setMsg("Záloha se stahuje – ulož si ji třeba na Google Disk."); }}>⬇ Stáhnout zálohu</button>
+        <button className="skip-button" onClick={() => fileRef.current?.click()}>⬆ Nahrát zálohu</button>
+        <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          if (!window.confirm("Nahrát zálohu? Současný stav hry se přepíše stavem ze zálohy.")) return;
+          void f.text().then(restoreBackup).then((err) => { if (err) setMsg(err); });
+        }} />
+      </div>
+      {msg && <p style={{ fontSize: 13, color: "#475467", marginBottom: 0 }}>{msg}</p>}
+    </div>
+  );
+}
+
 const isEmployeeList = (x: unknown) =>
   Array.isArray(x) &&
   x.every((item) =>
@@ -11238,6 +11402,8 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
         ))}
       </div>
 
+      <StoragePanel />
+
       <div className="panel subpage-panel">
         <div className="panel-heading">
           <div><h2>Začít znovu</h2><p>Smaže všechna data prodejny (zaměstnance, směny, finance, docházku, zásoby, zprávy i herní čas) v databázi i v prohlížeči.</p></div>
@@ -20884,14 +21050,14 @@ export default function Home() {
   useEffect(() => {
     let alive = true;
     const read = async () => {
-      const local = (): unknown => { try { return JSON.parse(localStorage.getItem(TERM_ACTIONS_KEY) || "null"); } catch { return null; } };
+      const local = async (): Promise<unknown> => { try { return await readLocalBig(TERM_ACTIONS_KEY); } catch { return null; } };
       let value: unknown = null;
       if (supabase) {
         try {
           const { data, error } = await supabase.from("app_state").select("value").eq("store_id", STORE_ID).eq("key", TERM_ACTIONS_KEY).limit(1);
-          value = error ? local() : ((data ?? []) as { value: unknown }[])[0]?.value ?? null;
-        } catch { value = local(); }
-      } else value = local();
+          value = error ? await local() : ((data ?? []) as { value: unknown }[])[0]?.value ?? null;
+        } catch { value = await local(); }
+      } else value = await local();
       if (!alive || !Array.isArray(value)) return;
       const list = value.filter(isTermAction);
       setTermActions((cur) => (cur.length === list.length && cur[cur.length - 1]?.id === list[list.length - 1]?.id ? cur : list));
@@ -20899,8 +21065,10 @@ export default function Home() {
     void read();
     const id = window.setInterval(() => { void read(); }, 10000);
     const onStorage = (e: StorageEvent) => { if (e.key === TERM_ACTIONS_KEY) void read(); };
+    const onChan = (e: MessageEvent) => { if (e.data?.key === TERM_ACTIONS_KEY) void read(); };
     window.addEventListener("storage", onStorage);
-    return () => { alive = false; window.clearInterval(id); window.removeEventListener("storage", onStorage); };
+    syncChan?.addEventListener("message", onChan);
+    return () => { alive = false; window.clearInterval(id); window.removeEventListener("storage", onStorage); syncChan?.removeEventListener("message", onChan); };
   }, []);
   useEffect(() => {
     if (!termReady || !productsReady || !clockReady) return;
@@ -20956,9 +21124,10 @@ export default function Home() {
         const n = Math.min(Math.max(0, Math.round(a.qty ?? 0)), p.shelf + p.warehouse);
         if (n > 0) {
           const reason = (WO_REASONS as readonly string[]).includes(a.reason ?? "") ? (a.reason as WoReason) : "Jiné";
-          loss += lossOf(p, n);
-          woList.push(woRecord(p, n, reason, who, day, clock, a.note));
-          addEvent("📱", "red", `Odpis: ${p.name}`, `${n} ks · ${reason} · ${who} · ${tag}`);
+          const central = a.ref === "central"; // vada zboží → jde za centrálou, nepočítá se do odpisů prodejny
+          if (!central) loss += lossOf(p, n);
+          woList.push(central ? { ...woRecord(p, n, reason, who, day, clock, `vada zboží – jde za centrálou${a.note ? ` · ${a.note}` : ""}`), central: true } : woRecord(p, n, reason, who, day, clock, a.note));
+          addEvent("📱", central ? "gold" : "red", `Odpis: ${p.name}`, `${n} ks · ${reason}${central ? " · za centrálou" : ""} · ${who} · ${tag}`);
         }
       } else if (a.type === "count") {
         if (!p) return;

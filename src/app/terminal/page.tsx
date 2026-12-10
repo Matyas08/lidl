@@ -57,11 +57,52 @@ const SYNC_MS = 8000;
 const MAX_ACTIONS = 600;
 const MAX_PHOTOS = 12;
 
-const readLocal = (key: string): unknown => {
-  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; }
+/* Úložiště v prohlížeči – stejné jako ve hře: co se nevejde do localStorage (~5 MB), je v IndexedDB „sms-store“
+ * a v localStorage je jen seznam takových klíčů (sms-idb-keys). Změny ve velkém úložišti hlásí kanál „sms-sync“. */
+const IDB_KEYS = "sms-idb-keys";
+const idbKeySet = (): string[] => { try { const r = JSON.parse(localStorage.getItem(IDB_KEYS) || "[]"); return Array.isArray(r) ? r : []; } catch { return []; } };
+let idbP: Promise<IDBDatabase | null> | null = null;
+const idbOpen = (): Promise<IDBDatabase | null> => {
+  if (!idbP) idbP = new Promise((ok) => {
+    try {
+      const r = indexedDB.open("sms-store", 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore("kv"); };
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => ok(null);
+    } catch { ok(null); }
+  });
+  return idbP;
+};
+const idbGet = async (key: string): Promise<unknown> => {
+  const db = await idbOpen();
+  if (!db) return null;
+  return new Promise((ok) => { try { const q = db.transaction("kv").objectStore("kv").get(key); q.onsuccess = () => ok(q.result ?? null); q.onerror = () => ok(null); } catch { ok(null); } });
+};
+const idbSet = async (key: string, value: unknown): Promise<boolean> => {
+  const db = await idbOpen();
+  if (!db) return false;
+  return new Promise((ok) => { try { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(value, key); t.oncomplete = () => ok(true); t.onerror = () => ok(false); } catch { ok(false); } });
+};
+const syncChan: BroadcastChannel | null = typeof window !== "undefined" && "BroadcastChannel" in window ? new BroadcastChannel("sms-sync") : null;
+const readLocal = async (key: string): Promise<unknown> => {
+  try {
+    if (idbKeySet().indexOf(key) >= 0) return await idbGet(key);
+    const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
 };
 const writeLocal = (key: string, value: unknown) => {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* plné úložiště */ }
+  let json = "";
+  try { json = JSON.stringify(value); } catch { return; }
+  try {
+    localStorage.setItem(key, json);
+    const ks = idbKeySet();
+    if (ks.indexOf(key) >= 0) localStorage.setItem(IDB_KEYS, JSON.stringify(ks.filter((k) => k !== key)));
+    return;
+  } catch { /* plné → velké úložiště */ }
+  try { localStorage.removeItem(key); } catch { /* nic */ }
+  const ks = idbKeySet();
+  if (ks.indexOf(key) < 0) { try { localStorage.setItem(IDB_KEYS, JSON.stringify(ks.concat(key))); } catch { /* nic */ } }
+  void idbSet(key, value).then((ok) => { if (ok && syncChan) syncChan.postMessage({ key }); });
 };
 async function readRemote(keys: string[]): Promise<Record<string, unknown> | null> {
   if (!db) return null;
@@ -267,6 +308,35 @@ const BAKE_LAST = 19 * 60; // poslední pečení v 19:00:00
 const bakeClosed = () => { const d = new Date(nowMs()); return d.getHours() * 60 + d.getMinutes() + (d.getSeconds() > 0 ? 1 : 0) > BAKE_LAST; };
 const daysLeft = (p: Product, day: number) => p.expires - day;
 
+/* Stejná pravidla jako ve hře: sleva nikdy pod nákupní cenu, maso den před koncem −20 %, v den spotřeby nejvíc bez ztráty,
+ * jinak jen tolik, aby se přebytek stihl prodat. Pečivo s náplní se 2 h před zavíračkou (−2) už nepeče. */
+const PURCHASE_RATIO = 0.75; // nákupní cena = 75 % prodejní (jako ve hře)
+const OPEN_FROM = 7, OPEN_TO = 21;
+const MINUS2 = (OPEN_TO - 2) * 60;
+const PEC_NO_BAG = /tvaroh|šunk|sýr|pizza|salám|krém|pudink|smetan|vaj|mas[oa]\b|párk|klobás|nugát|šlehač/i;
+const isFilled = (p: Product) => PEC_NO_BAG.test(p.name);
+const safeMaxPct = (p: Product) => {
+  const floor = p.price * PURCHASE_RATIO + (p.price < 10 ? 0 : 1);
+  const pct = Math.floor((1 - floor / p.price) * 100);
+  return pct >= 5 ? pct : 0;
+};
+// Prodej za hodinu: průměr z posledních 7 uzavřených dní (14 otevíracích hodin), jinak odhad z běžného prodeje.
+const ratePerHour = (p: Product, sales: Record<string, Record<string, number>>, day: number) => {
+  const ds = Array.from({ length: 7 }, (_, i) => day - 7 + i).filter((d) => sales[String(d)]);
+  return ds.length ? ds.reduce((n, d) => n + (sales[String(d)][p.id] ?? 0), 0) / ds.length / (OPEN_TO - OPEN_FROM) : p.perHour * 0.6;
+};
+const smartDisc = (p: Product, sales: Record<string, Record<string, number>>, day: number, hour: number) => {
+  const max = safeMaxPct(p);
+  const hours = Math.max(0, OPEN_TO - Math.max(hour, OPEN_FROM)) + Math.max(0, p.expires - day) * (OPEN_TO - OPEN_FROM);
+  const expect = Math.round(ratePerHour(p, sales, day) * hours);
+  const surplus = Math.max(0, Math.round(p.shelf - expect));
+  if (p.category === "MASO") return { pct: max ? (p.expires > day ? Math.min(max, 20) : max) : 0, expect, surplus, max };
+  if (!max || surplus < 1) return { pct: 0, expect, surplus, max };
+  const boost = expect > 0.1 ? p.shelf / expect : 4;
+  const raw = 100 * Math.pow(Math.max(0, boost - 1) / 2.4, 1 / 0.8);
+  return { pct: Math.min(max, Math.max(10, Math.ceil(raw / 5) * 5)), expect, surplus, max };
+};
+
 /*
  * Jediné místo, kde se úkon z terminálu promítá do stavu položky.
  * STEJNÁ funkce je v hlavním page.tsx (applyTerminalStock) – při změně uprav obě.
@@ -351,7 +421,10 @@ function useSync() {
     busy.current = true;
     try {
       const remote = await readRemote(Object.values(K));
-      const get = (key: string) => (remote ? remote[key] : readLocal(key));
+      // Bez databáze se čte z prohlížeče (i z velkého úložiště) – načte se všechno najednou.
+      const local: Record<string, unknown> = {};
+      if (!remote) for (const key of Object.values(K)) local[key] = await readLocal(key);
+      const get = (key: string) => (remote ? remote[key] : local[key]);
       setSnap({
         products: arr<Product>(get(K.products)), employees: arr<Employee>(get(K.employees)), plan: arr<Shift>(get(K.plan)),
         dayPlans: (get(K.dayPlans) && typeof get(K.dayPlans) === "object" ? get(K.dayPlans) : {}) as Record<string, Shift[]>,
@@ -367,9 +440,9 @@ function useSync() {
       });
       // Úkony a záznamy: sloučit, co má toto zařízení, s tím, co je v databázi (jiný terminál mohl přidat své).
       const remoteA = arr<TAction>(get(K.actions));
-      const mergedA = mergeActions(actionsRef.current.length ? actionsRef.current : arr<TAction>(readLocal(K.actions)), remoteA);
+      const mergedA = mergeActions(actionsRef.current.length ? actionsRef.current : arr<TAction>(remote ? await readLocal(K.actions) : local[K.actions]), remoteA);
       const remoteR = arr<TRecord>(get(K.records));
-      const mergedR = mergeRecords(recordsRef.current.length ? recordsRef.current : arr<TRecord>(readLocal(K.records)), remoteR);
+      const mergedR = mergeRecords(recordsRef.current.length ? recordsRef.current : arr<TRecord>(remote ? await readLocal(K.records) : local[K.records]), remoteR);
       actionsRef.current = mergedA; recordsRef.current = mergedR;
       setActions(mergedA); setRecords(mergedR);
       writeLocal(K.actions, mergedA); writeLocal(K.records, mergedR);
@@ -391,7 +464,8 @@ function useSync() {
     const onStorage = () => { void syncRef.current(); };
     window.addEventListener("storage", onStorage);
     window.addEventListener("online", onStorage);
-    return () => { window.clearInterval(id); window.removeEventListener("storage", onStorage); window.removeEventListener("online", onStorage); };
+    if (syncChan) syncChan.addEventListener("message", onStorage);
+    return () => { window.clearInterval(id); window.removeEventListener("storage", onStorage); window.removeEventListener("online", onStorage); if (syncChan) syncChan.removeEventListener("message", onStorage); };
   }, []);
 
   // Nový úkon: hned do paměti a prohlížeče, do databáze při nejbližší synchronizaci (za chvilku).
@@ -1171,12 +1245,15 @@ function WriteOffScreen({ ctx }: { ctx: Ctx }) {
   const [reason, setReason] = useState(WO_REASONS[1]);
   const [note, setNote] = useState("");
   const [photo, setPhoto] = useState("");
+  const [central, setCentral] = useState(true);
   const p = sel ? ctx.products.find((x) => x.id === sel.id) || null : null;
   const ok = useVerify(ctx, p, sel ? sel.via : null);
+  // Zkažené / plesnivé ovoce a zelenina ještě v trvanlivosti = vada zboží: jde za centrálou, nepočítá se do odpisů prodejny.
+  const canCentral = !!p && p.category === "Ovoce a zelenina" && reason === "Zkažené / plíseň" && p.expires >= ctx.day;
   useEffect(() => {
     const x = sel ? ctx.products.find((y) => y.id === sel.id) : null;
     const exp = !!x && x.shelf > 0 && x.expires < ctx.day;
-    setQty(exp && x ? x.shelf : 1); setReason(exp ? "Prošlé" : WO_REASONS[1]); setNote(""); setPhoto("");
+    setQty(exp && x ? x.shelf : 1); setReason(exp ? "Prošlé" : x && x.category === "Ovoce a zelenina" ? "Zkažené / plíseň" : WO_REASONS[1]); setNote(""); setPhoto(""); setCentral(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel?.id]);
   const today = ctx.actions.filter((a) => a.type === "writeoff" && a.day === ctx.day).slice().reverse();
@@ -1193,9 +1270,16 @@ function WriteOffScreen({ ctx }: { ctx: Ctx }) {
         <div style={{ height: 10 }} />
         <PhotoIn value={photo} onChange={setPhoto} />
       </div>
+      {canCentral && (
+        <button onClick={() => setCentral(!central)} style={{ ...S.btn2, textAlign: "left", display: "flex", gap: 10, alignItems: "center", borderColor: central ? C.blue : C.line }}>
+          <span style={{ width: 28, height: 28, borderRadius: 6, border: `2px solid ${central ? C.blue : C.line}`, background: central ? C.blue : "#fff", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{central ? "✓" : ""}</span>
+          <span>Vada zboží – jde za centrálou<span style={{ display: "block", fontSize: 12, color: C.sub, fontWeight: 400 }}>zkažené ještě v trvanlivosti, nepočítá se do odpisů prodejny</span></span>
+        </button>
+      )}
       <Btn color={C.red} disabled={qty <= 0} onClick={() => {
-        ctx.act("writeoff", ok ? "scan" : photo ? "photo" : "none", { ...pInfo(p), qty, reason, note: note.trim() || undefined, photo: photo || undefined });
-        ctx.toast(`Odepsáno ${qty} ks (${reason})`, "ok"); setSel(null);
+        const cen = canCentral && central;
+        ctx.act("writeoff", ok ? "scan" : photo ? "photo" : "none", { ...pInfo(p), qty, reason, note: note.trim() || undefined, photo: photo || undefined, ref: cen ? "central" : undefined });
+        ctx.toast(`Odepsáno ${qty} ks (${reason}${cen ? " · za centrálou" : ""})`, "ok"); setSel(null);
       }}>Odepsat {qty} ks</Btn>
       <Btn kind="ghost" onClick={() => setSel(null)}>Zrušit</Btn>
     </>
@@ -1210,7 +1294,7 @@ function WriteOffScreen({ ctx }: { ctx: Ctx }) {
           <div key={a.id} style={{ borderTop: `1px solid ${C.line}`, padding: "8px 0", marginTop: 8 }}>
             <div style={{ fontWeight: 700 }}>{a.productName} · {a.qty} ks</div>
             <div style={S.small}>{a.reason}{a.note ? ` · ${a.note}` : ""} · {a.byName} {hm(a.at)}</div>
-            <ProofPill proof={a.proof} />
+            <ProofPill proof={a.proof} />{a.ref === "central" && <> <Pill text="ZA CENTRÁLOU" bg="#dbeafe" fg="#1e3a8a" /></>}
           </div>
         ))}
       </div>
@@ -1251,7 +1335,10 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
     ctx.act("discount", proof, { ...pInfo(x), qty: pct, reason: "blíží se konec trvanlivosti" });
     ctx.act("label", proof, { ...pInfo(x), qty: Math.round(x.price * (1 - pct / 100) * 100) / 100, note: "žlutá cenovka" });
   };
-  const todayList = list.filter((x) => daysLeft(x, ctx.day) === 0 && discPct(x) < 50);
+  const hourNow = new Date(nowMs()).getHours();
+  const sd = (x: Product) => smartDisc(x, ctx.snap.sales, ctx.day, hourNow);
+  // Co má smysl zlevnit teď (končí dnes / zítra a doporučená sleva je vyšší než současná).
+  const todoList = fresh.filter((x) => daysLeft(x, ctx.day) >= 0 && daysLeft(x, ctx.day) <= 1 && !x.promo && sd(x).pct > discPct(x));
 
   if (p) {
     const left = daysLeft(p, ctx.day);
@@ -1277,15 +1364,23 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
             <Btn color={C.green} disabled={bagQty <= 0} style={{ width: "100%" }} onClick={() => { ctx.act("rescue", ok ? "scan" : "count", { ...pInfo(p), qty: bagQty }); ctx.toast(`${bagQty} ks do tašek`, "ok"); setBagQty(0); setSel(null); }}>Dát {bagQty} ks do tašek</Btn>
           </div>
         )}
-        {!pr && left >= 0 && canDiscount(ctx.role) && (
-          <div style={S.card}>
-            <div style={S.h2}>Zlevnit a vytisknout žlutou cenovku</div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
-              <Btn kind="ghost" onClick={() => setPrinted({ id: p.id, pct: 30 })}>🖨 −30 %</Btn>
-              <Btn kind="ghost" onClick={() => setPrinted({ id: p.id, pct: 50 })}>🖨 −50 %</Btn>
+        {!pr && left >= 0 && canDiscount(ctx.role) && (() => {
+          const s = sd(p);
+          const cur = discPct(p);
+          return (
+            <div style={S.card}>
+              <div style={S.h2}>Zlevnit a vytisknout žlutou cenovku</div>
+              <div style={{ ...S.small, marginTop: 4 }}>Na regále {p.shelf} ks · do konce trvanlivosti se prodá asi {s.expect} ks{s.surplus ? ` · navíc ${s.surplus} ks` : ""}</div>
+              <div style={{ ...S.small, marginTop: 2 }}>{p.category === "MASO" ? "Maso: den před koncem −20 %, v den spotřeby nejvíc, kolik jde bez ztráty." : "Sleva je jen taková, aby se zbytek prodal – nikdy pod nákupní cenu."}</div>
+              {s.pct > cur ? (
+                <Btn color={C.amber} style={{ width: "100%", marginTop: 8 }} onClick={() => setPrinted({ id: p.id, pct: s.pct })}>🖨 Doporučeno −{s.pct} % · {kc(p.price * (1 - s.pct / 100))}</Btn>
+              ) : (
+                <div style={{ fontWeight: 700, marginTop: 8, color: C.green }}>{!s.max ? "Sleva by šla pod nákupní cenu – nezlevňuj." : cur >= s.max ? `Už zlevněno na maximum bez ztráty (−${s.max} %).` : "Prodá se i bez slevy – nezlevňuj."}</div>
+              )}
+              {s.max > 0 && s.max > Math.max(cur, s.pct) && <Btn kind="ghost" style={{ width: "100%", marginTop: 8 }} onClick={() => setPrinted({ id: p.id, pct: s.max })}>🖨 Maximum bez ztráty −{s.max} %</Btn>}
             </div>
-          </div>
-        )}
+          );
+        })()}
         {!pr && left >= 0 && !canDiscount(ctx.role) && <Btn kind="ghost" onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "Návrh na slevu – blíží se konec trvanlivosti", qty: left }); ctx.toast("Návrh poslán vedení", "ok"); setSel(null); }}>Navrhnout slevu vedení</Btn>}
         {!pr && left < 0 && (canWriteOff(ctx.role)
           ? <Btn color={C.red} onClick={() => { ctx.act("writeoff", ok ? "scan" : "none", { ...pInfo(p), qty: p.shelf, reason: "Prošlé", note: "kontrola trvanlivosti" }); ctx.toast(`Odepsáno ${p.shelf} ks prošlého`, "ok"); setSel(null); }}>Stáhnout z regálu a odepsat {p.shelf} ks</Btn>
@@ -1306,9 +1401,9 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
           ))}
         </div>
       </div>
-      {canDiscount(ctx.role) && todayList.length > 1 && (
-        <Btn color={C.amber} onClick={() => { todayList.forEach((x) => discount(x, 50, "none")); ctx.toast(`Zlevněno ${todayList.length} položek −50 %, cenovky vytištěné`, "ok"); }}>
-          🖨 Vše, co končí dnes: −50 % ({todayList.length})
+      {canDiscount(ctx.role) && todoList.length > 0 && (
+        <Btn color={C.amber} onClick={() => { todoList.forEach((x) => discount(x, sd(x).pct, "none")); ctx.toast(`Zlevněno ${todoList.length} položek (bez ztráty), žluté cenovky vytištěné`, "ok"); }}>
+          🖨 Zlevnit vše doporučené ({todoList.length})
         </Btn>
       )}
       <div style={S.card}>
@@ -1319,7 +1414,7 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
           return (
             <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600, background: x.discount ? "#fefce8" : "#fff" }}>
               <span>{checked.has(x.id) ? "✓ " : ""}{x.name} <span style={{ color: C.sub, fontWeight: 400 }}>· {x.shelf} ks</span></span>
-              <span style={{ fontWeight: 800, color: left < 0 ? C.red : C.amber }}>{left < 0 ? "PROŠLÉ" : left === 0 ? "dnes" : `${left} d`}{x.discount ? ` · −${discPct(x)} %` : ""}</span>
+              <span style={{ fontWeight: 800, color: left < 0 ? C.red : C.amber, textAlign: "right" }}>{left < 0 ? "PROŠLÉ" : left === 0 ? "dnes" : `${left} d`}{x.discount ? ` · −${discPct(x)} %` : ""}{left >= 0 && left <= 1 && sd(x).pct > discPct(x) ? <span style={{ display: "block", fontSize: 12, color: C.green }}>zlevnit −{sd(x).pct} %</span> : null}</span>
             </button>
           );
         })}
@@ -1413,7 +1508,12 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
   const p = sel ? ctx.products.find((x) => x.id === sel.id) || null : null;
   const ok = useVerify(ctx, p, sel ? sel.via : null);
   const room = p ? Math.min(p.warehouse, Math.max(0, p.max - p.shelf)) : 0;
-  useEffect(() => { setQty(room); // eslint-disable-next-line react-hooks/exhaustive-deps
+  const nowD = new Date(nowMs());
+  const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+  const minus2 = nowMin >= MINUS2;
+  // Od 16:00 se peče jen tolik, kolik se do zavíračky prodá (co je v regálu, se odečte).
+  const lateNeed = (x: Product) => Math.max(0, Math.ceil(ratePerHour(x, ctx.snap.sales, ctx.day) * Math.max(1, OPEN_TO - nowD.getHours()) * 1.1 - x.shelf));
+  useEffect(() => { setQty(p && nowMin >= 16 * 60 ? Math.min(room, lateNeed(p)) : room); // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel?.id]);
   const list = ctx.products.filter(isBake);
   const baked = ctx.actions.filter((a) => a.type === "bake" && a.day === ctx.day);
@@ -1423,11 +1523,12 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
   if (p) return (
     <>
       <ProductCard p={p} day={ctx.day} />
-      {bakeClosed() ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Po 19:00 se už nepeče – doprodává se, co je na krámě.</div> : ovenBroken ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Pec je porouchaná – péct nejde. Nahlas závadu.</div> : room === 0 ? (
+      {bakeClosed() ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Po 19:00 se už nepeče – doprodává se, co je na krámě.</div> : minus2 && isFilled(p) ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>−2: pečivo s náplní (tvaroh, šunka, sýr…) se 2 hodiny před zavíračkou už nepeče.</div> : ovenBroken ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Pec je porouchaná – péct nejde. Nahlas závadu.</div> : room === 0 ? (
         <div style={{ ...S.card, fontWeight: 700 }}>{p.warehouse === 0 ? "Došel polotovar v mrazáku." : "Regál pečiva je plný."}</div>
       ) : (
         <>
           <VerifyNote ok={ok} />
+          {nowMin >= 16 * 60 && <div style={{ ...S.card, background: "#fff7ed", borderColor: "#fdba74", fontSize: 14, fontWeight: 700, color: "#7c2d12" }}>Odpoledne peč po málu – do zavíračky se prodá asi {lateNeed(p) + p.shelf} ks, v regálu je {p.shelf}. {minus2 ? "Teď je −2: nejvýš jeden plech." : ""}</div>}
           <div style={S.card}><Qty label={`Upečeno a vystaveno (ks) – max. ${room}`} value={qty} onChange={setQty} max={room} /></div>
           <Btn disabled={qty <= 0} onClick={() => { ctx.act("bake", ok ? "scan" : "count", { ...pInfo(p), qty }); ctx.toast(`Zapsáno: upečeno ${qty} ks`, "ok"); setSel(null); }}>Zapsat pečení</Btn>
         </>
@@ -1441,6 +1542,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
         <div style={S.h2}>Pečivo dnes</div>
         <div style={S.small}>Upečeno {baked.reduce((n, a) => n + (a.qty ?? 0), 0)} ks v {baked.length} dávkách{ovenBroken ? " · PEC MIMO PROVOZ" : ""}</div>
         {plan && <div style={{ ...S.small, marginTop: 6 }}>Plán pečení: {Object.values(plan.trays).reduce((a, b) => a + b, 0)} plechů ve vlnách 6:00 · 10:00 · 13:00 · 16:00 · 19:00 (poslední) · připravil(a) {plan.by}</div>}
+        <div style={{ ...S.small, marginTop: 6 }}>−2: od 19:00 se pečivo s náplní nepeče, zbytek jen po málu. Od 16:00 peč jen tolik, kolik se do zavíračky prodá.</div>
       </div>
       <ProductFinder ctx={ctx} onPick={(x, via) => setSel({ id: x.id, via })} filter={isBake} />
       {list.length === 0 && <Empty text="V sortimentu není žádné pečivo." />}
@@ -1453,7 +1555,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
               <span>{x.name}</span>
               <span style={{ color: old ? C.red : x.shelf <= x.min ? C.amber : C.green }}>{old ? "STARÉ" : `${x.shelf}/${x.max}`}</span>
             </div>
-            <div style={{ ...S.small, fontWeight: 400 }}>polotovar {x.warehouse} ks · dnes upečeno {Math.max(mine, plan?.done[x.id] ?? 0)} ks{plan && plan.trays[x.id] != null ? ` · plán ${plan.trays[x.id]} pl.` : ""}</div>
+            <div style={{ ...S.small, fontWeight: 400 }}>{minus2 && isFilled(x) ? <b style={{ color: C.red }}>−2 nepéct · </b> : null}polotovar {x.warehouse} ks · dnes upečeno {Math.max(mine, plan?.done[x.id] ?? 0)} ks{plan && plan.trays[x.id] != null ? ` · plán ${plan.trays[x.id]} pl.` : ""}</div>
           </button>
         );
       })}
@@ -2153,7 +2255,9 @@ function HistoryScreen({ ctx }: { ctx: Ctx }) {
   const restocks = mine.filter((a) => a.type === "restock" || a.type === "bake");
   const max = Math.max(1, ...sold);
   // Doporučená objednávka: na 3 dny prodeje + minimum na regále, minus co je v prodejně a na cestě.
-  const rec = p ? Math.max(0, Math.ceil(avg * 3 + p.min - (p.shelf + p.warehouse + (p.ordered || 0)))) : 0;
+  // Co se odepsalo jako prošlé / zkažené (ne za centrálou), se zjevně neprodá – návrh se o to zmenší (jako ve hře).
+  const wasted = p && p.shelfLife <= 14 && !isBake(p) ? wo.filter((a) => a.ref !== "central" && (a.reason === "Prošlé" || a.reason === "Zkažené / plíseň")).reduce((n, a) => n + (a.qty ?? 0), 0) : 0;
+  const rec = p ? Math.max(0, Math.ceil(avg * 3 + p.min - wasted * 0.7 - (p.shelf + p.warehouse + (p.ordered || 0)))) : 0;
   const absHour = (ctx.day - 1) * 24 + new Date(nowMs()).getHours();
   return (
     <>
@@ -2192,7 +2296,7 @@ function HistoryScreen({ ctx }: { ctx: Ctx }) {
           </div>
           <div style={{ ...S.card, borderColor: rec ? C.amber : "#86efac", background: rec ? "#fff7ed" : "#f0fdf4" }}>
             <div style={S.h2}>{p.promo ? "Akční zboží – neobjednává se" : rec ? `Doporučeno objednat: ${rec} ks` : "Objednávat není potřeba"}</div>
-            <div style={S.small}>{p.promo ? `Akce ${p.promo.name} se doprodává.` : `Na 3 dny prodeje + minimum na regále (${p.min} ks), po odečtení zásoby a zboží na cestě.${woQty > avg ? " Hodně se odepisuje – objednávej spíš míň." : ""}`}</div>
+            <div style={S.small}>{p.promo ? `Akce ${p.promo.name} se doprodává.` : `Na 3 dny prodeje + minimum na regále (${p.min} ks), po odečtení zásoby a zboží na cestě.${wasted ? ` Minulý týden se odepsalo ${wasted} ks prošlého / zkaženého – návrh je o to menší.` : woQty > avg ? " Hodně se odepisuje – objednávej spíš míň." : ""}`}</div>
           </div>
         </>
       )}
@@ -2703,6 +2807,10 @@ export default function TerminalPage() {
                     <div style={{ ...S.small, marginTop: 8 }}>Dnes {work.length} úkonů · {proven} doložených{work.length ? ` (${Math.round((proven / work.length) * 100)} %)` : ""}</div>
                   </div>
                 );
+              })()}
+              {isLead(role) && (() => {
+                const n = products.filter((x) => x.shelfLife <= 30 && x.shelf > 0 && !x.promo && x.id !== "rescue-oz" && daysLeft(x, day) >= 0 && daysLeft(x, day) <= 1 && smartDisc(x, snap.sales, day, hour).pct > discPct(x)).length;
+                return n > 0 ? <button onClick={() => setScreen("expiry")} style={{ ...S.card, borderColor: C.amber, borderWidth: 2, textAlign: "left", fontFamily: "inherit", color: C.amber, fontWeight: 800, fontSize: 16, cursor: "pointer" }}>◷ K zlevnění ({n}) – končí dnes / zítra, sleva bez ztráty</button> : null;
               })()}
               {openRecalls > 0 && can(role, "recall") && (
                 <button onClick={() => setScreen("recall")} style={{ ...S.card, borderColor: C.red, borderWidth: 3, textAlign: "left", fontFamily: "inherit", color: C.red, fontWeight: 800, fontSize: 17, cursor: "pointer" }}>⚠ STAŽENÍ Z PRODEJE ({openRecalls}) – otevři a stáhni šarži</button>
