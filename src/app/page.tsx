@@ -3263,7 +3263,9 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   };
 
   // Výběr člověka do prázdného slotu (rovnou přidá).
-  const SlotPicker = ({ s, pos, label, mini }: { s: Shift; pos: Position | null; label: string; mini?: boolean }) => {
+  // Volá se jako funkce (ne jako <Komponenta />): vnořená komponenta by se při každém překreslení hry
+  // (tik hodin, uložení) znovu vytvořila a rozbalený výběr lidí by se sám zavřel.
+  const slotPicker = ({ s, pos, label, mini, k }: { s: Shift; pos: Position | null; label: string; mini?: boolean; k?: React.Key }) => {
     const offDay = (e: Employee) => planDay != null && isBrigadnik(e) && !e.guestOf && !workDaysOf(e).includes(weekdayIndex(planDay));
     const list = [...candidatesFor(s, pos)].sort((a, b) => Number(offDay(a)) - Number(offDay(b)));
     const ok = list.filter((e) => !blocked(e, s));
@@ -3274,7 +3276,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       return `${e.external ? "EXT · " : ""}${e.name} · ${lead && e.role ? e.role : e.contract}${e.external ? " · externista" : e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
     };
     return (
-      <div className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
+      <div key={k} className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
         <i>+</i>
         <select value="" aria-label={label} onChange={(ev) => { const [id, late] = ev.target.value.split("@"); if (id) add(s, id, pos, late || undefined); }}>
           <option value="">{ok.length ? label : pos === "Manažer prodejny" ? "Nikdo z vedení prodejny není volný" : lead ? "Žádný volný vedoucí ani zástupce" : pos === "Pekař" ? "Nikdo volný se zaměřením pekárna (Training → Zaměření)" : "Nikdo volný"}</option>
@@ -3662,9 +3664,9 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                         [...s.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position)),
                         <>
                           {Array.from({ length: Math.max(0, Math.max(mid ? 1 : 0, cov.totalNeed) - s.members.length) }, (_, i) => (
-                            <SlotPicker key={i} s={s} pos={null} label={mid ? "Obsadit mezisměnu…" : "Obsadit…"} />
+                            slotPicker({ k: i, s, pos: null, label: mid ? "Obsadit mezisměnu…" : "Obsadit…" })
                           ))}
-                          {!mid && s.members.length >= cov.totalNeed && <SlotPicker s={s} pos={null} label="Přidat dalšího…" mini />}
+                          {!mid && s.members.length >= cov.totalNeed && slotPicker({ s, pos: null, label: "Přidat dalšího…", mini: true })}
                         </>)
                     : allowed.map((p) => {
                         const people = s.members.filter((m) => m.position === p.name);
@@ -3677,16 +3679,16 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                         const empty = Math.max(0, n - people.length - (p.name === "Vedení směny" ? s.members.filter((m) => m.position === "Manažer prodejny").length : 0));
                         return posRow(p.name, p.icon, PLN_SWATCH[p.name] ?? "#667085", p.name, p.hint, n === 0 ? String(count) : `${count}/${n}`, count < n, people,
                           <>
-                            {Array.from({ length: empty }, (_, i) => <SlotPicker key={i} s={s} pos={p.name} label={`Obsadit: ${p.short}…`} />)}
-                            {n === 0 && p.name === "Brigádník" && <SlotPicker s={s} pos="Brigádník" label="Přidat brigádníka…" />}
-                            {p.name === "Manažer prodejny" && (people.length === 0 ? <SlotPicker s={s} pos="Manažer prodejny" label="Přidat manažera / zástupkyni…" /> : <SlotPicker s={s} pos="Manažer prodejny" label="Přidat dalšího z vedení prodejny…" mini />)}
-                            {n > 0 && empty === 0 && <SlotPicker s={s} pos={p.name} label={`Přidat navíc: ${p.short}…`} mini />}
+                            {Array.from({ length: empty }, (_, i) => slotPicker({ k: i, s, pos: p.name, label: `Obsadit: ${p.short}…` }))}
+                            {n === 0 && p.name === "Brigádník" && slotPicker({ s, pos: "Brigádník", label: "Přidat brigádníka…" })}
+                            {p.name === "Manažer prodejny" && (people.length === 0 ? slotPicker({ s, pos: "Manažer prodejny", label: "Přidat manažera / zástupkyni…" }) : slotPicker({ s, pos: "Manažer prodejny", label: "Přidat dalšího z vedení prodejny…", mini: true }))}
+                            {n > 0 && empty === 0 && slotPicker({ s, pos: p.name, label: `Přidat navíc: ${p.short}…`, mini: true })}
                           </>, p.name);
                       })}
                   {spillBox}
                   {!flex && s.custom && cov.present < cov.totalNeed &&
                     posRow("more", "+", color, "Další lidé", `celkem má být na směně ${cov.totalNeed} lidí`, `${cov.present}/${cov.totalNeed}`, true, [],
-                      <SlotPicker s={s} pos={null} label="Přidat člověka…" />)}
+                      slotPicker({ s, pos: null, label: "Přidat člověka…" }))}
                   {cov.unassigned > 0 && <div className="pe-note warn">? Bez pozice: {cov.unassigned} – přiděl jim pozici {layout === "cards" ? "(výběr pozice na kartě)" : "(klikni na člověka)"}</div>}
                 </div>
               )}
