@@ -9,6 +9,10 @@ import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "./
 import type { MgKind, RestockResult, PalletResult, TillResult, SortResult } from "./minigames";
 import { EMPTY_PEOPLE, isPeople, seedRelations, makeLifeTalk, makeConflictTalk, makeCall, startManko, mankoClue, startCareer, careerTalk, TalkModal, PhoneRing, PeoplePage, PEOPLE_CSS, SKILL_NAME } from "./people";
 import type { PeopleState, Person, Talk, SkillKey } from "./people";
+import { EMPTY_SHOP, isShop, REGULARS, MODS, ShopPage } from "./prodejna";
+import type { ShopState, ModId, ForecastDay, NightRow } from "./prodejna";
+import { EMPTY_FUN, isFun, CHALLENGES, FUN_BADGES, challengesFor, gradeOf, FunPage, ShiftBar, FUN_CSS } from "./fun";
+import type { FunState, ChallengeId, ShiftTask } from "./fun";
 import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing } from "./StoreMap";
 import type { HaccpRec } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
@@ -15803,6 +15807,9 @@ type MgmtState = {
 const EMPTY_MGMT: MgmtState = {};
 // Hodinová simulace si čte plán množství akčního zboží a úkoly z porady (pro měsíční hodnocení) odsud.
 let PROMO_PLAN: Record<string, number> = {};
+// Hotové modernizace od centrály (nové chlazení / pec se kazí méně) – čte hodinová simulace.
+let MODS_LIVE: string[] = [];
+const modBreak = (kind: string) => (MODS_LIVE.includes("chlazeni") && (kind === "chlazení" || kind === "mrazák") ? 0.4 : MODS_LIVE.includes("pec") && kind === "pec" ? 0.3 : 1);
 let MGMT_LIVE: MgmtState = EMPTY_MGMT;
 
 // Ostatní prodejny regionu: každá má svou „povahu“ (odpisy, fronty, nemocnost), týden od týdne se to trochu mění.
@@ -16382,8 +16389,8 @@ function MgmtPage(props: {
 type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab; mg?: MgmtTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const NAV_GROUPS: NavGroup[] = [
-  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Kariéra", page: "Kariéra" }] },
-  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Přestavba", page: "Přestavba" }] },
+  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Kariéra", page: "Kariéra" }, { label: "Výzvy a šichta", page: "Výzvy" }] },
+  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "◈", label: "Minihry", tabs: [{ label: "Minihry", page: "Minihry" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Rozhovory a příběhy", page: "Rozhovory" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
@@ -21318,6 +21325,204 @@ function Game() {
     },
   };
 
+  /* --- Etapa 4: štamgasti, předpověď tržeb, modernizace od centrály, noční příjem --- */
+  const [shop, setShop, shopReady] = usePersisted<ShopState>("sms-shop-v1", EMPTY_SHOP, isShop);
+  MODS_LIVE = shop.mods.filter((m) => m.state === "hotovo").map((m) => m.id);
+  const regulars = REGULARS[STORE.id] ?? [];
+  const NIGHT = "Noční příjem";
+  const nightRows: NightRow[] = Array.from({ length: 10 }, (_, i) => day + 1 + i).filter((d) => isPromoDay(d)).map((d) => {
+    const sh = planOfDay(d - 1).find((x) => x.name === NIGHT);
+    return { d, label: `${weekdayOf(d - 1)} ${dateOf(d - 1)} v noci`, why: `ráno ${weekdayOf(d).toLowerCase()} ${dateOf(d)} je akční den – přijde zboží z letáku`, added: !!sh, staffed: sh?.members.length ?? 0 };
+  });
+  const forecast: ForecastDay[] = Array.from({ length: 7 }, (_, i) => day + i).map((d) => {
+    const w = weatherOf(d), pay = paydayOf(d), sea = seasonOf(d);
+    const tags = [pay?.label, sea?.name, isPromoDay(d) ? "akční den" : undefined].filter((x): x is string => !!x);
+    return { d, label: `${weekdayOf(d)} ${dateOf(d)}`, icon: w?.icon ?? "⛅", weather: w?.name ?? "—", f: extDemand(d), tags };
+  });
+  const addNight = (promoDay: number) => {
+    const key = String(promoDay - 1);
+    setDayPlans((dp: Record<string, Shift[]>) => {
+      const base = (dp[key] ?? plan) as Shift[];
+      if (base.some((x) => x.name === NIGHT)) return dp;
+      const night: Shift = { id: `night-${promoDay}`, name: NIGHT, start: "22:00", end: "04:00", members: [], custom: true,
+        needs: { pos: { "Vedení směny": 1, "Krabicování / doplňování": 3 }, cash: 0, total: 4, fresh: 0 } };
+      return { ...dp, [key]: [...base, night] };
+    });
+    setShop((st) => ({ ...st, nights: { ...st.nights, [String(promoDay)]: "přidáno" } }));
+    addEvent("🌙", "gold", `Noční příjem: ${dateOf(promoDay - 1)} 22:00–04:00`, "Zapiš do směny vedoucího a 3 lidi na krabicování (Docházka)");
+    setNotice(`Noční příjem je v plánu na ${dateOf(promoDay - 1)} 22:00–04:00. Lidi do něj zapíšeš v Docházce.`);
+  };
+  const acceptMod = (id: ModId) => {
+    setShop((st) => ({ ...st, mods: st.mods.map((m) => (m.id === id && m.state === "nabídka" ? { ...m, state: "objednáno", installDay: day + 1 } : m)) }));
+    addEvent(MODS[id].icon, "gold", `Objednána modernizace: ${MODS[id].name}`, "Montáž proběhne dnes v noci, ráno bude hotovo");
+  };
+  const rejectMod = (id: ModId) => setShop((st) => ({ ...st, mods: st.mods.map((m) => (m.id === id && m.state === "nabídka" ? { ...m, state: "odmítnuto" } : m)) }));
+  useEffect(() => {
+    if (!clockReady || !shopReady || !productsReady || !mapStateReady) return;
+    const key = `h${absHour}`;
+    if (shop.seen.includes(key)) return;
+    let st: ShopState = { ...shop, seen: [...shop.seen, key].slice(-300) };
+    const wd = weekdayIndex(day);
+    // Štamgasti: přijdou ve svou hodinu a hledají své zboží.
+    regulars.filter((r) => r.days.includes(wd) && hour >= r.from && hour < r.to).forEach((r) => {
+      const rs = st.reg[r.id] ?? { sat: 0, miss: 0, streak: 0 };
+      if (rs.last === day) return;
+      if (rs.lostDay != null && day - rs.lostDay < 14) return; // chodí jinam, za dva týdny to zkusí znovu
+      const ok = r.cats.some((c) => products.some((p) => p.category === c && p.shelf > 0 && !(p.shelf > 0 && p.expires < day)));
+      const back = rs.lostDay != null;
+      const next = ok
+        ? { ...rs, sat: rs.sat + 1, miss: 0, streak: rs.streak + 1, last: day, lostDay: undefined, note: back ? "Tak jsem to tu zase zkusil(a) – a máte to! Budu chodit." : pick(["Všechno jsem našel/našla, díky.", "Dobrý, jako vždycky.", "Pěkně doplněno.", ""]) || rs.note }
+        : { ...rs, miss: rs.miss + 1, streak: 0, last: day, note: pick(["Zase to nemáte…", "Přišel/přišla jsem zbytečně.", "To jsem teda nečekal(a)."]) };
+      if (!ok) addEvent("🙁", "red", `${r.name} odešel/odešla s prázdnou`, `Chtěl(a) ${r.likes}`);
+      if (back && ok) addEvent("😊", "green", `${r.name} se vrátil(a)`, "Štamgast zase chodí");
+      if (!ok && next.miss >= 3) { next.lostDay = day; next.miss = 0; addEvent("🚪", "red", `${r.name} přestal(a) chodit`, "Třikrát po sobě nenašel/nenašla, pro co přišel/přišla"); setMgmt((o) => mgmtXp(o, -5, `Ztracený štamgast: ${r.name}`)); }
+      if (ok && next.streak === 10) setMgmt((o) => mgmtXp(o, 5, `Spokojený štamgast: ${r.name} (10× po sobě)`));
+      st = { ...st, reg: { ...st.reg, [r.id]: next } };
+    });
+    // Modernizace: nabídka zhruba jednou za 3–4 týdny, montáž přes noc.
+    const pending = st.mods.some((m) => m.state === "nabídka" || m.state === "objednáno");
+    const free = (Object.keys(MODS) as ModId[]).filter((id) => !st.mods.some((m) => m.id === id && (m.state === "hotovo" || (m.state === "odmítnuto" && day - m.offerDay < 30))));
+    const lastOffer = Math.max(0, ...st.mods.map((m) => m.offerDay));
+    if (!pending && free.length && hour >= 9 && hour <= 17 && day - lastOffer >= 21 && chance(0.06)) {
+      const id = pick(free);
+      st = { ...st, mods: [...st.mods.filter((m) => m.id !== id), { id, state: "nabídka", offerDay: day }] };
+      addEvent(MODS[id].icon, "gold", `Centrála nabízí: ${MODS[id].name}`, "Obchod → Prodejna a zákazníci");
+      setNotice(`Centrála nabízí modernizaci: ${MODS[id].name}. Najdeš ji v Obchod → Prodejna a zákazníci.`);
+    }
+    if (hour >= 6) st.mods.filter((m) => m.state === "objednáno" && (m.installDay ?? 999) <= day).forEach((m) => {
+      st = { ...st, mods: st.mods.map((x) => (x.id === m.id ? { ...x, state: "hotovo" } : x)) };
+      if (m.id === "chlazeni") setCosts((l) => l.map((c) => (c.id === "c2" ? { ...c, monthly: Math.max(0, c.monthly - 3000) } : c)));
+      if (m.id === "led") setCosts((l) => l.map((c) => (c.id === "c2" ? { ...c, monthly: Math.max(0, c.monthly - 5000) } : c)));
+      if (m.id === "sco") setStoreLayout((l) => {
+        const f = l.fixtures.find((x) => x.kind === "sco");
+        return f ? { ...l, fixtures: [...l.fixtures, { ...f, id: `f-sco-${day}`, name: "Samoobslužné pokladny 2", y: Math.max(0, f.y - f.d - 1) }] } : l;
+      });
+      setMgmt((o) => mgmtXp(o, 10, `Modernizace prodejny: ${MODS[m.id].name}`));
+      addEvent(MODS[m.id].icon, "green", `Hotovo: ${MODS[m.id].name}`, MODS[m.id].effect + (m.id === "sco" ? " · Nové pokladny posuneš ve stavěcím režimu mapy." : ""));
+    });
+    // Noční příjem: když noční parta (aspoň 3 lidi) pracovala, ráno je akční ostrov postavený.
+    if (hour >= 6 && isPromoDay(day) && st.nights[String(day)] === "přidáno") {
+      const sh = planOfDay(day - 1).find((x) => x.name === NIGHT);
+      const n = sh?.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).length ?? 0;
+      st = { ...st, nights: { ...st.nights, [String(day)]: "hotovo" } };
+      const promo = products.filter((p) => p.category === "Akční zboží" && p.shelf + p.warehouse > 0);
+      if (n >= 3 && promo.length) {
+        const slots = islandAutoBuild(promo, 0.9);
+        const r = islandScore(slots, promo);
+        setMapState((m) => ({ ...m, island: { day, slots, score: r.score, by: "staff", notes: r.notes } }));
+        addEvent("🌙", "green", "Noční parta postavila akci", `${n} lidí · akční ostrov ${r.score} % · ráno je všechno připravené`);
+      } else addEvent("🌙", "red", "Noční příjem nevyšel", n ? `Jen ${n} lidi – na rozvoz a ostrov to nestačilo` : "Nikdo nebyl zapsaný – palety čekají na ranní směnu");
+    }
+    setShop(st);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady, shopReady, productsReady, mapStateReady]);
+
+  /* --- Etapa 5: denní výzvy, odznaky, známka za den a šichta --- */
+  const [fun, setFun, funReady] = usePersisted<FunState>("sms-fun-v1", EMPTY_FUN, isFun);
+  type ShiftRun = { at: number; tasks: { id: string; kind: string; ref?: string; base?: number; text: string; icon: string }[] };
+  const [shiftRun, setShiftRun] = useState<ShiftRun | null>(null);
+  const funXp = (xp: number, text: string) => setMgmt((o) => mgmtXp(o, xp, text));
+  const mgCount = (kind: string) => mgStats.log.filter((l) => l.kind === kind).length;
+  useEffect(() => {
+    if (!clockReady || !funReady || !productsReady || !mapStateReady || !pplReady) return;
+    const key = `h${absHour}`;
+    if (fun.seen.includes(key)) return;
+    let st: FunState = { ...fun, seen: [...fun.seen, key].slice(-300) };
+    const dk = String(day);
+    if (!st.ch[dk]) st = { ...st, ch: { ...Object.fromEntries(Object.entries(st.ch).filter(([k]) => Number(k) >= day - 14)), [dk]: { ids: challengesFor(day), res: {} } } };
+    const tch = st.ch[dk];
+    const res = { ...tch.res };
+    const check = (id: ChallengeId, at: number, ok: () => boolean) => { if (tch.ids.includes(id) && res[id] == null && hour >= at) res[id] = ok(); };
+    check("shelves", 15, () => products.filter((p) => !p.rescue && !p.promo && p.shelf === 0).length <= 5);
+    check("pekarna18", 18, () => products.filter((p) => p.category === "Pečivo" && !p.rescue && p.max > 0).every((p) => p.shelf > 0));
+    check("clean20", 20, () => mapState.dirt.length === 0);
+    if (hour >= 21) {
+      check("noExpired", 21, () => !products.some((p) => p.shelf > 0 && p.expires < day && !p.rescue));
+      check("woUnder", 21, () => writeoffs.filter((w) => w.day === day && !w.central).reduce((n, w) => n + w.value, 0) < 600);
+      check("minigame2", 21, () => mgStats.log.filter((l) => l.day === day).length >= 2);
+      check("talks", 21, () => !ppl.talks.some((t) => t.state === "open") && ppl.talks.some((t) => t.state === "done" && t.day === day));
+      check("haccp", 21, () => haccpMissing(mapState, day, 21, 1) === 0);
+      check("fixes", 21, () => !attFixes.some((f) => f.state === "Čeká"));
+      check("phone", 21, () => !ppl.talks.some((t) => t.day === day && t.state === "missed"));
+    }
+    const newly = (Object.keys(res) as ChallengeId[]).filter((id) => res[id] != null && tch.res[id] == null);
+    newly.forEach((id) => { if (res[id]) { funXp(10, `Výzva: ${CHALLENGES[id].text}`); addEvent("🎯", "green", "Výzva splněna", CHALLENGES[id].text); } else addEvent("🎯", "red", "Výzva nevyšla", CHALLENGES[id].text); });
+    st = { ...st, ch: { ...st.ch, [dk]: { ...tch, res } } };
+    const badge = (id: string) => {
+      if (st.badges[id]) return;
+      const b = FUN_BADGES.find((x) => x.id === id);
+      if (!b) return;
+      st = { ...st, badges: { ...st.badges, [id]: day } };
+      funXp(b.xp, `Odznak: ${b.name}`);
+      addEvent(b.icon, "green", `Nový odznak: ${b.name}`, `${b.text} · +${b.xp} XP`);
+    };
+    if (mgStats.plays >= 10) badge("minihry-10");
+    // Vysvědčení dne ve 21:00.
+    if (hour >= 21 && !st.grades.some((g) => g.day === day)) {
+      const okN = tch.ids.filter((id) => res[id]).length;
+      if (okN === 3) { funXp(10, "Všechny 3 denní výzvy"); badge("vyzvy3"); }
+      const staffF = tch.ids.length ? (today.factorHours ? today.factorSum / today.factorHours : 1) : 1;
+      const outN = products.filter((p) => !p.rescue && !p.promo && p.shelf === 0).length;
+      const woV = writeoffs.filter((w) => w.day === day && !w.central).reduce((n, w) => n + w.value, 0);
+      const missed = ppl.talks.filter((t) => t.day === day && t.state === "missed").length;
+      const parts = { vyzvy: okN * 10, smena: Math.round(25 * Math.min(1, staffF)), regaly: Math.max(0, 20 - outN * 2), odpisy: Math.max(0, Math.round(15 - woV / 100)), lide: Math.max(0, 10 - missed * 3 - ppl.talks.filter((t) => t.state === "open").length * 2) };
+      const score = Math.min(100, Object.values(parts).reduce((n, x) => n + x, 0));
+      const g = gradeOf(score);
+      const notes = [`výzvy ${okN}/3`, `obsazení ${Math.round(staffF * 100)} %`, `prázdných položek ${outN}`, `odpisy ${Math.round(woV)} Kč`, missed ? `zmeškané hovory ${missed}` : "telefon v pořádku"];
+      st = { ...st, grades: [...st.grades, { day, grade: g, score, notes }].slice(-60) };
+      if (g === "A") badge("znamka-a");
+      if (st.grades.filter((x) => x.grade === "A").length >= 5) badge("znamka-5a");
+      const streak = (() => { let n = 0; for (let d = day; d > day - 7; d--) { const c = st.ch[String(d)]; if (c && c.ids.filter((id) => c.res[id]).length >= 2) n++; else break; } return n; })();
+      if (streak >= 7) badge("vyzvy-tyden");
+      addEvent("📝", g <= "B" ? "green" : g <= "D" ? "gold" : "red", `Vysvědčení dne: ${g} (${score} b.)`, notes.join(" · "));
+      setNotice(`📝 Dnešní známka: ${g} (${score} bodů) – ${notes.slice(0, 3).join(", ")}. Detail v Přehled → Výzvy a šichta.`);
+    }
+    setFun(st);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady, funReady, productsReady, mapStateReady, pplReady]);
+  // Šichta: snímek toho, co teď hoří; hotové se poznají podle stavu prodejny.
+  const startShift = () => {
+    const tasks: ShiftRun["tasks"] = [];
+    if (mgRestockList.length) tasks.push({ id: "t-regal", kind: "regal", base: mgCount("regal"), text: `Doplň regál (${mgRestockList[0].name})`, icon: "🧃" });
+    tasks.push({ id: "t-kasa", kind: "pokladna", base: mgCount("pokladna"), text: "Obsluž frontu na pokladně", icon: "🛒" });
+    if (mgFruit.length) tasks.push({ id: "t-ovoce", kind: "ovoce", base: mgCount("ovoce"), text: "Projdi ovoce a zeleninu", icon: "🍎" });
+    if (mgPallets.length) tasks.push({ id: "t-pal", kind: "paleta", base: mgCount("paleta"), text: `Rozvez ${palName(mgPallets[0])}`, icon: "📦" });
+    ppl.talks.filter((t) => t.state === "open" || t.state === "missed").slice(0, 2).forEach((t) => tasks.push({ id: `t-${t.id}`, kind: "talk", ref: t.id, text: `Vyřeš: ${t.who} – ${t.title.toLowerCase()}`, icon: "💬" }));
+    if (mapState.dirt.length) tasks.push({ id: "t-dirt", kind: "dirt", text: "Nech uklidit podlahu (Obchod → mapa)", icon: "🧽" });
+    if (attFixes.some((f) => f.state === "Čeká")) tasks.push({ id: "t-fix", kind: "fix", text: "Oprav korektury docházky", icon: "🕒" });
+    setShiftRun({ at: Date.now(), tasks });
+    setNotice("⚡ Šichta začala – máš 15 minut. Úkoly jsou vpravo dole.");
+  };
+  const shiftTasks: ShiftTask[] = (shiftRun?.tasks ?? []).map((t) => {
+    const done = t.kind === "talk" ? ppl.talks.find((x) => x.id === t.ref)?.state === "done"
+      : t.kind === "dirt" ? mapState.dirt.length === 0
+      : t.kind === "fix" ? !attFixes.some((f) => f.state === "Čeká")
+      : mgCount(t.kind) > (t.base ?? 0);
+    const go = () => {
+      if (t.kind === "regal") { const p = mgRestockList[0]; if (p) setMgOpen({ kind: "regal", productId: p.id }); }
+      else if (t.kind === "pokladna") setMgOpen({ kind: "pokladna" });
+      else if (t.kind === "ovoce") setMgOpen({ kind: "ovoce" });
+      else if (t.kind === "paleta") setMgOpen({ kind: "paleta", palletId: mgPallets[0]?.id });
+      else if (t.kind === "talk" && t.ref) { setTalk(t.ref, { state: "open" }); setTalkOpen(t.ref); }
+      else if (t.kind === "dirt") setActivePage("Obchod");
+      else if (t.kind === "fix") setActivePage("Plán směn");
+    };
+    return { id: t.id, text: t.text, icon: t.icon, done, go, goLabel: t.kind === "dirt" || t.kind === "fix" ? "Otevřít" : t.kind === "talk" ? "Promluvit" : "Hrát" };
+  });
+  const endShift = (done: number, total: number) => {
+    if (!shiftRun) return;
+    const score = total ? Math.round((done / total) * 100) : 0;
+    setShiftRun(null);
+    setFun((st) => {
+      let n = { ...st, shifts: [...st.shifts, { day, score, done, total }].slice(-40) };
+      if (total && done === total && !n.badges.sichta) { n = { ...n, badges: { ...n.badges, sichta: day } }; funXp(25, "Odznak: Šichta jak má být"); }
+      return n;
+    });
+    funXp(done * 5, `Šichta: ${done}/${total} úkolů`);
+    addEvent("⚡", score >= 70 ? "green" : "gold", `Šichta skončila: ${done}/${total}`, `${score} b. · +${done * 5} XP`);
+    setNotice(`⚡ Šichta: ${done} z ${total} úkolů (${gradeOf(score)}). +${done * 5} XP`);
+  };
+
   /* --- Přestup na jinou prodejnu (Kohinoor → ČB Vltava) ---
    * Každá prodejna má svá uložená data (stores.ts). Přestup = rozloučení ve skupině Vedení, zápis do kariéry,
    * uložení a přepnutí aktivní prodejny. Kohinoor zůstává uložený a dá se na něj vrátit (výběr prodejny v menu). */
@@ -22600,7 +22805,7 @@ function Game() {
       });
       if (h >= 7 && h <= 21) {
         eqList = eqList.map((e) => {
-          if (e.broken || !chance([0, 0.0025, 0.0045, 0.007][k])) return e;
+          if (e.broken || !chance([0, 0.0025, 0.0045, 0.007][k] * modBreak(e.kind))) return e;
           const info = EQUIP_INFO[e.kind];
           const fault = pick(info.faults);
           ev("⚠", "red", `Porucha: ${e.name}`, `${fault} – ${info.effect}`, t);
@@ -24672,6 +24877,8 @@ function Game() {
       <style>{DARK_CSS}</style>
       <style>{MG_CSS}</style>
       <style>{PEOPLE_CSS}</style>
+      <style>{FUN_CSS}</style>
+      {shiftRun && <ShiftBar startedAt={shiftRun.at} tasks={shiftTasks} onEnd={endShift} />}
       {ringing && !talkNow && <PhoneRing key={ringing.id} call={ringing} onAnswer={() => { setTalk(ringing.id, { state: "open" }); setTalkOpen(ringing.id); }} onMiss={() => setTalk(ringing.id, { state: "missed" })} />}
       {talkNow && talkNow.state !== "done" && <TalkModal talk={talkNow} onPick={(k) => resolveTalk(talkNow.id, k)} onClose={() => { if (talkNow.channel === "phone") setTalk(talkNow.id, { state: "missed" }); setTalkOpen(null); }} />}
       {mgOpen?.kind === "regal" && (() => { const p = products.find((x) => x.id === mgOpen.productId); return p ? <RestockGame product={p} warehouse={p.warehouse} freeSpace={p.max - p.shelf} onClose={() => setMgOpen(null)} onDone={(r) => mgDone.regal(r, p.id)} /> : null; })()}
@@ -25226,6 +25433,10 @@ function Game() {
                   ? "Potvrzení docházky za měsíc – hodiny, přesčasy, nemoci, dovolené a bonusy jako podklady pro mzdy."
                   : activePage === "Reporty"
                   ? `Jeden společný report za celou prodejnu – co je dobře, co je špatně, čerstvost, odpisy, technika a úkoly. Chodí denně ve ${REPORT_HOUR}:00 a kdykoli si ho můžeš zadat.`
+                  : activePage === "Prodejna"
+                  ? "Předpověď tržeb na týden, štamgasti, modernizace od centrály a noční příjem před akčními dny."
+                  : activePage === "Výzvy"
+                  ? "Tři výzvy na každý den, večerní vysvědčení se známkou, odznaky a šichta – 15 minut naplno."
                   : activePage === "Rozhovory"
                   ? "Lidé za tebou chodí s prosbami a problémy, telefon zvoní a občas se rozjede delší příběh. Tvoje rozhodnutí mají následky."
                   : activePage === "Minihry"
@@ -25290,6 +25501,11 @@ function Game() {
               ) : activePage === "Rozhovory" ? (
                 <PeoplePage st={ppl} staff={persons} nameOf={nameOf} day={day} dateOf={dateOf} together={pplTogether}
                   onOpen={(id) => setTalkOpen(id)} onCallBack={(id) => { setTalk(id, { state: "open" }); setTalkOpen(id); }} onAccuse={accuse} />
+              ) : activePage === "Prodejna" ? (
+                <ShopPage regulars={regulars} st={shop} day={day} forecast={forecast} nights={nightRows} mods={shop.mods}
+                  onAddNight={addNight} onAcceptMod={acceptMod} onRejectMod={rejectMod} nameDay={(d) => `${weekdayOf(d)} ${dateOf(d)}`} />
+              ) : activePage === "Výzvy" ? (
+                <FunPage st={fun} day={day} nameDay={(d) => `${weekdayOf(d)} ${dateOf(d)}`} onStartShift={startShift} shiftRunning={!!shiftRun} mgPlays={mgStats.plays} />
               ) : activePage === "Minihry" ? (
                 <MinigamesPage stats={mgStats} restock={mgRestockList} pallets={mgPallets.map((pl) => ({ id: pl.id, name: palName(pl) }))} fruit={mgFruit.length}
                   onPlay={(kind, id) => setMgOpen({ kind, productId: kind === "regal" ? id : undefined, palletId: kind === "paleta" ? id : undefined })} />

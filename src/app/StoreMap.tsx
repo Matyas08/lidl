@@ -203,7 +203,8 @@ function spawnDirt(layout: StoreLayout, kind: DirtKind, now: number): MapDirt | 
   return null;
 }
 
-const SCO_TEXTS = ["Čeká na ověření věku (alkohol)", "Neočekávaná položka v prostoru pro balení", "Zákazník neumí zvážit ovoce", "Zaseknutý tisk účtenky", "Storno položky – potřeba obsluha"];
+const SCO_TEXTS = ["Čeká na ověření věku (alkohol)", "Neočekávaná položka v prostoru pro balení", "Zákazník neumí zvážit ovoce", "Zaseknutý tisk účtenky", "Storno položky – potřeba obsluha",
+  "Chytrá váha nepoznala pečivo – vybrat ručně", "Chytrá váha si spletla jablka s hruškami", "Zaseknutá platba kartou"];
 
 // Kolik problémů může být na mapě najednou (podle intenzity provozu v Nastavení).
 export const MAP_MAX_OPEN: Record<number, number> = { 1: 3, 2: 5, 3: 6 };
@@ -279,7 +280,10 @@ export function mapAutoJobs(s: MapState, workers: MapWorker[], busyIds: string[]
   const puckaFree = () => s.battery >= 15 && s.water < 90 && !has((j) => j.kind === "charge" || j.tool === "pucka");
 
   // 1) samoobsluha (zákazník čeká) – může jít i pokladní
+  // Samoobsluhu řeší přednostně Attendant (na to tam je), až pak kdokoli volný.
   s.sco.filter((x) => now - x.since >= 2 * MIN && !has((j) => j.target === x.id)).forEach((x) => {
+    const att = slots > 0 ? pool.find((w) => /attendant/i.test(w.position)) : undefined;
+    if (att) { pool = pool.filter((w) => w.id !== att.id); slots--; add("sco", x.id, att, 1); return; }
     const w = take("any");
     if (w) add("sco", x.id, w, 1);
   });
