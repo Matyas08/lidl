@@ -11592,6 +11592,112 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
 
 type BorrowPick = { candidate: Candidate; position: Position };
 
+/* ---------- Nemocenská: ručně zadaná neschopenka s důvodem a lékařem ---------- */
+type SickRec = { id: string; empId: string; from: number; to: number; reason: string; doctor: string; day: number; endedDay?: number };
+const isSickRecs = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && typeof r.empId === "string" && typeof r.from === "number");
+const SICK_REASONS = ["Chřipka", "Viróza", "Angína", "Covid-19", "Úraz", "Bolest zad", "Operace", "Zánět průdušek", "Žaludeční potíže"];
+const SICK_DOCTORS = ["Praktický lékař", "Pohotovost (LSPP)", "Chirurgie", "Ortopedie", "ORL", "Interna", "Neurologie", "Gynekologie"];
+function SickPage({ staff, day, dateOf, recs, onAdd, onEnd }: {
+  staff: Employee[]; day: number; dateOf: (d: number) => string; recs: SickRec[];
+  onAdd: (empId: string, from: number, to: number, reason: string, doctor: string) => void;
+  onEnd: (empId: string) => void;
+}) {
+  const people = staff.filter((e) => e.terminatedDay == null && !e.external && !e.guestOf).sort((a, b) => a.name.localeCompare(b.name, "cs"));
+  const [empId, setEmpId] = useState("");
+  const [from, setFrom] = useState(day);
+  const [to, setTo] = useState(day + 4);
+  const [reason, setReason] = useState("");
+  const [doctor, setDoctor] = useState("");
+  const dayOpts = Array.from({ length: 45 }, (_, i) => day - 7 + i);
+  const label = (d: number) => `${d === day ? "dnes " : d === day + 1 ? "zítra " : ""}${dateOf(d)}`;
+  const recOf = (id: string) => [...recs].reverse().find((r) => r.empId === id && r.endedDay == null && r.to >= day);
+  const sickNow = staff.filter((e) => e.terminatedDay == null && (e.status === "Nemoc" || (e.sickFrom != null && (e.sickUntil ?? e.sickFrom) >= day)));
+  const ok = !!empId && to >= from && reason.trim() !== "" && doctor.trim() !== "";
+  const inp = { border: "1px solid #d0d5dd", borderRadius: 10, padding: "8px 10px", font: "inherit", fontSize: 13, background: "#fff", color: "#101828", minWidth: 0 } as const;
+  const lbl = { display: "grid", gap: 4, fontSize: 12, fontWeight: 700, color: "#475467" } as const;
+  const fill = (e: Employee) => {
+    setEmpId(e.id);
+    const f = e.sickFrom ?? day;
+    setFrom(Math.max(day - 7, f));
+    setTo(Math.max(f, e.sickUntil ?? f + 4));
+  };
+  const submit = () => {
+    if (!ok) return;
+    onAdd(empId, from, to, reason.trim(), doctor.trim());
+    setEmpId(""); setReason(""); setDoctor("");
+  };
+  return (
+    <div style={{ marginTop: 22, display: "grid", gap: 16 }}>
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Zapsat nemocenskou</h2><p>Člověk ze směn v těchto dnech hned vypadne. Důvod a lékař se uloží k jeho nemocenské.</p></div></div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, alignItems: "end" }}>
+          <label style={lbl}>Zaměstnanec
+            <select style={inp} value={empId} onChange={(ev) => setEmpId(ev.target.value)}>
+              <option value="">– vyber –</option>
+              {people.map((e) => <option key={e.id} value={e.id}>{e.name}{e.status === "Nemoc" ? " (nemocný/á)" : ""}</option>)}
+            </select>
+          </label>
+          <label style={lbl}>Od
+            <select style={inp} value={from} onChange={(ev) => { const v = Number(ev.target.value); setFrom(v); if (to < v) setTo(v); }}>
+              {dayOpts.map((d) => <option key={d} value={d}>{label(d)}</option>)}
+            </select>
+          </label>
+          <label style={lbl}>Do
+            <select style={inp} value={to} onChange={(ev) => setTo(Number(ev.target.value))}>
+              {dayOpts.filter((d) => d >= from).map((d) => <option key={d} value={d}>{label(d)}</option>)}
+            </select>
+          </label>
+          <label style={lbl}>Důvod nemocenské
+            <input style={inp} list="sick-reasons" value={reason} onChange={(ev) => setReason(ev.target.value)} placeholder="např. chřipka" />
+            <datalist id="sick-reasons">{SICK_REASONS.map((r) => <option key={r} value={r} />)}</datalist>
+          </label>
+          <label style={lbl}>Jaký lékař ji vystavil
+            <input style={inp} list="sick-doctors" value={doctor} onChange={(ev) => setDoctor(ev.target.value)} placeholder="např. praktický lékař" />
+            <datalist id="sick-doctors">{SICK_DOCTORS.map((r) => <option key={r} value={r} />)}</datalist>
+          </label>
+          <button className="start-button" disabled={!ok} onClick={submit} title={ok ? "" : "Vyplň zaměstnance, důvod a lékaře"}>Zapsat nemocenskou</button>
+        </div>
+      </div>
+
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Teď nemocní</h2><p>Kdo je nemocný nebo má nemocenskou zapsanou dopředu.</p></div></div>
+        {sickNow.length === 0 && <div className="empty-employees">Nikdo není nemocný.</div>}
+        {sickNow.map((e) => {
+          const r = recOf(e.id);
+          const f = e.sickFrom ?? r?.from;
+          const t = e.sickUntil ?? r?.to;
+          return (
+            <div key={e.id} className="add-row" style={{ flexWrap: "wrap" }}>
+              <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}>
+                <strong>{e.name}</strong> · {f != null && f > day ? `od ${dateOf(f)} ` : ""}{t != null ? `do ${dateOf(t)}` : "do odvolání"}<br />
+                {r ? <small style={{ color: "#667085" }}>{r.reason} · {r.doctor}</small> : <small style={{ color: "#b54708" }}>Bez údajů – nahlásil(a) se sám/sama. Doplň důvod a lékaře.</small>}
+              </span>
+              {!r && <button className="skip-button" onClick={() => fill(e)}>Doplnit údaje</button>}
+              <button className="skip-button" onClick={() => onEnd(e.id)} title="Uzdravil(a) se dřív – od zítřka zase normálně do směn">Ukončit nemocenskou</button>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Historie nemocenských</h2><p>Všechny ručně zapsané nemocenské.</p></div></div>
+        {recs.length === 0 && <div className="empty-employees">Zatím žádná zapsaná nemocenská.</div>}
+        {[...recs].reverse().slice(0, 60).map((r) => {
+          const len = (r.endedDay != null ? Math.min(r.to, r.endedDay) : r.to) - r.from + 1;
+          return (
+            <div key={r.id} style={{ display: "grid", gridTemplateColumns: "minmax(140px, 1.2fr) minmax(120px, 1fr) minmax(120px, 1fr) minmax(120px, 1fr)", gap: 8, padding: "8px 0", borderTop: "1px solid #edf0f4", fontSize: 13, color: "#344054" }}>
+              <strong>{staff.find((e) => e.id === r.empId)?.name ?? "—"}</strong>
+              <span>{dateOf(r.from)}–{dateOf(r.endedDay != null ? Math.min(r.to, r.endedDay) : r.to)} · {Math.max(1, len)} {czPlural(Math.max(1, len), "den", "dny", "dní")}{r.endedDay != null && r.endedDay < r.to ? " (ukončeno dřív)" : ""}</span>
+              <span>{r.reason}</span>
+              <span style={{ color: "#667085" }}>{r.doctor}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // Směna mimo šablonu (noční příjem apod.), která je v plánu jen v některé dny.
 type ExtraShift = { id: string; name: string; start: string; end: string; days: number[] };
 function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, shifts, extraShifts = [], onBorrow, guests, onCancelGuest }: {
@@ -16584,7 +16690,7 @@ const ofTab = (t: OfficeTab, label: string = t): NavTab => ({ label, page: "Kanc
 const NAV_GROUPS: NavGroup[] = [
   { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }] },
   { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
-  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
+  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
   { icon: "✎", label: "Kancelář", tabs: [{ label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), ofTab("Porada vedoucích"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
@@ -16946,6 +17052,7 @@ function Game() {
   const [loans, setLoans, loansReady] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [extTrains, setExtTrains, extTrainsReady] = usePersisted<ExtTrain[]>("sms-ext-train-v1", [], isExtTrains);
+  const [sickRecs, setSickRecs] = usePersisted<SickRec[]>("sms-sick-v1", [], isSickRecs);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
   const [bossMsgs, setBossMsgs] = usePersisted<BossMsg[]>("sms-boss-chat-v1", [], isBossMsgs);
   // Den, kdy se ve hře zapnulo hodnocení zaměstnanců (aby se starým lidem neobjevily pohovory všechny naráz po termínu).
@@ -18720,6 +18827,23 @@ function Game() {
         };
       }).filter((x) => x.shifts.length > 0),
     };
+  };
+  // Nemocenská zadaná ručně (Lidé → Nemocenská): s důvodem a lékařem.
+  const addSick = (empId: string, from: number, to: number, reason: string, doctor: string) => {
+    if (to >= day) setAbsence(empId, "Nemoc", Math.max(from, day), to);
+    else setNotice("Nemocenská zapsaná do historie (už skončila).");
+    setSickRecs((l) => [...l.map((r) => (r.empId === empId && r.endedDay == null && r.to >= from ? { ...r, endedDay: Math.max(r.from, from - 1) } : r)),
+      { id: crypto.randomUUID(), empId, from, to, reason, doctor, day }].slice(-300));
+    logFor(empId, {}, `${stamp} · Nemocenská: ${reason} (${doctor})`);
+  };
+  const endSick = (empId: string) => {
+    const e = staff.find((x) => x.id === empId);
+    if (!e) return;
+    setStaff((list) => list.map((x) => (x.id === empId ? { ...x, status: x.status === "Nemoc" ? "Aktivní" as Status : x.status, sickUntil: undefined, sickFrom: undefined } : x)));
+    setSickRecs((l) => l.map((r) => (r.empId === empId && r.endedDay == null && r.to >= day ? { ...r, endedDay: day } : r)));
+    logFor(empId, {}, `${stamp} · Nemocenská ukončena`);
+    addEvent("✚", "green", `Nemocenská ukončena: ${e.name}`, "Zase ho/ji můžeš dávat do směn");
+    setNotice(`${e.name}: nemocenská ukončena. Do směn ho/ji zapiš v Docházce.`);
   };
   // Nemoc / dovolená zadaná ručně v profilu (od–do): ze směn v těch dnech člověk vypadne hned (hlídání nepřítomných).
   const setAbsence = (id: string, kind: "Nemoc" | "Dovolená", from: number, to: number) => {
@@ -21856,11 +21980,11 @@ function Game() {
       setMgmt((o) => mgmtXp(o, good ? 20 : 8, `Zaučení pro ${short}: ${r.name} (${avg} %)`));
       addEvent("◎", good ? "green" : "gold", `${r.name} se vrací na ${short}`, `Zaučení ${avg} % · +${good ? 20 : 8} XP`);
     });
-    // Nová žádost: zhruba jednou za 1–2 týdny, přes den, nejvýš dva cizí nováčci najednou.
-    const busy = extTrains.some((r) => r.state === "Nová" || r.state === "Jednáme" || r.state === "Protinávrh");
+    // Nová žádost: přes den, nejvýš 2 za den a 4 nevyřízené najednou; cizích nováčků u nás nejvýš 6.
+    const openN = extTrains.filter((r) => r.state === "Nová" || r.state === "Jednáme" || r.state === "Protinávrh").length;
     const running = extTrains.filter((r) => r.state === "Přijato").length;
-    const last = Math.max(0, ...extTrains.map((r) => r.day));
-    if (!busy && running < 2 && hour >= 8 && hour <= 17 && day - last >= 7 && chance(0.06)) {
+    const todayN = extTrains.filter((r) => r.day === day).length;
+    if (openN < 4 && running < 6 && todayN < 2 && hour >= 8 && hour <= 17 && chance(0.1)) {
       const stores = OTHER_STORES.filter((s) => !s.includes(MY_STORE.replace(/^ČB – /, "")));
       const store = pick(stores.length ? stores : OTHER_STORES);
       const c = makeCandidate(day, false);
@@ -21868,7 +21992,7 @@ function Game() {
       const days = pick([7, 7, 10, 14]);
       const start = day + 2 + Math.floor(Math.random() * 4);
       const req: ExtTrain = { id: crypto.randomUUID(), day, store, name: c.name, position, skills: c.skills, start, days, state: "Nová" };
-      setExtTrains((l) => [...l, req].slice(-40));
+      setExtTrains((l) => [...l, req].slice(-80));
       const why = pick(["náš jediný trenér je na dovolené", "máme teď málo vedoucích a nikdo nestíhá zaučovat", "u vás se zaučuje nejlíp, říkal Tomáš", "nastoupili nám tři noví najednou a nestíháme"]);
       officeMail(store, `Prosba o zaučení – ${c.name}`, `Ahoj, nastoupil(a) nám nový kolega/kolegyně ${c.name} (HPP, ${position.toLowerCase()}). Zaučit ho/ji neumíme, protože ${why}. Mohl(a) by se zaučit u vás? Navrhujeme ${days} ${czPlural(days, "den", "dny", "dní")} od ${weekdayOf(start).toLowerCase()} ${dateOf(start)}. Mzdu platíme my. Odpověz prosím v Lidé → Zaučení.`, "Vysoká");
       addEvent("◎", "gold", `Prosba o zaučení: ${c.name}`, `${store.replace("Prodejna ", "")} · ${days} ${czPlural(days, "den", "dny", "dní")} od ${dateOf(start)}`);
@@ -26016,6 +26140,8 @@ function Game() {
                   ? "Spravuj svůj tým, pracovní smlouvy, docházku a měsíční mzdové náklady."
                   : activePage === "Plán směn"
                   ? "Plán směn na dny dopředu (Karty, Tabulka), časová osa dne, kde posuneš časy lidí, a korektury čipování. Šablona platí pro každý den, konkrétní den si můžeš upravit zvlášť."
+                  : activePage === "Nemocenská"
+                  ? "Nemocenské zaměstnanců – kdo je nemocný, od kdy do kdy, z jakého důvodu a který lékař ji vystavil."
                   : activePage === "Dovolené"
                   ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
                   : activePage === "Zásoby a zboží"
@@ -26098,6 +26224,8 @@ function Game() {
                       onOpenPlan={() => setShiftView("plan")} onOpenMails={() => setActivePage("Komunikace")} />
                   )}
                 </>
+              ) : activePage === "Nemocenská" ? (
+                <SickPage staff={staff} day={day} dateOf={dateOf} recs={sickRecs} onAdd={addSick} onEnd={endSick} />
               ) : activePage === "Dovolené" ? (
                 <LeavePage leaves={leaves} setLeaves={setLeaves} employees={employees} plan={safePlan} rules={leaveRules} setRules={setLeaveRules}
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
