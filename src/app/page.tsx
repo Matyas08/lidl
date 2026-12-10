@@ -11883,6 +11883,7 @@ const TRAINER_BONUS = 1500; // Kč za každého přiděleného nováčka
 // Nováček z jiné prodejny, kterého k nám posílají na zaučení. Délku domlouváš s jejich manažerem.
 type ExtTrain = {
   id: string; day: number; store: string; name: string; position: Position; skills: Skills;
+  role?: LeadRole; // nový vedoucí směny / zástupce vedoucího – zaučuje ho jen vedení prodejny
   start: number; days: number; // jejich návrh (nebo protinávrh)
   myDays?: number; // tvůj návrh, na který čekáš odpověď
   state: "Nová" | "Jednáme" | "Protinávrh" | "Přijato" | "Odmítnuto" | "Hotovo";
@@ -11899,6 +11900,8 @@ const focusSkill = (p?: Position): keyof Skills =>
     : p === "Skladník" || p === "Krabicování / doplňování" ? "sklad" : "spolehlivost";
 // Trenér: celé vedení (manažer, zástupkyně, vedoucí, zástupci) + kmenoví, kterým jsi roli schválil(a).
 const isTrainer = (e: Employee) => !e.guestOf && e.terminatedDay == null && e.contract === "HPP" && (isManagement(e.id) || !!e.role || !!e.trainer);
+// Nového vedoucího z jiné prodejny smí zaučovat jen vedení prodejny – manažer a zástupkyně manažera.
+const canTrain = (trainer: Employee, trainee?: Employee) => !(trainee?.role && trainee.traineeFrom) || isStoreMgrId(trainer.id);
 const inOnboarding = (e: Employee) => !!e.onboarding && e.onboarding.doneDay == null && e.terminatedDay == null;
 const startOnboarding = (skills: Skills | undefined, day: number): Onboarding => ({
   startDay: day,
@@ -12230,7 +12233,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
               <div key={r.id} style={{ border: "1px solid #e4e7ec", borderRadius: 14, padding: 14, background: r.state === "Jednáme" ? "#f9fafb" : "#fff" }}>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "baseline" }}>
                   <strong style={{ fontSize: 15, color: "#101828" }}>{r.name}</strong>
-                  <span style={{ fontSize: 13, color: "#667085" }}>{r.position} · z prodejny {short} · přijde {dateOf(Math.max(r.start, day + 1))}</span>
+                  <span style={{ fontSize: 13, color: "#667085" }}>{r.role ? <b style={{ color: "#7a2e0e" }}>{r.role}</b> : r.position} · z prodejny {short} · přijde {dateOf(Math.max(r.start, day + 1))}</span>
                 </div>
                 <div style={{ fontSize: 13, color: "#344054", margin: "6px 0 10px" }}>
                   {r.state === "Jednáme"
@@ -12334,7 +12337,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
                     <label>TRENÉR</label>
                     <select value={ob.trainerId ?? ""} onChange={(e) => e.target.value && onAssign(t.id, e.target.value)}>
                       <option value="">– vyber trenéra –</option>
-                      {trainers.filter((tr) => tr.id !== t.id).map((tr) => (
+                      {trainers.filter((tr) => tr.id !== t.id && canTrain(tr, t)).map((tr) => (
                         <option key={tr.id} value={tr.id}>{tr.name} · {tr.role ?? "Trenér"} · {load(tr.id)} nováčků</option>
                       ))}
                     </select>
@@ -18077,6 +18080,7 @@ function Game() {
     const trainee = staff.find((e) => e.id === traineeId);
     const trainer = staff.find((e) => e.id === trainerId);
     if (!trainee?.onboarding || !trainer || trainee.onboarding.trainerId === trainerId) return;
+    if (!canTrain(trainer, trainee)) return setNotice(`${trainee.name} je nový vedoucí – zaučovat ho/ji může jen vedení prodejny (ty, ${D1.first} nebo ${D2.first}).`);
     const prev = trainee.onboarding.trainerId;
     setStaff((list) => list.map((e) => {
       if (e.id === traineeId && e.onboarding) return { ...e, onboarding: { ...e.onboarding, trainerId } };
@@ -21918,7 +21922,7 @@ function Game() {
     const short = r.store.replace("Prodejna ", "");
     const emp: Employee = {
       id, name: r.name, contract: "HPP", salary: 0, rate: 0, position: r.position, status: "Volno" as Status,
-      performance: 55, hiredDay: start, skills: r.skills, guestOf: r.store, traineeFrom: r.store, guestDays: extRange(start, n),
+      performance: 55, hiredDay: start, skills: r.skills, guestOf: r.store, traineeFrom: r.store, guestDays: extRange(start, n), role: r.role,
       onboarding: { ...startOnboarding(r.skills, start), extraDays: n - ONBOARDING_DAYS || undefined },
       history: [{ day, text: `Zaučení u nás – z prodejny ${short}, ${n} ${czPlural(n, "den", "dny", "dní")} od ${fullDate(start)}` }],
     };
@@ -21926,7 +21930,7 @@ function Game() {
     setExtTrains((l) => l.map((x) => (x.id === r.id ? { ...x, state: "Přijato", days: n, start, myDays: undefined, empId: id } : x)));
     if (by === "me") officeMail(r.store, `Zaučení – ${r.name}`, `Ahoj, díky moc! ${r.name.split(" ")[0]} k vám přijde ${weekdayOf(start).toLowerCase()} ${dateOf(start)} a bude u vás ${n} ${czPlural(n, "den", "dny", "dní")} (do ${dateOf(start + n - 1)}). Mzdu platíme my.`);
     addEvent("◎", "green", `Domluveno zaučení: ${r.name}`, `z ${short} · ${n} ${czPlural(n, "den", "dny", "dní")} od ${dateOf(start)}`);
-    setNotice(`${r.name} (${short}) se u nás bude zaučovat ${n} ${czPlural(n, "den", "dny", "dní")} od ${dateOf(start)}. Vyber trenéra v Lidé → Zaučení a zapiš ho/ji do směn s trenérem v Docházce.`);
+    setNotice(`${r.name} (${short}) se u nás bude zaučovat ${n} ${czPlural(n, "den", "dny", "dní")} od ${dateOf(start)}. ${r.role ? " Zaučovat ho/ji můžeš jen ty, Lenka nebo Markéta." : ""} Vyber trenéra v Lidé → Zaučení a zapiš ho/ji do směn s trenérem v Docházce.`);
   };
   const respondExt = (id: string, n: number) => {
     const r = extTrains.find((x) => x.id === id);
@@ -21989,14 +21993,16 @@ function Game() {
     if (openN < 4 && running < 6 && todayN < 2 && hour >= 8 && hour <= 17 && chance(0.1)) {
       const stores = OTHER_STORES.filter((s) => !s.includes(MY_STORE.replace(/^ČB – /, "")));
       const store = pick(stores.length ? stores : OTHER_STORES);
-      const c = makeCandidate(day, false);
-      const position = pick<Position>(["Krabicování / doplňování", "Krabicování / doplňování", "Hlavní pokladní", "Attendant", "Pekař"]);
+      const lead = chance(1 / 3); // zhruba každá třetí žádost je nový vedoucí
+      const c = makeCandidate(day, lead);
+      const role: LeadRole | undefined = lead ? (chance(0.5) ? "Vedoucí směny" : "Zástupce vedoucího") : undefined;
+      const position: Position = lead ? "Vedení směny" : pick<Position>(["Krabicování / doplňování", "Krabicování / doplňování", "Hlavní pokladní", "Attendant", "Pekař"]);
       const days = pick([7, 7, 10, 14]);
       const start = day + 2 + Math.floor(Math.random() * 4);
-      const req: ExtTrain = { id: crypto.randomUUID(), day, store, name: c.name, position, skills: c.skills, start, days, state: "Nová" };
+      const req: ExtTrain = { id: crypto.randomUUID(), day, store, name: c.name, position, role, skills: c.skills, start, days, state: "Nová" };
       setExtTrains((l) => [...l, req].slice(-80));
       const why = pick(["náš jediný trenér je na dovolené", "máme teď málo vedoucích a nikdo nestíhá zaučovat", "u vás se zaučuje nejlíp, říkal Tomáš", "nastoupili nám tři noví najednou a nestíháme"]);
-      officeMail(store, `Prosba o zaučení – ${c.name}`, `Ahoj, nastoupil(a) nám nový kolega/kolegyně ${c.name} (HPP, ${position.toLowerCase()}). Zaučit ho/ji neumíme, protože ${why}. Mohl(a) by se zaučit u vás? Navrhujeme ${days} ${czPlural(days, "den", "dny", "dní")} od ${weekdayOf(start).toLowerCase()} ${dateOf(start)}. Mzdu platíme my. Odpověz prosím v Lidé → Zaučení.`, "Vysoká");
+      officeMail(store, `Prosba o zaučení – ${c.name}`, `Ahoj, nastoupil(a) nám nový kolega/kolegyně ${c.name} (HPP, ${(role ?? position).toLowerCase()}).${role ? " Potřeboval(a) by zaučit od někoho z vedení prodejny." : ""} Zaučit ho/ji neumíme, protože ${why}. Mohl(a) by se zaučit u vás? Navrhujeme ${days} ${czPlural(days, "den", "dny", "dní")} od ${weekdayOf(start).toLowerCase()} ${dateOf(start)}. Mzdu platíme my. Odpověz prosím v Lidé → Zaučení.`, "Vysoká");
       addEvent("◎", "gold", `Prosba o zaučení: ${c.name}`, `${store.replace("Prodejna ", "")} · ${days} ${czPlural(days, "den", "dny", "dní")} od ${dateOf(start)}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -25586,7 +25592,7 @@ function Game() {
         const myShift = safePlan.find((s) => s.members.some((m) => m.employeeId === t.id));
         const loadOf = (id: string) => employees.filter((x) => inOnboarding(x) && x.onboarding?.trainerId === id).length;
         const best = trainers
-          .filter((tr) => tr.id !== t.id)
+          .filter((tr) => tr.id !== t.id && canTrain(tr, t))
           .sort((a, b) => Number(!myShift?.members.some((m) => m.employeeId === a.id)) - Number(!myShift?.members.some((m) => m.employeeId === b.id))
             || loadOf(a.id) - loadOf(b.id))[0];
         if (best) assignTrainer(t.id, best.id, deputyOn.name.split(" ")[0]);
