@@ -18,6 +18,30 @@ import type { CoState, CoSnap, CoAction, CoMsg, CoHole } from "./cohrac";
 import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing } from "./StoreMap";
 import type { HaccpRec } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
+import { coReadMany, coAppendAction } from "./lucie/sync";
+import { coDiffPlans, coApplyItem } from "./cohrac";
+import type { CoProposal, CoPlanItem, PShift } from "./cohrac";
+
+/* Režim zástupkyně (/lucie/hra): stejná hra, ale jen ke čtení – nic se neukládá, simulace stojí (běží jen u manažera)
+ * a data se každých 15 s obnoví z databáze. Změny ve směnách se posílají manažerovi ke schválení. */
+const CO_MODE = typeof window !== "undefined" && window.location.pathname.startsWith("/lucie/hra");
+const CO_REG = new Map<string, { set: (v: unknown) => void; get: () => unknown; valid: (x: unknown) => boolean }>();
+const CO_SERVER = new Map<string, string>(); // poslední hodnota z databáze (JSON)
+const CO_HOLD = new Set<string>(); // klíče, které zástupkyně upravuje (neobnovují se, dokud změny neodešle / nezahodí)
+async function coRefresh() {
+  const keys = Array.from(CO_REG.keys());
+  if (!keys.length) return;
+  const rows = await coReadMany(keys);
+  rows.forEach((v, k) => {
+    const r = CO_REG.get(k);
+    if (!r || v == null || !r.valid(v)) return;
+    const js = JSON.stringify(v);
+    if (js === CO_SERVER.get(k)) return;
+    CO_SERVER.set(k, js);
+    if (!CO_HOLD.has(k)) r.set(v);
+  });
+}
+if (CO_MODE) window.setInterval(() => { void coRefresh(); }, 15000);
 
 type Status = "Aktivní" | "Dovolená" | "Nemoc" | "Volno" | "Výpomoc" | "Školení"; // Volno = brigádník nemá svůj den, Výpomoc = pracuje na jiné prodejně
 type Contract = "HPP" | "DPP" | "DPČ";
@@ -659,6 +683,7 @@ const idbDel = async (key: string) => {
 const syncChan: BroadcastChannel | null = typeof window !== "undefined" && "BroadcastChannel" in window ? new BroadcastChannel("sms-sync") : null;
 const STORAGE_STATE = { failed: 0 }; // kolikrát se nepovedlo uložit ani do velkého úložiště
 function writeLocalBig(key: string, value: unknown) {
+  if (CO_MODE) return; // zástupkyně nic neukládá
   let json: string;
   try { json = JSON.stringify(value); } catch { return; }
   try {
@@ -702,7 +727,7 @@ async function compactLocal() {
     for (const k of big) { if (total() <= 3 * 1048576) break; if (sizeOf(k) < 50000) break; await move(k); }
   }
 }
-if (typeof window !== "undefined") window.setTimeout(() => { void compactLocal(); }, 4000);
+if (typeof window !== "undefined" && !CO_MODE) window.setTimeout(() => { void compactLocal(); }, 4000);
 let remoteEmpty = false; // databáze pro tuto prodejnu je úplně prázdná (první připojení) → data se do ní nahrají z prohlížeče
 let importing = false; // probíhá nahrání zálohy – nic jiného se neukládá
 
@@ -732,7 +757,7 @@ function scheduleFlush(ms = 1500) {
 async function flushSaves(closing = false) {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   const db = supabase;
-  if (!db || storageLocked || pendingSaves.size === 0) return;
+  if (CO_MODE || !db || storageLocked || pendingSaves.size === 0) return;
   if (flushing) { scheduleFlush(300); return; }
   flushing = true;
   const batch = Array.from(pendingSaves.entries());
@@ -767,7 +792,7 @@ async function flushSaves(closing = false) {
 
 // Zařadí hodnotu k uložení (prohlížeč hned, databáze dávkově). Stejnou hodnotu podruhé neukládá.
 function queueSave(key: string, value: unknown) {
-  if (storageLocked || importing) return;
+  if (CO_MODE || storageLocked || importing) return;
   if (lastQueued.has(key) && lastQueued.get(key) === value) return;
   lastQueued.set(key, value);
   writeLocalBig(key, value);
@@ -819,6 +844,11 @@ function loadRemote(): Promise<Map<string, unknown> | null> {
 const storage = {
   async load(rawKey: string): Promise<unknown> {
     const key = keyFor(rawKey); // každá prodejna má svá data (viz stores.ts)
+    if (CO_MODE) {
+      const v = (await coReadMany([key])).get(key) ?? null;
+      if (v !== null) CO_SERVER.set(key, JSON.stringify(v));
+      return v;
+    }
     const remote = await loadRemote();
     const readLocal = () => readLocalBig(key);
     let value: unknown = null;
@@ -856,6 +886,7 @@ const storage = {
   },
   // Smaže všechna data této prodejny (databáze i prohlížeč).
   async clearAll(): Promise<void> {
+    if (CO_MODE) throw new Error("V režimu zástupkyně nejde mazat data – to může jen manažer");
     storageLocked = true;
     pendingSaves.clear();
     unsynced = new Set();
@@ -895,6 +926,13 @@ function usePersisted<T>(rawKey: string, initial: T | (() => T), valid: (x: unkn
     const t = window.setTimeout(() => queueSave(key, value), 400);
     return () => window.clearTimeout(t);
   }, [key, value, ready]);
+  // Režim zástupkyně: hodnota se obnovuje z databáze (coRefresh).
+  useEffect(() => {
+    if (!CO_MODE || !ready) return;
+    CO_REG.set(key, { set: (v) => setValue(v as T), get: () => latest.current, valid });
+    return () => { CO_REG.delete(key); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, ready]);
   // Aktuální hodnota je k dispozici pro flushNow (zavření stránky); při odpojení komponenty se uloží hned.
   useEffect(() => {
     if (!ready) return;
@@ -16713,8 +16751,9 @@ function Game() {
     return new Date(y, m - 1, dd).getTime();
   }, [startDate]);
   GAME_START_MS = startMs;
-  const clockReady = anchored && nowMs !== null && startMs !== null;
-  const nowDate = clockReady ? new Date(nowMs as number) : null;
+  const viewReady = anchored && nowMs !== null && startMs !== null;
+  const clockReady = viewReady && !CO_MODE; // u zástupkyně simulace neběží (počítá ji hra manažera)
+  const nowDate = viewReady ? new Date(nowMs as number) : null;
   const day = nowDate
     ? Math.max(1, Math.round((new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime() - (startMs as number)) / 86400000) + 1)
     : 1;
@@ -17028,6 +17067,7 @@ function Game() {
       case "Převody zboží": return 0;
       case "Přestavba": { const r = remodels.find((x) => x.state !== "Hotovo"); return r ? Array.from({ length: r.nights }, (_, i) => r.start + i).filter((d) => r.nightsDone[String(d)] == null && (r.crews[String(d)] ?? []).length < REMODEL_CREW).length + (r.state === "Probíhá" && day > remodelEnd(r) ? r.reqs.filter((q) => !reqOk(storeLayout, q)).length : 0) : 0; }
       case "Rozhovory": return pplBadgeRef.current;
+      case "Spoluhráč": return (co.proposals ?? []).filter((x) => x.state === "Čeká").length;
       case "Kariéra": return !career.promoted && career.xp >= RANKS[RANKS.length - 1].xp ? 1 : 0;
       case "Přecenění": return (office.reprices ?? []).filter((r) => r.state === "Nové" && day >= r.from).length;
       case "Dokumenty": return papersBadge;
@@ -21920,6 +21960,38 @@ function Game() {
   }, [day, hour, clockReady, safePlan, ops.till]);
   const logSim = (list: TermAction[]) => { if (list.length) setSimActs((l) => [...l, ...list].sort((a, b) => a.at - b.at).slice(-TERM_SIM_MAX)); };
   /* --- Spoluhráč: úkony skutečné zástupkyně z /lucie a snímek toho, co vidí --- */
+  // Čitelný popis změn ve směnách: „Pá 12.12. odpolední: + Jana Malá (pokladní), − Petr Kos“.
+  const coLines = (items: CoPlanItem[], baseOf?: (d: number) => PShift[]): string[] => items.map((it) => {
+    const list: PShift[] = baseOf ? baseOf(it.d) : (it.d < 0 ? plan : planOfDay(it.d)) as unknown as PShift[];
+    const sh = list.find((x) => x.id === it.shiftId) ?? it.shift;
+    const where = `${it.d < 0 ? "Šablona týdne" : `${it.d === day ? "Dnes" : it.d === day + 1 ? "Zítra" : weekdayOf(it.d)} ${dateOf(it.d)}`} · ${sh?.name ?? "směna"}`;
+    const was = new Set((sh?.members ?? []).map((m) => m.employeeId));
+    const parts = [
+      ...it.upsert.map((m) => `${was.has(m.employeeId) && !it.shift ? "↻" : "+"} ${nameOf(m.employeeId)}${typeof m.position === "string" ? ` (${String(m.position).toLowerCase()})` : ""}${typeof m.from === "string" ? ` ${m.from}–${String(m.to ?? "")}` : ""}`),
+      ...it.remove.map((id) => `− ${nameOf(id)}`),
+    ];
+    return parts.length ? `${where}: ${parts.join(", ")}` : "";
+  }).filter(Boolean);
+  const coDecide = (id: string, ok: boolean) => {
+    const pr = (co.proposals ?? []).find((x) => x.id === id);
+    if (!pr || pr.state !== "Čeká") return;
+    if (ok) {
+      const days = pr.items.filter((it) => it.d >= 0);
+      const tpl = pr.items.filter((it) => it.d < 0);
+      if (days.length) setDayPlans((dp) => {
+        const next = { ...dp };
+        days.forEach((it) => { next[String(it.d)] = coApplyItem((next[String(it.d)] ?? plan) as unknown as PShift[], it) as unknown as Shift[]; });
+        return next;
+      });
+      if (tpl.length) setPlan((pl) => tpl.reduce((l, it) => coApplyItem(l as unknown as PShift[], it) as unknown as Shift[], pl));
+      pr.items.forEach((it) => it.upsert.forEach((m) => { if (it.d >= 0) logFor(m.employeeId, {}, `${D2.first} tě zapsala na směnu (${weekdayOf(it.d)} ${dateOf(it.d)}), Matyáš schválil`); }));
+      addEvent("✓", "green", `Schválil jsi změny směn od ${D2.dat}`, pr.lines.slice(0, 3).join(" · "));
+    }
+    const ms = Date.now() + devOffset();
+    setCo((c) => ({ ...c, points: c.points + (ok ? 2 * pr.items.length : 0), proposals: (c.proposals ?? []).map((x) => (x.id === id ? { ...x, state: ok ? "Schváleno" as const : "Zamítnuto" as const, doneMs: ms } : x)),
+      log: [...(c.log ?? []), { ms, text: `${ok ? "Matyáš schválil" : "Matyáš zamítl"} změny směn: ${pr.lines.slice(0, 2).join(" · ")}` }].slice(-60) }));
+    setChatsRaw((c) => ({ ...c, [MARKETA_ID]: [...(c[MARKETA_ID] ?? []), { id: `co-d-${id}`, from: "me" as const, text: ok ? "✅ Schváleno, změny ve směnách jsou zapsané 👍" : "❌ Tyhle změny ve směnách jsem zamítl.", stamp, ms }].slice(-300) }));
+  };
   const [coActs, setCoActs] = useState<CoAction[]>([]);
   const coSeenRef = useRef(new Set<string>());
   useEffect(() => {
@@ -21959,6 +22031,15 @@ function Game() {
     let c2: CoState = { ...co, applied: [...co.applied, ...fresh.map((a) => a.id)].slice(-400) };
     const log = (text: string, pts = 0) => { c2 = { ...c2, points: c2.points + pts, log: [...(c2.log ?? []), { ms: Date.now() + devOffset(), text }].slice(-60) }; };
     const addMsg = (cid: string, m: ChatMsg) => setChatsRaw((c) => ({ ...c, [cid]: [...(c[cid] ?? []), m].slice(-400) }));
+    const addProp = (id: string, via: "app" | "hra", items: CoPlanItem[]) => {
+      const lines = coLines(items);
+      if (!lines.length) return;
+      const pr: CoProposal = { id, ms: Date.now() + devOffset(), via, lines, items, state: "Čeká" };
+      c2 = { ...c2, proposals: [...(c2.proposals ?? []), pr].slice(-40) };
+      addMsg(hid, { id: `co-p-${id}`, from: "them", text: `📅 Posílám ke schválení změny ve směnách:\n${lines.slice(0, 8).map((l) => `• ${l}`).join("\n")}${lines.length > 8 ? `\n… a další (${lines.length - 8})` : ""}`, stamp, ms: pr.ms });
+      addEvent("📅", "gold", `${first} chce změnit směny – schval to`, `Lidé → Spoluhráč · ${lines.length} ${lines.length === 1 ? "změna" : "změn"}`);
+      setNotice(`${D2.full} poslala ke schválení změny ve směnách (Lidé → Spoluhráč).`);
+    };
     fresh.forEach((a, i) => {
       const ms = Date.now() + devOffset() + i;
       if (a.type === "ping") { c2 = { ...c2, lastSeen: Math.max(c2.lastSeen ?? 0, a.at) }; return; }
@@ -22011,11 +22092,13 @@ function Game() {
           late = `${pad(Math.floor(fromMin / 60) % 24)}:${pad(fromMin % 60)}`;
         }
         const m: Member = { employeeId: e.id, position: pos, coversCash: false, ...(late ? { from: late, to: s0.end } : {}) };
-        setDayPlans((dp) => ({ ...dp, [String(a.d)]: (dp[String(a.d)] ?? plan).map((x) => (x.id === s0.id ? { ...x, members: [...x.members.filter((y) => y.employeeId !== e.id), m] } : x)) }));
-        const lab = `${a.d === day ? "dnes" : a.d === day + 1 ? "zítra" : `${weekdayOf(a.d).toLowerCase()} ${dateOf(a.d)}`} ${s0.name.toLowerCase()}`;
-        logFor(e.id, {}, `${first} tě zapsala na směnu: ${lab} ${late ?? s0.start}–${s0.end} (${pos})`);
-        addEvent("♙", "green", `${first} zapsala do směny ${e.name}`, `${lab} · ${pos.toLowerCase()}`);
-        log(`Zapsala ${e.name} → ${lab} (${pos.toLowerCase()})`, 3);
+        const items: CoPlanItem[] = [{ d: a.d, shiftId: s0.id, remove: [], upsert: [m as unknown as CoPlanItem["upsert"][number]] }];
+        addProp(a.id, "app", items);
+        return;
+      }
+      if (a.type === "plan") {
+        const items = (Array.isArray(a.items) ? a.items : []).filter((it) => it && typeof it.d === "number" && typeof it.shiftId === "string" && Array.isArray(it.remove) && Array.isArray(it.upsert));
+        if (items.length) addProp(a.id, "hra", items);
       }
     });
     if (me && fresh.some((a) => a.type !== "ping")) { /* body a log jsou v c2 */ }
@@ -22090,6 +22173,7 @@ function Game() {
       },
       chats: { dm: mapMsgs(hid, chats[hid]), lead: mapMsgs(LEAD_GROUP, chats[LEAD_GROUP]), mgr: mapMsgs(MGR_GROUP, chats[MGR_GROUP]) },
       tasks: co.tasks.slice(-40), holes, applied: co.applied.slice(-200), points: co.points, news: (co.log ?? []).slice(-15),
+      proposals: (co.proposals ?? []).slice(-10).map((x) => ({ id: x.id, lines: x.lines, state: x.state, ms: x.ms })),
     };
     const sig = JSON.stringify(snap);
     if (sig === coSnapRef.current) return;
@@ -25113,7 +25197,8 @@ function Game() {
   );
 
   return (
-    <main className={`app-shell store-${STORE.id}${dark ? " sms-dark" : ""}`}>
+    <main className={`app-shell store-${STORE.id}${dark ? " sms-dark" : ""}${CO_MODE ? " co-mode" : ""}`}>
+      {CO_MODE && <CoModeBar name={D2.full} first={D2.first} dayPlans={dayPlans} plan={plan} setDayPlans={setDayPlans} setPlan={setPlan} lines={coLines} />}
       <style>{DARK_CSS}</style>
       <style>{MG_CSS}</style>
       <style>{PEOPLE_CSS}</style>
@@ -25749,7 +25834,7 @@ function Game() {
                     setCo((c) => ({ ...c, tasks: [...c.tasks, t].slice(-80) }));
                     setChatsRaw((c) => ({ ...c, [MARKETA_ID]: [...(c[MARKETA_ID] ?? []), { id: `co-t-${t.id}`, from: "me" as const, text: `📋 Nový úkol: ${text}`, stamp, ms: t.ms }].slice(-300) }));
                   }}
-                  onRemove={(id) => setCo((c) => ({ ...c, tasks: c.tasks.filter((t) => t.id !== id) }))} />
+                  onRemove={(id) => setCo((c) => ({ ...c, tasks: c.tasks.filter((t) => t.id !== id) }))} onDecide={coDecide} />
               ) : activePage === "Rozhovory" ? (
                 <PeoplePage st={ppl} staff={persons} nameOf={nameOf} day={day} dateOf={dateOf} together={pplTogether}
                   onOpen={(id) => setTalkOpen(id)} onCallBack={(id) => { setTalk(id, { state: "open" }); setTalkOpen(id); }} onAccuse={accuse} />
@@ -25893,5 +25978,60 @@ function Game() {
           onFull={(id) => { setWaOpenReq(id); setActivePage("WhatsApp"); }} />
       )}
     </main>
+  );
+}
+
+/* ---------- Režim zástupkyně (/lucie/hra): lišta se změnami ve směnách ke schválení ---------- */
+function CoModeBar(p: { name: string; first: string; dayPlans: Record<string, Shift[]>; plan: Shift[]; setDayPlans: (v: Record<string, Shift[]>) => void; setPlan: (v: Shift[]) => void; lines: (items: CoPlanItem[], baseOf?: (d: number) => PShift[]) => string[] }) {
+  const [sent, setSent] = useState("");
+  const [busy, setBusy] = useState(false);
+  const kDays = keyFor("sms-dayplans-v1"), kPlan = keyFor(PLAN_KEY);
+  const base = (k: string) => { try { return JSON.parse(CO_SERVER.get(k) ?? "null"); } catch { return null; } };
+  const baseDays = (base(kDays) ?? {}) as Record<string, PShift[]>;
+  const baseTpl = (base(kPlan) ?? p.plan) as PShift[];
+  const items = coDiffPlans(baseDays, p.dayPlans as unknown as Record<string, PShift[]>, baseTpl, p.plan as unknown as PShift[]);
+  const lines = p.lines(items, (d) => (d < 0 ? baseTpl : baseDays[String(d)] ?? baseTpl));
+  // Dokud má rozdělané změny, plán se z databáze neobnovuje (nepřepíše jí to pod rukama).
+  useEffect(() => {
+    if (items.length) { CO_HOLD.add(kDays); CO_HOLD.add(kPlan); } else { CO_HOLD.delete(kDays); CO_HOLD.delete(kPlan); }
+  }, [items.length, kDays, kPlan]);
+  const discard = () => {
+    CO_HOLD.delete(kDays); CO_HOLD.delete(kPlan);
+    p.setDayPlans(baseDays as unknown as Record<string, Shift[]>);
+    p.setPlan(baseTpl as unknown as Shift[]);
+  };
+  const send = async () => {
+    setBusy(true);
+    const id = crypto.randomUUID();
+    const ok = await coAppendAction(keyFor("sms-cohrac-actions-v1"), { id, at: Date.now(), type: "plan", items, lines } as { id: string; type: string });
+    setBusy(false);
+    if (!ok) { setSent("Nepodařilo se odeslat – zkus to znovu."); return; }
+    discard();
+    setSent(`Odesláno ke schválení (${lines.length}) ✓ Jakmile to Matyáš schválí, objeví se to v plánu.`);
+    window.setTimeout(() => setSent(""), 8000);
+  };
+  return (
+    <div className="co-bar">
+      <style>{`
+        .co-bar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:900;display:flex;gap:12px;align-items:center;max-width:min(980px,calc(100vw - 32px));
+          background:#0f172a;color:#fff;border-radius:16px;padding:10px 12px 10px 16px;box-shadow:0 12px 32px rgb(16 24 40 / 35%);font-size:14px}
+        .co-bar .who{display:flex;align-items:center;gap:10px;white-space:nowrap}.co-bar .av{width:30px;height:30px;border-radius:50%;background:#0f766e;display:grid;place-items:center;font-weight:700}
+        .co-bar .txt{flex:1;min-width:0;color:#cbd5e1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .co-bar button,.co-bar a{border:0;border-radius:10px;padding:8px 12px;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
+        .co-bar .go{background:#14b8a6;color:#042f2e}.co-bar .no{background:transparent;color:#cbd5e1;border:1px solid #334155}.co-bar a{background:transparent;color:#99f6e4}
+        .co-bar .cnt{background:#f59e0b;color:#111;border-radius:20px;padding:1px 8px;font-weight:700;margin-right:6px}
+      `}</style>
+      <div className="who"><span className="av">{p.first.charAt(0)}</span><b>{p.name}</b></div>
+      <div className="txt" title={lines.join("\n")}>
+        {sent || (lines.length
+          ? <><span className="cnt">{lines.length}</span>{lines[0]}{lines.length > 1 ? ` (+${lines.length - 1})` : ""}</>
+          : "Vidíš prodejnu živě jako Matyáš. Úpravy v Plánu směn mu pošleš ke schválení, jiné změny se neukládají.")}
+      </div>
+      {lines.length > 0 && <>
+        <button className="no" onClick={discard} disabled={busy}>Zahodit</button>
+        <button className="go" onClick={() => { void send(); }} disabled={busy}>{busy ? "Odesílám…" : "Poslat ke schválení"}</button>
+      </>}
+      <a href="/lucie">← Moje aplikace</a>
+    </div>
   );
 }

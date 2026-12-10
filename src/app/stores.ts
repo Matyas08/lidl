@@ -46,6 +46,8 @@ export const ACTIVE_STORE_KEY = "sms-active-store";
 // Aktivní prodejna se čte jednou při načtení stránky (přepnutí = uložit a obnovit stránku).
 export function readActiveStore(): StoreId {
   if (typeof window === "undefined") return "kohinoor";
+  // Zástupkyně (/lucie/hra) hraje Vltavu – nemá v prohlížeči uloženou aktivní prodejnu. Jinou jde zvolit ?prodejna=kohinoor.
+  if (window.location.pathname.startsWith("/lucie")) return new URLSearchParams(window.location.search).get("prodejna") === "kohinoor" ? "kohinoor" : "vltava";
   try {
     const v = localStorage.getItem(ACTIVE_STORE_KEY);
     return v === "vltava" ? "vltava" : "kohinoor";

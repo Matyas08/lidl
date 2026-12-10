@@ -6,54 +6,18 @@
  *  Prodejna: výchozí ČB – Vltava, jinou jde zvolit adresou /lucie?prodejna=kohinoor.
  * ====================================================================== */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createClient } from "@supabase/supabase-js";
+import { coDb, coChan, coReadKey, coWriteKey, CO_AUTH_KEY } from "./sync";
 import { STORES, keyFor } from "../stores";
 import type { StoreId } from "../stores";
 import { CO_SNAP_KEY, CO_ACT_KEY } from "../cohrac";
 import type { CoSnap, CoAction, CoMsg, CoHole } from "../cohrac";
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-const STORE_ID = process.env.NEXT_PUBLIC_STORE_ID || "prodejna-014";
-const db = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPABASE_KEY) : null;
-const AUTH_KEY = "sms-cohrac-auth";
+const db = coDb;
+const AUTH_KEY = CO_AUTH_KEY;
 const SYNC_MS = 5000;
-
-/* --- Úložiště v prohlížeči (stejné jako hra: localStorage + IndexedDB „sms-store“) --- */
-const IDB_KEYS = "sms-idb-keys";
-const idbKeySet = (): string[] => { try { const r = JSON.parse(localStorage.getItem(IDB_KEYS) || "[]"); return Array.isArray(r) ? r : []; } catch { return []; } };
-const idbGet = (key: string): Promise<unknown> => new Promise((ok) => {
-  try {
-    const r = indexedDB.open("sms-store", 1);
-    r.onupgradeneeded = () => { r.result.createObjectStore("kv"); };
-    r.onsuccess = () => { try { const q = r.result.transaction("kv").objectStore("kv").get(key); q.onsuccess = () => ok(q.result ?? null); q.onerror = () => ok(null); } catch { ok(null); } };
-    r.onerror = () => ok(null);
-  } catch { ok(null); }
-});
-const syncChan: BroadcastChannel | null = typeof window !== "undefined" && "BroadcastChannel" in window ? new BroadcastChannel("sms-sync") : null;
-const readLocal = async (key: string): Promise<unknown> => {
-  try {
-    if (idbKeySet().includes(key)) return await idbGet(key);
-    const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null;
-  } catch { return null; }
-};
-async function readKey(key: string): Promise<unknown> {
-  if (db) {
-    try {
-      const { data, error } = await db.from("app_state").select("value").eq("store_id", STORE_ID).eq("key", key).limit(1);
-      if (!error) return ((data ?? []) as { value: unknown }[])[0]?.value ?? null;
-    } catch { /* záloha níž */ }
-  }
-  return readLocal(key);
-}
-async function writeKey(key: string, value: unknown): Promise<boolean> {
-  try { localStorage.setItem(key, JSON.stringify(value)); syncChan?.postMessage({ key }); } catch { /* plné */ }
-  if (!db) return true;
-  try {
-    const { error } = await db.from("app_state").upsert([{ store_id: STORE_ID, key, value, updated_at: new Date().toISOString() }], { onConflict: "store_id,key" });
-    return !error;
-  } catch { return false; }
-}
+const syncChan = coChan;
+const readKey = coReadKey;
+const writeKey = coWriteKey;
 const uid = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 const money = (n: number) => `${Math.round(n).toLocaleString("cs-CZ")} Kč`;
 
@@ -157,10 +121,13 @@ function App({ storeId }: { storeId: StoreId }) {
       <header className="lu-top">
         <div className="lu-av">{snap.me.first.charAt(0)}</div>
         <div className="lu-who"><strong>{snap.me.name}</strong><span>{snap.me.role} · {snap.store}</span></div>
+        <div className="lu-crumb">{snap.me.first.toUpperCase()} <span>/</span> {({ domu: "PŘEHLED", zpravy: "ZPRÁVY", ukoly: "ÚKOLY", smeny: "SMĚNY" } as Record<Tab, string>)[tab]}</div>
+        <span className="lu-live">● ŽIVĚ · SKUTEČNÝ ČAS</span>
         <div className="lu-clock"><strong>{snap.clock}</strong><span>{snap.date}</span></div>
       </header>
       {err && <div className="lu-err" onClick={() => setErr("")}>{err}</div>}
       <main className="lu-main">
+        <div className="lu-head"><small>{snap.store.toUpperCase()} · ZÁSTUPKYNĚ MANAŽERA</small><h1>{({ domu: "Přehled", zpravy: "Zprávy", ukoly: "Úkoly", smeny: "Směny" } as Record<Tab, string>)[tab]}</h1></div>
         {tab === "domu" && <Home snap={snap} open={openTasks.length} goTasks={() => setTab("ukoly")} goShifts={() => setTab("smeny")} />}
         {tab === "zpravy" && <Chats snap={snap} chat={chat} setChat={setChat} unread={unread} pending={pending}
           onSend={(to, text) => send({ type: "msg", to, text } as Omit<CoAction, "id" | "at">)} />}
@@ -168,10 +135,14 @@ function App({ storeId }: { storeId: StoreId }) {
         {tab === "smeny" && <Shifts snap={snap} pending={pending} onFill={(h, empId, as) => send({ type: "fill", d: h.d, shiftId: h.shiftId, empId, as } as Omit<CoAction, "id" | "at">)} />}
       </main>
       <nav className="lu-nav">
+        <div className="lu-brand"><span className="mk">SM</span><div><b>STORE MANAGER</b><small>SIMULATOR</small></div></div>
+        <div className="lu-me"><span className="lu-av sm">{snap.me.first.charAt(0)}</span><div><small>ZÁSTUPKYNĚ MANAŽERA</small><b>{snap.me.name}</b><span>{snap.store}</span></div></div>
+        <div className="lu-cap">HLAVNÍ MENU</div>
         {([["domu", "⌂", "Přehled", 0], ["zpravy", "✆", "Zprávy", unreadAll], ["ukoly", "☑", "Úkoly", openTasks.length], ["smeny", "◷", "Směny", snap.holes.length]] as [Tab, string, string, number][]).map(([k, ic, lab, n]) => (
-          <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}><span className="ic">{ic}{n > 0 && <i>{n > 9 ? "9+" : n}</i>}</span>{lab}</button>
+          <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}><span className="ic">{ic}</span>{lab}{n > 0 && <i>{n > 9 ? "9+" : n}</i>}</button>
         ))}
-        <a href="/terminal"><span className="ic">▤</span>Zebra</a>
+        <a href="/lucie/hra" className="full"><span className="ic">▦</span>Celá hra</a>
+        <a href="/terminal" className="zebra"><span className="ic">▤</span>Zebra</a>
       </nav>
     </Shell>
   );
@@ -319,10 +290,11 @@ function Tasks({ snap, pending, onDone }: { snap: CoSnap; pending: CoAction[]; o
 function Shifts({ snap, pending, onFill }: { snap: CoSnap; pending: CoAction[]; onFill: (h: CoHole, empId: string, as: string) => void }) {
   const [openH, setOpenH] = useState<string | null>(null);
   const sent = pending.filter((a): a is Extract<CoAction, { type: "fill" }> => a.type === "fill");
-  if (!snap.holes.length) return <div className="lu-stack"><section className="lu-card"><h3>Směny</h3><p className="lu-mute">Na týden dopředu jsou všechny směny obsazené 👍</p></section></div>;
+  if (!snap.holes.length) return <div className="lu-stack"><Props snap={snap} /><section className="lu-card"><h3>Směny</h3><p className="lu-mute">Na týden dopředu jsou všechny směny obsazené 👍</p></section></div>;
   return (
     <div className="lu-stack">
-      <p className="lu-hint">Kde chybí lidi na příštích 7 dní. Klikni na směnu a vyber, koho tam zapsat – hra hlídá odpočinek 11 h, limity brigádníků i dovolené.</p>
+      <p className="lu-hint">Kde chybí lidi na příštích 7 dní. Klikni na směnu a navrhni, koho tam dát – Matyáš to jedním klikem schválí. Hra hlídá odpočinek 11 h, limity brigádníků i dovolené. Celý plán směn můžeš upravovat i v <a href="/lucie/hra">celé hře</a>.</p>
+      <Props snap={snap} />
       {snap.holes.map((h) => {
         const k = `${h.d}-${h.shiftId}`;
         const mine = sent.filter((a) => a.d === h.d && a.shiftId === h.shiftId);
@@ -337,7 +309,7 @@ function Shifts({ snap, pending, onFill }: { snap: CoSnap; pending: CoAction[]; 
                 {h.cands.map((c) => {
                   const going = mine.some((a) => a.empId === c.id);
                   return <li key={c.id}><span className="grow"><b>{c.name}</b><small className="sub">{c.as} · {c.note}</small></span>
-                    <button className="lu-btn sm" disabled={going} onClick={() => onFill(h, c.id, c.as)}>{going ? "…" : "Zapsat"}</button></li>;
+                    <button className="lu-btn sm" disabled={going} onClick={() => onFill(h, c.id, c.as)}>{going ? "…" : "Navrhnout"}</button></li>;
                 })}
               </ul>
             ))}
@@ -345,6 +317,19 @@ function Shifts({ snap, pending, onFill }: { snap: CoSnap; pending: CoAction[]; 
         );
       })}
     </div>
+  );
+}
+
+function Props({ snap }: { snap: CoSnap }) {
+  const list = [...(snap.proposals ?? [])].reverse().slice(0, 6);
+  if (!list.length) return null;
+  return (
+    <section className="lu-card">
+      <h3>Moje návrhy směn</h3>
+      <ul className="lu-list">
+        {list.map((x) => <li key={x.id}><span>{x.state === "Schváleno" ? "✅" : x.state === "Zamítnuto" ? "❌" : "⏳"}</span><span className="grow">{x.lines.slice(0, 2).join(" · ")}{x.lines.length > 2 ? " …" : ""}</span><small>{x.state === "Čeká" ? "čeká na Matyáše" : x.state.toLowerCase()}</small></li>)}
+      </ul>
+    </section>
   );
 }
 
@@ -377,7 +362,8 @@ const CSS = `
 .lu-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:560px;background:#fff;border-top:1px solid #eaecf0;display:flex;padding:6px 4px calc(6px + env(safe-area-inset-bottom));z-index:6}
 .lu-nav button,.lu-nav a{flex:1;border:0;background:none;font:inherit;font-size:11px;color:#667085;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px;text-decoration:none;cursor:pointer}
 .lu-nav .ic{font-size:20px;position:relative;line-height:1.1}.lu-nav .on{color:#0f766e;font-weight:700}
-.lu-nav i,.lu-seg i{position:absolute;top:-4px;right:-12px;background:#d92d20;color:#fff;font-style:normal;font-size:10px;font-weight:700;border-radius:10px;padding:1px 5px}
+.lu-nav button{position:relative}.lu-nav i{position:absolute;top:0;left:calc(50% + 4px);background:#d92d20;color:#fff;font-style:normal;font-size:10px;font-weight:700;border-radius:10px;padding:1px 5px}
+.lu-seg i{position:absolute;top:-4px;right:-12px;background:#d92d20;color:#fff;font-style:normal;font-size:10px;font-weight:700;border-radius:10px;padding:1px 5px}
 .lu-seg{display:flex;background:#e4ebea;border-radius:12px;padding:3px;gap:3px;margin-bottom:10px}
 .lu-seg button{flex:1;border:0;background:none;border-radius:9px;padding:8px;font:inherit;font-size:13px;font-weight:600;color:#475467;position:relative;cursor:pointer}
 .lu-seg button.on{background:#fff;color:#0f766e;box-shadow:0 1px 2px rgba(16,24,40,.1)}.lu-seg i{top:2px;right:6px}
@@ -408,4 +394,43 @@ const CSS = `
 .lu-pad{display:grid;grid-template-columns:repeat(3,72px);gap:12px}
 .lu-pad button{height:64px;border-radius:50%;border:0;background:#fff;font:inherit;font-size:22px;font-weight:600;box-shadow:0 1px 3px rgba(16,24,40,.1);cursor:pointer}
 .lu-pad button.ok{background:#0f766e;color:#fff;font-size:16px}
+.lu-brand,.lu-me,.lu-cap,.lu-head,.lu-crumb,.lu-live{display:none}
+/* ---------- PC: stejné rozložení jako hra (tmavé menu vlevo, nahoře lišta, široký obsah) ---------- */
+@media (min-width:900px){
+  body{background:#f4f6f8}
+  .lu{max-width:none;display:grid;grid-template-columns:255px 1fr;grid-template-rows:auto 1fr;grid-template-areas:"nav top" "nav main";background:#f4f6f8;min-height:100vh}
+  .lu-top{grid-area:top;background:#fff;color:#101828;border-bottom:1px solid #eaecf0;padding:16px 30px;position:sticky;top:0}
+  .lu-top .lu-av,.lu-top .lu-who{display:none}
+  .lu-crumb{display:block;flex:1;font-size:13px;font-weight:600;letter-spacing:.06em;color:#475467}.lu-crumb span{color:#98a2b3;margin:0 6px}
+  .lu-live{display:inline-block;font-size:12px;font-weight:700;letter-spacing:.04em;color:#067647;background:#ecfdf3;border-radius:20px;padding:6px 12px}
+  .lu-clock{flex-direction:row;gap:8px;align-items:baseline;margin-left:16px}.lu-clock strong{font-size:16px}.lu-clock span{font-size:13px;color:#475467;opacity:1;order:-1}
+  .lu-main{grid-area:main;padding:26px 30px 40px;max-width:1240px;width:100%}
+  .lu-head{display:block;margin-bottom:18px}.lu-head small{font-size:12px;font-weight:700;letter-spacing:.08em;color:#0f766e}
+  .lu-head h1{margin:4px 0 0;font-size:34px;letter-spacing:-.02em}
+  .lu-nav{grid-area:nav;position:sticky;top:0;left:auto;transform:none;height:100vh;width:255px;max-width:none;flex-direction:column;justify-content:flex-start;gap:4px;padding:24px 16px;border:0;
+    background:linear-gradient(180deg,#111a2b 0%,#0c121d 100%);border-right:1px solid rgb(255 255 255 / 4%)}
+  .lu-brand{display:flex;align-items:center;gap:12px;color:#fff;margin:0 6px 18px}
+  .lu-brand .mk{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#0f766e,#1e3a8a);display:grid;place-items:center;font-weight:800}
+  .lu-brand b{display:block;font-size:14px;letter-spacing:.08em}.lu-brand small{font-size:11px;letter-spacing:.18em;color:#98a2b3}
+  .lu-me{display:flex;gap:10px;align-items:center;border:1px solid rgb(255 255 255 / 8%);background:rgb(255 255 255 / 4%);border-radius:12px;padding:12px;margin-bottom:18px;color:#fff}
+  .lu-me small{display:block;font-size:10px;letter-spacing:.08em;color:#98a2b3}.lu-me b{display:block;font-size:14px}.lu-me span:not(.lu-av){font-size:12px;color:#98a2b3}
+  .lu-av.sm{width:36px;height:36px;font-size:15px;background:#0f766e;color:#fff}
+  .lu-cap{display:block;font-size:11px;font-weight:700;letter-spacing:.1em;color:#6b778a;margin:0 10px 6px}
+  .lu-nav button,.lu-nav a{flex:none;flex-direction:row;justify-content:flex-start;gap:14px;font-size:15px;color:#cbd2dc;padding:11px 14px;border-radius:10px;width:100%;text-align:left}
+  .lu-nav button:hover,.lu-nav a:hover{background:rgb(255 255 255 / 6%)}
+  .lu-nav .on{background:rgb(15 118 110 / 35%);color:#fff;font-weight:600}
+  .lu-nav .ic{font-size:17px;width:20px;text-align:center}
+  .lu-nav i{position:static;margin-left:auto;background:#0f766e;font-size:11px;padding:2px 8px}
+  .lu-nav a.full{margin-top:auto}
+  .lu-nav a.zebra{border-top:1px solid rgb(255 255 255 / 8%);border-radius:0;padding-top:16px}
+  .lu-stack{grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+  .lu-stack>.hero,.lu-stack>.lu-grid,.lu-stack>.warn,.lu-stack>.lu-hint,.lu-stack>.hole{grid-column:1/-1}
+  .lu-grid{grid-template-columns:repeat(4,1fr);gap:16px}
+  .lu-card{border:1px solid #eaecf0;padding:18px 20px}
+  .lu-tile{border:1px solid #eaecf0;padding:18px}
+  .lu-chat{height:calc(100vh - 210px);max-width:900px;background:#fff;border:1px solid #eaecf0;border-radius:16px;padding:14px}
+  .lu-msgs{background:#f6f8f8;border-radius:12px;padding:12px}
+  .lu-msg{max-width:65%}
+  .lu-center{min-height:100vh;grid-column:1/-1}
+}
 `;

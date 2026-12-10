@@ -18,7 +18,38 @@ export const CO_ACT_KEY = "sms-cohrac-actions-v1";
 
 export type CoTaskState = "Nový" | "Hotovo" | "Nejde";
 export type CoTask = { id: string; text: string; day: number; ms: number; due?: number; state: CoTaskState; note?: string; doneMs?: number };
-export type CoState = { on: boolean; pin: string; tasks: CoTask[]; applied: string[]; points: number; lastSeen?: number; log?: { ms: number; text: string }[] };
+export type PMember = { employeeId: string; [k: string]: unknown };
+export type PShift = { id: string; name: string; start: string; end: string; members: PMember[]; [k: string]: unknown };
+// Změna jedné směny: d = herní den (−1 = šablona týdne), remove = kdo z ní vypadne, upsert = kdo se přidá / změní.
+export type CoPlanItem = { d: number; shiftId: string; shift?: PShift; remove: string[]; upsert: PMember[] };
+export type CoProposal = { id: string; ms: number; via: "app" | "hra"; lines: string[]; items: CoPlanItem[]; state: "Čeká" | "Schváleno" | "Zamítnuto"; doneMs?: number };
+export type CoState = { on: boolean; pin: string; tasks: CoTask[]; applied: string[]; points: number; lastSeen?: number; log?: { ms: number; text: string }[]; proposals?: CoProposal[] };
+
+// Rozdíl mezi plánem, ze kterého zástupkyně vycházela (base), a jejím upraveným plánem (cur).
+export function coDiffPlans(baseDays: Record<string, PShift[]>, curDays: Record<string, PShift[]>, baseTpl: PShift[], curTpl: PShift[]): CoPlanItem[] {
+  const out: CoPlanItem[] = [];
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const diffList = (d: number, bl: PShift[], cl: PShift[]) => {
+    if (same(bl, cl)) return;
+    cl.forEach((cs) => {
+      const bs = bl.find((x) => x.id === cs.id);
+      if (!bs) { if (cs.members.length) out.push({ d, shiftId: cs.id, shift: cs, remove: [], upsert: cs.members }); return; }
+      const remove = bs.members.filter((m) => !cs.members.some((x) => x.employeeId === m.employeeId)).map((m) => m.employeeId);
+      const upsert = cs.members.filter((m) => !bs.members.some((x) => same(x, m)));
+      if (remove.length || upsert.length) out.push({ d, shiftId: cs.id, remove, upsert });
+    });
+  };
+  const keys = new Set([...Object.keys(baseDays), ...Object.keys(curDays)]);
+  keys.forEach((k) => { const d = Number(k); if (Number.isFinite(d)) diffList(d, baseDays[k] ?? baseTpl, curDays[k] ?? curTpl); });
+  diffList(-1, baseTpl, curTpl);
+  return out;
+}
+// Použije schválenou změnu na aktuální plán (mezitím se mohl změnit – bere se jen to, co zástupkyně opravdu změnila).
+export function coApplyItem<S extends PShift>(list: S[], it: CoPlanItem): S[] {
+  if (!list.some((s) => s.id === it.shiftId)) return it.shift ? [...list, it.shift as S] : list;
+  const ids = new Set([...it.remove, ...it.upsert.map((m) => m.employeeId)]);
+  return list.map((s) => (s.id === it.shiftId ? { ...s, members: [...s.members.filter((m) => !ids.has(m.employeeId)), ...it.upsert] } : s));
+}
 export const CO_DEFAULT: CoState = { on: false, pin: "", tasks: [], applied: [], points: 0 };
 
 export type CoMsg = { id: string; from: "boss" | "me" | "other" | "sys"; who: string; text: string; ms: number; time: string };
@@ -33,25 +64,27 @@ export type CoSnap = {
   team: { name: string; pos: string; shift: string; here: boolean }[];
   stats: { out: number; low: number; expired: number; queue: number; revenueYesterday: number | null; customersToday: number; revenueToday: number };
   chats: { dm: CoMsg[]; lead: CoMsg[]; mgr: CoMsg[] };
-  tasks: CoTask[]; holes: CoHole[]; applied: string[]; points: number;
+  tasks: CoTask[]; holes: CoHole[]; applied: string[]; points: number; proposals?: { id: string; lines: string[]; state: string; ms: number }[];
   news: { ms: number; text: string }[];
 };
 export type CoAction =
   | { id: string; at: number; type: "msg"; to: "dm" | "lead" | "mgr"; text: string }
   | { id: string; at: number; type: "task"; taskId: string; state: "Hotovo" | "Nejde"; note?: string }
   | { id: string; at: number; type: "fill"; d: number; shiftId: string; empId: string; as: string }
+  | { id: string; at: number; type: "plan"; items: CoPlanItem[]; lines: string[] }
   | { id: string; at: number; type: "ping" };
 
 export const isCoAction = (x: unknown): x is CoAction => {
   if (!x || typeof x !== "object") return false;
   const a = x as Record<string, unknown>;
-  return typeof a.id === "string" && typeof a.at === "number" && ["msg", "task", "fill", "ping"].includes(String(a.type));
+  return typeof a.id === "string" && typeof a.at === "number" && ["msg", "task", "fill", "plan", "ping"].includes(String(a.type));
 };
 
 /* ---------------- Panel pro manažera (ve hře: Lidé → Spoluhráč) ---------------- */
 export function CoPanel(p: {
   st: CoState; name: string; first: string; dbOn: boolean; day: number; dateOf: (d: number) => string;
   onToggle: (on: boolean) => void; onPin: (pin: string) => void; onAdd: (text: string, due?: number) => void; onRemove: (id: string) => void;
+  onDecide: (id: string, ok: boolean) => void;
 }) {
   const { st } = p;
   const [text, setText] = useState("");
@@ -69,7 +102,7 @@ export function CoPanel(p: {
         <div className="co-av">{p.first.charAt(0)}</div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <h3>{p.name} – hraje skutečný člověk</h3>
-          <p>Zapni to a {p.first} přestane být řízená hrou: nebude sama doplňovat směny ani psát přes AI. Všechno dělá člověk na svém mobilu na adrese <b>/lucie</b> – píše ti a do skupin, plní úkoly, které jí zadáš, a zapisuje lidi do děr ve směnách.</p>
+          <p>Zapni to a {p.first} přestane být řízená hrou: nebude sama doplňovat směny ani psát přes AI. Všechno dělá člověk na adrese <b>/lucie</b> (mobil i PC) – píše ti a do skupin, plní úkoly a v <b>celé hře</b> vidí prodejnu stejně jako ty. Změny ve směnách ti posílá ke schválení.</p>
           <div className="co-row">
             <label className="co-switch"><input type="checkbox" checked={st.on} onChange={(e) => p.onToggle(e.target.checked)} /><span /> {st.on ? "Zapnuto" : "Vypnuto"}</label>
             <span className={`co-dot ${online ? "on" : ""}`}>{online ? `${p.first} je teď online` : st.lastSeen ? `naposledy ${new Date(st.lastSeen).toLocaleString("cs-CZ", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}` : "ještě se nepřipojila"}</span>
@@ -82,12 +115,40 @@ export function CoPanel(p: {
         <div className="co-warn">⚠ Hra teď ukládá jen do tohoto prohlížeče. Aby {p.first} hrála na svém mobilu, je potřeba připojit databázi Supabase (Vercel → proměnné NEXT_PUBLIC_SUPABASE_URL a NEXT_PUBLIC_SUPABASE_ANON_KEY). Do té doby jde /lucie vyzkoušet jen tady v dalším okně.</div>
       )}
 
+      {(() => {
+        const wait = (st.proposals ?? []).filter((x) => x.state === "Čeká");
+        const old = (st.proposals ?? []).filter((x) => x.state !== "Čeká").slice(-6).reverse();
+        return (
+          <section className={`co-card ${wait.length ? "co-ask" : ""}`}>
+            <h4>Ke schválení {wait.length > 0 && <span className="co-badge">{wait.length}</span>}</h4>
+            {wait.length === 0 && <p className="co-mute">Nic nečeká. Když {p.first} upraví směny (v aplikaci nebo v celé hře), objeví se to tady a schválíš to jedním klikem.</p>}
+            {wait.map((x) => (
+              <div key={x.id} className="co-prop">
+                <div className="grow">
+                  <small className="co-time">{new Date(x.ms).toLocaleString("cs-CZ", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })} · {x.via === "hra" ? "z plánu směn" : "z aplikace"}</small>
+                  <ul>{x.lines.slice(0, 12).map((l, i) => <li key={i}>{l}</li>)}{x.lines.length > 12 && <li>… a další ({x.lines.length - 12})</li>}</ul>
+                </div>
+                <div className="co-col">
+                  <button className="co-btn" onClick={() => p.onDecide(x.id, true)}>✓ Schválit</button>
+                  <button className="co-btn ghost red" onClick={() => p.onDecide(x.id, false)}>Zamítnout</button>
+                </div>
+              </div>
+            ))}
+            {old.length > 0 && <>
+              <h5>Vyřízené</h5>
+              <ul className="co-list">{old.map((x) => <li key={x.id}><span className={`co-tag ${x.state === "Schváleno" ? "ok" : "bad"}`}>{x.state === "Schváleno" ? "✓ schváleno" : "✕ zamítnuto"}</span><span className="grow">{x.lines.slice(0, 2).join(" · ")}{x.lines.length > 2 ? " …" : ""}</span></li>)}</ul>
+            </>}
+          </section>
+        );
+      })()}
+
       <section className="co-card">
         <h4>Přístup</h4>
         <div className="co-row">
           <input className="co-in" value={url} readOnly onFocus={(e) => e.target.select()} />
           <button className="co-btn" onClick={() => { void navigator.clipboard?.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>{copied ? "Zkopírováno ✓" : "Kopírovat odkaz"}</button>
           <a className="co-btn ghost" href="/lucie" target="_blank" rel="noreferrer">Otevřít</a>
+          <a className="co-btn ghost" href="/lucie/hra" target="_blank" rel="noreferrer">Celá hra</a>
         </div>
         <div className="co-row">
           <span>PIN pro přihlášení:</span>
@@ -163,4 +224,8 @@ export const CO_CSS = `
 .co-tag.ok{background:#ecfdf3;color:#067647}.co-tag.bad{background:#fef3f2;color:#b42318}
 .co-x{border:0;background:none;font-size:18px;color:#98a2b3;cursor:pointer}.co-mute{color:#98a2b3;font-size:14px;margin:4px 0}
 .co-time{color:#98a2b3;white-space:nowrap}
+.co-ask{border-color:#fdb022;box-shadow:0 0 0 3px #fef0c7}.co-badge{background:#d92d20;color:#fff;border-radius:20px;font-size:12px;padding:1px 8px;margin-left:6px}
+.co-prop{display:flex;gap:14px;align-items:flex-start;border:1px solid #eaecf0;border-radius:12px;padding:10px 12px;margin-top:8px}
+.co-prop ul{margin:4px 0 0;padding-left:18px;font-size:14px;line-height:1.55}.co-col{display:flex;flex-direction:column;gap:6px}
+.co-btn.ghost.red{color:#b42318;border-color:#fda29b}
 `;
