@@ -11590,7 +11590,9 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
 
 type BorrowPick = { candidate: Candidate; position: Position };
 
-function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, shifts, onBorrow, guests, onCancelGuest }: {
+// Směna mimo šablonu (noční příjem apod.), která je v plánu jen v některé dny.
+type ExtraShift = { id: string; name: string; start: string; end: string; days: number[] };
+function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, shifts, extraShifts = [], onBorrow, guests, onCancelGuest }: {
   helpMails: Mail[];
   day: number;
   dateOf: (d: number) => string;
@@ -11598,6 +11600,7 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
   planOf: (d: number) => Shift[];
   onSendHelp: (mailId: string, ids: string[]) => void;
   shifts: Shift[];
+  extraShifts?: ExtraShift[];
   onBorrow: (store: string, days: number[], shiftId: string, picks: BorrowPick[]) => void;
   guests: Employee[];
   onCancelGuest: (id: string) => void;
@@ -11614,8 +11617,15 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
 
   const open = helpMails.filter((m) => m.help && !m.help.sent && m.status !== "Vyřešený");
   const done = helpMails.filter((m) => !open.includes(m));
-  const nextDays = Array.from({ length: 8 }, (_, i) => day + i);
-  const shift = shifts.find((s) => s.id === shiftId) ?? shifts[0];
+  const extra = extraShifts.find((x) => x.id === shiftId);
+  const nextDays = extra ? extra.days : Array.from({ length: 8 }, (_, i) => day + i);
+  const shift: { id: string; name: string } | undefined = extra ?? shifts.find((s) => s.id === shiftId) ?? shifts[0];
+  const pickShift = (id: string) => {
+    setShiftId(id);
+    const x = extraShifts.find((e) => e.id === id);
+    if (x) setDays(x.days.slice(0, 1));
+    else setDays((list) => { const ok = list.filter((d) => d >= day && d < day + 8); return ok.length ? ok : [day]; });
+  };
 
   const loadPool = (s: string) => {
     setStore(s);
@@ -11697,8 +11707,9 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
           ))}
         </div>
         <div className="add-row">
-          <select value={shift?.id ?? ""} onChange={(e) => setShiftId(e.target.value)}>
+          <select value={shift?.id ?? ""} onChange={(e) => pickShift(e.target.value)}>
             {shifts.map((s) => <option key={s.id} value={s.id}>{s.name} {s.start}–{s.end}</option>)}
+            {extraShifts.map((x) => <option key={x.id} value={x.id}>{x.name} {x.start}–{x.end} · {x.days.map(dateOf).join(", ")}</option>)}
           </select>
           <select value={position} onChange={(e) => setPosition(e.target.value as Position)}>
             {POSITIONS.filter((p) => p.name !== "Vedení směny" && p.name !== "Bez pozice" && !INV_POS.includes(p.name)).map((p) => <option key={p.name}>{p.name}</option>)}
@@ -19801,28 +19812,46 @@ function Game() {
 
   /* --- Půjčení lidé z jiných prodejen --- */
   const guests = staff.filter((e) => e.guestOf && e.terminatedDay == null);
+  // Směny mimo šablonu (noční příjem apod.) v nejbližších 3 týdnech – jde do nich půjčit lidi.
+  const helpExtraShifts: ExtraShift[] = (() => {
+    const out: ExtraShift[] = [];
+    for (let d = day; d < day + 21; d++) {
+      (dayPlans[String(d)] ?? []).filter((s) => !plan.some((t) => t.id === s.id || t.name === s.name)).forEach((s) => {
+        const id = `extra:${s.name}|${s.start}|${s.end}`;
+        const x = out.find((o) => o.id === id);
+        if (x) { if (!x.days.includes(d)) x.days.push(d); } else out.push({ id, name: s.name, start: s.start, end: s.end, days: [d] });
+      });
+    }
+    return out;
+  })();
   const borrowPeople = (store: string, days: number[], shiftId: string, picks: BorrowPick[]) => {
+    const ex = shiftId.startsWith("extra:") ? shiftId.slice(6).split("|") : null;
+    const isTarget = (s: Shift) => (ex ? s.name === ex[0] && s.start === ex[1] && s.end === ex[2] : s.id === shiftId);
+    const tShift = ex ? { name: ex[0], start: ex[1], end: ex[2] } : plan.find((s) => s.id === shiftId);
+    // Noční směna končí až další den ráno – půjčený člověk musí být „u nás“ i po půlnoci.
+    const overnight = !!tShift && tShift.end <= tShift.start;
+    const gDays = overnight ? [...new Set(days.flatMap((d) => [d, d + 1]))].sort((a, b) => a - b) : days;
     const newEmps: Employee[] = picks.map(({ candidate: c, position }) => ({
       id: `guest-${crypto.randomUUID()}`, name: c.name, contract: c.contract,
       salary: c.contract === "HPP" ? c.expected : 0, rate: c.contract === "HPP" ? undefined : c.expected,
       position, status: (days.includes(day) ? "Aktivní" : "Volno") as Status,
       performance: Math.round(50 + skillAvg(c.skills) * 6), hiredDay: Math.min(...days), skills: c.skills,
-      guestOf: store, guestDays: days, history: [{ day, text: `Výpomoc – ${store}` }],
+      guestOf: store, guestDays: gDays, history: [{ day, text: `Výpomoc – ${store}` }],
     }));
     setStaff((list) => [...list, ...newEmps]);
     setDayPlans((dp) => {
       const next = { ...dp };
       days.forEach((d) => {
         const base = next[String(d)] ?? plan;
-        next[String(d)] = base.map((s) => (s.id === shiftId
+        next[String(d)] = base.map((s) => (isTarget(s)
           ? { ...s, members: [...s.members, ...newEmps.map((e) => ({ employeeId: e.id, position: e.position as Position, coversCash: false }))] }
           : s));
       });
       return next;
     });
-    const sName = plan.find((s) => s.id === shiftId)?.name ?? "";
+    const sName = tShift?.name ?? "";
     addEvent("⇄", "green", `Půjčeno: ${store}`, `${newEmps.map((e) => `${e.name} (${e.contract})`).join(", ")} · ${sName} · ${days.map(dateOf).join(", ")}`);
-    setNotice(`Půjčil(a) sis ${newEmps.length} ${newEmps.length === 1 ? "člověka" : "lidi"} (${store}) na ${sName.toLowerCase()} směnu (${days.map(dateOf).join(", ")}). Jsou v plánu.`);
+    setNotice(`Půjčil(a) sis ${newEmps.length} ${newEmps.length === 1 ? "člověka" : "lidi"} (${store}) na směnu ${sName} (${days.map(dateOf).join(", ")}). Jsou v plánu.`);
   };
   const cancelGuest = (id: string) => {
     const g = staff.find((e) => e.id === id);
@@ -26000,7 +26029,7 @@ function Game() {
                   lead={leadInfo()} mgr={mgrInfo()} onSendLead={sendLeadGroup} openReq={waOpenReq} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
-                  planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
+                  planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} extraShifts={helpExtraShifts} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
               ) : activePage === "Statistiky" ? (
                 <FinancePage day={day} cash={cash} today={today} days={days} payrolls={payrolls} txs={txs} costs={costs} setCosts={setCosts}
                   staff={staff} employees={employees} att={att} activeShifts={activeShifts} plan={safePlan}
