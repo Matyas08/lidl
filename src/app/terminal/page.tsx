@@ -23,6 +23,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { STORE, keyFor } from "../stores";
+import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "../minigames";
+import type { MgKind } from "../minigames";
 
 /* ================================================================== */
 /*  Databáze                                                           */
@@ -163,7 +165,7 @@ type Proof = "scan" | "count" | "photo" | "none";
 type ActType =
   | "scan" | "price" | "restock" | "missing" | "count" | "writeoff" | "expiry" | "discount"
   | "receive" | "issue" | "bake" | "check" | "inspect" | "fault" | "msg" | "task" | "clock" | "rescue" | "cash" | "handover" | "label" | "gap"
-  | "order" | "send" | "pallet" | "aptzas" | "aptcount" | "recall";
+  | "order" | "send" | "pallet" | "aptzas" | "aptcount" | "recall" | "till";
 type TAction = {
   id: string; at: number; day: number;
   by: string; byName: string; role: RoleKey;
@@ -189,7 +191,7 @@ const ACT_LABEL: Record<ActType, string> = {
   writeoff: "Odpis", expiry: "Kontrola expirace", discount: "Sleva", receive: "Příjem zboží", issue: "Výdej zboží",
   bake: "Pečení", check: "Úklid / hygiena", inspect: "Kontrola prodejny", fault: "Závada", msg: "Zpráva", task: "Úkol", clock: "Docházka",
   rescue: "Tašky (O+Z / pečivo)", cash: "Uzávěrka pokladny", handover: "Předávka směny", label: "Cenovka", gap: "Mezera v regálu",
-  order: "Do objednávky", send: "Poslat doplnit", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje",
+  order: "Do objednávky", send: "Poslat doplnit", pallet: "Rozvoz palety", aptzas: "Zadání aptzasu", aptcount: "Přepočet aptzasu", recall: "Stažení z prodeje", till: "Pokladna (minihra)",
 };
 const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácené zákazníkem", "Manko / krádež", "Chyba dodávky", "Jiné"];
 
@@ -198,7 +200,7 @@ const WO_REASONS = ["Prošlé", "Poškozené", "Zkažené / plíseň", "Vrácen�
 /* ================================================================== */
 type ModuleKey =
   | "scan" | "price" | "restock" | "inventory" | "expiry" | "writeoff" | "receive" | "tasks" | "chat" | "fault"
-  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels" | "where" | "gaps" | "history" | "haccp" | "pallets" | "recall";
+  | "bakery" | "clean" | "inspect" | "shifts" | "results" | "activity" | "codes" | "labels" | "where" | "gaps" | "history" | "haccp" | "pallets" | "recall" | "games";
 const ALL: RoleKey[] = ["zam", "pokl", "sklad", "zast", "ved"];
 const FLOOR: RoleKey[] = ["zam", "sklad", "zast", "ved"]; // lidé na ploše (bez pokladních)
 const STOCK: RoleKey[] = ["sklad", "zast", "ved"];
@@ -228,6 +230,7 @@ const MODULES: { key: ModuleKey; label: string; icon: string; roles: RoleKey[] }
   { key: "results", label: "Výsledky", icon: "▲", roles: ALL },
   { key: "activity", label: "Činnosti týmu", icon: "☰", roles: LEAD },
   { key: "codes", label: "Čárové kódy", icon: "║", roles: ALL },
+  { key: "games", label: "Minihry", icon: "🎮", roles: ALL },
 ];
 const can = (role: RoleKey, m: ModuleKey) => !!MODULES.find((x) => x.key === m)?.roles.includes(role);
 const isLead = (role: RoleKey) => LEAD.includes(role);
@@ -2855,6 +2858,7 @@ export default function TerminalPage() {
           {screen === "haccp" && can(role, "haccp") && <HaccpScreen ctx={ctx} />}
           {screen === "pallets" && can(role, "pallets") && <PalletsScreen ctx={ctx} />}
           {screen === "recall" && can(role, "recall") && <RecallScreen ctx={ctx} />}
+          {screen === "games" && can(role, "games") && <GamesScreen ctx={ctx} />}
         </div>
 
         {checkPop && (
@@ -2876,6 +2880,53 @@ export default function TerminalPage() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+// Minihry na Zebře: stejné jako ve hře, výsledek se pošle do hry jako úkon terminálu (doplnění, paleta, tašky, odpisy, pokladna).
+function GamesScreen({ ctx }: { ctx: Ctx }) {
+  const [open, setOpen] = useState<{ kind: MgKind; id?: string } | null>(null);
+  const [pick, setPick] = useState(false);
+  const low = ctx.products.filter((p) => p.warehouse > 0 && p.shelf < p.max && p.id !== "rescue-oz").sort((a, b) => a.shelf / Math.max(1, a.max) - b.shelf / Math.max(1, b.max)).slice(0, 6);
+  const pal = ctx.snap.ops.pal || { pallets: [], rack: [], jobs: [] };
+  const fresh = pal.pallets.filter((x) => x.stage === "nová" && !(pal.jobs || []).some((j: { palletId?: string }) => j.palletId === x.id));
+  const fruit = ctx.products.filter((p) => p.category === "Ovoce a zelenina" && p.shelf > 0 && p.id !== "rescue-oz");
+  const done = (text: string) => { ctx.toast(text); setOpen(null); };
+  const tile = (kind: MgKind, sub: string, onGo: () => void, off = false) => (
+    <button key={kind} disabled={off} onClick={onGo} style={{ ...S.card, textAlign: "left", fontFamily: "inherit", cursor: off ? "default" : "pointer", opacity: off ? 0.55 : 1, display: "flex", gap: 12, alignItems: "center" }}>
+      <span style={{ fontSize: 34 }}>{MG_INFO[kind].icon}</span>
+      <span><b style={{ fontSize: 17 }}>{MG_INFO[kind].title}</b><br /><span style={S.small}>{sub}</span></span>
+    </button>
+  );
+  const p = open?.kind === "regal" ? ctx.products.find((x) => x.id === open.id) : undefined;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <style>{MG_CSS}</style>
+      {tile("regal", low.length ? `Dochází ${low.length} položek – vyber regál` : "Teď nic nedochází", () => setPick((v) => !v), !low.length)}
+      {pick && low.map((x) => <Btn key={x.id} onClick={() => setOpen({ kind: "regal", id: x.id })} style={{ width: "100%" }}>{x.name} · {x.shelf}/{x.max}</Btn>)}
+      {tile("paleta", fresh.length ? `Paleta k rozvozu čeká (${fresh.length})` : "Žádná paleta – trénink", () => setOpen({ kind: "paleta", id: fresh[0]?.id }))}
+      {tile("pokladna", "90 s na pokladně – obsloužení se připíšou do tržby", () => setOpen({ kind: "pokladna" }))}
+      {tile("ovoce", fruit.length ? "Ranní kontrola ovoce a zeleniny" : "Ovoce došlo", () => setOpen({ kind: "ovoce" }), !fruit.length)}
+      {open?.kind === "regal" && p && <RestockGame product={p} warehouse={p.warehouse} freeSpace={p.max - p.shelf} onClose={() => setOpen(null)} onDone={(r) => {
+        const n = Math.min(p.warehouse, Math.max(0, p.max - p.shelf), Math.max(1, Math.round((r.placed / 8) * Math.max(0, p.max - p.shelf))));
+        ctx.act("restock", "scan", { productId: p.id, productName: p.name, qty: n, ref: r.oldBehind ? `fifo:${Math.min(p.shelf, r.oldBehind * 3)}` : undefined, note: `minihra ${r.score} b.` });
+        done(`Doplněno ${n} ks · ${r.score} b.`);
+      }} />}
+      {open?.kind === "paleta" && <PalletGame title={open.id ? "Naostro" : "Trénink"} onClose={() => setOpen(null)} onDone={(r) => {
+        if (open.id) ctx.act("pallet", "scan", { ref: open.id, note: `minihra ${r.score} b.` });
+        if (r.fell) { const v = ctx.products.find((x) => x.warehouse > 2 && x.category === "Nápoje"); if (v) ctx.act("writeoff", "photo", { productId: v.id, productName: v.name, qty: 2, reason: "Poškozené", note: "spadlo z palety (minihra)" }); }
+        done(`Paleta ${r.fell ? "– něco spadlo" : "drží"} · ${r.score} b.`);
+      }} />}
+      {open?.kind === "pokladna" && <TillGame products={ctx.products.filter((x) => x.shelf > 0 && x.id !== "rescue-oz")} onClose={() => setOpen(null)} onDone={(r) => {
+        if (r.customers) ctx.act("till", "count", { qty: r.revenue, qty2: r.customers, note: JSON.stringify(r.sold), reason: r.underage ? "nezletilý" : undefined, ref: String(r.score) });
+        done(`${r.customers} zákazníků · ${r.score} b.`);
+      }} />}
+      {open?.kind === "ovoce" && <SortGame products={fruit} onClose={() => setOpen(null)} onDone={(r) => {
+        r.bag.forEach((b) => ctx.act("rescue", "count", { productId: b.id, productName: ctx.products.find((x) => x.id === b.id)?.name, qty: b.qty, note: "ranní kontrola (minihra)" }));
+        r.waste.forEach((w) => ctx.act("writeoff", "photo", { productId: w.id, productName: ctx.products.find((x) => x.id === w.id)?.name, qty: w.qty, reason: "Zkažené / plíseň", ref: new Date().getHours() < 12 ? "central" : undefined, note: "ranní kontrola (minihra)" }));
+        done(`Roztříděno · ${r.score} b.`);
+      }} />}
     </div>
   );
 }

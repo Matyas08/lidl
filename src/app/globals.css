@@ -3629,3 +3629,66 @@ input, select, textarea { border-radius: 9px; }
   .sidebar { position: static; height: auto; }
   .nav-item.active::before { display: none; }
 }
+
+/* --- Minihry: rozcestník --- */
+.mg-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.mg-tile { display: flex; flex-direction: column; gap: 10px; }
+.mg-tile-top { display: flex; gap: 12px; align-items: center; }
+.mg-tile-top h3 { margin: 0; }
+.mg-tile-top small { color: var(--muted); font-size: 12px; }
+.mg-tile-icon { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 14px; background: var(--accent-soft); font-size: 28px; }
+.mg-tile p { margin: 0; font-size: 13px; }
+.mg-ctx { padding: 8px 10px; border-radius: 10px; background: #ecfdf3; color: #067647; font-size: 12.5px; font-weight: 600; }
+.mg-ctx.off { background: #f2f4f7; color: #667085; }
+.mg-tile .start-button { margin-top: auto; }
+.mg-pick { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.mg-pick .skip-button { justify-content: space-between; display: flex; }
+.mg-log { display: grid; grid-template-columns: 200px 1fr 60px; gap: 10px; padding: 8px 4px; border-top: 1px solid var(--border); font-size: 13px; }
+.mg-log b { text-align: right; color: var(--warning); }
+.mg-log b.ok { color: var(--success); }
+@media (max-width: 640px) { .mg-log { grid-template-columns: 1fr 50px; } .mg-log span:nth-child(2) { display: none; } }
+
+/* --- Vzhled 2.1: výraznější hlavička stránek, záložky jako přepínač, ikony v menu --- */
+body {
+  background:
+    radial-gradient(1200px 500px at 85% -10%, rgb(37 99 235 / 7%), transparent 60%),
+    radial-gradient(900px 400px at -10% 10%, rgb(20 184 166 / 6%), transparent 60%),
+    var(--background);
+  background-attachment: fixed;
+}
+.nav-icon { width: 22px; color: inherit; opacity: 0.9; }
+.nav-item.active .nav-icon { color: var(--accent); opacity: 1; }
+.page-hero { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
+.page-hero h1 { margin: 0; font-size: 32px; }
+.page-hero .eyebrow { margin-bottom: 4px; }
+.page-hero-icon {
+  display: grid; place-items: center; width: 56px; height: 56px; flex: 0 0 56px; border-radius: 16px;
+  background: linear-gradient(135deg, var(--accent), #1e3a8a); color: #fff;
+  box-shadow: 0 10px 24px var(--accent-soft), inset 0 1px 0 rgb(255 255 255 / 25%);
+}
+.page-hero-icon svg { width: 26px; height: 26px; }
+.seg-tabs {
+  display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; margin: 4px 0 14px;
+  border: 1px solid var(--border); border-radius: 14px; background: rgb(255 255 255 / 75%);
+  box-shadow: var(--shadow-sm);
+}
+.seg-tab {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border: 0; border-radius: 10px;
+  background: transparent; color: #475467; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.seg-tab:hover { background: #f2f4f7; color: var(--text); }
+.seg-tab.on { background: var(--text); color: #fff; box-shadow: 0 2px 8px rgb(16 24 40 / 20%); }
+.app-shell.store-vltava .seg-tab.on { background: #0f766e; }
+.seg-tab span { background: #dc2626 !important; }
+.page-description { font-size: 13.5px; }
+.panel-heading h2::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin: 0 8px 2px 0; border-radius: 3px; background: var(--accent);
+}
+.topbar .breadcrumb { color: #475467; }
+.sidebar .brand-name { letter-spacing: 0.08em; }
+.welcome-row h1 { font-size: 34px; }
+.date-card { border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.simulation-bar { border-radius: var(--radius); }
+@media (max-width: 640px) { .page-hero h1 { font-size: 26px; } .page-hero-icon { width: 46px; height: 46px; flex-basis: 46px; } }
+.subpage > .page-description { margin-bottom: 16px; }
