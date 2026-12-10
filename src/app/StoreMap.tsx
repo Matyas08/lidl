@@ -39,7 +39,7 @@ export type StoreLayout = { v: 1; rooms: MapRoom[]; fixtures: MapFixture[] };
 export type DirtKind = "rozlité" | "bláto" | "rozbité" | "obaly";
 export type MapDirt = { id: string; kind: DirtKind; x: number; y: number; roomId: string; since: number };
 export type ScoIssue = { id: string; text: string; since: number };
-export type MapJobKind = "clean" | "empty" | "charge" | "bottles" | "sco" | "recv" | "mat";
+export type MapJobKind = "clean" | "empty" | "charge" | "bottles" | "sco" | "recv" | "mat" | "carts" | "bins" | "snow";
 export type MapJob = { id: string; kind: MapJobKind; target: string; employeeId: string; startMs: number; durationMs: number; tool?: "pucka" | "mop"; auto?: boolean };
 export type MapState = {
   tick: string; // „den-hodina“ posledního hodinového kroku
@@ -52,7 +52,12 @@ export type MapState = {
   haccp?: Record<string, HaccpRec[]>; // deník teplot (HACCP) po dnech
   v2?: boolean; // stav po jednorázovém vyčištění mapy (po zavedení limitu problémů)
   cool?: Partial<Record<DirtKind, number>>; // kdy se který druh špíny objevil naposledy (pauza mezi stejnými problémy)
+  // Okolí prodejny (práce pro Attendanta): vozíky nechané na parkovišti, plné koše, sníh a led u vchodu.
+  carts?: number; // kolik vozíků stojí venku na parkovišti
+  bins?: number; // koše před prodejnou – zaplnění v %
+  snow?: number; // sníh / led u vchodu – 0–100 (jen když sněží nebo mrzne)
 };
+export const OUT_LIMIT = { carts: 14, bins: 80, snow: 40 }; // od kolika je to problém
 
 /* ---------- Konstanty a výchozí rozložení ---------- */
 
@@ -213,7 +218,7 @@ const DIRT_COOL: Record<DirtKind, number> = { "rozbité": 120, "rozlité": 60, "
 
 // Jeden herní krok (hodina): občas přibude špína, plní se vak ve výkupu, na samoobsluze se objeví problém.
 // Problémů je najednou nejvýš MAP_MAX_OPEN a stejný druh se hned neopakuje.
-export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour: number, now: number, intensity: 1 | 2 | 3 = 2, traffic = 1): MapState {
+export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour: number, now: number, intensity: 1 | 2 | 3 = 2, traffic = 1, weather = ""): MapState {
   const key = `${day}-${hour}`;
   if (s.tick === key) return s;
   const open = hour >= 7 && hour < 21; // otevírací doba 7:00–21:00
@@ -227,7 +232,17 @@ export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour:
   const cool = { ...(s.cool ?? {}) };
   let sco = s.sco.filter((x) => now - x.since < 3 * 60 * MIN);
   let { bottles, mat } = s;
+  let carts = s.carts ?? 0, bins = s.bins ?? 0, snow = s.snow ?? 0;
+  // Sníh a ledovka padají i v noci, ráno to musí někdo posypat.
+  if (s.tick) {
+    if (weather === "snih") snow = clamp(snow + rnd(8, 16), 0, 100);
+    else if (weather === "ledovka") snow = clamp(snow + rnd(10, 20), 0, 100);
+    else if (weather === "mraz") snow = clamp(snow + rnd(0, 3), 0, 100);
+    else snow = clamp(snow - 10, 0, 100); // obleva / bez sněhu taje
+  }
   if (open && s.tick) {
+    carts = clamp(carts + rnd(1, 4) * k, 0, 40);
+    bins = clamp(bins + rnd(3, 8) * k, 0, 100);
     if (layout.fixtures.some((f) => f.kind === "vykup")) bottles = clamp(bottles + rnd(3, weekend ? 9 : 7) * k, 0, 100);
     mat = clamp(mat + (winter ? rnd(4, 9) : rnd(1, 4)) * k, 0, 100);
     const openNow = () => dirt.length + sco.length + (bottles >= 85 ? 1 : 0) + (mat >= 70 ? 1 : 0);
@@ -244,7 +259,7 @@ export function mapHourTick(s: MapState, layout: StoreLayout, day: number, hour:
       sco = [...sco, { id: uid(), text: SCO_TEXTS[Math.floor(Math.random() * SCO_TEXTS.length)], since: now }];
     }
   }
-  return { ...s, tick: key, dirt, sco, bottles, mat, cool };
+  return { ...s, tick: key, dirt, sco, bottles, mat, cool, carts: Math.round(carts), bins, snow };
 }
 
 // Automatika: volní lidé ze směny si sami vezmou problémy z mapy (po pár minutách, aby šlo zasáhnout i ručně).
@@ -302,6 +317,15 @@ export function mapAutoJobs(s: MapState, workers: MapWorker[], busyIds: string[]
   order.filter((d) => d.kind !== "rozbité" && d.kind !== "rozlité").forEach(cleanOne);
   // 5) mokrá rohož ve vestibulu
   if (s.mat >= 70 && !has((j) => j.kind === "mat")) { const w = take(false); if (w) add("mat", "vestibul", w, 3); }
+  // 5b) okolí prodejny – přednostně Attendant (kdo jiný, pak kdokoli volný mimo pokladnu)
+  const outdoor = (): MapWorker | undefined => {
+    const att = slots > 0 ? pool.find((w) => /attendant/i.test(w.position)) : undefined;
+    if (att) { pool = pool.filter((w) => w.id !== att.id); slots--; return att; }
+    return take(false);
+  };
+  if ((s.snow ?? 0) >= OUT_LIMIT.snow && !has((j) => j.kind === "snow")) { const w = outdoor(); if (w) add("snow", "vchod", w, 6); }
+  if ((s.carts ?? 0) >= OUT_LIMIT.carts && !has((j) => j.kind === "carts")) { const w = outdoor(); if (w) add("carts", "parkoviste", w, 5); }
+  if ((s.bins ?? 0) >= OUT_LIMIT.bins && !has((j) => j.kind === "bins")) { const w = outdoor(); if (w) add("bins", "kose", w, 4); }
   // 6) plná špinavá voda v pucce
   if (s.water >= 90 && !has((j) => j.kind === "empty" || j.tool === "pucka")) { const w = take(false); if (w) add("empty", "pucka", w, 2); }
   return out;
@@ -324,6 +348,9 @@ export function mapFinishJobs(s: MapState, ids: string[]): MapState {
     else if (j.kind === "sco") next = { ...next, sco: next.sco.filter((x) => x.id !== j.target) };
     else if (j.kind === "recv") next = { ...next, recvDay: Number(j.target) || next.recvDay };
     else if (j.kind === "mat") next = { ...next, mat: 0 };
+    else if (j.kind === "carts") next = { ...next, carts: 0 };
+    else if (j.kind === "bins") next = { ...next, bins: 0 };
+    else if (j.kind === "snow") next = { ...next, snow: 0 };
   });
   return next;
 }
@@ -344,12 +371,16 @@ export function mapJobText(j: MapJob, s: MapState): { title: string; text: strin
     }
     case "recv": return { icon: "📦", title: "Přejímka dodávky hotová", text: "Palety v púčku zkontrolované proti objednávce" };
     case "mat": return { icon: "🧹", title: "Vestibul uklizený", text: "Rohož vyklepaná, vestibul vytřený" };
+    case "carts": return { icon: "🛒", title: "Vozíky z parkoviště svezené", text: "Vozíky jsou zpátky u vchodu" };
+    case "bins": return { icon: "🗑", title: "Koše před prodejnou vysypané", text: "Okolí prodejny je čisté" };
+    case "snow": return { icon: "❄", title: "Vchod posypaný", text: "Sníh odhrnutý, chodník posypaný – nikdo neuklouzne" };
   }
 }
 
 const JOB_VERB: Record<MapJobKind, string> = {
   clean: "Vytírá podlahu", empty: "Vylévá vodu z pucky", charge: "Nabíjí pucku", bottles: "Mění vak ve výkupu lahví",
   sco: "Pomáhá na samoobsluze", recv: "Dělá přejímku v púčku", mat: "Uklízí vestibul",
+  carts: "Sváží vozíky z parkoviště", bins: "Vysypává koše před prodejnou", snow: "Odhrnuje sníh a sype vchod",
 };
 
 /* ---------- Deník teplot (HACCP) ---------- */
@@ -890,6 +921,8 @@ export default function StoreMap(props: StoreMapProps) {
       if (charging) return ({ tone: "blue", text: "🔋 nabíjí" });
       if (state.battery < 15 || state.water >= 90) return ({ tone: "amber", text: state.battery < 15 ? "🔋 vybitá" : "plná voda" });
     }
+    if (f.kind === "vozik" && (state.carts ?? 0) >= OUT_LIMIT.carts) return ({ tone: (state.carts ?? 0) >= 25 ? "red" : "amber", text: `🛒 venku ${state.carts}` });
+    if (f.kind === "dvere" && (state.snow ?? 0) >= OUT_LIMIT.snow) return ({ tone: (state.snow ?? 0) >= 70 ? "red" : "amber", text: "❄ posypat vchod" });
     if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return ({ tone: "amber", text: "🏷 postavit akci" });
     if (f.kind === "mriz" && recvDue) return ({ tone: "amber", text: "📦 přejímka" });
     if (f.kind === "lis" && props.waste) {
@@ -1069,6 +1102,8 @@ export default function StoreMap(props: StoreMapProps) {
         <Chip tone={state.battery < 15 ? "red" : "green"} text={`Pucka ${Math.round(state.battery)} %${charging ? " ⚡" : ""}`} />
         <Chip tone={state.bottles >= 100 ? "red" : state.bottles >= 85 ? "amber" : "green"} text={`Výkup ${Math.round(state.bottles)} %`} />
         {state.sco.length > 0 && <Chip tone="amber" text={`Samoobsluha: ${state.sco.length}`} />}
+        {(state.carts ?? 0) >= OUT_LIMIT.carts && <Chip tone={(state.carts ?? 0) >= 25 ? "red" : "amber"} text={`Vozíky venku: ${state.carts}`} />}
+        {(state.snow ?? 0) >= OUT_LIMIT.snow && <Chip tone={(state.snow ?? 0) >= 70 ? "red" : "amber"} text="❄ Neposypaný vchod" />}
       </div>
       <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
         {show3d ? (
@@ -1355,6 +1390,7 @@ function InfoPanel(p: InfoProps) {
       {f.kind === "pec" && <BakePanel p={p} />}
       {(f.kind === "pecivo" || f.kind === "pec") && <BakeMessPanel p={p} />}
       {f.kind === "dvere" && <MatPanel p={p} />}
+      {(f.kind === "dvere" || f.kind === "vozik") && <OutdoorPanel p={p} />}
       {(f.kind === "trezor" || f.kind === "stul" || f.kind === "tiskarna") && layout.rooms.some((r) => r.kind === "kancelar" && inside(f.x + f.w / 2, f.y + f.d / 2, r)) && (
         <Sect title="Kancelář">
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -1411,6 +1447,10 @@ function Overview({ p }: { p: InfoProps }) {
   }
   const lisF = layout.fixtures.find((f) => f.kind === "lis");
   if (lisF && p.waste && p.waste.lis >= 100) probs.push({ text: "Lis na karton je plný – karton se hromadí ve skladu", tone: "red", go: () => p.setSel({ type: "fixture", id: lisF.id }) });
+  const voz = layout.fixtures.find((f) => f.kind === "vozik"), dv = layout.fixtures.find((f) => f.kind === "dvere");
+  if ((state.snow ?? 0) >= OUT_LIMIT.snow) probs.push({ text: `Sníh a led u vchodu – je potřeba posypat${(state.snow ?? 0) >= 70 ? " (hrozí úraz!)" : ""}`, tone: (state.snow ?? 0) >= 70 ? "red" : "amber", go: () => dv && p.setSel({ type: "fixture", id: dv.id }) });
+  if ((state.carts ?? 0) >= OUT_LIMIT.carts) probs.push({ text: `Na parkovišti stojí ${state.carts} vozíků – u vchodu dochází`, tone: (state.carts ?? 0) >= 25 ? "red" : "amber", go: () => voz && p.setSel({ type: "fixture", id: voz.id }) });
+  if ((state.bins ?? 0) >= OUT_LIMIT.bins) probs.push({ text: "Koše před prodejnou přetékají", tone: "amber", go: () => voz && p.setSel({ type: "fixture", id: voz.id }) });
   const mriz = layout.fixtures.find((f) => f.kind === "mriz");
   if (mriz && p.recvDue) probs.push({ text: "Púčko: ranní dodávka čeká na přejímku", tone: "amber", go: () => p.setSel({ type: "fixture", id: mriz.id }) });
   probs.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === "red" ? -1 : 1));
@@ -1641,6 +1681,29 @@ function BakePanel({ p }: { p: InfoProps }) {
     <Sect title="V peci">
       {baking.length ? baking.map((t) => <Progress key={t.id} job={t} now={p.now} label={`${p.products.find((x) => x.id === t.productId)?.name ?? ""} · ${p.nameOf(t.employeeId)}`} />) : <Note>Teď se nic nepeče.</Note>}
       <button style={{ ...BTN_SM, marginTop: 8 }} onClick={() => p.onOpenPage("Zásoby a zboží")}>Plán pečení a pekárna</button>
+    </Sect>
+  );
+}
+
+// Okolí prodejny: vozíky na parkovišti, koše a sníh u vchodu – přednostně pro Attendanta.
+function OutdoorPanel({ p }: { p: InfoProps }) {
+  const { state } = p;
+  const row = (kind: "carts" | "bins" | "snow", label: string, value: string, bad: boolean, mins: number) => {
+    const job = state.jobs.find((j) => j.kind === kind);
+    return (
+      <div style={{ border: `1px solid ${bad ? "#fedf89" : "#eaecf0"}`, background: bad ? "#fffcf0" : "#fff", borderRadius: 8, padding: "6px 8px", marginBottom: 6 }}>
+        <div style={{ fontSize: 13 }}>{label}: <strong>{value}</strong></div>
+        {job ? <Progress job={job} now={p.now} label={`${p.nameOf(job.employeeId)} – ${JOB_VERB[kind].toLowerCase()}`} />
+          : bad && <WorkerPick workers={p.freeWorkers} prefer={(w) => /attendant/i.test(w.position)} label="Poslat" onGo={(id) => p.startJob(kind, kind, id, mins)} />}
+      </div>
+    );
+  };
+  return (
+    <Sect title="Okolí prodejny (Attendant)">
+      {row("carts", "Vozíky na parkovišti", `${state.carts ?? 0}`, (state.carts ?? 0) >= OUT_LIMIT.carts, 5)}
+      {row("bins", "Koše před prodejnou", `${Math.round(state.bins ?? 0)} %`, (state.bins ?? 0) >= OUT_LIMIT.bins, 4)}
+      {row("snow", "Sníh a led u vchodu", (state.snow ?? 0) > 5 ? `${Math.round(state.snow ?? 0)} %` : "čisto", (state.snow ?? 0) >= OUT_LIMIT.snow, 6)}
+      <Note>Venku to řeší hlavně Attendant. Když vozíky dojdou, zákazníci si stěžují; na neposypaném vchodu může někdo uklouznout (úraz = −5 XP).</Note>
     </Sect>
   );
 }

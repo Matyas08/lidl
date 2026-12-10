@@ -21739,7 +21739,15 @@ function Game() {
   /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
   useEffect(() => {
     if (!storeLayoutReady || !mapStateReady) return;
-    setMapState((s) => mapHourTick(s, storeLayout, day, hour, Date.now() + devOffset(), ({ ...DEFAULT_AUTO, ...autoSettings }).intensity, mapTraffic(day, hour)));
+    setMapState((s) => mapHourTick(s, storeLayout, day, hour, Date.now() + devOffset(), ({ ...DEFAULT_AUTO, ...autoSettings }).intensity, mapTraffic(day, hour), weatherOf(day)?.key ?? ""));
+    // Okolí prodejny: neposypaný vchod = riziko úrazu, svezené vozíky dochází → zákazníci nakoupí míň.
+    if (hour >= OPEN_FROM && hour < OPEN_TO) {
+      if ((mapState.snow ?? 0) >= 70 && chance(0.12)) {
+        addEvent("🚑", "red", "Zákazník uklouzl u vchodu", "Neposypaný chodník – zápis o úrazu, při kontrole by to byla pokuta");
+        setMgmt((o) => mgmtXp(o, -5, "Úraz u neposypaného vchodu"));
+      }
+      if ((mapState.carts ?? 0) >= 25 && chance(0.3)) addEvent("🛒", "gold", "U vchodu došly vozíky", "Zákazníci musí brát košíky a stěžují si – svez vozíky z parkoviště");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [day, hour, storeLayoutReady, mapStateReady]);
   // Jednorázově: staré nahromaděné problémy z mapy se smažou (špína, samoobsluha, plný vak, mokrá rohož, rozdělané úkoly).
