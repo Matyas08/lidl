@@ -22,7 +22,7 @@ export type PMember = { employeeId: string; [k: string]: unknown };
 export type PShift = { id: string; name: string; start: string; end: string; members: PMember[]; [k: string]: unknown };
 // Změna jedné směny: d = herní den (−1 = šablona týdne), remove = kdo z ní vypadne, upsert = kdo se přidá / změní.
 export type CoPlanItem = { d: number; shiftId: string; shift?: PShift; remove: string[]; upsert: PMember[] };
-export type CoProposal = { id: string; ms: number; via: "app" | "hra"; lines: string[]; items: CoPlanItem[]; state: "Čeká" | "Schváleno" | "Zamítnuto"; doneMs?: number };
+export type CoProposal = { id: string; ms: number; via: "app" | "hra"; lines: string[]; items: CoPlanItem[]; patches?: CoKeyPatch[]; state: "Čeká" | "Schváleno" | "Zamítnuto"; doneMs?: number };
 export type CoState = { on: boolean; pin: string; tasks: CoTask[]; applied: string[]; points: number; lastSeen?: number; log?: { ms: number; text: string }[]; proposals?: CoProposal[] };
 
 // Rozdíl mezi plánem, ze kterého zástupkyně vycházela (base), a jejím upraveným plánem (cur).
@@ -71,7 +71,7 @@ export type CoAction =
   | { id: string; at: number; type: "msg"; to: "dm" | "lead" | "mgr"; text: string }
   | { id: string; at: number; type: "task"; taskId: string; state: "Hotovo" | "Nejde"; note?: string }
   | { id: string; at: number; type: "fill"; d: number; shiftId: string; empId: string; as: string }
-  | { id: string; at: number; type: "plan"; items: CoPlanItem[]; lines: string[] }
+  | { id: string; at: number; type: "plan"; items: CoPlanItem[]; lines: string[]; patches?: CoKeyPatch[] }
   | { id: string; at: number; type: "ping" };
 
 export const isCoAction = (x: unknown): x is CoAction => {
@@ -147,8 +147,8 @@ export function CoPanel(p: {
         <div className="co-row">
           <input className="co-in" value={url} readOnly onFocus={(e) => e.target.select()} />
           <button className="co-btn" onClick={() => { void navigator.clipboard?.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>{copied ? "Zkopírováno ✓" : "Kopírovat odkaz"}</button>
-          <a className="co-btn ghost" href="/lucie" target="_blank" rel="noreferrer">Otevřít</a>
-          <a className="co-btn ghost" href="/lucie/hra" target="_blank" rel="noreferrer">Celá hra</a>
+          <a className="co-btn ghost" href="/lucie" target="_blank" rel="noreferrer">Otevřít hru</a>
+          <a className="co-btn ghost" href="/lucie/app" target="_blank" rel="noreferrer">Zprávy a úkoly</a>
         </div>
         <div className="co-row">
           <span>PIN pro přihlášení:</span>
@@ -229,3 +229,78 @@ export const CO_CSS = `
 .co-prop ul{margin:4px 0 0;padding-left:18px;font-size:14px;line-height:1.55}.co-col{display:flex;flex-direction:column;gap:6px}
 .co-btn.ghost.red{color:#b42318;border-color:#fda29b}
 `;
+
+/* ---------- Obecné změny (zboží, zaměstnanci, dovolené, objednávka…) ---------- *
+ * Zástupkyně neposílá celý stav, jen co změnila oproti tomu, z čeho vycházela. U manažera se to použije
+ * na jeho aktuální stav – položky seznamů se párují podle id (u členů směny podle employeeId). */
+export type CoPatch =
+  | { t: "set"; v: unknown }
+  | { t: "arr"; f: string; del: string[]; up: Record<string, unknown>[] }
+  | { t: "obj"; del: string[]; sub: Record<string, CoPatch> };
+export type CoKeyPatch = { key: string; label: string; patch: CoPatch };
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+const idField = (l: unknown[]): string | null => {
+  if (!l.length || !l.every(isObj)) return null;
+  for (const f of ["id", "employeeId", "key"]) if (l.every((x) => typeof (x as Record<string, unknown>)[f] === "string")) return f;
+  return null;
+};
+export function coPatchOf(base: unknown, mine: unknown): CoPatch | null {
+  if (JSON.stringify(base) === JSON.stringify(mine)) return null;
+  if (Array.isArray(base) && Array.isArray(mine)) {
+    const f = idField([...base, ...mine]);
+    if (f) {
+      const bm = new Map((base as Record<string, unknown>[]).map((x) => [String(x[f]), x]));
+      const mm = new Set((mine as Record<string, unknown>[]).map((x) => String(x[f])));
+      const del = Array.from(bm.keys()).filter((k) => !mm.has(k));
+      const up = (mine as Record<string, unknown>[]).filter((x) => { const b = bm.get(String(x[f])); return !b || JSON.stringify(b) !== JSON.stringify(x); });
+      return { t: "arr", f, del, up };
+    }
+  }
+  if (isObj(base) && isObj(mine)) {
+    const del = Object.keys(base).filter((k) => !(k in mine));
+    const sub: Record<string, CoPatch> = {};
+    Object.keys(mine).forEach((k) => { const p = coPatchOf(base[k], mine[k]); if (p) sub[k] = p; });
+    return { t: "obj", del, sub };
+  }
+  return { t: "set", v: mine };
+}
+export function coPatchApply(cur: unknown, p: CoPatch): unknown {
+  if (p.t === "set") return p.v;
+  if (p.t === "arr") {
+    const list = Array.isArray(cur) ? (cur as Record<string, unknown>[]) : [];
+    const dels = new Set(p.del);
+    const out = list.filter((x) => !dels.has(String(x?.[p.f])));
+    p.up.forEach((it) => {
+      const i = out.findIndex((x) => String(x?.[p.f]) === String(it[p.f]));
+      if (i >= 0) out[i] = it; else out.push(it);
+    });
+    return out;
+  }
+  const o: Record<string, unknown> = isObj(cur) ? { ...cur } : {};
+  p.del.forEach((k) => { delete o[k]; });
+  Object.entries(p.sub).forEach(([k, sp]) => { o[k] = coPatchApply(o[k], sp); });
+  return o;
+}
+// Krátký popis změny pro manažera: „Zboží: změněno Banány, Rohlík (+2)“.
+export function coPatchText(label: string, p: CoPatch): string {
+  const nm = (x: Record<string, unknown>) => String(x.name ?? x.title ?? x.text ?? x.subject ?? x.id ?? "položka").slice(0, 40);
+  if (p.t === "arr") {
+    const parts: string[] = [];
+    if (p.up.length) parts.push(`${p.up.slice(0, 3).map(nm).join(", ")}${p.up.length > 3 ? ` (+${p.up.length - 3})` : ""}`);
+    if (p.del.length) parts.push(`odebráno ${p.del.length}`);
+    return `${label}: ${parts.join(" · ")}`;
+  }
+  if (p.t === "obj") { const n = Object.keys(p.sub).length + p.del.length; return `${label}: ${n} ${n === 1 ? "změna" : n < 5 ? "změny" : "změn"}`; }
+  return `${label}: změněno`;
+}
+// Co se ke schválení neposílá: chaty, simulace, statistiky, interní fronty (to vše počítá hra manažera).
+export const CO_SKIP = /(store-map|chats|chat-|boss-|days-v|stats-v|last-hour|today-v|migrations|pending|lenka-queue|terminal-|clock|cash-v|transactions|attendance|shift-log|deputy-v|cohrac|start-date|dayplans|plan-v1|mgr-fresh|brief-day|promo-sent|events|unsynced|idb-keys)/;
+export const CO_LABELS: Record<string, string> = {
+  "employees-v5": "Zaměstnanci", "stock-v1": "Zboží", "leaves-v1": "Dovolené", "leave-rules-v1": "Pravidla dovolených", "candidates-v1": "Nábor a uchazeči",
+  "trainings-v1": "Školení", "training-sessions-v1": "Školení", "equipment-v1": "Vybavení a servis", "order-draft-v1": "Objednávka zboží", "order-props-v1": "Návrhy objednávek",
+  "mail-v1": "E-maily", "office-v1": "Kancelář", "mgmt-v1": "Řízení", "ops-v1": "Provoz", "papers-v1": "Dokumenty", "store-layout-v1": "Rozložení prodejny",
+  "store-map-v1": "Mapa prodejny", "auto-v1": "Nastavení", "loans-v1": "Výpomoc", "att-fixes-v1": "Korektury docházky", "payrolls-v1": "Výplaty",
+  "interviews-v1": "Pohovory", "people-v1": "Rozhovory", "shop-v1": "Prodejna", "fun-v1": "Výzvy", "minigames-v1": "Minihry", "remodel-v1": "Přestavba",
+  "bake-plan-v1": "Plán pečení", "writeoffs-v1": "Odpisy", "career-v1": "Kariéra", "reports-v1": "Reporty", "costs-v1": "Náklady", "stock-tasks-v1": "Úkoly ke zboží",
+  "restock-pal-v1": "Palety", "new-goods-v1": "Nové zboží", "trainer-apps-v1": "Trenéři", "training-results-v1": "Výsledky školení", "report-reqs-v1": "Reporty",
+};

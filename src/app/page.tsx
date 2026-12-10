@@ -19,12 +19,14 @@ import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMa
 import type { HaccpRec } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
 import { coReadMany, coAppendAction } from "./lucie/sync";
-import { coDiffPlans, coApplyItem } from "./cohrac";
-import type { CoProposal, CoPlanItem, PShift } from "./cohrac";
+import { coDiffPlans, coApplyItem, coPatchOf, coPatchApply, coPatchText, CO_SKIP, CO_LABELS } from "./cohrac";
+import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./cohrac";
 
 /* Režim zástupkyně (/lucie/hra): stejná hra, ale jen ke čtení – nic se neukládá, simulace stojí (běží jen u manažera)
  * a data se každých 15 s obnoví z databáze. Změny ve směnách se posílají manažerovi ke schválení. */
-const CO_MODE = typeof window !== "undefined" && window.location.pathname.startsWith("/lucie/hra");
+const CO_MODE = typeof window !== "undefined" && window.location.pathname.startsWith("/lucie") && !window.location.pathname.startsWith("/lucie/app");
+// U manažera: přes tohle se schválené změny od zástupkyně propíšou do stavu hry (klíč → úprava hodnoty).
+const GAME_REG = new Map<string, { apply: (fn: (v: unknown) => unknown) => void; valid: (x: unknown) => boolean }>();
 const CO_REG = new Map<string, { set: (v: unknown) => void; get: () => unknown; valid: (x: unknown) => boolean }>();
 const CO_SERVER = new Map<string, string>(); // poslední hodnota z databáze (JSON)
 const CO_HOLD = new Set<string>(); // klíče, které zástupkyně upravuje (neobnovují se, dokud změny neodešle / nezahodí)
@@ -926,6 +928,12 @@ function usePersisted<T>(rawKey: string, initial: T | (() => T), valid: (x: unkn
     const t = window.setTimeout(() => queueSave(key, value), 400);
     return () => window.clearTimeout(t);
   }, [key, value, ready]);
+  useEffect(() => {
+    if (CO_MODE || !ready) return;
+    GAME_REG.set(key, { apply: (fn) => setValue((cur) => { const n = fn(cur); return valid(n) ? (n as T) : cur; }), valid });
+    return () => { GAME_REG.delete(key); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, ready]);
   // Režim zástupkyně: hodnota se obnovuje z databáze (coRefresh).
   useEffect(() => {
     if (!CO_MODE || !ready) return;
@@ -21984,6 +21992,7 @@ function Game() {
         return next;
       });
       if (tpl.length) setPlan((pl) => tpl.reduce((l, it) => coApplyItem(l as unknown as PShift[], it) as unknown as Shift[], pl));
+      (pr.patches ?? []).forEach((x) => { GAME_REG.get(x.key)?.apply((cur) => coPatchApply(cur, x.patch)); });
       pr.items.forEach((it) => it.upsert.forEach((m) => { if (it.d >= 0) logFor(m.employeeId, {}, `${D2.first} tě zapsala na směnu (${weekdayOf(it.d)} ${dateOf(it.d)}), Matyáš schválil`); }));
       addEvent("✓", "green", `Schválil jsi změny směn od ${D2.dat}`, pr.lines.slice(0, 3).join(" · "));
     }
@@ -22031,10 +22040,11 @@ function Game() {
     let c2: CoState = { ...co, applied: [...co.applied, ...fresh.map((a) => a.id)].slice(-400) };
     const log = (text: string, pts = 0) => { c2 = { ...c2, points: c2.points + pts, log: [...(c2.log ?? []), { ms: Date.now() + devOffset(), text }].slice(-60) }; };
     const addMsg = (cid: string, m: ChatMsg) => setChatsRaw((c) => ({ ...c, [cid]: [...(c[cid] ?? []), m].slice(-400) }));
-    const addProp = (id: string, via: "app" | "hra", items: CoPlanItem[]) => {
-      const lines = coLines(items);
+    const addProp = (id: string, via: "app" | "hra", items: CoPlanItem[], patches: CoKeyPatch[] = [], extra: string[] = []) => {
+      const lines = [...coLines(items), ...patches.map((x) => coPatchText(x.label, x.patch))];
       if (!lines.length) return;
-      const pr: CoProposal = { id, ms: Date.now() + devOffset(), via, lines, items, state: "Čeká" };
+      void extra;
+      const pr: CoProposal = { id, ms: Date.now() + devOffset(), via, lines, items, patches, state: "Čeká" };
       c2 = { ...c2, proposals: [...(c2.proposals ?? []), pr].slice(-40) };
       addMsg(hid, { id: `co-p-${id}`, from: "them", text: `📅 Posílám ke schválení změny ve směnách:\n${lines.slice(0, 8).map((l) => `• ${l}`).join("\n")}${lines.length > 8 ? `\n… a další (${lines.length - 8})` : ""}`, stamp, ms: pr.ms });
       addEvent("📅", "gold", `${first} chce změnit směny – schval to`, `Lidé → Spoluhráč · ${lines.length} ${lines.length === 1 ? "změna" : "změn"}`);
@@ -22098,7 +22108,8 @@ function Game() {
       }
       if (a.type === "plan") {
         const items = (Array.isArray(a.items) ? a.items : []).filter((it) => it && typeof it.d === "number" && typeof it.shiftId === "string" && Array.isArray(it.remove) && Array.isArray(it.upsert));
-        if (items.length) addProp(a.id, "hra", items);
+        const patches = (Array.isArray(a.patches) ? a.patches : []).filter((x) => x && typeof x.key === "string" && !CO_SKIP.test(x.key) && x.patch && typeof x.patch === "object");
+        if (items.length || patches.length) addProp(a.id, "hra", items, patches, Array.isArray(a.lines) ? a.lines.filter((l) => typeof l === "string").slice(0, 60) : []);
       }
     });
     if (me && fresh.some((a) => a.type !== "ping")) { /* body a log jsou v c2 */ }
@@ -25990,7 +26001,28 @@ function CoModeBar(p: { name: string; first: string; dayPlans: Record<string, Sh
   const baseDays = (base(kDays) ?? {}) as Record<string, PShift[]>;
   const baseTpl = (base(kPlan) ?? p.plan) as PShift[];
   const items = coDiffPlans(baseDays, p.dayPlans as unknown as Record<string, PShift[]>, baseTpl, p.plan as unknown as PShift[]);
-  const lines = p.lines(items, (d) => (d < 0 ? baseTpl : baseDays[String(d)] ?? baseTpl));
+  // Ostatní změny (zboží, zaměstnanci, dovolené, objednávka…) – zjišťuje se každé 2 s.
+  const [patches, setPatches] = useState<CoKeyPatch[]>([]);
+  useEffect(() => {
+    const scan = () => {
+      const out: CoKeyPatch[] = [];
+      CO_REG.forEach((r, k) => {
+        if (CO_SKIP.test(k) || !CO_SERVER.has(k)) return;
+        const cur = JSON.stringify(r.get());
+        if (cur === CO_SERVER.get(k)) { CO_HOLD.delete(k); return; }
+        const pt = coPatchOf(JSON.parse(CO_SERVER.get(k) as string), JSON.parse(cur));
+        if (!pt) return;
+        CO_HOLD.add(k);
+        const raw = k.replace(/^sms-(@[a-z]+\/)?/, "");
+        out.push({ key: k, label: CO_LABELS[raw] ?? raw, patch: pt });
+      });
+      setPatches((old) => (JSON.stringify(old) === JSON.stringify(out) ? old : out));
+    };
+    scan();
+    const id = window.setInterval(scan, 2000);
+    return () => window.clearInterval(id);
+  }, []);
+  const lines = [...p.lines(items, (d) => (d < 0 ? baseTpl : baseDays[String(d)] ?? baseTpl)), ...patches.map((x) => coPatchText(x.label, x.patch))];
   // Dokud má rozdělané změny, plán se z databáze neobnovuje (nepřepíše jí to pod rukama).
   useEffect(() => {
     if (items.length) { CO_HOLD.add(kDays); CO_HOLD.add(kPlan); } else { CO_HOLD.delete(kDays); CO_HOLD.delete(kPlan); }
@@ -25999,11 +26031,13 @@ function CoModeBar(p: { name: string; first: string; dayPlans: Record<string, Sh
     CO_HOLD.delete(kDays); CO_HOLD.delete(kPlan);
     p.setDayPlans(baseDays as unknown as Record<string, Shift[]>);
     p.setPlan(baseTpl as unknown as Shift[]);
+    patches.forEach((x) => { CO_HOLD.delete(x.key); const r = CO_REG.get(x.key); const b = CO_SERVER.get(x.key); if (r && b) r.set(JSON.parse(b)); });
+    setPatches([]);
   };
   const send = async () => {
     setBusy(true);
     const id = crypto.randomUUID();
-    const ok = await coAppendAction(keyFor("sms-cohrac-actions-v1"), { id, at: Date.now(), type: "plan", items, lines } as { id: string; type: string });
+    const ok = await coAppendAction(keyFor("sms-cohrac-actions-v1"), { id, at: Date.now(), type: "plan", items, lines, patches } as { id: string; type: string });
     setBusy(false);
     if (!ok) { setSent("Nepodařilo se odeslat – zkus to znovu."); return; }
     discard();
@@ -26025,13 +26059,13 @@ function CoModeBar(p: { name: string; first: string; dayPlans: Record<string, Sh
       <div className="txt" title={lines.join("\n")}>
         {sent || (lines.length
           ? <><span className="cnt">{lines.length}</span>{lines[0]}{lines.length > 1 ? ` (+${lines.length - 1})` : ""}</>
-          : "Vidíš prodejnu živě jako Matyáš. Úpravy v Plánu směn mu pošleš ke schválení, jiné změny se neukládají.")}
+          : "Hraješ jako zástupkyně – vidíš a děláš všechno jako Matyáš. Co změníš, se tady sečte a pošleš mu to ke schválení.")}
       </div>
       {lines.length > 0 && <>
         <button className="no" onClick={discard} disabled={busy}>Zahodit</button>
         <button className="go" onClick={() => { void send(); }} disabled={busy}>{busy ? "Odesílám…" : "Poslat ke schválení"}</button>
       </>}
-      <a href="/lucie">← Moje aplikace</a>
+      <a href="/lucie/app">Zprávy a úkoly →</a>
     </div>
   );
 }
