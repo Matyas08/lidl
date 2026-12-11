@@ -9,6 +9,8 @@ import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "./
 import type { MgKind, RestockResult, PalletResult, TillResult, SortResult } from "./minigames";
 import { EMPTY_PEOPLE, isPeople, seedRelations, makeLifeTalk, makeConflictTalk, makeCall, startManko, mankoClue, startCareer, careerTalk, TalkModal, PhoneRing, PeoplePage, PEOPLE_CSS, SKILL_NAME } from "./people";
 import type { PeopleState, Person, Talk, SkillKey } from "./people";
+import { EMPTY_CASES, isCases, CasesPage, CASES_CSS, KIND_META } from "./pripady";
+import type { Case, CasesState, CaseKind, CaseClue, CaseChoice, CaseVal } from "./pripady";
 import { EMPTY_SHOP, isShop, REGULARS, MODS, ShopPage } from "./prodejna";
 import type { ShopState, ModId, ForecastDay, NightRow } from "./prodejna";
 import { EMPTY_FUN, isFun, CHALLENGES, FUN_BADGES, challengesFor, gradeOf, FunPage, ShiftBar, FUN_CSS } from "./fun";
@@ -11513,11 +11515,11 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     { w: 1, make: () => mail("Centrála", RM, "Vozíky a okolí prodejny", "Provozní problém", "Nízká",
       "Zákazníci si stěžují na rozházené vozíky na parkovišti a plné koše u vchodu. Zařaďte prosím do směny pravidelnou kontrolu okolí prodejny.", 12) },
     // Zákazníci
-    { w: 3, make: () => mail("Zákazník", "Zákazník – stížnost", "Stížnost: dlouhá fronta, otevřená jen jedna pokladna", "Stížnost zákazníka", "Vysoká",
+    { w: 0, make: () => mail("Zákazník", "Zákazník – stížnost", "Stížnost: dlouhá fronta, otevřená jen jedna pokladna", "Stížnost zákazníka", "Vysoká",
       "Dobrý den, dnes odpoledne jsem čekal(a) ve frontě přes 10 minut, otevřená byla jen jedna pokladna, i když v prodejně bylo několik zaměstnanců. Tohle se opakuje. Prosím o nápravu.", 8) },
-    { w: 2, make: () => { const n = anyone(); return mail("Zákazník", "Zákazník – stížnost", `Stížnost na chování zaměstnance (${n})`, "Stížnost zákazníka", "Vysoká",
+    { w: 0, make: () => { const n = anyone(); return mail("Zákazník", "Zákazník – stížnost", `Stížnost na chování zaměstnance (${n})`, "Stížnost zákazníka", "Vysoká",
       `Dobrý den, při dotazu na zboží mi zaměstnanec/zaměstnankyně ${n} odpověděl(a) velmi nepříjemně a odešel/odešla. Takové jednání nečekám. Prosím, řešte to.`, 12); } },
-    { w: 2, make: () => { const p = pick(products); return mail("Zákazník", "Zákazník – stížnost", `Jiná cena na pokladně – ${p.name}`, "Stížnost zákazníka", "Normální",
+    { w: 0, make: () => { const p = pick(products); return mail("Zákazník", "Zákazník – stížnost", `Jiná cena na pokladně – ${p.name}`, "Stížnost zákazníka", "Normální",
       `U regálu byla u „${p.name}“ cena ${money(p.price * 0.85)}, na pokladně mi naúčtovali ${money(p.price)}. Chci vrátit rozdíl a opravte prosím cenovku.`, 10); } },
     { w: 2, make: () => { const p = pick(fresh.length ? fresh : products); return mail("Zákazník", "Zákazník – reklamace", `Reklamace: zkažené zboží (${p.name})`, "Stížnost zákazníka", "Vysoká",
       `Koupil(a) jsem u vás „${p.name}“ a doma bylo zkažené / s plísní, přestože datum bylo v pořádku. Posílám fotku. Žádám vrácení peněz a prosím zkontrolujte celou dodávku.`, 8); } },
@@ -16753,7 +16755,7 @@ type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const mgTab = (t: MgmtTab, label: string = t): NavTab => ({ label, page: "Řízení", mg: t });
 const ofTab = (t: OfficeTab, label: string = t): NavTab => ({ label, page: "Kancelář", office: t });
 const NAV_GROUPS: NavGroup[] = [
-  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }] },
+  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Případy", page: "Případy" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }] },
   { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
@@ -17356,6 +17358,7 @@ function Game() {
   const activeTab = activeGroup.tabs.find(tabMatch) ?? activeGroup.tabs.find((t) => t.page === activePage);
   const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); setActivePage(t.page); };
   const pplBadgeRef = useRef(0);
+  const casesBadgeRef = useRef(0);
   const navBadge = (t: NavTab): number => {
     if (t.mg) return mgmtBadge(t.mg);
     switch (t.office ?? t.ops ?? t.page) {
@@ -17365,6 +17368,7 @@ function Game() {
       case "Převody zboží": return 0;
       case "Přestavba": { const r = remodels.find((x) => x.state !== "Hotovo"); return r ? Array.from({ length: r.nights }, (_, i) => r.start + i).filter((d) => r.nightsDone[String(d)] == null && (r.crews[String(d)] ?? []).length < REMODEL_CREW).length + (r.state === "Probíhá" && day > remodelEnd(r) ? r.reqs.filter((q) => !reqOk(storeLayout, q)).length : 0) : 0; }
       case "Rozhovory": return pplBadgeRef.current;
+      case "Případy": return casesBadgeRef.current;
       case "Spoluhráč": return (co.proposals ?? []).filter((x) => x.state === "Čeká").length;
       case "Kariéra": return !career.promoted && career.xp >= RANKS[RANKS.length - 1].xp ? 1 : 0;
       case "Přecenění": return (office.reprices ?? []).filter((r) => r.state === "Nové" && day >= r.from).length;
@@ -21710,6 +21714,894 @@ function Game() {
     }
   };
 
+  /* --- Případy (Přehled → Případy): žádosti lidí, stížnosti zákazníků, špatné zboží a akční dny ---
+   * Každý případ vzniká z toho, co se opravdu stalo (rozpis, docházka, pečení, fronty, závoz, akce). Stopy ukazují
+   * skutečná data, volby mají skutečný dopad (dovolená, rozpis, plán pečení, odpisy, dobropis, slevy…).
+   * Opravy „na příště“ se sledují a vyhodnotí podle dat – když nezabraly, problém se vrátí. */
+  const [cases, setCases, casesReady] = usePersisted<CasesState>("sms-cases-v1", EMPTY_CASES, isCases);
+  casesBadgeRef.current = cases.list.filter((c) => c.state === "open").length;
+  const caseCrew = employees.filter((e) => !isManagement(e.id) && !e.external && !e.guestOf && !e.traineeFrom && !e.awaitStart && e.id !== EXT_TOMAS_ID && e.status !== "Nemoc");
+  const firstOf = (id: string) => nameOf(id).split(" ")[0];
+  const csDay = (d: number) => `${weekdayOf(d).toLowerCase()} ${dateOf(d)}`;
+  const csWorked = (id: string, d: number) => att[d]?.[id]?.s === "Práce";
+  const csPlanned = (id: string, d: number) => planOfDay(d).some((s) => !s.adj?.off && s.members.some((m) => m.employeeId === id));
+  const csStreak = (id: string) => {
+    let n = 0;
+    for (let d = day - 1; d >= Math.max(1, day - 14); d--) { if (csWorked(id, d)) n++; else break; }
+    return n + (csPlanned(id, day) ? 1 : 0);
+  };
+  const csWeek = (id: string) => { let n = 0; for (let d = day - 7; d < day; d++) if (d >= 1 && csWorked(id, d)) n++; return n; };
+  const csLastFree = (id: string) => { for (let d = day - 1; d >= Math.max(1, day - 30); d--) if (!csWorked(id, d)) return d; return null; };
+  const CS_SKILL: Record<string, keyof Skills> = { "Hlavní pokladní": "pokladna", "Attendant": "pokladna", "Pekař": "pekarna", "Krabicování / doplňování": "sklad", "Brigádník": "sklad", "Vedení směny": "spolehlivost" };
+  const csMood = (id: string) => { const m = ppl.mood[id] ?? 0; return m <= -3 ? "hodně naštvaný(á)" : m < 0 ? "nespokojený(á)" : m > 0 ? "spokojený(á)" : "v pohodě"; };
+  const csPenalties = (e: Employee) => (e.discipline ?? []).filter((r) => PENALTIES.includes(r.kind) && r.day > day - 30).length;
+  const csCovers = (s: Shift, h: number) => !s.adj?.off && toMin(s.start) <= h * 60 && h * 60 < (isOvernight(s) ? 1440 : toMin(s.end));
+  const csMissing = (s: Shift, members: Member[], d: number) => missingCount(coverageOf(members, d === day ? employees : expectedForDay(employees, leaves, d, loans), needsOf(s)));
+  const csPlechy = (n: number) => `${n} ${czPlural(n, "plech", "plechy", "plechů")}`;
+  const csLidi = (n: number) => `${n} ${czPlural(n, "člověk", "lidi", "lidí")}`;
+  const csAbs = (d: number, h: number) => (d - 1) * 24 + h;
+  const mkCase = (kind: CaseKind, type: string, from: string, title: string, text: string, clues: CaseClue[], choices: CaseChoice[], data: Record<string, CaseVal>, due?: { abs: number; text: string }): Case =>
+    ({ id: crypto.randomUUID(), kind, type, day, h: hour, from, title, text, clues, choices, state: "open", data, dueAbs: due?.abs, dueText: due?.text });
+  const csRepeat = (list: Case[], key: string) => list.filter((c) => c.data.key === key && c.state === "failed").length;
+  const csBusy = (list: Case[], key: string, days = 1) => list.some((c) => c.data.key === key && (c.state === "open" || c.state === "watch" || c.day >= day - days));
+
+  // ---------- Lidé ----------
+  const CS_REASONS: [string, number][] = [
+    ["svatba sestry", 2], ["promoce bratra", 2], ["stěhování do nového bytu", 2], ["zkouška v autoškole", 2],
+    ["narozeniny dcery", 1], ["koncert, na který má lístky od léta", 1], ["rodinná oslava u babičky", 1],
+    ["výlet s kamarády", 0], ["chce si prodloužit víkend", 0],
+  ];
+  const genVolno = (list: Case[]): Case | null => {
+    const D = day + 6 + Math.floor(Math.random() * 6);
+    if (seasonOf(D)?.closed) return null;
+    const sh = planOfDay(D).filter((s) => !s.inventory && !s.adj?.off);
+    const onD = new Map<string, Shift>();
+    sh.forEach((s) => s.members.forEach((m) => onD.set(m.employeeId, s)));
+    const taken = (id: string) => leaves.some((l) => l.employeeId === id && l.state !== "Zamítnuto" && D >= l.from && D <= l.to)
+      || list.some((c) => c.state === "open" && (c.data.a === id || c.data.b === id || c.data.e === id));
+    const pool = caseCrew.filter((e) => e.contract === "HPP" && !e.role && !taken(e.id));
+    const planned = pool.filter((e) => onD.has(e.id));
+    if (pool.length < 2 || !planned.length) return null;
+    const A = pick(planned);
+    const B = pick(pool.filter((e) => e.id !== A.id));
+    if (!A || !B || csBusy(list, `volno-${A.id}`, 10) || csBusy(list, `volno-${B.id}`, 10)) return null;
+    const ra = pick(CS_REASONS), rb = pick(CS_REASONS.filter((r) => r[0] !== ra[0]));
+    const askA = Math.floor(Math.random() * 21), askB = Math.floor(Math.random() * 21);
+    const lastLeave = (id: string) => leaves.filter((l) => l.employeeId === id && l.state === "Schváleno" && l.to < day).reduce((m, l) => Math.max(m, l.to), 0);
+    const la = lastLeave(A.id), lb = lastLeave(B.id);
+    const leaveTxt = (l: number) => (l ? `naposledy dovolenou ${dateOf(l)} (před ${day - l} ${czPlural(day - l, "dnem", "dny", "dny")})` : "zatím žádnou dovolenou nečerpal(a)");
+    // Kolik lidí by chybělo, když nepřijde jeden / oba.
+    const shiftsAB = Array.from(new Set([onD.get(A.id), onD.get(B.id)].filter((s): s is Shift => !!s)));
+    const miss = (out: string[]) => shiftsAB.reduce((n, s) => n + csMissing(s, s.members.filter((m) => !out.includes(m.employeeId)), D), 0);
+    const m0 = miss([]), mA = miss([A.id]), mB = miss([B.id]), m2 = miss([A.id, B.id]);
+    const score = (r: [string, number], ask: number, l: number) => r[1] * 10 + ask / 3 + (l === 0 || day - l > 60 ? 3 : 0);
+    const sa = score(ra, askA, la), sb = score(rb, askB, lb);
+    const shTxt = (e: Employee) => (onD.has(e.id) ? `má ${onD.get(e.id)!.name.toLowerCase()} ${onD.get(e.id)!.start}–${onD.get(e.id)!.end}` : "nemá směnu");
+    return mkCase("lide", "volno", `${firstOf(A.id)} a ${firstOf(B.id)}`, `Oba chtějí volno: ${csDay(D)}`,
+      `${A.name}: „Potřebuju ${csDay(D)} volno – ${ra[0]}.“\n${B.name}: „Já bych ten den taky potřeboval(a) volno – ${rb[0]}.“`,
+      [
+        { icon: "📅", text: `${csDay(D)}: ${A.name} ${shTxt(A)}, ${B.name} ${shTxt(B)}` },
+        { icon: "💬", text: `${firstOf(A.id)}: ${ra[0]} · o volno ${askA ? `žádá už ${askA} ${czPlural(askA, "den", "dny", "dní")}` : "žádá až dnes"}` },
+        { icon: "💬", text: `${firstOf(B.id)}: ${rb[0]} · o volno ${askB ? `žádá už ${askB} ${czPlural(askB, "den", "dny", "dní")}` : "žádá až dnes"}` },
+        { icon: "🏖", text: `${firstOf(A.id)} ${leaveTxt(la)} · ${firstOf(B.id)} ${leaveTxt(lb)}` },
+        { icon: "👥", text: m2 === 0 ? "Směny to zvládnou i bez obou." : `Bez ${firstOf(A.id)} chybí ${mA}, bez ${firstOf(B.id)} chybí ${mB}, bez obou chybí ${m2} (teď chybí ${m0}).`, tone: m2 > 0 ? "bad" : "good" },
+      ],
+      [
+        { key: "a", label: `Volno dostane ${A.name}`, hint: B.name + " bude zklamaný(á)" },
+        { key: "b", label: `Volno dostane ${B.name}`, hint: A.name + " bude zklamaný(á)" },
+        { key: "both", label: "Volno dostanou oba – směnu dorovnám", hint: m2 > 0 ? `Pak musíš ${csDay(D)} sehnat ${csLidi(m2)} navíc (Docházka) – sleduje se` : "Směny to unesou" },
+        { key: "none", label: "Nikdo – ten den je potřeba každý" },
+      ],
+      { key: `volno-${A.id}`, a: A.id, b: B.id, D, fa: ra[1], fb: rb[1], sa, sb, m2, go: "Plán směn", goLabel: "Docházku" },
+      { abs: absHour + 48, text: "odpověz do 2 dnů" });
+  };
+
+  const genVymena = (list: Case[]): Case | null => {
+    const D = day + 2 + Math.floor(Math.random() * 5);
+    const all = planOfDay(D);
+    const sh = all.filter((s) => !s.inventory && !s.adj?.off && !isMidShift(s));
+    const crewIds = new Set(caseCrew.map((e) => e.id));
+    const slots = sh.flatMap((s) => s.members.filter((m) => crewIds.has(m.employeeId) && !isLeadPos(m.position)).map((m) => ({ s, m })));
+    if (!slots.length) return null;
+    const { s, m } = pick(slots);
+    const A = employees.find((e) => e.id === m.employeeId);
+    if (!A || csBusy(list, `vym-${A.id}`, 5)) return null;
+    const allOn = new Set(all.flatMap((x) => x.members.map((y) => y.employeeId)));
+    const expD = new Map(expectedForDay(employees, leaves, D, loans).map((e) => [e.id, e]));
+    const cands = caseCrew.filter((e) => e.id !== A.id && !allOn.has(e.id) && expD.get(e.id)?.status === "Aktivní" && (!isBrigadnik(e) || workDaysOf(e).includes(weekdayIndex(D))));
+    if (!cands.length) return null;
+    const B = pick(cands);
+    const rest = restIssueFor(B.id, D, s, planOfDay, csDay);
+    const posOk = positionsFor(B, undefined, s).some((p) => p.name === m.position);
+    const lim = isBrigadnik(B) ? brigLimit(B, att, day) : null;
+    const problems = [
+      rest ? `${B.name} by neměl(a) 11 h odpočinku (${rest})` : "",
+      !posOk ? `${B.name} nesmí dělat pozici ${m.position}` : "",
+      lim && lim.pct >= 90 ? `${B.name} je u limitu hodin (${lim.text})` : "",
+    ].filter(Boolean);
+    const near = [D - 1, D + 1].map((dd) => {
+      const o = planOfDay(dd).find((x) => x.members.some((y) => y.employeeId === B.id));
+      return `${dd < D ? "den předtím" : "den potom"} (${csDay(dd)}): ${o ? `${o.name.toLowerCase()} ${o.start}–${o.end}` : "volno"}`;
+    });
+    return mkCase("lide", "vymena", A.name, `Výměna směny: ${csDay(D)}`,
+      `„${csDay(D)} mám ${s.name.toLowerCase()}, ale potřebuju to pustit. ${B.name} by to za mě vzal(a), domluvili jsme se. Můžeš to schválit?“`,
+      [
+        { icon: "🕐", text: `${s.name} ${s.start}–${s.end}, ${firstOf(A.id)} je na ní jako ${m.position}${m.coversCash ? " (+ odbíhá na pokladnu)" : ""}` },
+        { icon: "📆", text: `${firstOf(B.id)} ${near.join(" · ")}` },
+        { icon: "🧰", text: `${B.name}: ${B.contract}${B.role ? `, ${B.role}` : ""}${B.focus?.length ? `, zaměření ${B.focus.join(", ")}` : ", bez zaměření"} · pokladna ${B.skills?.pokladna ?? 2}/5` },
+        ...(lim ? [{ icon: "⏳", text: `Limit ${lim.kind}: ${lim.text} (${lim.pct} %)`, tone: (lim.pct >= 90 ? "bad" : "info") as CaseClue["tone"] }] : []),
+        { icon: "📏", text: "Pravidla: mezi směnami aspoň 11 h odpočinku · pekař jen se zaměřením Pekárna · vedení směny jen vedoucí" },
+      ],
+      [
+        { key: "ok", label: `Schválit – ${B.name} jde za ${A.name}`, hint: "Rozpis se hned přepíše" },
+        { key: "no", label: "Zamítnout" },
+      ],
+      { key: `vym-${A.id}`, a: A.id, b: B.id, D, sid: s.id, pos: m.position, problems: problems.join(" · "), np: problems.length },
+      { abs: Math.min(absHour + 24, csAbs(D, 0)), text: "odpověz do zítřka" });
+  };
+
+  const genHodiny = (list: Case[]): Case | null => {
+    const brigs = caseCrew.filter((e) => isBrigadnik(e) && e.status === "Aktivní" && (e.hiredDay ?? 1) <= day - 7 && !csBusy(list, `hod-${e.id}`, 14));
+    const e = pick(brigs);
+    if (!e) return null;
+    const lim = brigLimit(e, att, day);
+    let P = 0;
+    for (let d = day; d < day + 14; d++) if (csPlanned(e.id, d)) P++;
+    if (P >= 6) return null; // má dost
+    return mkCase("lide", "hodiny", e.name, "Chce víc směn",
+      lim.pct >= 70 ? "„Ahoj, šlo by mi dát víc směn? Před Vánocema potřebuju vydělat a hrozně mě to tu baví.“" : "„Ahoj, nemohl(a) bys mi dát víc směn? Mám teď víc času a peníze se hodí.“",
+      [
+        { icon: "⏳", text: `Limit ${lim.kind}: ${lim.text} (${lim.pct} %)`, tone: lim.pct >= 85 ? "bad" : lim.pct >= 70 ? "info" : "good" },
+        { icon: "📅", text: `Naplánované směny na 14 dní dopředu: ${P}` },
+        { icon: "🗓", text: `Může chodit: ${daysText(workDaysOf(e))}` },
+        { icon: "📈", text: `Výkon ${e.performance} % · pokladna ${e.skills?.pokladna ?? 2}/5 · sklad ${e.skills?.sklad ?? 2}/5`, tone: e.performance >= 70 ? "good" : e.performance < 60 ? "bad" : "info" },
+      ],
+      [
+        { key: "more", label: "Slíbit víc směn – naplánuju je", hint: "Do 3 dnů mu/jí musíš v Docházce přidat směny, jinak bude naštvaný(á)" },
+        { key: "hpp", label: "Nabídnout HPP (26 000 Kč)", hint: "Bez limitu hodin, ale stálá mzda" },
+        { key: "no", label: "Víc to teď nejde" },
+      ],
+      { key: `hod-${e.id}`, e: e.id, P, pct: lim.pct, D0: day, go: "Plán směn", goLabel: "Docházku" },
+      { abs: absHour + 48, text: "odpověz do 2 dnů" });
+  };
+
+  const genKolega = (list: Case[]): Case | null => {
+    const crewIds = new Set(caseCrew.map((e) => e.id));
+    const pairs = new Map<string, number>();
+    for (let d = Math.max(1, day - 7); d < day; d++) planOfDay(d).forEach((s) => {
+      const ids = s.members.map((m) => m.employeeId).filter((id) => crewIds.has(id));
+      ids.forEach((a) => ids.forEach((b) => { if (a !== b) pairs.set(`${a}|${b}`, (pairs.get(`${a}|${b}`) ?? 0) + 1); }));
+    });
+    const causeOf = (e: Employee): string | null => {
+      const sk = CS_SKILL[e.position ?? ""];
+      if (csStreak(e.id) >= 6 || csWeek(e.id) >= 6) return "unava";
+      if (sk && (e.skills?.[sk] ?? 2) <= 2) return "nezaucen";
+      if (e.performance < 62) return "flakac";
+      if (e.performance >= 78) return "osobni";
+      return null;
+    };
+    const opts = Array.from(pairs.entries()).filter(([, n]) => n >= 2).map(([k, n]) => {
+      const [a, b] = k.split("|");
+      const B = employees.find((e) => e.id === b);
+      return { a, B, n, cause: B ? causeOf(B) : null };
+    }).filter((o) => o.B && o.cause && !csBusy(list, `kol-${o.B.id}`, 10));
+    const o = pick(opts);
+    if (!o || !o.B || !o.cause) return null;
+    const B = o.B, A = employees.find((e) => e.id === o.a);
+    if (!A) return null;
+    const sk = CS_SKILL[B.position ?? ""] ?? "sklad";
+    const st = csStreak(B.id), w7 = csWeek(B.id), lf = csLastFree(B.id);
+    return mkCase("lide", "kolega", A.name, `Stížnost na kolegu: ${B.name}`,
+      `„Hele, s ${firstOf(B.id)} se nedá dělat. Pořád někde stojí, regály nestíhá a já to pak dodělávám za něj/ni. Udělej s tím něco.“`,
+      [
+        { icon: "📆", text: `${firstOf(B.id)}: ${w7} ${czPlural(w7, "směna", "směny", "směn")} za posledních 7 dní${st >= 3 ? `, ${st} dní v kuse` : ""}${lf ? ` · naposledy volno ${dateOf(lf)}` : ""}`, tone: st >= 6 || w7 >= 6 ? "bad" : "info" },
+        { icon: "🧰", text: `${firstOf(B.id)} dělá ${B.position ?? "–"} · ${SKILL_LABELS[sk]} ${B.skills?.[sk] ?? 2}/5`, tone: (B.skills?.[sk] ?? 2) <= 2 ? "bad" : "info" },
+        { icon: "📈", text: `Výkon ${firstOf(B.id)}: ${B.performance} %`, tone: B.performance < 62 ? "bad" : B.performance >= 78 ? "good" : "info" },
+        { icon: "⚖", text: `Postihy za 30 dní: ${csPenalties(B)}` },
+        { icon: "🤝", text: `${firstOf(A.id)} a ${firstOf(B.id)} spolu byli tento týden na směně ${o.n}×` },
+        { icon: "🙂", text: `Nálada: ${firstOf(A.id)} ${csMood(A.id)}, ${firstOf(B.id)} ${csMood(B.id)}` },
+      ],
+      [
+        { key: "volno", label: `Dát ${B.name} zítra volno navíc`, hint: csPlanned(B.id, day + 1) ? "Vypadne ze zítřejší směny (dovolená)" : "Zítra stejně nemá směnu – dostane den volna navíc" },
+        { key: "skoleni", label: `Zaučit ${firstOf(B.id)} – den s trenérem (${SKILL_LABELS[sk].toLowerCase()})` },
+        { key: "napom", label: `Napomenutí pro ${B.name}` },
+        { key: "mluvit", label: `Promluvit si s ${firstOf(A.id)} – je to spíš mezi nimi` },
+      ],
+      { key: `kol-${B.id}`, a: A.id, b: B.id, cause: o.cause, sk },
+      { abs: absHour + 48, text: "vyřeš do 2 dnů" });
+  };
+
+  // ---------- Zákazníci ----------
+  const genPecivo = (list: Case[]): Case | null => {
+    if (hour < 16 || hour > 18 || list.some((c) => c.type === "pecivo" && c.day === day)) return null;
+    const p = products.filter((x) => isBake(x) && x.shelf === 0).sort((a, b) => b.perHour - a.perHour)[0];
+    if (!p) return null;
+    const wd = weekdayIndex(day);
+    const bakers = planOfDay(day).filter((s) => csCovers(s, hour)).flatMap((s) => s.members)
+      .filter((m) => m.position === "Pekař" && isPresent(employees.find((e) => e.id === m.employeeId)));
+    const trays = planTrays(bakePlan, p, wd), tray = trayOf(p), planned = trays * tray;
+    const avg = bakeAverage(bakeStats, p.id, wd, day);
+    const need = Math.round(Math.max(avg?.s ?? 0, dailySales(p, day)));
+    const cause = !bakers.length ? "bez" : p.warehouse < tray ? "polotovar" : planned < need * 0.92 ? "plechy" : bakers.some((m) => m.coversCash) ? "pokladna" : null;
+    if (!cause) return null;
+    const add = Math.max(1, Math.ceil((need - planned) / tray));
+    const key = `pec-${p.id}-${wd}`;
+    const rep = csRepeat(list, key);
+    const nextTxt = `${weekdayOf(day + 7).toLowerCase()} ${dateOf(day + 7)} v 18:00`;
+    return { ...mkCase("zakaznik", "pecivo", "Zákaznice u pokladny", rep ? `Zase nebylo: ${p.name}` : `Večer nebylo: ${p.name}`,
+      rep ? `„Už zase! Minule jste říkali, že to napravíte, a v ${hour}:00 zase prázdný regál. Kvůli čemu sem chodím?“` : `„Je ${hour}:00 a ${p.name.toLowerCase()} nikde. Zavíráte v ${OPEN_TO}:00 – to nemůžete napéct víc?“`,
+      [
+        { icon: "🥖", text: `${p.name}: regál prázdný v ${hour}:00` , tone: "bad" },
+        { icon: "📋", text: `Plán pečení na ${weekdayOf(day).toLowerCase()}: ${csPlechy(trays)} × ${tray} ks = ${planned} ks` },
+        { icon: "📊", text: `Prodá se asi ${need} ks za den (průměr stejných dnů)`, tone: planned < need * 0.92 ? "bad" : "info" },
+        { icon: "👩‍🍳", text: bakers.length ? `Na pekárně teď: ${bakers.map((m) => nameOf(m.employeeId)).join(", ")}${bakers.some((m) => m.coversCash) ? " – má zaškrtnuté ₭ a odbíhá na pokladnu" : ""}` : "Na směně teď nikdo nemá pozici Pekař", tone: !bakers.length || bakers.some((m) => m.coversCash) ? "bad" : "info" },
+        { icon: "❄", text: `Polotovar v mrazáku: ${p.warehouse} ks (na jeden plech ${tray} ks)`, tone: p.warehouse < tray ? "bad" : "info" },
+      ],
+      [
+        { key: "plechy", label: `Zvednout plán pečení (${weekdayOf(day).toLowerCase()}) na ${csPlechy(trays + add)}`, hint: "Přepíše plán pečení na tento den v týdnu" },
+        { key: "bez", label: "Dávat na odpolední vždycky pekaře", hint: "Rozpis uděláš v Docházce" },
+        { key: "polotovar", label: `Objednat polotovar (${p.name})`, hint: "Běžná objednávka nejbližším závozem" },
+        { key: "pokladna", label: "Pekař nesmí odbíhat na pokladnu", hint: "Dnes mu odškrtnu ₭" },
+        { key: "omluva", label: "Jen se omluvit" },
+      ],
+      { key, pid: p.id, wd, cause, add, trays, next: nextTxt, go: "Plán směn", goLabel: "Docházku" },
+      { abs: absHour + 24, text: "vyřeš do zítřka" }), repeat: rep || undefined };
+  };
+
+  const genFronta = (list: Case[]): Case | null => {
+    if (hour !== 20 || list.some((c) => c.type === "fronta" && c.day === day)) return null;
+    const td = ops.tills?.[String(day)];
+    const bad = td?.hours.filter((x) => x.open < x.need && x.wait >= 5).sort((a, b) => b.wait - a.wait)[0];
+    if (!bad) return null;
+    const sh = planOfDay(day).filter((s) => csCovers(s, bad.h));
+    const byIdC = new Map(employees.map((e) => [e.id, e]));
+    const present = sh.flatMap((s) => s.members).filter((m) => isPresent(byIdC.get(m.employeeId)));
+    const k = present.filter((m) => m.coversCash && m.position !== "Hlavní pokladní");
+    const capable = present.filter((m) => !m.coversCash && !["Hlavní pokladní", "Pekař", "Vedení směny", "Manažer prodejny"].includes(m.position) && (byIdC.get(m.employeeId)?.skills?.pokladna ?? 2) >= 2);
+    const cause = bad.brk?.length ? "pauzy" : capable.length >= bad.need - bad.open ? "kacko" : "lidi";
+    const wdName = weekdayOf(day).toLowerCase();
+    const nextCount = planOfDay(day + 7).filter((s) => csCovers(s, bad.h)).reduce((n, s) => n + s.members.length, 0);
+    const key = `fronta-${weekdayIndex(day)}-${bad.h}`;
+    const rep = csRepeat(list, key);
+    return { ...mkCase("zakaznik", "fronta", "E-mail od zákazníka", rep ? `Zase fronta: ${wdName} ${bad.h}:00` : `Dlouhá fronta v ${bad.h}:00`,
+      `„Dnes kolem ${bad.h}:00 jsem stál(a) ve frontě ${bad.wait} minut. Otevřená ${bad.open === 1 ? "jedna pokladna" : `jen ${bad.open} pokladny`} a zaměstnanci chodili kolem. ${rep ? "Píšu už podruhé!" : "Tohle je fakt zbytečné."}“`,
+      [
+        { icon: "⏱", text: `${bad.h}:00 – potřeba ${bad.need} pokladen, otevřené ${bad.open}, fronta ~${bad.queue} lidí, čekání ~${bad.wait} min`, tone: "bad" },
+        { icon: "👥", text: `Na směně bylo ${csLidi(present.length)}, ₭ (odbíhá na pokladnu) zaškrtnuté u ${k.length}` },
+        ...(capable.length ? [{ icon: "🧾", text: `Pokladnu umí a ₭ neměli: ${capable.map((m) => nameOf(m.employeeId)).join(", ")}`, tone: "bad" as CaseClue["tone"] }] : []),
+        ...(bad.brk?.length ? [{ icon: "☕", text: `Na pauze v tu dobu: ${bad.brk.join(", ")}`, tone: "bad" as CaseClue["tone"] }] : []),
+        { icon: "📅", text: `Příští ${wdName} (${dateOf(day + 7)}) je v ${bad.h}:00 v rozpisu ${csLidi(nextCount)}` },
+      ],
+      [
+        { key: "kacko", label: `Zaškrtnout ₭ dalším lidem na příští ${wdName}`, hint: "Hned se přepíše rozpis na příští týden" },
+        { key: "pauzy", label: `Posunout pauzy mimo ${bad.h}:00 (příští ${wdName})` },
+        { key: "lidi", label: `Přidat člověka na příští ${wdName}`, hint: "Uděláš v Docházce – sleduje se" },
+        { key: "omluva", label: "Jen se omluvit" },
+      ],
+      { key, h: bad.h, need: bad.need, cause, go: "Plán směn", goLabel: "Docházku" },
+      { abs: absHour + 24, text: "odpověz do zítřka" }), repeat: rep || undefined };
+  };
+
+  const genProsle = (list: Case[]): Case | null => {
+    if (hour < 8 || hour > 19) return null;
+    const p = pick(products.filter((x) => x.shelf > 0 && !x.rescue && levelOf(x, day) === "expired" && !list.some((c) => c.type === "prosle" && c.data.pid === x.id && c.day === day)));
+    if (!p) return null;
+    const fm = activeShifts.flatMap((s) => s.members).find((m) => m.fresh && dutyIds.has(m.employeeId));
+    const cause = p.fifo ? "valc" : !fm ? "cer" : "obch";
+    const refund = effPrice(p);
+    pushTx("Výdaj", "Vrácení peněz zákazníkovi", refund, `Prošlé zboží: ${p.name}`);
+    setCash((c) => c - refund);
+    return mkCase("zakaznik", "prosle", "Zákazník na informacích", `Prodali jsme prošlé: ${p.name}`,
+      `„Koupil(a) jsem tohle a je to po datu! Chci peníze zpátky a doufám, že to stáhnete i z regálu.“`,
+      [
+        { icon: "📦", text: `${p.name}: na regálu ${p.shelf} ks, spotřebovat do ${dateOf(p.expires)}`, tone: "bad" },
+        ...(p.fifo ? [{ icon: "🔄", text: `Naposledy doplňoval(a) ${p.fifo.by} – nové kusy šly dopředu, staré zůstaly vzadu`, tone: "bad" as CaseClue["tone"] }] : []),
+        { icon: "🥬", text: `Čerstvost teď na směně: ${fm ? nameOf(fm.employeeId) : "nikdo ji nemá zaškrtnutou"}`, tone: fm ? "info" : "bad" },
+        { icon: "💸", text: `Zákazníkovi vráceno ${money2(refund)}` },
+      ],
+      [
+        { key: "valc", label: p.fifo ? `Odepsat a domluvit ${p.fifo.by.split(" ")[0]}: válcovat` : "Odepsat a domluvit doplňování: válcovat", hint: "Staré dopředu, nové dozadu" },
+        { key: "cer", label: "Odepsat a na každou směnu určit čerstvost", hint: "Zaškrtnout ❦ v Docházce – sleduje se 2 dny" },
+        { key: "obch", label: fm ? `Odepsat a poslat ${firstOf(fm.employeeId)} projít regály` : "Odepsat a poslat specialistu projít regály" },
+        { key: "jen", label: "Jen odepsat" },
+      ],
+      { key: `prosle-${p.id}`, pid: p.id, cause, fresh: fm?.employeeId, by: p.fifo?.by, auto: "jen", go: "Plán směn", goLabel: "Docházku" },
+      { abs: absHour + 3, text: "regál vyřeš co nejdřív" });
+  };
+
+  const genObsluha = (list: Case[]): Case | null => {
+    if (hour < 10 || hour > 19) return null;
+    const byIdC = new Map(employees.map((e) => [e.id, e]));
+    const cs = activeShifts.flatMap((s) => s.members).filter((m) => (m.position === "Hlavní pokladní" || m.coversCash) && dutyIds.has(m.employeeId))
+      .map((m) => byIdC.get(m.employeeId)).filter((e): e is Employee => !!e && caseCrew.some((x) => x.id === e.id))
+      .filter((e) => (csStreak(e.id) >= 6 || (ppl.mood[e.id] ?? 0) <= -3) && !csBusy(list, `obs-${e.id}`, 10));
+    const e = pick(cs);
+    if (!e) return null;
+    const cause = csStreak(e.id) >= 6 ? "unava" : "nalada";
+    const lf = csLastFree(e.id);
+    return mkCase("zakaznik", "obsluha", "Zákaznice (e-mail)", `Nepříjemná pokladní: ${e.name}`,
+      `„Paní u pokladny na mě byla dnes vyloženě protivná – ani nepozdravila, házela mi zboží a na dotaz jen protočila oči. Tohle u vás nečekám.“`,
+      [
+        { icon: "📆", text: `${firstOf(e.id)}: ${csStreak(e.id)} ${czPlural(csStreak(e.id), "den", "dny", "dní")} v práci v kuse${lf ? ` · naposledy volno ${dateOf(lf)}` : ""}`, tone: csStreak(e.id) >= 6 ? "bad" : "info" },
+        { icon: "🙂", text: `Nálada: ${csMood(e.id)}`, tone: (ppl.mood[e.id] ?? 0) <= -3 ? "bad" : "info" },
+        { icon: "📈", text: `Výkon ${e.performance} % · postihy za 30 dní: ${csPenalties(e)}` },
+      ],
+      [
+        { key: "volno", label: `Dát ${firstOf(e.id)} zítra volno`, hint: csPlanned(e.id, day + 1) ? "Vypadne ze zítřejší směny" : undefined },
+        { key: "mluvit", label: `Promluvit si s ${firstOf(e.id)}, co se děje` },
+        { key: "napom", label: "Napomenutí za chování k zákazníkovi" },
+        { key: "omluva", label: "Jen se zákazníkovi omluvit" },
+      ],
+      { key: `obs-${e.id}`, e: e.id, cause },
+      { abs: absHour + 24, text: "vyřeš do zítřka" });
+  };
+
+  // ---------- Zboží ----------
+  const genPlisen = (list: Case[]): Case | null => {
+    if (hour < 6 || hour > 8 || list.some((c) => c.kind === "zbozi" && c.day === day && c.type === "plisen")) return null;
+    const p = pick(products.filter((x) => (x.category === "Ovoce a zelenina" || x.category === "MOPRO" || x.category === "MASO") && !x.rescue && !x.promo && x.warehouse >= 12));
+    if (!p) return null;
+    const bad = Math.max(4, Math.round(p.warehouse * (0.15 + Math.random() * 0.2)));
+    const dl = `DL-${Math.floor(100000 + Math.random() * 899999)}`;
+    const who = pick(planOfDay(day).filter((s) => csCovers(s, 6) || csCovers(s, 7)).flatMap((s) => s.members).filter((m) => !isLeadPos(m.position)));
+    const ovo = p.category === "Ovoce a zelenina";
+    return mkCase("zbozi", "plisen", who ? nameOf(who.employeeId) : "Příjem zboží", `Vadné zboží v závozu: ${p.name}`,
+      ovo ? `„Šéfe, na paletě s ${p.name.toLowerCase()} je to špatný – uprostřed plíseň, spousta rozmačkaných. Co s tím?“` : `„Šéfe, v kilcce jsem našel(la) ${p.name.toLowerCase()} s nafouklým a porušeným balením. Tohle se prodávat nedá.“`,
+      [
+        { icon: "🚚", text: `Závoz v 6:00 · dodací list ${dl}` },
+        { icon: ovo ? "🍓" : "🥛", text: `${p.name}: vadných ${bad} z ${p.warehouse} ks (${Math.round((bad / p.warehouse) * 100)} %)`, tone: "bad" },
+        { icon: "💰", text: `Hodnota vadného zboží: ${money(orderCost(p, bad))}` },
+        { icon: "📝", text: "Centrála uzná reklamaci jen se zápisem a fotkou do 12:00 dne závozu" },
+      ],
+      [
+        { key: "rekl", label: "Sepsat zápis, vyfotit a reklamovat u centrály", hint: "Ztrátu nese centrála" },
+        { key: "odpis", label: "Rovnou odepsat na prodejnu", hint: "Rychlé, ale ztráta jde za tebou" },
+        { key: "nechat", label: "Nechat to být, vytřídí se při doplňování" },
+      ],
+      { key: `pl-${p.id}`, pid: p.id, bad, dl, auto: "odpis" },
+      { abs: csAbs(day, 12), text: "reklamace do 12:00" });
+  };
+
+  const genChybi = (list: Case[]): Case | null => {
+    if (hour < 6 || hour > 9 || list.some((c) => c.type === "chybi" && c.day === day)) return null;
+    const p = pick(products.filter((x) => !CATEGORIES.find((c) => c.name === x.category)?.fresh && !x.promo && !x.rescue && !isBake(x) && x.category !== "Akční zboží" && x.warehouse >= 30));
+    if (!p) return null;
+    const N = Math.round(p.warehouse * (0.3 + Math.random() * 0.2));
+    const truth = chance(0.4) ? "jinde" : "chybi";
+    patchProduct(p.id, { warehouse: p.warehouse - N }); // v systému se opraví na napočítaný stav
+    const who = pick(planOfDay(day).filter((s) => csCovers(s, 6) || csCovers(s, 7)).flatMap((s) => s.members).filter((m) => !isLeadPos(m.position)));
+    return mkCase("zbozi", "chybi", who ? nameOf(who.employeeId) : "Příjem zboží", `Nesedí dodávka: ${p.name}`,
+      `„Na dodacím listu je ${p.warehouse} ks ${p.name.toLowerCase()}, ale napočítal(a) jsem jen ${p.warehouse - N}. Zbytek nikde.“`,
+      [
+        { icon: "📄", text: `Dodací list: ${p.warehouse} ks · napočítáno: ${p.warehouse - N} ks · rozdíl ${N} ks`, tone: "bad" },
+        { icon: "🚚", text: `Závoz přišel na ${2 + Math.floor(Math.random() * 3)} paletách, část zboží šla rovnou na aptzas` },
+        { icon: "💰", text: `Hodnota rozdílu: ${money(orderCost(p, N))}` },
+        { icon: "📝", text: "Chybějící zboží jde reklamovat do 12:00 dne závozu" },
+      ],
+      [
+        { key: "prepocet", label: "Nechat přepočítat palety a aptzas", hint: "Chvíli to trvá, ale budeš mít jistotu", step: true },
+        { key: "rekl", label: "Reklamovat chybějící kusy u centrály (dobropis)" },
+        { key: "nechat", label: "Nechat to být" },
+      ],
+      { key: `ch-${p.id}`, pid: p.id, N, truth, auto: "nechat" },
+      { abs: csAbs(day, 12), text: "reklamace do 12:00" });
+  };
+
+  const genNavic = (list: Case[]): Case | null => {
+    if (hour < 6 || hour > 8 || list.some((c) => c.type === "navic" && c.day === day)) return null;
+    const p = pick(products.filter((x) => !x.promo && !x.rescue && !isBake(x) && x.category !== "Akční zboží" && dailySales(x, day) > 0.5));
+    if (!p) return null;
+    const ds = dailySales(p, day);
+    const N = Math.max(12, Math.round(ds * (1.5 + Math.random() * 4)));
+    const stock = p.shelf + p.warehouse;
+    const cov = stock / ds, cov2 = (stock + N) / ds;
+    const room = Math.max(0, whCap(p) - p.warehouse - p.ordered);
+    const good = N <= room && cov2 <= Math.min(p.shelfLife * 0.7, 14);
+    const d1 = (x: number) => x.toFixed(1).replace(".", ",");
+    return mkCase("zbozi", "navic", "Řidič kamionu", `Zboží navíc: ${p.name}`,
+      `„Mám tu pro vás ještě paletu ${p.name.toLowerCase()}, ${N} ks. Na objednávce to nemáte? Buď si to vezmete, nebo to vezu zpátky – za hodinu jedu.“`,
+      [
+        { icon: "📦", text: `${p.name}: ${N} ks navíc · stojí ${money(orderCost(p, N))}` },
+        { icon: "📊", text: `Teď máš ${stock} ks, prodá se ~${d1(ds)} ks denně → vystačí ${d1(cov)} dne` },
+        { icon: "🔮", text: `Se zbožím navíc by vystačilo ${d1(cov2)} dne · trvanlivost ${p.shelfLife} ${czPlural(p.shelfLife, "den", "dny", "dní")}`, tone: cov2 > p.shelfLife * 0.7 ? "bad" : "info" },
+        { icon: "🏬", text: `Volné místo ve skladu: ${room} ks`, tone: room < N ? "bad" : "info" },
+      ],
+      [
+        { key: "keep", label: `Vzít si to (zaplatit ${money(orderCost(p, Math.min(N, room)))})` },
+        { key: "back", label: "Poslat zpátky s kamionem" },
+      ],
+      { key: `nav-${p.id}`, pid: p.id, N, good, auto: "back" },
+      { abs: absHour + 1, text: "kamion odjíždí" });
+  };
+
+  // ---------- Akční dny ----------
+  const csStore = OTHER_STORES.find((s) => s.includes("Vltava")) ?? OTHER_STORES[0];
+  const genPropadak = (list: Case[]): Case | null => {
+    if (hour < 9 || hour > 15) return null;
+    const opts = promoRuns.filter((r) => day > r.from && day < r.until).flatMap((r) => r.items.map((it) => ({ r, it })))
+      .filter(({ it, r }) => it.exists && it.track && it.left > 0 && it.perDay * (r.until - day + 1) < it.left * 0.6 && !list.some((c) => c.data.key === `prop-${it.id}`));
+    const o = pick(opts);
+    if (!o) return null;
+    const { r, it } = o;
+    const rem = r.until - day + 1;
+    const proj = Math.round(it.perDay * rem);
+    const leftEnd = Math.max(0, it.left - proj);
+    const sold = Math.max(0, (it.track?.delivered ?? 0) - it.left - (it.track?.moved ?? 0) - (it.track?.returned ?? 0) - (it.track?.written ?? 0));
+    const q = Math.max(1, Math.round(leftEnd * 0.8));
+    return mkCase("akce", "propadak", "Vedoucí směny", `Propadák z letáku: ${it.name}`,
+      `„${it.name} se vůbec nehýbe. Leží toho plný ostrov a akce končí ${csDay(r.until)}. Co s tím uděláme?“`,
+      [
+        { icon: "📦", text: `Dodáno ${it.track?.delivered ?? 0} · prodáno ${sold} · zbývá ${it.left} ks` },
+        { icon: "📉", text: `Prodává se ~${Math.round(it.perDay)} ks denně, akce ${r.name} končí ${csDay(r.until)} (${rem} ${czPlural(rem, "den", "dny", "dní")})`, tone: "bad" },
+        { icon: "🔮", text: `Při tomhle tempu zbude ~${leftEnd} ks (${money(leftEnd * it.price * PURCHASE_RATIO)})`, tone: "bad" },
+        ...(it.discountPct ? [{ icon: "🏷", text: `Už teď zlevněno o ${it.discountPct} %` }] : []),
+        ...(it.rec != null ? [{ icon: "📚", text: `Minulá stejná akce: prodáno ${Math.round(it.rec * 100)} %` }] : []),
+        { icon: "↩", text: "Co zbude po akci: vrácení centrále stojí dopravu, jinak odpis" },
+      ],
+      [
+        { key: "z20", label: "Zlevnit o 20 %" },
+        { key: "z40", label: "Zlevnit o 40 %", hint: "Prodá se rychleji, ale s menší marží" },
+        { key: "move", label: `Nabídnout ${q} ks prodejně ${regionShort(csStore)}`, hint: "Odpoví do pár hodin" },
+        { key: "nechat", label: "Nechat do konce akce" },
+      ],
+      { key: `prop-${it.id}`, pid: it.id, run: r.key, until: r.until, q, auto: "nechat" },
+      { abs: absHour + 24, text: "rozhodni do zítřka" });
+  };
+
+  const genStavba = (list: Case[]): Case | null => {
+    if (hour !== 14 || list.some((c) => c.type === "stavba" && c.day === day)) return null;
+    const s = planOfDay(day).find((x) => x.promo === "Akční den" && !x.adj?.off);
+    if (!s) return null;
+    const cov = coverageOf(s.members, employees, needsOf(s));
+    const miss = missingCount(cov);
+    if (miss < 1) return null;
+    const onToday = new Set(planOfDay(day).flatMap((x) => x.members.map((m) => m.employeeId)));
+    const free = caseCrew.filter((e) => isBrigadnik(e) && e.status === "Aktivní" && !onToday.has(e.id) && workDaysOf(e).includes(weekdayIndex(day)));
+    const lead = s.members.find((m) => isLeadPos(m.position) && m.employeeId !== MANAGER_ID);
+    const meOn = s.members.some((m) => m.employeeId === MANAGER_ID);
+    return mkCase("akce", "stavba", lead ? nameOf(lead.employeeId) : "Vedoucí směny", "Večer se staví akce a chybí lidi",
+      `„Dneska večer stavíme akci na zítra a je nás málo. Chybí ${missingText(cov)}. Jestli nikoho neseženeš, ráno nebude hotovo.“`,
+      [
+        { icon: "🏷", text: `${s.name} ${s.start}–${s.end} – akční den, staví se ostrov a doplňuje akční zboží` },
+        { icon: "👥", text: `Na směně ${cov.present} z ${cov.totalNeed || cov.present + miss} · chybí ${missingText(cov)}`, tone: "bad" },
+        { icon: "🙋", text: free.length ? `Brigádníci, kteří dnes můžou a nemají směnu: ${free.map((e) => e.name).join(", ")}` : "Žádný brigádník dnes volný není", tone: free.length ? "good" : "bad" },
+      ],
+      [
+        { key: "brig", label: `Napsat do skupiny Brigádníci (${csLidi(miss)})`, hint: "Kdo se přihlásí, toho zapíšeš přes ⋯ → Zapsat do rozpisu", off: free.length ? undefined : "Nikdo z brigádníků dnes nemůže" },
+        { key: "ja", label: "Zůstanu tam sám a pomůžu stavět", off: meOn ? "Na té směně už jsi" : undefined },
+        { key: "cut", label: "Postavit jen hlavní věci, zbytek ráno" },
+      ],
+      { key: `stavba-${day}`, sid: s.id, miss, end: s.end, auto: "cut", go: "WhatsApp", goLabel: "WhatsApp" },
+      { abs: absHour + 3, text: "do začátku stavby" });
+  };
+
+  const CS_GENS: { w: number; fn: (l: Case[]) => Case | null }[] = [
+    { w: 0.05, fn: genVolno }, { w: 0.05, fn: genVymena }, { w: 0.035, fn: genHodiny }, { w: 0.04, fn: genKolega },
+    { w: 0.6, fn: genPecivo }, { w: 1, fn: genFronta }, { w: 0.25, fn: genProsle }, { w: 0.05, fn: genObsluha },
+    { w: 0.3, fn: genPlisen }, { w: 0.15, fn: genChybi }, { w: 0.12, fn: genNavic },
+    { w: 0.2, fn: genPropadak }, { w: 1, fn: genStavba },
+  ];
+
+  // ---------- Rozhodnutí ----------
+  const csPatch = (id: string, patch: Partial<Case>) => setCases((st) => ({ ...st, list: st.list.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+  const csFinish = (c: Case, key: string, good: boolean, xp: number, result: string, watch?: { abs: number; text: string }) => {
+    csPatch(c.id, {
+      picked: [...(c.picked ?? []), key], result, xp: (c.xp ?? 0) + xp,
+      ...(watch ? { state: "watch" as const, watch } : { state: good ? "solved" as const : "failed" as const, good, closedDay: day }),
+    });
+    if (xp) pplXp(xp, `Případ: ${c.title}`);
+    addEvent(KIND_META[c.kind].icon, watch ? "gold" : good ? "green" : "red", c.title, result);
+    setNotice(`${watch ? "👀 " : good ? "✅ " : "❌ "}${result}${xp ? ` (${xp > 0 ? "+" : ""}${xp} XP)` : ""}`);
+  };
+  const csStep = (c: Case, key: string, clue: CaseClue, data: Record<string, CaseVal> = {}) => {
+    csPatch(c.id, { picked: [...(c.picked ?? []), key], clues: [...c.clues, clue], data: { ...c.data, ...data } });
+    setNotice(clue.text);
+  };
+  const csDisc = (id: string, kind: DiscKind, reason: string) =>
+    setStaff((l) => l.map((x) => (x.id === id ? applyDisc(x, { id: crypto.randomUUID(), day, kind, reason, by: "Matyáš Tibitanzl" }) : x)));
+  const csSkillUp = (e: Employee, k: keyof Skills, note: string) => {
+    const base: Skills = { pokladna: 2, cerstvost: 2, sklad: 2, pekarna: 1, spolehlivost: 3, ...(e.skills ?? {}) };
+    updateEmployee(e.id, { skills: { ...base, [k]: Math.min(5, (base[k] ?? 2) + 1) } }, note);
+  };
+  const csWriteOff = (pid: string, qty: number, reason: WoReason, note: string, central: boolean) => {
+    const p = products.find((x) => x.id === pid);
+    if (!p) return 0;
+    const q = Math.max(0, Math.min(qty, p.shelf + p.warehouse));
+    if (!q) return 0;
+    const fromWh = Math.min(q, p.warehouse);
+    patchProduct(pid, { warehouse: p.warehouse - fromWh, shelf: p.shelf - (q - fromWh) });
+    const rec = woRecord(p, q, reason, "Matyáš Tibitanzl", day, clock, note);
+    logWriteOff(central ? { ...rec, central: true } : rec);
+    const loss = Math.round(orderCost(p, q));
+    if (!central) setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss }));
+    return loss;
+  };
+  // Úprava rozpisu konkrétního dne (i dopředu).
+  const csEditDay = (d: number, fn: (list: Shift[]) => Shift[]) => setDayPlans((dp) => ({ ...dp, [String(d)]: fn(dp[String(d)] ?? plan) }));
+
+  const resolveCase = (c: Case, key: string, auto = false) => {
+    if (c.state !== "open") return;
+    const d = c.data;
+    const str = (k: string) => String(d[k] ?? "");
+    const num = (k: string) => Number(d[k] ?? 0);
+    const empOf = (k: string) => staff.find((x) => x.id === str(k));
+    const ignore = () => {
+      if (c.kind === "lide") ["a", "b", "e"].forEach((k) => { if (d[k]) pplMood(str(k), -2); });
+      csFinish(c, "ignore", false, -3, c.kind === "lide" ? "Nikdo se nedočkal odpovědi – lidi jsou naštvaní, že je necháváš viset." : "Nikdo to nevyřešil – zákazník odešel naštvaný a problém trvá.");
+    };
+    if (auto && !d.auto) return ignore();
+    switch (`${c.type}:${key}`) {
+      // ----- Lidé: volno -----
+      case "volno:a": case "volno:b": {
+        const win = key === "a" ? str("a") : str("b"), lose = key === "a" ? str("b") : str("a");
+        const fw = num(key === "a" ? "fa" : "fb"), fl = num(key === "a" ? "fb" : "fa");
+        const sw = num(key === "a" ? "sa" : "sb"), sl = num(key === "a" ? "sb" : "sa");
+        const D = num("D");
+        setLeaves((l) => [...l, { id: crypto.randomUUID(), employeeId: win, from: D, to: D, reason: "Volno po domluvě (Případy)", state: "Schváleno" }]);
+        pplMood(win, 2); pplMood(lose, -(1 + fl));
+        const sick = fl >= 2 && chance(0.4);
+        if (sick) setAbsence(lose, "Nemoc", D, D);
+        const fair = sw >= sl - 1;
+        csFinish(c, key, fair, fair ? 6 : -2,
+          `${firstOf(win)} má ${csDay(D)} volno.${fair ? " Rozhodnutí působí férově." : ` ${firstOf(lose)} to bere jako křivdu – měl(a) vážnější důvod${fw < fl ? "" : " nebo žádal(a) dřív"}.`}${sick ? ` ${firstOf(lose)} si ten den nakonec vzal(a) neschopenku 🤒 – směnu musíš dorovnat.` : ""}`);
+        break;
+      }
+      case "volno:both": {
+        const D = num("D");
+        [str("a"), str("b")].forEach((id) => { setLeaves((l) => [...l, { id: crypto.randomUUID(), employeeId: id, from: D, to: D, reason: "Volno po domluvě (Případy)", state: "Schváleno" }]); pplMood(id, 2); });
+        if (num("m2") === 0) csFinish(c, key, true, 6, `Oba mají ${csDay(D)} volno a směny to unesou. Spokojenost 👍`);
+        else csFinish(c, key, true, 0, `Oba mají ${csDay(D)} volno. Teď musíš sehnat ${csLidi(num("m2"))} navíc.`, { abs: csAbs(D, 7), text: `${csDay(D)} ráno: budou směny obsazené?` });
+        break;
+      }
+      case "volno:none": {
+        const D = num("D");
+        pplMood(str("a"), num("fa") >= 2 ? -3 : -2); pplMood(str("b"), num("fb") >= 2 ? -3 : -2);
+        const need = num("m2") > 0;
+        csFinish(c, key, need, need ? 2 : -3, need ? `Nikdo volno nedostal – ${csDay(D)} by bez nich chyběli lidi. Nelíbí se jim to, ale chápou.` : `Nikdo volno nedostal, i když by to směny zvládly. Oba jsou naštvaní.`);
+        break;
+      }
+      // ----- Lidé: výměna směny -----
+      case "vymena:ok": {
+        const D = num("D"), A = str("a"), B = empOf("b");
+        if (!B) return csFinish(c, key, false, 0, "Kolega už u nás nepracuje.");
+        const pos = str("pos") as Position;
+        const s0 = planOfDay(D).find((x) => x.id === str("sid"));
+        const fit = s0 ? positionsFor(B, undefined, s0).some((p) => p.name === pos) : true;
+        csEditDay(D, (list) => list.map((s) => (s.id !== str("sid") ? s : { ...s, members: s.members.map((m) => (m.employeeId !== A ? m : { ...m, employeeId: B.id, position: fit ? pos : "Krabicování / doplňování", coversCash: m.coversCash && (B.skills?.pokladna ?? 2) >= 2, fresh: m.fresh && (B.skills?.cerstvost ?? 2) >= 3 ? true : undefined, from: undefined, to: undefined, brk: undefined })) })));
+        pplMood(A, 2); pplMood(B.id, 1);
+        const np = num("np");
+        csFinish(c, key, np === 0, np === 0 ? 5 : -6, np === 0 ? `Výměna schválena – ${csDay(D)} jde ${B.name}. Všechno sedí.` : `Výměna schválena, ale: ${str("problems")}. Oprav to v Docházce.`);
+        break;
+      }
+      case "vymena:no": {
+        const np = num("np");
+        pplMood(str("a"), np ? 0 : -2);
+        csFinish(c, key, np > 0, np ? 5 : -2, np ? `Správně zamítnuto – ${str("problems")}. ${firstOf(str("a"))} to pochopil(a).` : `Zamítnuto, i když by výměna seděla. ${firstOf(str("a"))} je zklamaný(á).`);
+        break;
+      }
+      // ----- Lidé: víc hodin -----
+      case "hodiny:more":
+        csFinish(c, key, true, 0, `${firstOf(str("e"))} se těší na víc směn. Naplánuj je v Docházce.`, { abs: absHour + 72, text: "do 3 dnů: přibudou mu/jí směny v rozpisu?" });
+        break;
+      case "hodiny:hpp": {
+        const e = empOf("e");
+        if (!e) return csFinish(c, key, false, 0, "Brigádník už u nás nepracuje.");
+        if (chance(e.performance >= 65 ? 0.75 : 0.9)) {
+          updateEmployee(e.id, { contract: "HPP", salary: 26000, rate: undefined, workDays: undefined }, "Přechod z brigády na HPP (Případy)");
+          pplMood(e.id, 3);
+          const ok = e.performance >= 65;
+          csFinish(c, key, ok, ok ? 8 : -3, ok ? `${e.name} nastupuje na HPP – žádné limity hodin a spolehlivý člověk do týmu.` : `${e.name} nastupuje na HPP, ale s výkonem ${e.performance} % to je risk – zvaž zaučení.`);
+        } else {
+          pplMood(e.id, 1);
+          csFinish(c, key, true, 2, `${firstOf(e.id)} poděkoval(a), ale na HPP zatím nechce (škola). Nabídka ho/ji potěšila.`);
+        }
+        break;
+      }
+      case "hodiny:no": {
+        pplMood(str("e"), -1);
+        const lim = num("pct") >= 85;
+        csFinish(c, key, lim, lim ? 3 : -1, lim ? "Rozumné – je skoro u limitu hodin, víc by to nešlo." : "Víc směn nedostane, i když by to šlo. Mrzí ho/ji to.");
+        break;
+      }
+      // ----- Lidé: stížnost na kolegu -----
+      case "kolega:volno": case "kolega:skoleni": case "kolega:napom": case "kolega:mluvit": {
+        const A = str("a"), B = empOf("b"), cause = str("cause");
+        if (!B) return csFinish(c, key, false, 0, "Kolega už u nás nepracuje.");
+        const want: Record<string, string> = { volno: "unava", skoleni: "nezaucen", napom: "flakac", mluvit: "osobni" };
+        const right = want[key] === cause;
+        if (key === "volno") setAbsence(B.id, "Dovolená", day + 1, day + 1);
+        if (key === "skoleni") csSkillUp(B, (str("sk") || "sklad") as keyof Skills, "Den s trenérem (Případy)");
+        if (key === "napom") csDisc(B.id, "Napomenutí", `Stížnost kolegy (${firstOf(A)}) na pracovní nasazení`);
+        const truth: Record<string, string> = {
+          unava: `${firstOf(B.id)} je přetažený(á) – má za sebou moc směn v kuse.`,
+          nezaucen: `${firstOf(B.id)} tu práci pořádně neumí – nikdo ho/ji to nenaučil.`,
+          flakac: `${firstOf(B.id)} se prostě fláká – výkon dlouhodobě pod normou.`,
+          osobni: `${firstOf(B.id)} pracuje dobře – je to osobní spor, ne problém s prací.`,
+        };
+        if (right) { pplPerf(B.id, 4); pplMood(A, 1); if (key !== "napom") pplMood(B.id, 1); }
+        else { pplMood(B.id, key === "napom" ? -3 : -1); pplMood(A, -1); if (key === "napom") pplPerf(B.id, -3); }
+        csFinish(c, key, right, right ? 8 : -3, `${right ? "Trefa." : "Netrefil(a) ses."} ${truth[cause] ?? ""}`);
+        break;
+      }
+      // ----- Zákazníci: pečivo -----
+      case "pecivo:plechy": case "pecivo:bez": case "pecivo:polotovar": case "pecivo:pokladna": case "pecivo:omluva": {
+        const wd = num("wd"), pid = str("pid");
+        if (key === "plechy") setBakePlan((bp) => ({ ...bp, [String(wd)]: { ...(bp[String(wd)] ?? {}), [pid]: num("trays") + num("add") } }));
+        if (key === "polotovar") stockActions.order(pid);
+        if (key === "pokladna") setTodayPlan((list) => list.map((s) => ({ ...s, members: s.members.map((m) => (m.position === "Pekař" ? { ...m, coversCash: false } : m)) })));
+        const right = key === str("cause");
+        const txt = ({ plechy: "Plán pečení zvednut.", bez: "Na odpolední budeš dávat pekaře.", polotovar: "Polotovar objednán.", pokladna: "Pekař už neodbíhá na pokladnu.", omluva: "Omluvil(a) ses." } as Record<string, string>)[key] ?? "";
+        csFinish(c, key, right, right ? 2 : 0, `${txt} Jestli to zabralo, ukáže se ${str("next")}.`, { abs: csAbs(day + 7, 18), text: `${str("next")}: bude zboží na regálu?` });
+        break;
+      }
+      // ----- Zákazníci: fronta -----
+      case "fronta:kacko": case "fronta:pauzy": case "fronta:lidi": case "fronta:omluva": {
+        const h = num("h"), D = day + 7;
+        let note = "";
+        if (key === "kacko") {
+          const byIdC = new Map(employees.map((e) => [e.id, e]));
+          let n = Math.max(1, num("need") - 1);
+          csEditDay(D, (list) => list.map((s) => (!csCovers(s, h) ? s : { ...s, members: s.members.map((m) => {
+            if (n <= 0 || m.coversCash || ["Hlavní pokladní", "Pekař", "Vedení směny", "Manažer prodejny"].includes(m.position) || (byIdC.get(m.employeeId)?.skills?.pokladna ?? 2) < 2) return m;
+            n--; return { ...m, coversCash: true };
+          }) })));
+          note = "₭ zaškrtnuto v rozpisu na příští týden.";
+        }
+        if (key === "pauzy") {
+          csEditDay(D, (list) => list.map((s) => (!csCovers(s, h) ? s : { ...s, members: s.members.map((m) => {
+            if (!m.brk) return m;
+            const b = toMin(m.brk);
+            if (b < h * 60 - 30 || b >= h * 60 + 60) return m;
+            const earlier = h * 60 - 120, later = h * 60 + 90;
+            const nb = earlier >= toMin(s.start) + 60 ? earlier : later;
+            return { ...m, brk: `${pad(Math.floor(nb / 60))}:${pad(nb % 60)}` };
+          }) })));
+          note = "Pauzy na příští týden posunuty mimo špičku.";
+        }
+        if (key === "lidi") note = "Přidej člověka v Docházce.";
+        if (key === "omluva") note = "Omluvil(a) ses.";
+        const right = key === str("cause");
+        csFinish(c, key, right, right ? 2 : 0, `${note} Ukáže se příští ${weekdayOf(D).toLowerCase()} v ${h}:00.`, { abs: csAbs(D, h + 2), text: `${csDay(D)} ${h}:00 – budou otevřené pokladny?` });
+        break;
+      }
+      // ----- Zákazníci: prošlé zboží -----
+      case "prosle:valc": case "prosle:cer": case "prosle:obch": case "prosle:jen": {
+        const p = products.find((x) => x.id === str("pid"));
+        if (p && p.shelf > 0 && levelOf(p, day) === "expired") stockActions.writeOff(p.id);
+        const cause = str("cause"), right = key === cause;
+        if (key === "valc" && d.by) { const e = staff.find((x) => x.name === str("by")); if (e) csSkillUp(e, "cerstvost", "Domluva: válcování (staré dopředu)"); }
+        if (key === "obch" && d.fresh) pplPerf(str("fresh"), right ? 3 : 0);
+        const truth: Record<string, string> = { valc: "Příčina: špatné válcování – staré kusy zůstaly za novými.", cer: "Příčina: nikdo neměl na starosti čerstvost.", obch: "Příčina: specialista čerstvosti neprošel regály." };
+        if (key === "cer") csFinish(c, key, true, right ? 2 : 0, `Odepsáno. ${truth[cause]} Zaškrtni ❦ čerstvost na každé směně.`, { abs: csAbs(day + 2, 10), text: `${csDay(day + 2)}: má každá směna čerstvost?` });
+        else csFinish(c, key, right, right ? 6 : key === "jen" ? -2 : -1, `Odepsáno. ${truth[cause]}${right ? "" : " Tohle se může opakovat."}`);
+        break;
+      }
+      // ----- Zákazníci: nepříjemná pokladní -----
+      case "obsluha:volno": case "obsluha:mluvit": case "obsluha:napom": case "obsluha:omluva": {
+        const id = str("e"), cause = str("cause");
+        if (key === "volno") setAbsence(id, "Dovolená", day + 1, day + 1);
+        if (key === "napom") csDisc(id, "Napomenutí", "Stížnost zákazníka na chování u pokladny");
+        const right = (key === "volno" && cause === "unava") || (key === "mluvit" && cause === "nalada");
+        if (right) pplMood(id, 2); else if (key === "napom") { pplMood(id, -3); pplPerf(id, -2); }
+        const truth = cause === "unava" ? `${firstOf(id)} je vyčerpaný(á) z dlouhé řady směn.` : `${firstOf(id)} je dlouho nespokojený(á) – něco ho/ji trápí.`;
+        csFinish(c, key, right, right ? 6 : key === "omluva" ? -1 : -4, `${right ? "Dobře odhadnuté." : "Tohle nepomohlo."} ${truth}`);
+        break;
+      }
+      // ----- Zboží: plíseň / vadná dodávka -----
+      case "plisen:rekl": {
+        csWriteOff(str("pid"), num("bad"), "Zkažené / plíseň", `reklamace dodávky ${str("dl")} – zápis s fotkou`, true);
+        csFinish(c, key, true, 6, `Reklamace odeslána – ${num("bad")} ks jde za centrálou, prodejna nic neztratí.`);
+        break;
+      }
+      case "plisen:odpis": {
+        const loss = csWriteOff(str("pid"), num("bad"), "Zkažené / plíseň", `vadná dodávka ${str("dl")} – nereklamováno`, false);
+        csFinish(c, key, false, auto ? -4 : -2, `${auto ? "Do 12:00 to nikdo nereklamoval – " : ""}odepsáno na prodejnu, ztráta ${money(loss)}. Reklamace by to hodila na centrálu.`);
+        break;
+      }
+      case "plisen:nechat":
+        csFinish(c, key, false, 0, "Vadné kusy zůstaly ve skladu.", { abs: absHour + 20, text: "zítra se ukáže, kam se vadné kusy dostaly" });
+        break;
+      // ----- Zboží: chybí v dodávce -----
+      case "chybi:prepocet": {
+        const p = products.find((x) => x.id === str("pid"));
+        if (str("truth") === "jinde") {
+          if (p) patchProduct(p.id, { warehouse: p.warehouse + num("N") });
+          csFinish(c, key, true, 5, `Našlo se! ${num("N")} ks leželo na aptzasu pod jiným zbožím. Stav ve skladu opraven.`);
+        } else csStep(c, key, { icon: "🔍", text: `Přepočteno znovu – opravdu chybí ${num("N")} ks. Nikde nejsou.`, tone: "bad" }, { counted: true });
+        break;
+      }
+      case "chybi:rekl": {
+        const p = products.find((x) => x.id === str("pid"));
+        if (!p) return csFinish(c, key, false, 0, "Zboží už není v sortimentu.");
+        if (str("truth") === "jinde") {
+          patchProduct(p.id, { warehouse: p.warehouse + num("N") });
+          csFinish(c, key, false, -5, `Centrála dohledala, že zboží dodáno bylo – leželo na aptzasu. Ostuda. Příště nejdřív přepočítat.`);
+        } else {
+          const credit = Math.round(orderCost(p, num("N")));
+          pushTx("Příjem", "Dobropis od centrály", credit, `Chybějící zboží v dodávce: ${p.name} (${num("N")} ks)`);
+          setCash((x) => x + credit);
+          csFinish(c, key, true, d.counted ? 7 : 5, `Reklamace uznána – dobropis ${money(credit)}.`);
+        }
+        break;
+      }
+      case "chybi:nechat": {
+        const p = products.find((x) => x.id === str("pid"));
+        if (str("truth") === "jinde") csFinish(c, key, false, 0, "Nechal(a) jsi to být.", { abs: absHour + 20, text: "zítra – nenajde se to?" });
+        else {
+          const loss = p ? Math.round(orderCost(p, num("N"))) : 0;
+          if (p) { logWriteOff(woRecord(p, num("N"), "Chyba dodávky", "Matyáš Tibitanzl", day, clock, "chybělo v dodávce – nereklamováno")); setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss })); }
+          csFinish(c, key, false, -4, `${auto ? "Do 12:00 se to nereklamovalo. " : ""}Chybějících ${num("N")} ks jde do odpisu prodejny (${money(loss)}).`);
+        }
+        break;
+      }
+      // ----- Zboží: zboží navíc -----
+      case "navic:keep": {
+        const p = products.find((x) => x.id === str("pid"));
+        if (!p) return csFinish(c, key, false, 0, "Zboží už není v sortimentu.");
+        const q = Math.min(num("N"), Math.max(0, whCap(p) - p.warehouse));
+        const cost = Math.round(orderCost(p, q));
+        patchProduct(p.id, { warehouse: p.warehouse + q });
+        setCash((x) => x - cost);
+        pushTx("Výdaj", "Objednávka zboží", cost, `Zboží navíc ze závozu: ${p.name} (${q} ks)`);
+        const good = !!d.good;
+        csFinish(c, key, good, good ? 5 : -4, good ? `Vzato ${q} ks – prodá se to včas, aspoň nedojde.` : `Vzato ${q} ks – tolik se nestihne prodat, část nejspíš skončí v odpisu.`);
+        break;
+      }
+      case "navic:back": {
+        const good = !d.good;
+        csFinish(c, key, good, good ? 4 : -1, good ? "Paleta jela zpátky – správně, tolik bys neprodal(a)." : "Paleta jela zpátky. Škoda – zboží by se prodalo a zásoba je nízká.");
+        break;
+      }
+      // ----- Akční dny: propadák -----
+      case "propadak:z20": case "propadak:z40": case "propadak:move": case "propadak:nechat": {
+        const pid = str("pid");
+        if (key === "z20") mgDiscount(pid, 20);
+        if (key === "z40") mgDiscount(pid, 40);
+        if (key === "move") mgMove(pid, csStore, num("q"));
+        const txt = ({ z20: "Zlevněno o 20 %.", z40: "Zlevněno o 40 %.", move: `Nabídka ${num("q")} ks odeslána prodejně ${regionShort(csStore)}.`, nechat: "Necháno do konce akce." } as Record<string, string>)[key] ?? "";
+        csFinish(c, key, true, 0, `${txt} Vyhodnotí se po konci akce.`, { abs: csAbs(num("until") + 1, 8), text: `${dateOf(num("until") + 1)} ráno: kolik se prodalo?` });
+        break;
+      }
+      // ----- Akční dny: stavba akce -----
+      case "stavba:brig": {
+        const s = planOfDay(day).find((x) => x.id === str("sid"));
+        if (s) sendGroup(`Ahoj, dnes večer stavíme akci a na ${s.name.toLowerCase()} (${s.start}–${s.end}) chybí ${csLidi(num("miss"))}. Kdo může přijít? 🙏`, { day, shiftId: s.id, count: num("miss") });
+        csFinish(c, key, true, 0, "Zpráva je ve skupině Brigádníci. Kdo se přihlásí, zapiš ho přes ⋯ → Zapsat do rozpisu.", { abs: absHour + 3, text: "do začátku stavby: bude směna obsazená?" });
+        break;
+      }
+      case "stavba:ja": {
+        editShift(str("sid"), (s) => (s.members.some((m) => m.employeeId === MANAGER_ID) ? s : { ...s, members: [...s.members, { employeeId: MANAGER_ID, position: "Krabicování / doplňování" as Position, coversCash: false }] }));
+        csFinish(c, key, true, 6, "Zůstáváš na stavbu akce. Tým to ocení 💪");
+        break;
+      }
+      case "stavba:cut":
+        csFinish(c, key, false, -3, `${auto ? "Nikoho jsi nesehnal(a) – " : ""}postaví se jen to hlavní. Ráno bude ostrov poloprázdný a akční zboží se bude dodělávat za provozu.`);
+        break;
+      default:
+        ignore();
+    }
+  };
+
+  // Vyhodnocení sledovaných oprav podle skutečných dat.
+  const checkCase = (c: Case) => {
+    const d = c.data;
+    const str = (k: string) => String(d[k] ?? "");
+    const num = (k: string) => Number(d[k] ?? 0);
+    let good = false, xp = 0, text = "";
+    switch (c.type) {
+      case "volno": {
+        const D = num("D");
+        const miss = planOfDay(D).filter((s) => !s.adj?.off && !s.inventory).reduce((n, s) => n + csMissing(s, s.members, D), 0);
+        good = miss === 0; xp = good ? 8 : -6;
+        text = good ? "Směny jsou obsazené i bez nich. Výborně." : `Na směnách chybí ${csLidi(miss)} – dorovnání se nepovedlo.`;
+        break;
+      }
+      case "hodiny": {
+        let P = 0;
+        for (let dd = num("D0"); dd < num("D0") + 14; dd++) if (csPlanned(str("e"), dd)) P++;
+        good = P > num("P"); xp = good ? 4 : -4;
+        pplMood(str("e"), good ? 2 : -3);
+        text = good ? `Dostal(a) víc směn (${P} místo ${num("P")}). Spokojenost.` : "Slíbil(a) jsi víc směn a nic. Je naštvaný(á).";
+        const e = staff.find((x) => x.id === str("e"));
+        if (good && e && isBrigadnik(e) && brigLimit(e, att, day).pct >= 90) { xp -= 3; text += " Pozor – je těsně u limitu hodin."; }
+        break;
+      }
+      case "pecivo": {
+        const p = products.find((x) => x.id === str("pid"));
+        good = !!p && p.shelf > 0; xp = good ? 10 : -5;
+        text = good ? `V 18:00 bylo ${p?.name.toLowerCase()} na regálu. Oprava zabrala.` : "Zase prázdný regál – oprava nezabrala, nebo jsi trefil(a) špatnou příčinu.";
+        break;
+      }
+      case "fronta": {
+        const D = c.day + 7, h = num("h");
+        const rec = ops.tills?.[String(D)]?.hours.find((x) => x.h === h);
+        good = !rec || rec.open >= rec.need; xp = good ? 10 : -5;
+        text = good ? `${weekdayOf(D)} ${h}:00 – pokladny stačily, fronta se neopakovala.` : `${weekdayOf(D)} ${h}:00 – zase otevřené jen ${rec?.open} z ${rec?.need} pokladen.`;
+        break;
+      }
+      case "prosle": {
+        const sh = planOfDay(day).filter((s) => !s.adj?.off && !s.inventory && !isMidShift(s));
+        good = sh.length > 0 && sh.every((s) => s.members.some((m) => m.fresh)); xp = good ? 6 : -3;
+        text = good ? "Každá směna má čerstvost. 👍" : "Pořád jsou směny bez čerstvosti (❦) – prošlé zboží se bude vracet.";
+        break;
+      }
+      case "plisen": {
+        const loss = csWriteOff(str("pid"), num("bad"), "Zkažené / plíseň", "vadné kusy ze závozu – našly se na regálu", false);
+        good = false; xp = -6;
+        text = `Vadné kusy se dostaly až na regál, zákaznice si stěžovala. Odepsáno na prodejnu (${money(loss)}).`;
+        break;
+      }
+      case "chybi": {
+        const p = products.find((x) => x.id === str("pid"));
+        if (p) patchProduct(p.id, { warehouse: p.warehouse + num("N") });
+        good = false; xp = -1;
+        text = `Našlo se samo – ${num("N")} ks leželo na aptzasu. Přepočet by to ukázal hned.`;
+        break;
+      }
+      case "propadak": {
+        const t = (mgmt.promos ?? []).find((x) => x.id === str("pid"));
+        const p = products.find((x) => x.id === str("pid"));
+        if (!t || !t.delivered) { good = true; text = "Akce skončila."; break; }
+        const waste = t.written + t.returned + (p ? p.shelf + p.warehouse : 0);
+        const pct = Math.round(((t.delivered - waste) / t.delivered) * 100);
+        good = pct >= 65; xp = pct >= 85 ? 8 : pct >= 65 ? 2 : -4;
+        text = `Z akce se prodalo ${pct} % (${t.delivered - waste} z ${t.delivered} ks).`;
+        break;
+      }
+      case "stavba": {
+        const s = planOfDay(day).find((x) => x.id === str("sid"));
+        const miss = s ? csMissing(s, s.members, day) : 1;
+        good = miss === 0; xp = good ? 6 : -3;
+        text = good ? "Stavba akce je obsazená. Ráno bude všechno hotové." : `Pořád chybí ${csLidi(miss)} – ráno se bude dodělávat.`;
+        break;
+      }
+      default:
+        good = true; text = "Hotovo.";
+    }
+    csPatch(c.id, { state: good ? "solved" : "failed", good, xp: (c.xp ?? 0) + xp, result: `${c.result ?? ""} → ${text}`, closedDay: day, watch: undefined });
+    if (xp) pplXp(xp, `Případ: ${c.title}`);
+    addEvent(KIND_META[c.kind].icon, good ? "green" : "red", c.title, text);
+    setNotice(`${good ? "✅" : "❌"} ${c.title}: ${text}`);
+  };
+
+  // Jednou za herní hodinu: termíny, sledované opravy a nové případy.
+  useEffect(() => {
+    if (!clockReady || !casesReady || !staffReady || !productsReady || !pplReady) return;
+    const key = `h${absHour}`;
+    if (cases.seen.includes(key)) return;
+    const list = cases.list;
+    list.filter((c) => c.state === "open" && c.dueAbs != null && c.dueAbs <= absHour).forEach((c) => resolveCase(c, String(c.data.auto ?? "ignore"), true));
+    list.filter((c) => c.state === "watch" && c.watch && c.watch.abs <= absHour).forEach((c) => checkCase(c));
+    // Hra běží v reálném čase – když byla dlouho zavřená, zkusí se víc případů najednou (nejvýš 2).
+    const gap = Math.max(1, Math.min(4, absHour - (cases.last ?? absHour - 1)));
+    const boost = list.length === 0 ? 5 : gap > 1 ? 2 : 1;
+    const added: Case[] = [];
+    const openN = list.filter((c) => c.state === "open").length;
+    const todayN = list.filter((c) => c.day === day).length;
+    if (!seasonOf(day)?.closed) {
+      for (let i = 0; i < Math.min(2, gap) && openN + added.length < 5 && todayN + added.length < 6; i++) {
+        const order = [...CS_GENS].sort(() => Math.random() - 0.5);
+        for (const g of order) {
+          if (!chance(Math.min(1, g.w * boost))) continue;
+          const c = g.fn([...list, ...added]);
+          if (c) { added.push(c); break; }
+        }
+      }
+    }
+    setCases((st) => ({
+      seen: [...st.seen, key].slice(-200),
+      last: absHour,
+      list: added.length ? [...st.list, ...added].filter((c) => c.state === "open" || c.state === "watch" || (c.closedDay ?? c.day) >= day - 30).slice(-150) : st.list,
+    }));
+    added.forEach((c) => addEvent(KIND_META[c.kind].icon, c.kind === "zakaznik" ? "red" : "gold", `Nový případ: ${c.title}`, `${c.from} · Přehled → Případy`));
+    if (added.length) setNotice(`📌 ${added.length === 1 ? `Nový případ: ${added[0].title}` : `${added.length} nové případy: ${added.map((c) => c.title).join(" · ")}`} (Přehled → Případy)`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, clockReady, casesReady, staffReady, productsReady, pplReady]);
+  const chooseCase = (id: string, key: string) => {
+    const c = cases.list.find((x) => x.id === id);
+    if (c) resolveCase(c, key);
+  };
+
   /* --- Minihry: práci můžeš udělat sám. Výsledek se propíše do zboží, palet, tržby a kariéry. ---
    * Doplnění regálu, tašky a odpisy jdou stejnou cestou jako úkony ze Zebry (jako by je udělal manažer na terminálu). */
   type MgStats = { best: Partial<Record<MgKind, number>>; plays: number; log: { day: number; kind: MgKind; score: number; text: string }[] };
@@ -25731,6 +26623,7 @@ function Game() {
       <style>{DARK_CSS}</style>
       <style>{MG_CSS}</style>
       <style>{PEOPLE_CSS}</style>
+      <style>{CASES_CSS}</style>
       <style>{FUN_CSS}</style>
       {ringing && !talkNow && <PhoneRing key={ringing.id} call={ringing} onAnswer={() => { setTalk(ringing.id, { state: "open" }); setTalkOpen(ringing.id); }} onMiss={() => setTalk(ringing.id, { state: "missed" })} />}
       {talkNow && talkNow.state !== "done" && <TalkModal talk={talkNow} onPick={(k) => resolveTalk(talkNow.id, k)} onClose={() => { if (talkNow.channel === "phone") setTalk(talkNow.id, { state: "missed" }); setTalkOpen(null); }} />}
@@ -26295,6 +27188,8 @@ function Game() {
                   ? "Tři výzvy na každý den, večerní vysvědčení se známkou, odznaky a šichta – 15 minut naplno."
                   : activePage === "Spoluhráč"
                   ? `${D2.full} může hrát jako skutečný člověk na svém mobilu – píše ti, plní úkoly a doplňuje směny.`
+                  : activePage === "Případy"
+                  ? "Žádosti lidí, stížnosti zákazníků, vadné zboží a akční dny. Každý případ má skutečnou příčinu – projdi stopy, rozhodni a sleduj, jestli oprava zabrala."
                   : activePage === "Rozhovory"
                   ? "Lidé za tebou chodí s prosbami a problémy, telefon zvoní a občas se rozjede delší příběh. Tvoje rozhodnutí mají následky."
                   : activePage === "Minihry"
@@ -26368,6 +27263,8 @@ function Game() {
                     setChatsRaw((c) => ({ ...c, [MARKETA_ID]: [...(c[MARKETA_ID] ?? []), { id: `co-t-${t.id}`, from: "me" as const, text: `📋 Nový úkol: ${text}`, stamp, ms: t.ms }].slice(-300) }));
                   }}
                   onRemove={(id) => setCo((c) => ({ ...c, tasks: c.tasks.filter((t) => t.id !== id) }))} onDecide={coDecide} />
+              ) : activePage === "Případy" ? (
+                <CasesPage st={cases} day={day} absHour={absHour} dateOf={dateOf} onChoose={chooseCase} onGo={(pg) => setActivePage(pg)} />
               ) : activePage === "Rozhovory" ? (
                 <PeoplePage st={{ ...ppl, rel: [] }} staff={persons} nameOf={nameOf} day={day} dateOf={dateOf} together={[]}
                   onOpen={(id) => setTalkOpen(id)} onCallBack={(id) => { setTalk(id, { state: "open" }); setTalkOpen(id); }} onAccuse={accuse} />
