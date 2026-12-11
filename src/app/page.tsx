@@ -5797,6 +5797,7 @@ type Mail = {
   note: string;
   history: string[];
   dueAt?: number; // herní hodina, do kdy je potřeba to vyřešit
+  recallId?: string; // e-mail o stažení výrobku propojený se záznamem v Dokumentech / Zebře
   overdue?: boolean;
   auto?: boolean; // přišlo automaticky
   help?: HelpRequest; // žádost o výpomoc z jiné prodejny
@@ -11479,8 +11480,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     { w: 1, make: () => mail("Prodejna", TECH.full, "Pec v pekárně – chyba teploty", "Provozní problém", "Vysoká",
       "Druhá pec v pekárně hlásí chybu teploty a vypíná se. Pečeme jen v jedné, takže odpoledne nemusíme stihnout doplnit pečivo. Objednáš servis?", 6) },
     // Centrála
-    { w: 2, make: () => { const p = pick(products); return mail("Centrála", "Oddělení kvality", `STAŽENÍ Z PRODEJE – ${p.name}`, "Kontrola kvality", "Urgentní",
-      `Okamžitě stáhněte z prodeje zboží „${p.name}“ (vybrané šarže – možná přítomnost cizího tělesa). Zboží označte, uložte odděleně a potvrďte stažení. Zákazníkům vracejte peníze i bez účtenky.`, 2); } },
+    // Stažení z prodeje chodí jen ze skutečného recallu (Dokumenty → Stažení výrobků), aby bylo vidět i v Zebře.
     { w: 1, make: () => mail("Centrála", "HR oddělení", "Docházka – chybějící záznamy", "Personální požadavek", "Normální",
       "V docházce za minulý týden chybí u několika lidí příchody/odchody. Doplňte je prosím do konce týdne, jinak nepůjde správně spočítat mzdy.", 30) },
   );
@@ -12902,6 +12902,13 @@ const RECALL_REASONS = [
   "možná přítomnost cizího tělesa (úlomky plastu)", "nedeklarovaný alergen (lepek)", "nedeklarovaný alergen (mléčná bílkovina)",
   "nadlimitní obsah plísňových toxinů", "možná kontaminace bakterií Listeria", "chybně uvedené datum spotřeby na obalu", "nadlimitní obsah pesticidů",
 ];
+const RECALL_SUBJECT = "STAŽENÍ Z PRODEJE – ";
+// E-mail od oddělení kvality k recallu – stejný výrobek a šarže jako v Dokumentech i v Zebře.
+const recallMail = (r: RecallRec): Mail => ({
+  ...newMail(crypto.randomUUID(), "Centrála", `${RECALL_SUBJECT}${r.name}`, "Kontrola kvality", `Den ${r.day} · ${pad(r.h)}:00`, "Urgentní", "Nový",
+    `Okamžitě stáhněte z prodeje zboží „${r.name}“, šarže ${r.batch} – ${r.reason}. Zkontrolujte regál, sklad i aptzas, zboží označte, uložte odděleně a potvrďte stažení. Zákazníkům vracejte peníze i bez účtenky. Stažení potvrdíš v Zebře (sken výrobku) nebo v Dokumentech → Stažení výrobků. E-mail se pak uzavře sám.`),
+  from: "Oddělení kvality", recallId: r.id, deadline: `Den ${Math.floor(r.dueH / 24) + 1} do ${pad(r.dueH % 24)}:00`, auto: true,
+});
 const DONATE_DAYS = [1, 4]; // potravinová banka si jezdí v úterý a v pátek v 9:00
 const DONATE_H = 9;
 const PAL_DRIVER_UNTIL = 9; // řidič čeká na prázdné palety a přepravky do 9:00
@@ -17002,7 +17009,7 @@ function Game() {
   };
   const [dayPlans, setDayPlans, dayPlansReady] = usePersisted<Record<string, Shift[]>>("sms-dayplans-v1", {}, isRecord);
   const [migDone, setMigDone, migReady] = usePersisted<string[]>("sms-migrations-v1", () => (STORE.id === "vltava" ? KOHINOOR_ONLY_MIGRATIONS : []), Array.isArray);
-  const [mails, setMails] = usePersisted<Mail[]>(MAIL_KEY, initialMails, (x) => Array.isArray(x) && x.every(isMail));
+  const [mails, setMails, mailsReady] = usePersisted<Mail[]>(MAIL_KEY, initialMails, (x) => Array.isArray(x) && x.every(isMail));
   // Plán, který se vykresluje, je vždy čistý (bez duplicitních směn a lidí).
   const safePlan = useMemo(
     () => cleanPlan(dayPlans[String(day)] ?? plan, new Set(employees.map((e) => e.id)), day),
@@ -22998,6 +23005,7 @@ function Game() {
     const from = Math.max(papers.lastH ?? absHour, absHour - 48);
     if (absHour <= from) return;
     const P: PapersState = { ...papers, lastH: absHour };
+    const recallMails: Mail[] = [];
     const evs: [string, GameEvent["tone"], string, string][] = [];
     const money_: [Tx["kind"], string, number, string][] = [];
     const prodFix: Record<string, Partial<Product>> = {};
@@ -23107,6 +23115,7 @@ function Game() {
           const share = chance(0.3) ? 1 : Math.round((0.35 + Math.random() * 0.5) * 100) / 100;
           const r: RecallRec = { id: crypto.randomUUID(), day: d, h, productId: p.id, name: p.name, category: p.category, batch: `L${Math.floor(10000 + Math.random() * 89999)}`, reason: pick(RECALL_REASONS), dueH: t + 6, state: "Nové", share };
           P.recalls = [...(P.recalls ?? []), r].slice(-60);
+          recallMails.push(recallMail(r));
           const cut0 = recallCut(p, share);
           evs.push(["⚠", "red", `Stažení z prodeje: ${p.name}`, `Šarže ${r.batch} – ${r.reason}. ${share >= 1 ? `Celá zásoba (${cut0.qty} ks)` : `Asi ${cut0.qty} ks z ${p.shelf + p.warehouse}`} – regál, sklad i aptzas. Stáhnout do ${pad((t + 6) % 24)}:00 (Dokumenty → Stažení výrobků)`]);
           const w = leadOnDuty[0];
@@ -23182,8 +23191,53 @@ function Game() {
     money_.forEach(([k, c, a, n]) => paperMoney(k, c, a, n));
     evs.forEach(([i, tone, ti, tx]) => addEvent(i, tone, ti, tx));
     queueLead(posts);
+    if (recallMails.length) setMails((list) => [...recallMails, ...list]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, papersReady, clockReady, staffReady, productsReady, planReady, papers.start]);
+
+  // Starší e-maily „STAŽENÍ Z PRODEJE“ (bez vazby na recall) se převedou na skutečný recall, aby šly stáhnout i v Zebře.
+  useEffect(() => {
+    if (!mailsReady || !papersReady || !productsReady || !clockReady || papers.start == null) return;
+    const orphans = mails.filter((m) => !m.recallId && m.status !== "Vyřešený" && m.subject.startsWith(RECALL_SUBJECT));
+    if (!orphans.length) return;
+    const made: RecallRec[] = [];
+    const link: Record<string, { recallId: string; note?: string }> = {};
+    orphans.forEach((m) => {
+      const name = m.subject.slice(RECALL_SUBJECT.length).trim();
+      const p = products.find((x) => x.name === name);
+      const open = [...(papers.recalls ?? []), ...made].find((r) => r.productId === p?.id && (r.state === "Nové" || r.state === "Stahuje se"));
+      if (open) { link[m.id] = { recallId: open.id }; return; }
+      if (!p || p.shelf + p.warehouse <= 0) { link[m.id] = { recallId: "none", note: "Zboží na prodejně není – není co stahovat." }; return; }
+      const r: RecallRec = { id: crypto.randomUUID(), day, h: absHour % 24, productId: p.id, name: p.name, category: p.category,
+        batch: `L${Math.floor(10000 + Math.random() * 89999)}`, reason: RECALL_REASONS[0], dueH: Math.max(m.dueAt ?? absHour + 6, absHour + 2), state: "Nové", share: 1 };
+      made.push(r);
+      link[m.id] = { recallId: r.id };
+    });
+    if (made.length) setPapers((cur) => ({ ...cur, recalls: [...(cur.recalls ?? []), ...made].slice(-60) }));
+    setMails((list) => list.map((m) => {
+      const l = link[m.id];
+      if (!l) return m;
+      const r = made.find((x) => x.id === l.recallId);
+      return l.recallId === "none"
+        ? { ...m, recallId: "none", status: "Vyřešený" as MailStatus, dueAt: undefined, note: l.note ?? m.note, history: [...m.history, `${stamp} · ${l.note}`] }
+        : { ...m, recallId: l.recallId, dueAt: undefined, ...(r ? { deadline: `Den ${Math.floor(r.dueH / 24) + 1} do ${pad(r.dueH % 24)}:00` } : {}), history: [...m.history, `${stamp} · Propojeno se Zebrou a Dokumenty → Stažení výrobků`] };
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mailsReady, papersReady, productsReady, clockReady, papers.start, mails.length]);
+
+  // Když je recall stažený (Zebra, sám, pověřený člověk) nebo propadl, e-mail se sám uzavře.
+  useEffect(() => {
+    if (!mailsReady || !papersReady) return;
+    const done = new Map((papers.recalls ?? []).filter((r) => r.state === "Staženo" || r.state === "Nesplněno").map((r) => [r.id, r]));
+    if (!mails.some((m) => m.recallId && done.has(m.recallId) && m.status !== "Vyřešený")) return;
+    setMails((list) => list.map((m) => {
+      const r = m.recallId ? done.get(m.recallId) : undefined;
+      if (!r || m.status === "Vyřešený") return m;
+      const note = r.state === "Staženo" ? `Staženo ${r.qty ?? 0} ks, šarže ${r.batch} – ${r.who ?? "—"}. Zboží uloženo odděleně, protokol v Dokumentech.` : `Nestaženo včas – pokuta 8 000 Kč.`;
+      return { ...m, status: "Vyřešený" as MailStatus, read: true, note: m.note || note, history: [...m.history, `${stamp} · ${note}`] };
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [papers.recalls, mailsReady, papersReady]);
 
   // Starší uložené rozložení prodejny nemá lis na karton – doplní se jednou do skladu.
   useEffect(() => {
