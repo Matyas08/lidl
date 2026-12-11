@@ -765,32 +765,85 @@ async function flushSaves(closing = false) {
   flushing = true;
   const batch = Array.from(pendingSaves.entries());
   pendingSaves.clear();
-  const rows = batch.map(([key, value]) => ({ store_id: STORE_ID, key, value, updated_at: new Date().toISOString() }));
+  const now = new Date().toISOString();
+  const rowOf = (key: string, value: unknown) => ({ store_id: STORE_ID, key, value: cleanForDb(value), updated_at: now });
   let failed: string | null = null;
+  // Klíče, které se opravdu uložily (při chybě dávky se zkouší po jednom, ať jedna vadná položka neblokuje ostatní).
+  let saved: string[] = [];
+  let bad: [string, unknown][] = [];
   try {
     keepaliveOnce = closing;
-    const { error } = await db.from("app_state").upsert(rows, { onConflict: "store_id,key" });
-    if (error) failed = error.message;
+    const { error } = await db.from("app_state").upsert(batch.map(([k, v]) => rowOf(k, v)), { onConflict: "store_id,key" });
+    if (!error) saved = batch.map(([k]) => k);
+    else {
+      failed = error.message;
+      if (!closing) {
+        for (const [key, value] of batch) {
+          try {
+            const r = await db.from("app_state").upsert([rowOf(key, value)], { onConflict: "store_id,key" });
+            if (r.error) { bad.push([key, value]); console.warn(`Supabase: klíč „${key}“ se nepovedlo uložit`, r.error.message); }
+            else saved.push(key);
+          } catch (e) {
+            bad.push([key, value]);
+            failed = e instanceof Error ? e.message : "síť";
+          }
+        }
+      } else bad = batch;
+    }
   } catch (e) {
     failed = e instanceof Error ? e.message : "síť";
+    bad = batch;
   }
   keepaliveOnce = false;
   flushing = false;
   if (storageLocked) return;
-  if (failed) {
+  const open = unsyncedKeys();
+  let changed = false;
+  saved.forEach((key) => { if (!pendingSaves.has(key) && open.delete(key)) changed = true; });
+  if (changed) writeUnsynced();
+  if (bad.length) {
     // Novější hodnota ve frontě má přednost před tou, která se nepovedla odeslat.
-    batch.forEach(([key, value]) => { if (!pendingSaves.has(key)) pendingSaves.set(key, value); });
+    bad.forEach(([key, value]) => { if (!pendingSaves.has(key)) pendingSaves.set(key, value); });
     retryMs = Math.min(retryMs ? retryMs * 2 : 5000, 60000);
-    console.warn(`Supabase: uložení se nepovedlo, další pokus za ${retryMs / 1000} s`, failed);
+    console.warn(`Supabase: uložení se nepovedlo (${bad.length} ${bad.length === 1 ? "klíč" : "klíčů"}), další pokus za ${retryMs / 1000} s`, failed);
     scheduleFlush(retryMs);
     return;
   }
   retryMs = 0;
-  const open = unsyncedKeys();
-  let changed = false;
-  batch.forEach(([key]) => { if (!pendingSaves.has(key) && open.delete(key)) changed = true; });
-  if (changed) writeUnsynced();
   if (pendingSaves.size) scheduleFlush();
+}
+
+// Postgres (jsonb) nepřijme rozpůlené emoji (osamocené UTF-16 surrogates) ani nulový znak \u0000.
+// Vznikají třeba když se text zkrátí přes .slice() uprostřed emoji. Před odesláním je vyhodíme.
+function cleanDbString(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0) continue;
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const n = s.charCodeAt(i + 1);
+      if (n >= 0xdc00 && n <= 0xdfff) { out += s[i] + s[i + 1]; i++; }
+      continue;
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) continue;
+    out += s[i];
+  }
+  return out;
+}
+function cleanForDb(v: unknown): unknown {
+  if (typeof v === "string") return cleanDbString(v);
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => (x === undefined || typeof x === "function" ? null : cleanForDb(x)));
+  const o = v as Record<string, unknown>;
+  if (typeof (o as { toJSON?: unknown }).toJSON === "function") return cleanForDb(JSON.parse(JSON.stringify(o)));
+  const res: Record<string, unknown> = {};
+  for (const k of Object.keys(o)) {
+    const x = o[k];
+    if (x === undefined || typeof x === "function") continue;
+    res[cleanDbString(k)] = cleanForDb(x);
+  }
+  return res;
 }
 
 // Zařadí hodnotu k uložení (prohlížeč hned, databáze dávkově). Stejnou hodnotu podruhé neukládá.
