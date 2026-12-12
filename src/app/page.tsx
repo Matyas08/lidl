@@ -4034,7 +4034,8 @@ type Interview = {
   state: "Naplánováno" | "Probíhá" | "Proběhl" | "Nepřišel" | "Zrušeno";
   qa?: IvQA[]; score?: number; verdict?: "doporučuje" | "nedoporučuje"; note?: string;
 };
-const IV_BANK: { q: string; key: "lead" | "fresh" | "rel"; a: [string[], string[], string[]] }[] = [
+type IvKey = "lead" | "fresh" | "cust" | "rel";
+const IV_BANK: { q: string; key: IvKey; a: [string[], string[], string[]] }[] = [
   { q: "Ráno vám dva lidi zavolají, že nepřijdou. Co uděláte?", key: "lead", a: [
     ["Asi bych to nějak zvládl(a) sám/sama, nějak to dopadne.", "Zavolal(a) bych manažerovi, ať to vyřeší on."],
     ["Obvolám lidi, jestli někdo nemůže přijít, a zbytek nějak přeházím.", "Zkusím sehnat brigádníka a práci rozdělím mezi ostatní."],
@@ -4055,20 +4056,108 @@ const IV_BANK: { q: string; key: "lead" | "fresh" | "rel"; a: [string[], string[
     ["O víkendech moc nemůžu, to bych potřeboval(a) volno.", "Zavírat nerad(a), večer mám jiné povinnosti."],
     ["Víkendy občas jo, ale ne každý týden.", "Zavírat můžu, svátky bych radši ne."],
     ["Ano, s tím počítám, na směny jsem zvyklý(á).", "Jasně, víkendy i zavírání jsou v obchodě normální. Jen dovolenou si chci plánovat dopředu."]] },
+  // ---- vedení lidí a řešení problémů ----
+  { q: "Brigádník je potřetí za měsíc pozdě. Co s tím uděláte?", key: "lead", a: [
+    ["Nechám to být, brigádníků je málo, nechci o něj přijít.", "Seřvu ho před ostatníma, ať to slyší všichni."],
+    ["Řeknu mu, že takhle to nejde, a když se to bude opakovat, řeknu to manažerovi.", "Promluvím si s ním a dám mu ještě šanci."],
+    ["Vezmu si ho stranou a zeptám se proč – třeba mu nejede autobus a stačí posunout začátek. Když to nic vážného není, jasně řeknu, že příště to jde k manažerovi a řeší se napomenutí.", "Zapíšu si to, v klidu mu řeknu, že na něm stojí celá ranní, a domluvíme se. Při dalším pozdním příchodu to jde přes manažera podle pravidel."]] },
+  { q: "Na směně máte nováčka, který nic neumí, a k tomu je akční den. Jak to rozdělíte?", key: "lead", a: [
+    ["Dám ho na pokladnu, tam se to naučí nejrychleji.", "Ať si nějak poradí, není čas ho učit."],
+    ["Dám ho k někomu zkušenému, ať mu ukáže doplňování.", "Pošlu ho skládat krabice, tam toho moc nezkazí."],
+    ["Přidělím ho ke zkušenému kolegovi na doplňování a válcování, na pokladnu zatím ne. Ráno mu dám pět minut, co se dnes děje, a během dne se ho dvakrát zeptám, jak to jde.", "Dostane jednoduchou, ale užitečnou práci s parťákem – akční regály ne, ty postaví zkušení. Na konci směny mu řeknu, co šlo dobře, ať má chuť přijít znova."]] },
+  { q: "Dva lidi z vaší směny se spolu nebaví a dusno je cítit na celé prodejně. Co uděláte?", key: "lead", a: [
+    ["To je jejich věc, hlavně ať pracujou.", "Prostě je dám na jiné směny a hotovo."],
+    ["Dám je na směně každého jinam, ať se nepotkávají.", "Řeknu jim, ať si to vyříkají mimo práci."],
+    ["Promluvím si s každým zvlášť, co se stalo, a pak je posadím k jednomu stolu. Nemusí být kamarádi, ale v práci se musí domluvit – a tohle jim řeknu narovinu.", "Na směně je zatím rozdělím, ale nenechám to vyhnít – vezmu si je oba po směně a vyřešíme to. Když to nepůjde, řeknu to manažerovi dřív, než to praskne."]] },
+  { q: "Ve 20:30 je obchod vzhůru nohama a za půl hodiny se zavírá. Co dělá vaše směna?", key: "lead", a: [
+    ["Zavřeme a zbytek nechám ranní, oni to dodělají.", "Budeme tam do půlnoci, než to bude dokonalé."],
+    ["Všichni uklízí, co se dá, a zbytek napíšu ranní.", "Pokladny zavřu dřív a lidi pošlu uklízet."],
+    ["Jedna pokladna jede do konce, ostatní mají každý svůj úsek – vratky do regálů, čerstvé zboží, pečivo, podlaha. Co nestihneme, napíšu do předávky tak, aby ranní věděla, kde začít.", "Rozdělím priority: pokladny a zákazníci, čerstvé zboží do chladu, ulička bez krabic. Lidi pustím domů včas a ranní dostane jasnou předávku."]] },
+  { q: "Zaměstnankyně vám řekne, že chce dát výpověď. Jak zareagujete?", key: "lead", a: [
+    ["Tak ať jde, lidi se seženou.", "Řeknu jí, že to tady bez ní nezvládneme, ať to nedělá."],
+    ["Zeptám se proč a řeknu to manažerovi.", "Zkusím ji přemluvit, ať ještě zůstane."],
+    ["Zeptám se v klidu, co se děje – peníze, směny, kolektiv? Jestli je to něco, co jde vyřešit, hned to řeknu manažerovi. Když už je rozhodnutá, poděkuju jí a domluvíme předání práce.", "Vyslechnu ji a nic neslibuju, co nemůžu splnit. Důvod předám manažerovi, protože když odchází jeden, často to cítí i ostatní."]] },
+  { q: "Manažer je na dovolené a v kanceláři píská alarm chlazení. Co uděláte?", key: "lead", a: [
+    ["Vypnu ten alarm, ať to nepíská.", "Zavolám manažerovi na dovolenou, ať poradí."],
+    ["Zavolám servis a počkám, co řeknou.", "Podívám se, jestli je chlazení zavřené, a zavolám servis."],
+    ["Zkontroluju teplotu a dveře boxu, nahlásím poruchu servisu a zboží, které je v ohrožení, přesunu jinam. Zapíšu teploty a časy, kdyby to šlo do odpisu nebo přišla kontrola.", "Nejdřív zboží – co je mimo teplotu, přesunu do jiného chlazení. Pak servis, zápis do HACCP a zpráva manažerovi nebo zástupkyni, jak to dopadlo."]] },
+  { q: "Jak ráno rozdělíte práci, když přijde velká dodávka a jste jen čtyři?", key: "lead", a: [
+    ["Všichni jdou na palety, pokladna počká.", "Každý si vezme, co ho baví."],
+    ["Jeden na pokladnu, zbytek rozváží palety.", "Nejdřív čerstvé zboží a pak zbytek."],
+    ["Jeden stálé na pokladně, jeden na ovoce a zeleninu a čerstvost, dva rozváží palety – nejdřív chlazené, pak suché. Co se nevejde, jde na aptzas a doveze se odpoledne.", "Pokladna obsazená vždycky, MOPRO a maso hned do kilcky, ovoce a zelenina do otevírání. Suché palety v klidu po ránu a zbytek na aptzas se zápisem do Zebry."]] },
+  // ---- zboží, objednávky, odpisy ----
+  { q: "Ráno najdete v ovoci a zelenině hodně horšího zboží. Co s ním?", key: "fresh", a: [
+    ["Nechám to tam, zákazník si vybere.", "Všechno vyhodím do odpisu, ať je to rychle pryč."],
+    ["Horší kusy dám do slevy a zkažené vyhodím.", "Projdu to a co nejde prodat, odepíšu."],
+    ["Zkažené jde hned pryč a do odpisu, co je jen horší, jde do tašek s ovocem a zeleninou za nižší cenu. A podívám se, jestli to nebyla chyba v dodávce – to se pak nepočítá prodejně.", "Roztřídím: zkažené odpis, hezké zpátky, horší do zvýhodněných tašek. Když je toho moc, upravím objednávku, aby se to neopakovalo."]] },
+  { q: "Co je podle vás válcování a proč se dělá?", key: "fresh", a: [
+    ["Nevím, to jsem nikdy neslyšel(a).", "To je asi když se zboží převáží na paletě, ne?"],
+    ["Že se starší zboží dává dopředu.", "Aby se zboží neprošlo, starší jde dopředu."],
+    ["Starší zboží dopředu, nové dozadu, aby se prodalo to s kratším datem dřív. Bez toho rostou odpisy a zákazník najde prošlé zboží.", "Při každém doplňování vytáhnu staré dopředu a nové dám dozadu. Hlavně u MOPRA a masa, tam se to hned pozná v odpisech."]] },
+  { q: "Pečivo vám večer pořád zbývá, odpisy rostou. Co změníte?", key: "fresh", a: [
+    ["Nic, pečivo prostě musí být do zavíračky plné.", "Přestanu péct odpoledne, ať nic nezbývá."],
+    ["Budu péct trochu míň večer.", "Zkusím dávat slevy dřív."],
+    ["Podívám se, co a kdy se prodává, a podle toho upravím plán pečení – pozdě odpoledne po menších dávkách, plněné pečivo dvě hodiny před zavíračkou už vůbec. Co zbyde a jde to, zabalit do tašek na ráno.", "Pečení podle prodejů po hodinách, ne podle oka. Večer jen po málu, náplně nepéct, zbytek do zvýhodněných tašek. A hlídám, aby FA po 19:00 nebylo moc velké."]] },
+  { q: "Systém navrhuje objednat dvakrát víc jogurtů než minulý týden. Co uděláte?", key: "fresh", a: [
+    ["Objednám to, systém ví, co dělá.", "Raději neobjednám nic, ať to nepropadne."],
+    ["Trochu to snížím podle toho, co mám na skladě.", "Zeptám se kolegy, jestli to dává smysl."],
+    ["Zkontroluju, proč to tak je – akce, leták, svátek? Když nic takového není, podívám se na prodej a stav ve skladu a objednám rozumně. Odpisy u MOPRA bolí hodně.", "Porovnám prodeje, co je v kilcce a jaký mají datum. Když za tím není akce, opravím návrh – lepší jednou dobrat než pak odepisovat."]] },
+  { q: "Den před datem spotřeby máte v regálu ještě plno masa. Co s ním?", key: "fresh", a: [
+    ["Nechám ho tam, třeba se prodá.", "Hned všechno odepíšu, ať nejsou problémy."],
+    ["Dám na to slevu.", "Dám ho dopředu, ať se prodá dřív."],
+    ["Dneska sleva kolem 20 %, zítra ráno podle toho, kolik zbyde, víc – ale tak, abychom nešli do mínusu. A k objednávce si poznamenám, že bylo moc.", "Zlevním ho, dám dopředu a večer zkontroluju. V den spotřeby další sleva a co se neprodá, jde do odpisu se správným důvodem."]] },
+  // ---- zákazníci a pokladny ----
+  { q: "U pokladny je dlouhá fronta a zákazník začne nahlas nadávat. Co uděláte?", key: "cust", a: [
+    ["Řeknu mu, ať se uklidní, nebo ať jde jinam.", "Nevšímám si toho, za chvíli přestane."],
+    ["Otevřu další pokladnu, jakmile to půjde.", "Omluvím se a zavolám někoho na pokladnu."],
+    ["Hned zavolám druhou pokladnu, toho pána vezmu jako prvního na novou kasu a omluvím se. Pak zjistím, proč nikdo neodbíhal – to je moje chyba, ne pokladní.", "Okamžitě otevřu pokladnu, sama/sám si klidně sednu. Zákazníkovi řeknu, že má pravdu, a po špičce rozmyslím, kdo má na pokladnu odbíhat."]] },
+  { q: "Zákazník tvrdí, že cena na regále je jiná než na účtence. Jak to vyřešíte?", key: "cust", a: [
+    ["Řeknu mu, že na pokladně je to správně.", "Ať si to reklamuje přes zákaznickou linku."],
+    ["Dojdu se podívat na cenovku a když má pravdu, vrátím mu rozdíl.", "Zavolám vedoucího, ať to vyřeší."],
+    ["Dojdu s ním k regálu – když má pravdu, vrátím rozdíl, omluvím se a cenovku hned opravím přes Zebru. Zkontroluju i okolní cenovky, jestli jich nesedí víc.", "Ověřím cenovku, zákazníkovi vrátím rozdíl a poděkuju, že to řekl. Hned to opravím, ať se to nestane dalšímu."]] },
+  { q: "Pokladní má na konci směny manko 300 Kč. Co uděláte?", key: "cust", a: [
+    ["Řeknu jí, ať to doplatí, a hotovo.", "Nic, to se stává, nebudu to řešit."],
+    ["Přepočítám to s ní a zapíšu to.", "Zkontroluju storna a nahlásím to manažerovi."],
+    ["Přepočítám kasu ještě jednou v klidu s ní, projdu storna a platby kartou. Když se to nenajde, sepíšeme manko k podpisu a dál sleduju, jestli se to opakuje.", "Nejdřív přepočet a kontrola storen a vratek, pak zápis manka podle pravidel. Nikoho neobviňuju, ale když se to stane podruhé, řeším to s manažerem."]] },
+  { q: "Mladý zákazník chce koupit alkohol a vypadá na sedmnáct. Co uděláte?", key: "cust", a: [
+    ["Prodám to, nebudu ho přece urážet.", "Když spěchá, nechám to být."],
+    ["Zeptám se ho na občanku.", "Když si nejsem jistý(á), neprodám."],
+    ["Řeknu mu slušně o doklad. Když ho nemá nebo je mladší, neprodám – a pokladní připomenu, že tohle je přesně ten kontrolní nákup, kvůli kterému se platí pokuty.", "Vždycky doklad, když vypadá pod pětadvacet. Bez dokladu nic, i kdyby se zlobil. A naučím to i lidi na pokladně a u samoobsluhy."]] },
+  { q: "Zákazník si stěžuje, že koupil plesnivý chleba. Co uděláte?", key: "cust", a: [
+    ["Řeknu mu, že u nás to být nemohlo.", "Pošlu ho na zákaznickou linku."],
+    ["Vrátím mu peníze a omluvím se.", "Vyměním mu ho za nový."],
+    ["Omluvím se, vrátím peníze nebo vyměním, jak chce. Pak hned projdu regál s pečivem, jestli tam není víc, a zjistím, odkud to bylo – tohle nesmí vidět další zákazník.", "Peníze nebo výměna hned, bez dohadování. A jdu zkontrolovat celý regál a sklad, co se pokazilo, aby to nebyla jen náhoda."]] },
+  // ---- dostupnost a spolehlivost ----
+  { q: "Kolega onemocní a v pátek večer vás manažer požádá, jestli byste vzal(a) sobotní ranní. Co řeknete?", key: "rel", a: [
+    ["To nejde, víkendy mám svoje.", "Asi ne, v sobotu nikdy nemůžu."],
+    ["Když to opravdu hoří, tak jo, ale nechci to často.", "Musím se podívat, co mám v plánu, dám vědět."],
+    ["Když to nejde jinak, přijdu. Jen bych pak rád(a) volno jindy, ať to sedí na odpočinek.", "Jasně, s tím se v obchodě počítá. Jen ať to nejsou tři víkendy za sebou."]] },
+  { q: "Jak daleko to máte do práce a čím jezdíte?", key: "rel", a: [
+    ["Dost daleko, jezdím autobusem, na ranní v sedm to moc nestihnu.", "Musím se ještě podívat, jak to jezdí."],
+    ["Kousek, ale na ranní musím jet prvním spojem, občas to nemusí vyjít.", "Autem, asi dvacet minut, když je sníh, tak víc."],
+    ["Bydlím blízko, na ranní i zavírání to stihnu v pohodě.", "Jezdím autem, je to patnáct minut. Na otevírání i zavírání to není problém."]] },
+  { q: "Kolik nemocenských a pozdních příchodů jste měl(a) v minulé práci?", key: "rel", a: [
+    ["Dost, ale to bylo kvůli vedoucímu, se kterým jsem se nesnášel(a).", "To nevím, nepočítal(a) jsem to."],
+    ["Párkrát za rok, normálně.", "Jednou dvakrát nemoc, pozdě skoro nikdy."],
+    ["Za poslední rok jednou nemoc a pozdě jsem nepřišel(a). Když se něco stane, volám hned ráno, ne v sedm.", "Skoro nic. A když jsem věděl(a), že nepřijdu, dal(a) jsem vědět den předem, ať to stihnou přeplánovat."]] },
 ];
 // Odpovědi u pohovoru: podle skutečné schopnosti (u otázek na vedení podle leadReal, jinak podle dovedností) s trochou náhody.
 const ivLead = (c: Candidate) => c.leadReal ?? Math.max(1, Math.min(5, Math.round((c.wantsRole ? skillAvg(c.skills) : skillAvg(c.skills) - 1) + (Math.random() * 2 - 1.2))));
+const IV_MONEY_Q = ["Kolik byste chtěl(a) a kdy můžete nastoupit?", "Jakou mzdu si představujete a od kdy můžete začít?", "Na kolik byste si řekl(a) a kdy byste mohl(a) nastoupit?"];
 const ivQuestions = (c: Candidate): IvQA[] => {
   const L = c.leadReal ?? 3;
-  const val = (key: string) => key === "lead" ? L : key === "fresh" ? (c.skills.cerstvost + c.skills.sklad) / 2 : c.skills.spolehlivost;
-  const lead = pickN(IV_BANK.filter((x) => x.key === "lead"), 2);
-  const qs = [...lead, ...IV_BANK.filter((x) => x.key !== "lead")];
+  const val = (key: IvKey) => key === "lead" ? L : key === "fresh" ? (c.skills.cerstvost + c.skills.sklad) / 2 : key === "cust" ? (c.skills.pokladna + c.skills.spolehlivost) / 2 : c.skills.spolehlivost;
+  const of = (k: IvKey, n: number) => pickN(IV_BANK.filter((x) => x.key === k), n);
+  // Každý pohovor je jiný: 2–3 otázky na vedení, 1–2 na zboží, 1 na zákazníky a pokladny, 1 na dostupnost.
+  const nLead = c.wantsRole === "Vedoucí směny" ? 3 : 2 + (Math.random() < 0.4 ? 1 : 0);
+  const qs = [...of("lead", nLead), ...of("fresh", Math.random() < 0.5 ? 2 : 1), ...of("cust", 1), ...of("rel", 1)];
   const out: IvQA[] = qs.map((x) => {
     const v = val(x.key) + (Math.random() * 1.6 - 0.8);
     const s = v >= 3.8 ? 3 : v >= 2.6 ? 2 : 1;
     return { q: x.q, a: pick(x.a[s - 1]), score: s };
   });
-  out.push({ q: "Kolik byste chtěl(a) a kdy můžete nastoupit?", a: `Představuju si ${money(c.expected)} hrubého. Nastoupit můžu ${c.cv?.start ?? "ihned"}.`, score: 0 });
+  if (c.cv?.motivation && Math.random() < 0.6) out.push({ q: pick(["Proč chcete pracovat právě u nás?", "Co vás na téhle pozici láká?"]), a: c.cv.motivation, score: 0 });
+  out.push({ q: pick(IV_MONEY_Q), a: `Představuju si ${money(c.expected)} hrubého. Nastoupit můžu ${c.cv?.start ?? "ihned"}.`, score: 0 });
   return out;
 };
 const ivScore = (qa: IvQA[]) => { const s = qa.filter((x) => x.score > 0); return s.length ? s.reduce((n, x) => n + x.score, 0) / s.length : 2; };
@@ -4082,7 +4171,7 @@ type IvRecord = {
   qa: IvQA[]; score: number; result: string;
 };
 const ivMark = (s: number) => s >= 2.5 ? "●●● dobře" : s >= 1.75 ? "●●○ průměrně" : s > 0 ? "●○○ slabě" : "–";
-const ivArea = (qa: IvQA[], key: "lead" | "fresh" | "rel") => {
+const ivArea = (qa: IvQA[], key: IvKey) => {
   const l = qa.filter((x) => x.score > 0 && IV_BANK.find((b) => b.q === x.q)?.key === key);
   return l.length ? l.reduce((n, x) => n + x.score, 0) / l.length : 0;
 };
@@ -4099,6 +4188,7 @@ const ivDocHtml = (r: IvRecord) => {
     `<h2>3. Hodnocení</h2>` + htmlTable(["Oblast", "Hodnocení"], [
       ["Vedení lidí a řešení problémů", ivMark(ivArea(r.qa, "lead"))],
       ["Objednávky, odpisy, čerstvé zboží", ivMark(ivArea(r.qa, "fresh"))],
+      ["Zákazníci a pokladny", ivMark(ivArea(r.qa, "cust"))],
       ["Dostupnost (víkendy, svátky, zavírání)", ivMark(ivArea(r.qa, "rel"))],
       ["<b>Celkový dojem</b>", `<b>${ivImpression(r.score)}</b>`],
     ]) +
@@ -4113,7 +4203,7 @@ function InterviewModal({ c, by, onDecide, onClose, onPrint }: { c: Candidate; b
   const [step, setStep] = useState(1);
   const done = step >= qa.length;
   const score = ivScore(qa);
-  const leadQ = qa.filter((x, i) => i < 2 && x.score > 0);
+  const leadQ = qa.filter((x) => x.score > 0 && IV_BANK.find((b) => b.q === x.q)?.key === "lead");
   const leadEst = leadQ.length ? Math.round(1 + ((leadQ.reduce((n, x) => n + x.score, 0) / leadQ.length - 1) / 2) * 4) : 3;
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 9000, background: "rgba(16,24,40,.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
