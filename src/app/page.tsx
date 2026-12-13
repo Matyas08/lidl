@@ -2007,7 +2007,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const projPct = proj ? Math.round((proj.v / proj.max) * 100) : 0;
                       return (
                         <tr key={e.id}>
-                          <td className="who">{short(e.name)}{roleAbbr(e) && <b style={{ marginLeft: 3, fontSize: 8, padding: "0 3px", border: "1px solid #9ca3af", borderRadius: 3 }}>{roleAbbr(e)}</b>}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role ? "" : " · "}${uvazekOf(e)} h/týd.` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
+                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? roleAbbr(e) : "HPP"}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role && !roleAbbr(e) ? "" : " · "}${uvazekOf(e)} h/týd.` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
                             {proj && <small style={{ display: "block", fontWeight: projPct >= LIMIT_WARN ? 700 : 400, color: projPct > 100 ? "#b42318" : projPct >= LIMIT_WARN ? "#b54708" : "#667085" }}>{projPct > 100 ? "⛔ " : projPct >= LIMIT_WARN ? "⚠ " : ""}{proj.txt}</small>}
                           </td>
                           {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{"own" in c && c.own ? "*" : ""}</span> : c.t}</td>)}
@@ -2136,7 +2136,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                   let hours = 0;
                   return (
                     <tr key={e.id}>
-                      <td className="who">{e.name}{roleAbbr(e) && <b style={{ marginLeft: 4, fontSize: 9, padding: "0 4px", border: "1px solid #9ca3af", borderRadius: 3 }}>{roleAbbr(e)}</b>}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}{e.contract === "HPP" && !e.external && !e.guestOf ? ` · úvazek ${uvazekOf(e)} h` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
+                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : roleAbbr(e) || e.role || e.contract}{e.contract === "HPP" && !e.external && !e.guestOf ? ` · úvazek ${uvazekOf(e)} h` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
                       {days.map((d) => {
                         const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
                         const st = staffOf(d).find((x) => x.id === e.id) ?? e;
