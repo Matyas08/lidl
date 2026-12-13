@@ -6764,7 +6764,11 @@ const equipSalesFactor = (eq: Equip[]) => eq.filter((e) => e.broken).reduce((f, 
   f * (e.kind === "kasa" ? (e.id === "kasa1" ? 0.82 : 0.92) : e.kind === "dveře" ? 0.85 : e.kind === "tiskárna" ? 0.97 : 1), 1);
 const equipCatFactor = (eq: Equip[], cat: Category) => eq.filter((e) => e.broken && e.category === cat).reduce((f, e) =>
   f * (e.kind === "chlazení" || e.kind === "mrazák" ? 0.6 : e.kind === "váha" ? 0.7 : 1), 1);
-const ovenBroken = (eq: Equip[]) => eq.some((e) => e.kind === "pec" && e.broken);
+// Pece: každá pec na mapě má své zařízení (Pec č. 1, 2, …) a 4 místa. Rozbitá pec ubere jen svá místa,
+// péct nejde až tehdy, když jsou rozbité všechny pece.
+const OVEN_PER = 4;
+const ovenSlots = (eq: Equip[]) => OVEN_PER * eq.filter((e) => e.kind === "pec" && !e.broken).length;
+const ovenBroken = (eq: Equip[]) => { const o = eq.filter((e) => e.kind === "pec"); return o.length > 0 && o.every((e) => e.broken); };
 
 // Doplnění, které lidé na směně udělali sami, když manažer nebyl přihlášen – čeká, až ho manažer odklikne.
 type AwayRestock = {
@@ -7196,7 +7200,6 @@ const devOffset = () => {
 // Pečení z polotovaru trvá déle než doplnění; pekař to zvládne nejrychleji.
 const BAKE_MIN_S = 150;
 // Do pekárny (pec + kynárna) se najednou vejdou 4 druhy pečiva – jeden pekař je může péct všechny naráz.
-const OVEN_SLOTS = 4;
 function restockSeconds(e: Employee | undefined, st: EmpStats | undefined, day: number, bake = false) {
   if (!e) return RESTOCK_MAX_S;
   if (bake) {
@@ -9153,7 +9156,8 @@ function BakeryPanel({ products, day, hour, woList, stats, plan, onApplyPlan, fr
 
 const STOCK_COLS = "minmax(180px, 1.8fr) minmax(140px, 1.3fr) minmax(140px, 1.3fr) minmax(110px, 1fr) minmax(120px, 1fr) minmax(260px, 2.1fr)";
 
-function OvenPanel({ products, tasks, employees, day, actions }: {
+function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS = OVEN_PER }: {
+  slots?: number; // kolik druhů se vejde do všech funkčních pecí najednou
   products: Product[];
   tasks: StockTask[];
   employees: Employee[];
@@ -9181,13 +9185,13 @@ function OvenPanel({ products, tasks, employees, day, actions }: {
         <span style={{ width: 36, height: 36, borderRadius: 10, background: "#c2410c", color: "#fff", display: "grid", placeItems: "center", fontWeight: 800 }}>◐</span>
         <div style={{ flex: 1, minWidth: 200 }}>
           <strong style={{ display: "block", fontSize: 16, color: "#101828" }}>Pekárna – pec</strong>
-          <small style={{ color: "#667085" }}>Najednou se vejdou {OVEN_SLOTS} druhy pečiva. Péct smí jen lidé se zaměřením Pekárna.</small>
+          <small style={{ color: "#667085" }}>Najednou se vejdou {OVEN_SLOTS} {OVEN_SLOTS >= 5 || OVEN_SLOTS === 0 ? "druhů" : "druhy"} pečiva ({OVEN_PER} na každou funkční pec). Péct smí jen lidé se zaměřením Pekárna.</small>
         </div>
         <span style={{ fontWeight: 800, color: free ? "#067647" : "#b42318", background: "#fff", border: "1px solid #fed7aa", borderRadius: 20, padding: "3px 12px", fontSize: 13 }}>
           V peci {inOven.length}/{OVEN_SLOTS}
         </span>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${OVEN_SLOTS}, minmax(0, 1fr))`, gap: 8, marginBottom: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, Math.min(OVEN_PER, OVEN_SLOTS))}, minmax(0, 1fr))`, gap: 8, marginBottom: 12 }}>
         {Array.from({ length: OVEN_SLOTS }, (_, i) => {
           const t = inOven[i];
           const p = t ? products.find((x) => x.id === t.productId) : undefined;
@@ -9287,8 +9291,9 @@ function AwayPanel({ list, dateOf, onConfirm, onOrder }: {
   );
 }
 
-function StockPage({ palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+function StockPage({ ovenSlotsN, palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
   order: OrderBits;
+  ovenSlotsN?: number;
   pecBags?: Record<string, PecBagDay>;
   palUi?: PalUi;
   bakeMess?: BakeMess[];
@@ -9451,7 +9456,7 @@ function StockPage({ palUi, bakeMess, onCleanBakery, pecBags, order, products, d
               );
             })}
           </div>
-          <OvenPanel products={products} tasks={tasks} employees={employees} day={day} actions={actions} />
+          <OvenPanel products={products} tasks={tasks} employees={employees} day={day} actions={actions} slots={ovenSlotsN} />
           {bakeDay}
           <BakeryPanel products={products} day={day} hour={hour} woList={woList} stats={bakeStats} plan={bakePlan} onApplyPlan={onApplyBakePlan} freshName={freshName} eveningOn={eveningOn} onEvening={onEvening} />
         </>
@@ -17359,9 +17364,36 @@ function Game() {
   const [orderDraft, setOrderDraft] = usePersisted<OrderDraft>("sms-order-draft-v1", {}, isPlainObject);
   const [orderProps, setOrderProps] = usePersisted<OrderProposal[]>("sms-order-props-v1", [], Array.isArray);
   const [awayRestocks, setAwayRestocks] = usePersisted<AwayRestock[]>("sms-away-restock-v1", [], isAwayRestocks);
-  const [equipment, setEquipment] = usePersisted<Equip[]>("sms-equipment-v1", defaultEquip, isEquipList);
+  const [equipment, setEquipment, equipReady] = usePersisted<Equip[]>("sms-equipment-v1", defaultEquip, isEquipList);
   // Obchod – 3D mapa: rozložení prodejny (stavěcí režim) a stav mapy (špína, pucka, výkup lahví, samoobsluha, přejímka).
   const [storeLayout, setStoreLayout, storeLayoutReady] = usePersisted<StoreLayout>("sms-store-layout-v1", defaultLayout, isStoreLayout);
+  // Pece z mapy → zařízení: každá pec postavená v Obchodě má vlastní zařízení (Pec č. 1, 2, …) se 4 místy.
+  // Smazaná pec ze zařízení zmizí. První pec používá původní zařízení „pec“, takže stará data sedí.
+  useEffect(() => {
+    if (!storeLayoutReady || !equipReady) return;
+    const pecs = storeLayout.fixtures.filter((f) => f.kind === "pec");
+    if (pecs.some((f, i) => i > 0 && !f.equipIds?.length)) {
+      setStoreLayout((l) => {
+        const ps = l.fixtures.filter((f) => f.kind === "pec");
+        return { ...l, fixtures: l.fixtures.map((f) => {
+          const i = ps.findIndex((x) => x.id === f.id);
+          return i > 0 && !f.equipIds?.length ? { ...f, equipIds: [`pec-${f.id}`], name: f.name === "Pece" ? `Pec č. ${i + 1}` : f.name } : f;
+        }) };
+      });
+      return; // zařízení se srovná v dalším kole
+    }
+    const ids = pecs.length ? pecs.map((f, i) => f.equipIds?.[0] ?? (i === 0 ? "pec" : `pec-${f.id}`)) : ["pec"];
+    const want = new Set(ids);
+    const have = equipment.filter((e) => e.kind === "pec");
+    const missing = ids.filter((id) => !have.some((e) => e.id === id));
+    const extra = have.filter((e) => !want.has(e.id));
+    const rename = ids.length > 1 && have.some((e) => e.id === "pec" && e.name === "Pec v pekárně");
+    if (!missing.length && !extra.length && !rename) return;
+    setEquipment((list) => [
+      ...list.filter((e) => e.kind !== "pec" || want.has(e.id)).map((e) => (e.id === "pec" && ids.length > 1 && e.name === "Pec v pekárně" ? { ...e, name: "Pec č. 1" } : e)),
+      ...missing.map((id): Equip => ({ id, name: `Pec č. ${ids.indexOf(id) + 1}`, kind: "pec", category: "Pečivo", broken: false })),
+    ]);
+  }, [storeLayoutReady, equipReady, storeLayout, equipment, setStoreLayout, setEquipment]);
   const [mapState, setMapState, mapStateReady] = usePersisted<MapState>("sms-store-map-v1", emptyMapState, isMapState);
   const [writeoffs, setWriteoffs] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
   WO_HIST = writeoffs; // objednávky se zmenšují u zboží, které se minulý týden odepisovalo
@@ -20313,7 +20345,7 @@ function Game() {
       ...sessions.map((x) => x.employeeId),
       ...extraBusy,
     ]);
-    if (category === "Pečivo" && stockTasks.filter(isB).length + ovenExtra >= OVEN_SLOTS) return undefined;
+    if (category === "Pečivo" && stockTasks.filter(isB).length + ovenExtra >= ovenSlots(equipment)) return undefined;
     const order: Position[] = FRESH.has(category)
       ? ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"]
       : ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"];
@@ -20333,7 +20365,7 @@ function Game() {
   const workersFor = (productId: string): WorkerOption[] => {
     const bake = isBake(productOf(productId) ?? { category: "MOPRO" });
     const bakeTasks = stockTasks.filter((t) => isBake(productOf(t.productId) ?? { category: "MOPRO" }));
-    const ovenFull = bakeTasks.length >= OVEN_SLOTS;
+    const ovenFull = bakeTasks.length >= ovenSlots(equipment);
     // U pečení nevadí, že už peče (pec má 4 místa) – vadí jen jiná práce nebo plná pec.
     const restocking = new Set(stockTasks.filter((t) => !bake || !bakeTasks.includes(t)).map((t) => t.employeeId));
     const baking = (id: string) => bakeTasks.filter((t) => t.employeeId === id).length;
@@ -20346,7 +20378,7 @@ function Game() {
         const seconds = restockSeconds(e, stats[m.employeeId], day, bake);
         const reason = bake && !hasFocus(e, "Pekárna") ? "nemá zaměření pekárna"
           : m.position === "Hlavní pokladní" ? "je na hlavní pokladně"
-          : bake && ovenFull ? `pec je plná (${OVEN_SLOTS}/${OVEN_SLOTS})`
+          : bake && ovenFull ? `pec je plná (${ovenSlots(equipment)}/${ovenSlots(equipment)})`
           : restocking.has(m.employeeId) ? "už doplňuje" : training.has(m.employeeId) ? "je na školení" : undefined;
         return {
           id: m.employeeId,
@@ -20435,7 +20467,7 @@ function Game() {
     setAwayRestocks((list) => list.filter((r) => !set.has(r.id)));
     if (ids.length > 1) setNotice(`Potvrzeno ${ids.length} záznamů.`);
   };
-  // Pošle doplnit/upéct víc položek najednou (každý volný člověk dostane jednu, pec max. OVEN_SLOTS druhů).
+  // Pošle doplnit/upéct víc položek najednou (každý volný člověk dostane jednu, pece max. 4 druhy na funkční pec).
   const restockBatch = (list: Product[]) => {
     const taken = new Set<string>();
     let oven = 0;
@@ -20474,8 +20506,10 @@ function Game() {
     // Pečení dávky: jeden pekař dá do pece až 4 druhy najednou (kolik je v peci místa).
     bakeBatch: (ids, workerId) => {
       const isB = (t: StockTask) => isBake(productOf(t.productId) ?? { category: "MOPRO" });
+      const OVEN_SLOTS = ovenSlots(equipment);
+      if (!OVEN_SLOTS) return setNotice("Všechny pece jsou porouchané – péct nejde. Zavolej servis (Přehled → Vybavení prodejny).");
       const free = OVEN_SLOTS - stockTasks.filter(isB).length;
-      if (free <= 0) return setNotice(`Pec je plná (${OVEN_SLOTS}/${OVEN_SLOTS}). Počkej, až se dopeče.`);
+      if (free <= 0) return setNotice(`Pece jsou plné (${OVEN_SLOTS}/${OVEN_SLOTS}). Počkej, až se dopeče.`);
       const member = workShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId);
       const e = employees.find((x) => x.id === workerId);
       if (!member || !e || !dutyIds.has(workerId)) return setNotice("Vybraný pekař teď není na směně.");
@@ -20488,7 +20522,7 @@ function Game() {
       const start = Date.now() + devOffset();
       setStockTasks((tl) => [...tl, ...list.map((p) => ({ id: crypto.randomUUID(), productId: p.id, employeeId: workerId, doneAt: absHour + 1, startMs: start, durationMs: secs * 1000 }))]);
       addEvent("◐", "gold", `Pečení: ${list.length} ${list.length === 1 ? "druh" : list.length < 5 ? "druhy" : "druhů"}`, `${e.name} · ${list.map((p) => p.name).join(", ")} · ${mmss(secs * 1000)}`);
-      setNotice(`${e.name} dal(a) do pece ${list.map((p) => p.name).join(", ")} – hotovo za ${mmss(secs * 1000)} min.${ids.length > list.length ? ` Víc se do pece nevešlo (${OVEN_SLOTS} místa).` : ""}`);
+      setNotice(`${e.name} dal(a) do pece ${list.map((p) => p.name).join(", ")} – hotovo za ${mmss(secs * 1000)} min.${ids.length > list.length ? ` Víc se do pecí nevešlo (${ovenSlots(equipment)} míst).` : ""}`);
     },
     // Ruční odpis s důvodem (poškozené, zkažené…) – bere se z regálu, pak ze skladu.
     writeOffCustom: (id, qty, reason, note) => {
@@ -20522,9 +20556,9 @@ function Game() {
       if (!p) return;
       if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
       if (isBake(p) && nowMin > BAKE_LAST_H * 60) return setNotice(`Po ${BAKE_LAST_H}:00 se už nepeče – doprodává se, co je na krámě. ${p.name} zkus zítra naplánovat víc do poslední vlny v ${BAKE_LAST_H}:00.`);
-      if (isBake(p) && ovenBroken(equipment)) return setNotice("Pec je porouchaná – péct nejde. Zavolej servis (Přehled → Vybavení prodejny).");
-      if (isBake(p) && stockTasks.filter((t) => isBake(productOf(t.productId) ?? { category: "MOPRO" })).length >= OVEN_SLOTS) {
-        return setNotice(`Pec je plná – najednou se peče max. ${OVEN_SLOTS} druhy. Počkej, až se něco dopeče.`);
+      if (isBake(p) && ovenBroken(equipment)) return setNotice("Všechny pece jsou porouchané – péct nejde. Zavolej servis (Přehled → Vybavení prodejny).");
+      if (isBake(p) && stockTasks.filter((t) => isBake(productOf(t.productId) ?? { category: "MOPRO" })).length >= ovenSlots(equipment)) {
+        return setNotice(`Pece jsou plné – najednou se peče max. ${ovenSlots(equipment)} druhů. Počkej, až se něco dopeče.`);
       }
       const chosen = workerId ? workShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId) : undefined;
       if (chosen?.position === "Hlavní pokladní") return setNotice("Hlavního pokladníka od pokladny posílat nejde – vyber někoho jiného.");
@@ -25980,7 +26014,7 @@ function Game() {
         const bakers = duty.map(({ x }) => x)
           .filter((x) => hasFocus(byId.get(x.employeeId), "Pekárna") && !nonBakeBusy.has(x.employeeId) && x.position !== "Hlavní pokladní" && !atTill.has(x.employeeId))
           .sort((a, b) => Number(b.position === "Pekař") - Number(a.position === "Pekař"));
-        const ovenFree = Math.max(0, OVEN_SLOTS - tasks.filter(isBT).length);
+        const ovenFree = Math.max(0, ovenSlots(eqList) - tasks.filter(isBT).length);
         if (bakers.length && ovenFree > 0 && !ovenBroken(eqList) && !sea?.closed && h <= BAKE_LAST_H) {
           const want = prods
             .filter((p) => isBake(p) && p.warehouse > 0 && !tasks.some((k2) => k2.productId === p.id))
@@ -27416,7 +27450,7 @@ function Game() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
+                <StockPage ovenSlotsN={ovenSlots(equipment)} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
                   onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, stock: stockActions, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}

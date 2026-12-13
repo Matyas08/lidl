@@ -870,7 +870,7 @@ export default function StoreMap(props: StoreMapProps) {
     const p = spot();
     const n = layout.fixtures.filter((f) => f.kind === kind).length + 1;
     const f = F(`f-${uid().slice(0, 8)}`, kind, p.x, p.y, undefined, undefined,
-      kind === "regal" ? { name: `Regál R${n}`, dily: [dil("Díl 1", []), dil("Díl 2", []), dil("Díl 3", [])] } : kind === "kasa" ? { name: `Pokladna č. ${n}` } : {});
+      kind === "regal" ? { name: `Regál R${n}`, dily: [dil("Díl 1", []), dil("Díl 2", []), dil("Díl 3", [])] } : kind === "kasa" ? { name: `Pokladna č. ${n}` } : kind === "pec" ? { name: `Pec č. ${n}` } : {});
     setLayout((l) => ({ ...l, fixtures: [...l.fixtures, f] }));
     setSel({ type: "fixture", id: f.id });
   };
@@ -1361,7 +1361,7 @@ function InfoPanel(p: InfoProps) {
     mrazak: "Mrazák pro TIKO a mražené pečivo. Při poruše hrozí velký odpis.",
     chladbox: "Chladicí box ve skladu – zásoby MOPRA a masa.",
     akce: "Akční zboží ze středy a neděle. Staví se po zavíračce.",
-    pec: "Pece v pekárně. Kapacita je omezená, peče se podle plánu pečení.",
+    pec: "Pec v pekárně – 4 druhy pečiva najednou. Každá další pec přidá 4 místa; když se jedna porouchá, peče se dál v ostatních.",
     kasa: "Pokladna. Fronty a uzávěrku řešíš v Provozu.",
   };
   return (

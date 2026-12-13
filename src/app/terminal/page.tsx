@@ -1524,12 +1524,15 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
   const list = ctx.products.filter(isBake);
   const baked = ctx.actions.filter((a) => a.type === "bake" && a.day === ctx.day);
   const plan = ctx.snap.ops.bake ? ctx.snap.ops.bake[String(ctx.day)] : undefined;
-  const ovenBroken = ctx.snap.equipment.some((e) => e.kind === "pec" && e.broken);
+  // Víc pecí: péct nejde, jen když jsou porouchané všechny. Jedna rozbitá ubere jen svoje místa.
+  const ovens = ctx.snap.equipment.filter((e) => e.kind === "pec");
+  const ovenBroken = ovens.length > 0 && ovens.every((e) => e.broken);
+  const ovensDown = ovens.filter((e) => e.broken);
 
   if (p) return (
     <>
       <ProductCard p={p} day={ctx.day} />
-      {bakeClosed() ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Po 19:00 se už nepeče – doprodává se, co je na krámě.</div> : minus2 && isFilled(p) ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>−2: pečivo s náplní (tvaroh, šunka, sýr…) se 2 hodiny před zavíračkou už nepeče.</div> : ovenBroken ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Pec je porouchaná – péct nejde. Nahlas závadu.</div> : room === 0 ? (
+      {bakeClosed() ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>Po 19:00 se už nepeče – doprodává se, co je na krámě.</div> : minus2 && isFilled(p) ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>−2: pečivo s náplní (tvaroh, šunka, sýr…) se 2 hodiny před zavíračkou už nepeče.</div> : ovenBroken ? <div style={{ ...S.card, color: C.red, fontWeight: 700 }}>{ovens.length > 1 ? "Všechny pece jsou porouchané" : "Pec je porouchaná"} – péct nejde. Nahlas závadu.</div> : room === 0 ? (
         <div style={{ ...S.card, fontWeight: 700 }}>{p.warehouse === 0 ? "Došel polotovar v mrazáku." : "Regál pečiva je plný."}</div>
       ) : (
         <>
@@ -1546,7 +1549,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
     <>
       <div style={S.card}>
         <div style={S.h2}>Pečivo dnes</div>
-        <div style={S.small}>Upečeno {baked.reduce((n, a) => n + (a.qty ?? 0), 0)} ks v {baked.length} dávkách{ovenBroken ? " · PEC MIMO PROVOZ" : ""}</div>
+        <div style={S.small}>Upečeno {baked.reduce((n, a) => n + (a.qty ?? 0), 0)} ks v {baked.length} dávkách{ovenBroken ? ` · ${ovens.length > 1 ? "VŠECHNY PECE" : "PEC"} MIMO PROVOZ` : ovensDown.length ? ` · mimo provoz: ${ovensDown.map((e) => e.name).join(", ")}` : ""}</div>
         {plan && <div style={{ ...S.small, marginTop: 6 }}>Plán pečení: {Object.values(plan.trays).reduce((a, b) => a + b, 0)} plechů ve vlnách 6:00 · 10:00 · 13:00 · 16:00 · 19:00 (poslední) · připravil(a) {plan.by}</div>}
         <div style={{ ...S.small, marginTop: 6 }}>−2: od 19:00 se pečivo s náplní nepeče, zbytek jen po málu. Od 16:00 peč jen tolik, kolik se do zavíračky prodá.</div>
       </div>
