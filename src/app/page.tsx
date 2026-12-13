@@ -1997,12 +1997,12 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const projPct = proj ? Math.round((proj.v / proj.max) * 100) : 0;
                       return (
                         <tr key={e.id}>
-                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
+                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role ? "" : " · "}${uvazekOf(e)} h/týd.` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
                             {proj && <small style={{ display: "block", fontWeight: projPct >= LIMIT_WARN ? 700 : 400, color: projPct > 100 ? "#b42318" : projPct >= LIMIT_WARN ? "#b54708" : "#667085" }}>{projPct > 100 ? "⛔ " : projPct >= LIMIT_WARN ? "⚠ " : ""}{proj.txt}</small>}
                           </td>
                           {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{"own" in c && c.own ? "*" : ""}</span> : c.t}</td>)}
                           <td className="sum">{cells.filter((c) => c.h > 0).length}</td>
-                          <td className="sum">{Math.round(cells.reduce((n, c) => n + c.h, 0))}</td>
+                          <td className="sum">{Math.round(cells.reduce((n, c) => n + c.h, 0))}{e.contract === "HPP" && !e.external && !e.guestOf && (() => { const fond = Math.round(uvazekOf(e) * monthDays.length / 7); const tot = cells.reduce((n, c) => n + c.h, 0); return <small style={{ display: "block", fontSize: 7, color: tot > fond ? "#b42318" : "#6b7280", fontWeight: tot > fond ? 700 : 400 }}>z {fond}</small>; })()}</td>
                         </tr>
                       );
                     })}
@@ -2028,7 +2028,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <div className="legend">
               {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
               <span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
-              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span>
+              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>z …</b> u hodin = fond podle úvazku (úvazek × týdny v měsíci), červeně = nad úvazek</span>
             </div>
             <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
           </div>
@@ -2126,7 +2126,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                   let hours = 0;
                   return (
                     <tr key={e.id}>
-                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
+                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}{e.contract === "HPP" && !e.external && !e.guestOf ? ` · úvazek ${uvazekOf(e)} h` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
                       {days.map((d) => {
                         const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
                         const st = staffOf(d).find((x) => x.id === e.id) ?? e;
@@ -2143,7 +2143,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                         const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
                         return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
                       })}
-                      <td className="sum">{hours ? `${Math.round(hours * 10) / 10} h` : "–"}</td>
+                      <td className="sum">{hours ? `${Math.round(hours * 10) / 10} h` : "–"}{e.contract === "HPP" && !e.external && !e.guestOf && <small style={{ display: "block", fontSize: 8, color: hours > uvazekOf(e) ? "#b42318" : "#6b7280", fontWeight: hours > uvazekOf(e) ? 700 : 400 }}>z {uvazekOf(e)} h</small>}</td>
                     </tr>
                   );
                 }),
