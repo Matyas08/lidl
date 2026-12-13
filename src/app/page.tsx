@@ -23079,12 +23079,12 @@ function Game() {
   };
   useEffect(() => {
     if (!clockReady || !extTrainsReady || !staffReady) return;
+    // Návrhy, které ještě čekají na odpověď (uložené ze starší verze) – vyřídí se hned po načtení, nečeká se na další hodinu.
+    extTrains.filter((r) => r.state === "Jednáme" && r.myDays != null).forEach((r) => extAnswer(r, r.myDays as number));
     const prev = extTick.current;
     extTick.current = absHour;
     if (prev === null || absHour <= prev) return;
     // Odpověď na tvůj návrh délky.
-    // (Starší uložené návrhy, které ještě čekaly na odpověď – vyřídí se hned.)
-    extTrains.filter((r) => r.state === "Jednáme" && r.myDays != null).forEach((r) => extAnswer(r, r.myDays as number));
     // Dokončené zaučení: poděkování a XP.
     extTrains.filter((r) => r.state === "Přijato" && r.empId).forEach((r) => {
       const e = staff.find((x) => x.id === r.empId);
