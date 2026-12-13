@@ -3386,6 +3386,8 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
 
   // Kompaktní zobrazení: člověk = malý štítek, kliknutím se otevře úprava (pozice, čerstvost, pokladna, odebrat).
   const [picked, setPicked] = useState<{ sid: string; eid: string } | null>(null);
+  // Info okno po kliknutí na čtvereček s iniciálami (karta člověka ve směně).
+  const [info, setInfo] = useState<{ sid: string; eid: string } | null>(null);
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   // Zobrazení: „karty“ (pozice vedle sebe, u člověka rovnou výběr pozice – jako dřív) nebo „tabulka“ (kompaktní řádky).
   const [layout, setLayout] = useState<"cards" | "rows">(() => {
@@ -3402,6 +3404,70 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     return () => window.removeEventListener(PLAN_LAYOUT_EVENT, sync);
   }, []);
 
+  // Info okno o člověku: kdo to je, úvazek a hodiny v týdnu, tato směna, dovednosti, upozornění a poslední záznamy.
+  const personInfo = (s: Shift, x: Member, e: Employee, f: { bad: string[]; warn: string[]; ok: string[] }, pi: PairInfo | null) => {
+    if (typeof document === "undefined") return null;
+    const t = memberTimes(s, x);
+    const others = { ...s, members: s.members.filter((m) => m.employeeId !== e.id) };
+    const wk = brigCheck && !e.guestOf && !e.external && (e.contract === "HPP" || isBrigadnik(e)) ? brigCheck(e, others) : null;
+    const row = (k: string, v: React.ReactNode) => <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "4px 0", borderBottom: "1px solid #f2f4f7", fontSize: 13 }}><span style={{ color: "#667085" }}>{k}</span><strong style={{ textAlign: "right", color: "#101828" }}>{v}</strong></div>;
+    const disc = [...(e.discipline ?? [])].slice(-3).reverse();
+    const hist = [...(e.history ?? [])].slice(-3).reverse();
+    return createPortal(
+      <div onClick={() => setInfo(null)} style={{ position: "fixed", inset: 0, background: "rgba(16,24,40,.45)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center", padding: 14 }}>
+        <div onClick={(ev) => ev.stopPropagation()} onMouseDown={(ev) => ev.stopPropagation()} draggable={false}
+          style={{ width: "min(420px, 100%)", maxHeight: "88vh", overflowY: "auto", background: "#fff", color: "#101828", borderRadius: 14, padding: 16, boxShadow: "0 20px 50px rgba(0,0,0,.35)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+            <span style={{ width: 42, height: 42, borderRadius: 10, background: "#2463eb", color: "#fff", display: "grid", placeItems: "center", fontWeight: 800 }}>{initials(e.name)}</span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 16, fontWeight: 800 }}>{e.name}</div>
+              <div style={{ fontSize: 12.5, color: "#667085" }}>
+                {e.external ? "externista · oblastní vedení" : e.guestOf ? `⇄ ${e.guestOf.replace("Prodejna ", "")} · ${e.contract}` : e.contract}
+                {e.role ? ` · ${roleAbbr(e) || e.role}` : ""}{e.contract === "HPP" && !e.external && !e.guestOf ? ` · úvazek ${uvazekOf(e)} h` : ""}
+              </div>
+            </div>
+            <button className="skip-button" style={{ minHeight: 30, padding: "0 10px" }} onClick={() => setInfo(null)}>✕</button>
+          </div>
+          <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "6px 0 2px" }}>Tato směna</div>
+          {row("Směna", `${s.name} · ${t.start}–${t.end}${hasOwnTime(x) ? " (vlastní čas)" : ""}`)}
+          {row("Pozice", `${x.position}${x.fresh ? " · ❦ čerstvost" : ""}${x.coversCash ? " · ₭ odbíhá na pokladny" : ""}`)}
+          {row("Stav", isPresent(e) ? "na směně" : e.status)}
+          {wk?.note ? row(e.contract === "HPP" ? "Hodiny v týdnu" : "Limit brigádníka", <span style={{ color: (wk.pct ?? 0) > 100 ? "#b42318" : undefined }}>{wk.note}{wk.pct != null ? ` (${wk.pct} %)` : ""}</span>) : null}
+          <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "10px 0 2px" }}>O člověku</div>
+          {row("Výkon", `${e.performance} %`)}
+          {e.position ? row("Hlavní pozice", e.position) : null}
+          {(e.focus ?? []).length ? row("Zaměření", (e.focus ?? []).map((fc) => (fc === "Pekárna" ? "◐ pekárna" : "❦ čerstvost")).join(", ")) : null}
+          {isBrigadnik(e) && e.workDays ? row("Může chodit", daysText(e.workDays)) : null}
+          {e.hiredDay != null ? row("Nástup", fullDate(e.hiredDay)) : null}
+          {e.skills && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "2px 10px", fontSize: 12.5, marginTop: 6 }}>
+              {(Object.keys(SKILL_LABELS) as (keyof Skills)[]).map((k) => <Fragment key={k}><span style={{ color: "#475467" }}>{SKILL_LABELS[k]}</span><span style={{ letterSpacing: 2, color: "#2463eb" }}>{dots(e.skills?.[k] ?? 0)}</span></Fragment>)}
+            </div>
+          )}
+          {pi?.text && <div style={{ marginTop: 8, fontSize: 12.5, fontWeight: 700, color: pi.ok ? "#067647" : "#b54708" }}>◎ {pi.text}</div>}
+          {(f.bad.length > 0 || f.warn.length > 0) && (
+            <div style={{ marginTop: 8, fontSize: 12.5 }}>
+              {f.bad.map((tx) => <div key={tx} style={{ color: "#b42318" }}>⚠ {tx}</div>)}
+              {f.warn.map((tx) => <div key={tx} style={{ color: "#b54708" }}>! {tx}</div>)}
+            </div>
+          )}
+          {disc.length > 0 && (
+            <>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "10px 0 2px" }}>Disciplína a pochvaly</div>
+              {disc.map((d) => <div key={d.id} style={{ fontSize: 12.5, color: "#344054" }}>{fullDate(d.day)} · <b>{d.kind}</b> – {d.reason}</div>)}
+            </>
+          )}
+          {hist.length > 0 && (
+            <>
+              <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "10px 0 2px" }}>Poslední záznamy</div>
+              {hist.map((h, i) => <div key={i} style={{ fontSize: 12.5, color: "#475467" }}>{fullDate(h.day)} · {h.text}</div>)}
+            </>
+          )}
+        </div>
+      </div>,
+      document.body,
+    );
+  };
   // Karta člověka (zobrazení Karty): jméno, pozice, ❦ / ₭, upozornění – vše hned vidět, bez rozklikávání.
   const personCard = (s: Shift, x: Member) => {
     const e = byId.get(x.employeeId);
@@ -3417,7 +3483,10 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         onDragEnd={() => setDragOver(null)}
         className={`pe-card ${f.bad.length ? "bad" : f.warn.length ? "warn" : ""} ${isPresent(e) ? "" : "out"} ${contractCls(e)}`}>
         <div className="pe-card-h">
-          <span className="av">{initials(e.name)}</span>
+          <span className="av" role="button" tabIndex={0} title="Klikni = informace o člověku" style={{ cursor: "pointer" }}
+            onClick={(ev) => { ev.stopPropagation(); setInfo({ sid: s.id, eid: x.employeeId }); }}
+            onKeyDown={(ev) => { if (ev.key === "Enter") setInfo({ sid: s.id, eid: x.employeeId }); }}>{initials(e.name)}</span>
+          {info?.sid === s.id && info.eid === x.employeeId && personInfo(s, x, e, f, pi)}
           <div className="who">
             <strong>{e.name}</strong>
             <small>
