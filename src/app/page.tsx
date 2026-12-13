@@ -4947,6 +4947,196 @@ function UvazekPanel({ employees, att, day, onUpdate }: {
   );
 }
 
+/* ---------- Slevy: slevové kategorie a slevový regál ----------
+ * Vytvoříš kategorii (název, % slevy, barva cedulky, do kdy platí). Zboží do ní dáš ručně ze seznamu
+ * nebo přes Zebru. Někdo ze směny ho odnese z běžného regálu do slevového regálu (na mapě Obchod),
+ * dostane slevu a cedulku v barvě kategorie. Končí vyprodáním, datem, nebo ručně. */
+type SaleColor = "žlutá" | "oranžová" | "červená" | "zelená" | "modrá" | "růžová";
+const SALE_COLORS: Record<SaleColor, { bg: string; fg: string }> = {
+  "žlutá": { bg: "#fde047", fg: "#713f12" }, "oranžová": { bg: "#fdba74", fg: "#7c2d12" }, "červená": { bg: "#fca5a5", fg: "#7f1d1d" },
+  "zelená": { bg: "#86efac", fg: "#14532d" }, "modrá": { bg: "#93c5fd", fg: "#1e3a8a" }, "růžová": { bg: "#f9a8d4", fg: "#831843" },
+};
+type SaleCat = { id: string; name: string; pct: number; color: SaleColor; until: "soldout" | "date" | "manual"; untilDay?: number; active: boolean; created: number };
+type SaleItem = { id: string; catId: string; productId: string; name: string; state: "Přesouvá se" | "Čeká na člověka" | "Na regálu" | "Prodáno" | "Ukončeno"; by?: string; byName?: string; dueMs?: number; day: number; endDay?: number; via?: "ručně" | "Zebra" };
+type SaleState = { cats: SaleCat[]; items: SaleItem[] };
+const SALE_DEFAULT: SaleState = {
+  cats: [
+    { id: "sc-expir", name: "Před expirací", pct: 30, color: "žlutá", until: "soldout", active: true, created: 0 },
+    { id: "sc-lezaky", name: "Ležáky", pct: 20, color: "oranžová", until: "manual", active: true, created: 0 },
+  ],
+  items: [],
+};
+const isSaleState = (x: unknown) => !!x && typeof x === "object" && Array.isArray((x as SaleState).cats) && Array.isArray((x as SaleState).items);
+const SALE_MOVE_MIN = 3; // kolik minut trvá odnést zboží do slevového regálu
+const saleLive = (i: SaleItem) => i.state === "Přesouvá se" || i.state === "Čeká na člověka" || i.state === "Na regálu";
+const saleUntilText = (c: SaleCat, dateOf: (d: number) => string) => (c.until === "soldout" ? "do vyprodání" : c.until === "date" ? `do ${c.untilDay != null ? dateOf(c.untilDay) : "?"}` : "dokud ji neukončíš");
+
+function SalesPage({ sale, products, day, dateOf, rackOk, workers, onAddCat, onUpdateCat, onEndCat, onAdd, onEndItem, onBuildRack, onOpenMap }: {
+  sale: SaleState; products: Product[]; day: number; dateOf: (d: number) => string; rackOk: boolean;
+  workers: { id: string; name: string }[];
+  onAddCat: (c: Omit<SaleCat, "id" | "active" | "created">) => void; onUpdateCat: (id: string, patch: Partial<SaleCat>) => void; onEndCat: (id: string) => void;
+  onAdd: (productId: string, catId: string, workerId?: string) => void; onEndItem: (itemId: string) => void;
+  onBuildRack: () => void; onOpenMap: () => void;
+}) {
+  const cats = sale.cats.filter((c) => c.active);
+  const live = sale.items.filter(saleLive);
+  const done = sale.items.filter((i) => !saleLive(i)).slice(-12).reverse();
+  const [form, setForm] = useState<{ id?: string; name: string; pct: string; color: SaleColor; until: SaleCat["until"]; days: string } | null>(null);
+  const [q, setQ] = useState("");
+  const [cat, setCat] = useState<Category | "">("");
+  const [quick, setQuick] = useState<"vse" | "konci" | "lezaky">("konci");
+  const [pickCat, setPickCat] = useState<Record<string, string>>({});
+  const [worker, setWorker] = useState("");
+  const onSale = new Set(live.map((i) => i.productId));
+  const stockDays = (p: Product) => (p.shelf + p.warehouse) / Math.max(0.05, p.perHour * 14);
+  const left = (p: Product) => p.expires - day;
+  const list = products
+    .filter((p) => !p.rescue && !p.promo && p.shelf > 0)
+    .filter((p) => !cat || p.category === cat)
+    .filter((p) => !q.trim() || p.name.toLowerCase().includes(q.trim().toLowerCase()))
+    .filter((p) => quick === "vse" || (quick === "konci" ? p.shelfLife <= 30 && left(p) <= 2 : stockDays(p) >= 20))
+    .sort((a, b) => (quick === "lezaky" ? stockDays(b) - stockDays(a) : left(a) - left(b) || stockDays(b) - stockDays(a)))
+    .slice(0, 60);
+  const chip = (c?: SaleCat) => c ? <span style={{ background: SALE_COLORS[c.color].bg, color: SALE_COLORS[c.color].fg, fontWeight: 800, fontSize: 12, padding: "2px 8px", borderRadius: 6, whiteSpace: "nowrap" }}>{c.name} −{c.pct} %</span> : null;
+  const catOf = (id: string) => sale.cats.find((c) => c.id === id);
+  const saveForm = () => {
+    if (!form) return;
+    const pct = Math.max(5, Math.min(90, Math.round(Number(form.pct) || 0)));
+    const name = form.name.trim() || `Sleva −${pct} %`;
+    const untilDay = form.until === "date" ? day + Math.max(1, Math.round(Number(form.days) || 1)) : undefined;
+    if (form.id) onUpdateCat(form.id, { name, pct, color: form.color, until: form.until, untilDay });
+    else onAddCat({ name, pct, color: form.color, until: form.until, untilDay });
+    setForm(null);
+  };
+  const card: React.CSSProperties = { border: "1px solid #e4e7ec", borderRadius: 14, padding: 12, background: "#fff" };
+  return (
+    <div style={{ marginTop: 22 }}>
+      {!rackOk && (
+        <div className="panel subpage-panel" style={{ borderColor: "#fedf89", background: "#fffcf5" }}>
+          <strong>Na prodejně zatím není slevový regál.</strong>
+          <p style={{ fontSize: 13, color: "#475467", margin: "4px 0 8px" }}>Zboží ze slev se přesouvá do slevového regálu na mapě. Postav ho tlačítkem (dá se pak posunout ve stavěcím režimu v Obchodě), nebo ho přidej sám přes Obchod → Stavěcí režim → „Slevový regál“.</p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="start-button" onClick={onBuildRack}>Postavit slevový regál</button>
+            <button className="skip-button" onClick={onOpenMap}>Otevřít mapu</button>
+          </div>
+        </div>
+      )}
+      <div className="panel subpage-panel">
+        <div className="panel-heading">
+          <div><h2>Slevové kategorie</h2><p>Každá kategorie má svou slevu, barvu cedulky a dobu platnosti. Zboží do ní dáš ze seznamu níž nebo přes Zebru.</p></div>
+          <button className="start-button" onClick={() => setForm({ name: "", pct: "30", color: "žlutá", until: "soldout", days: "3" })}>+ Nová kategorie</button>
+        </div>
+        {form && (
+          <div style={{ ...card, borderColor: "#2463eb", marginBottom: 12, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "flex-end" }}>
+            <label style={{ fontSize: 12.5, color: "#475467" }}>Název<br /><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="např. Před expirací" style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd", minWidth: 180 }} /></label>
+            <label style={{ fontSize: 12.5, color: "#475467" }}>Sleva %<br /><input type="number" min={5} max={90} value={form.pct} onChange={(e) => setForm({ ...form, pct: e.target.value })} style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd", width: 80 }} /></label>
+            <label style={{ fontSize: 12.5, color: "#475467" }}>Barva cedulky<br />
+              <span style={{ display: "inline-flex", gap: 4 }}>{(Object.keys(SALE_COLORS) as SaleColor[]).map((c) => (
+                <button key={c} title={c} onClick={() => setForm({ ...form, color: c })} style={{ width: 28, height: 28, borderRadius: 6, cursor: "pointer", background: SALE_COLORS[c].bg, border: form.color === c ? "3px solid #101828" : "1px solid #d0d5dd" }} />
+              ))}</span>
+            </label>
+            <label style={{ fontSize: 12.5, color: "#475467" }}>Platí<br />
+              <select value={form.until} onChange={(e) => setForm({ ...form, until: e.target.value as SaleCat["until"] })} style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd" }}>
+                <option value="soldout">do vyprodání</option><option value="date">do data</option><option value="manual">dokud ji neukončím</option>
+              </select>
+            </label>
+            {form.until === "date" && <label style={{ fontSize: 12.5, color: "#475467" }}>Kolik dní<br /><input type="number" min={1} max={60} value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value })} style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd", width: 70 }} /></label>}
+            <button className="start-button" onClick={saveForm}>{form.id ? "Uložit" : "Vytvořit"}</button>
+            <button className="skip-button" onClick={() => setForm(null)}>Zrušit</button>
+          </div>
+        )}
+        {!cats.length && <div className="empty-employees">Zatím žádná kategorie – vytvoř první.</div>}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10 }}>
+          {cats.map((c) => {
+            const its = live.filter((i) => i.catId === c.id);
+            return (
+              <div key={c.id} style={{ ...card, borderLeft: `6px solid ${SALE_COLORS[c.color].bg}` }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>{chip(c)}<span style={{ fontSize: 12, color: "#667085" }}>{its.length} {czPlural(its.length, "položka", "položky", "položek")}</span></div>
+                <div style={{ fontSize: 12.5, color: "#475467", margin: "6px 0" }}>Cedulka {c.color} · {saleUntilText(c, dateOf)}</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button className="skip-button" style={{ minHeight: 30 }} onClick={() => setForm({ id: c.id, name: c.name, pct: String(c.pct), color: c.color, until: c.until, days: String(Math.max(1, (c.untilDay ?? day + 3) - day)) })}>Upravit</button>
+                  <button className="skip-button" style={{ minHeight: 30, color: "#b42318" }} onClick={() => { if (window.confirm(`Ukončit kategorii „${c.name}“? Zboží z ní se vrátí za plnou cenu do svých regálů.`)) onEndCat(c.id); }}>Ukončit</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Ve slevovém regálu ({live.length})</h2><p>Zboží se přesouvá z běžného regálu – odnese ho někdo ze směny (asi {SALE_MOVE_MIN} min). Zlevněné kusy se v běžném regálu nedoplňují.</p></div></div>
+        {!live.length && <div className="empty-employees">Slevový regál je prázdný.</div>}
+        <div style={{ display: "grid", gap: 6 }}>
+          {live.map((i) => {
+            const p = products.find((x) => x.id === i.productId);
+            const c = catOf(i.catId);
+            return (
+              <div key={i.id} style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", padding: "8px 10px", border: "1px solid #eaecf0", borderRadius: 10, fontSize: 13 }}>
+                {chip(c)}
+                <strong style={{ minWidth: 160 }}>{i.name}</strong>
+                <span style={{ color: "#475467" }}>{p ? `${p.shelf} ks · ${money(p.price * (1 - (c?.pct ?? 0) / 100))} místo ${money(p.price)}` : ""}</span>
+                <span style={{ color: i.state === "Na regálu" ? "#067647" : "#b54708", fontWeight: 700 }}>
+                  {i.state === "Přesouvá se" ? `↻ ${i.byName ?? "někdo"} to nese` : i.state === "Čeká na člověka" ? "⏳ čeká, až bude někdo volný" : `✓ na regálu${i.via === "Zebra" ? " (Zebra)" : ""}`}
+                </span>
+                <button className="skip-button" style={{ minHeight: 28, marginLeft: "auto" }} onClick={() => onEndItem(i.id)}>Ukončit slevu</button>
+              </div>
+            );
+          })}
+        </div>
+        {done.length > 0 && <div style={{ marginTop: 10, fontSize: 12.5, color: "#667085" }}>Naposledy: {done.map((i) => `${i.name} – ${i.state.toLowerCase()}`).join(" · ")}</div>}
+      </div>
+
+      <div className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Zboží</h2><p>Vyber kategorii u zboží a dej „Do slevy“. Nahoře si vyfiltruj, co končí nebo co se neprodává.</p></div></div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10, alignItems: "center" }}>
+          {([["konci", "Končí do 2 dnů"], ["lezaky", "Ležáky (zásoba na 20+ dní)"], ["vse", "Vše"]] as const).map(([k, t]) => (
+            <button key={k} onClick={() => setQuick(k)} className={quick === k ? "start-button" : "skip-button"} style={{ minHeight: 32 }}>{t}</button>
+          ))}
+          <select value={cat} onChange={(e) => setCat(e.target.value as Category | "")} style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd" }}>
+            <option value="">Všechny kategorie</option>{CATEGORIES.filter((c) => c.name !== "Akční zboží").map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+          </select>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Hledat zboží…" style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd", minWidth: 160 }} />
+          <label style={{ fontSize: 12.5, color: "#475467", marginLeft: "auto" }}>Kdo to odnese:{" "}
+            <select value={worker} onChange={(e) => setWorker(e.target.value)} style={{ padding: 6, borderRadius: 8, border: "1px solid #d0d5dd" }}>
+              <option value="">kdokoli volný</option>{workers.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+          </label>
+        </div>
+        {!list.length && <div className="empty-employees">Nic neodpovídá filtru.</div>}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
+          {list.map((p) => {
+            const d = left(p);
+            const sd = stockDays(p);
+            const inSale = onSale.has(p.id);
+            const sel = pickCat[p.id] ?? cats[0]?.id ?? "";
+            return (
+              <div key={p.id} style={card}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                  <span style={{ fontSize: 11.5, color: "#667085" }}>{p.category}</span>
+                  <span style={{ fontSize: 11.5, fontWeight: 800, color: p.shelfLife <= 30 && d <= 1 ? "#b42318" : sd >= 20 ? "#b54708" : "#067647" }}>
+                    {p.shelfLife <= 30 ? (d < 0 ? "prošlé" : d === 0 ? "končí dnes" : `končí za ${d} d`) : `zásoba ${sd >= 30 ? "30+" : sd.toFixed(1).replace(".", ",")} d`}
+                  </span>
+                </div>
+                <div style={{ fontWeight: 800, fontSize: 14.5, margin: "4px 0", color: "#101828" }}>{p.name}</div>
+                <div style={{ fontSize: 12, color: "#667085" }}>{money(p.price)} · regál {p.shelf} · sklad {p.warehouse} · prodej ⌀ {Math.round(p.perHour * 14)} ks/den</div>
+                {p.discount && !inSale && <div style={{ fontSize: 12, color: "#b54708", marginTop: 3 }}>už zlevněno −{discPct(p)} % (mimo slevový regál)</div>}
+                {inSale ? <div style={{ marginTop: 8 }}>{chip(catOf(sale.items.find((i) => saleLive(i) && i.productId === p.id)?.catId ?? ""))} <span style={{ fontSize: 12, color: "#067647" }}>ve slevovém regálu</span></div> : (
+                  <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                    <select value={sel} onChange={(e) => setPickCat((m) => ({ ...m, [p.id]: e.target.value }))} style={{ flex: 1, padding: 6, borderRadius: 8, border: "1px solid #d0d5dd", minWidth: 0 }}>
+                      {cats.map((c) => <option key={c.id} value={c.id}>{c.name} −{c.pct} %</option>)}
+                    </select>
+                    <button className="start-button" style={{ minHeight: 32, padding: "0 10px" }} disabled={!sel || p.expires < day} title={p.expires < day ? "Prošlé zboží se neprodává – odepiš ho" : undefined} onClick={() => onAdd(p.id, sel, worker || undefined)}>Do slevy</button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence }: {
   onAbsence: (id: string, kind: "Nemoc" | "Dovolená", from: number, to: number) => void;
   ivSlots: (d: number) => { id: string; name: string; start: string; end: string }[];
@@ -17118,7 +17308,7 @@ const NAV_GROUPS: NavGroup[] = [
   { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
-  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
+  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, { label: "Slevy", page: "Slevy" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
   { icon: "✎", label: "Kancelář", tabs: [{ label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), ofTab("Porada vedoucích"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
   { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
 ];
@@ -17502,6 +17692,7 @@ function Game() {
   const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
   const [chatAuto, setChatAuto] = usePersisted<Record<string, number>>("sms-chat-auto-v1", {}, isPlainObject); // co už kolegové napsali sami (aby se neopakovali)
   const [ideas, setIdeas, ideasReady] = usePersisted<Idea[]>("sms-ideas-v1", [], Array.isArray); // nápady od kolegů (ochutnávky, tahák u pokladen…)
+  const [sale, setSale, saleReady] = usePersisted<SaleState>("sms-sale-cats-v1", SALE_DEFAULT, isSaleState); // slevové kategorie a slevový regál
   const prevStatus = useRef<Record<string, Status>>({});
   const chatInflight = useRef<Set<string>>(new Set());
   // Skupina Brigádníci: odpovědi, které teprve „přijdou“ (včetně toho, kdo si vezme nabídnutou směnu).
@@ -19375,6 +19566,88 @@ function Game() {
     if (list !== ideas) setIdeas(list);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, ideasReady, clockReady, staffReady, chatsReady, productsReady]);
+  /* --- Slevy: kategorie, přesun do slevového regálu, konec slevy --- */
+  const saleRackOk = storeLayout.fixtures.some((f) => f.sale);
+  const buildSaleRack = () => {
+    if (saleRackOk) return setNotice("Slevový regál už na prodejně je.");
+    setStoreLayout((l) => ({ ...l, fixtures: [...l.fixtures, { id: `f-sleva-${crypto.randomUUID().slice(0, 8)}`, kind: "regal", name: "Slevový regál", x: 28, y: 23, w: 4, d: 2, sale: true, dily: [{ label: "Slevy", ids: [] }] }] }));
+    setNotice("Slevový regál stojí na prodejně (mezi akčním ostrovem a pokladnami). Posunout ho můžeš v Obchodě → Stavěcí režim.");
+  };
+  const saleWorkers = () => employees.filter((e) => dutyIds.has(e.id) && !e.external).map((e) => ({ id: e.id, name: e.name }));
+  const freeSaleWorker = (busy: Set<string>) => saleWorkers().find((w) => !busy.has(w.id) && !stockTasks.some((t) => t.employeeId === w.id));
+  const setDiscountOf = (productId: string, pct: number | null) => {
+    setProducts((list) => list.map((x) => (x.id === productId ? (pct ? { ...x, discount: true, discountPct: pct } : { ...x, discount: false, discountPct: undefined }) : x)));
+    const p = productOf(productId);
+    if (p) tagPrice(productId, pct ? p.price * (1 - pct / 100) : p.price);
+  };
+  const addSaleCat = (c: Omit<SaleCat, "id" | "active" | "created">) => {
+    setSale((st) => ({ ...st, cats: [...st.cats, { ...c, id: `sc-${crypto.randomUUID().slice(0, 8)}`, active: true, created: day }] }));
+    setNotice(`Slevová kategorie „${c.name}“ (−${c.pct} %) je připravená.`);
+  };
+  const updateSaleCat = (id: string, patch: Partial<SaleCat>) => {
+    setSale((st) => ({ ...st, cats: st.cats.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
+    // Nové % se hned propíše zboží, které už v regálu je.
+    if (patch.pct != null) sale.items.filter((i) => i.catId === id && i.state === "Na regálu").forEach((i) => setDiscountOf(i.productId, patch.pct as number));
+  };
+  const endSaleItem = (itemId: string, why: "Ukončeno" | "Prodáno" = "Ukončeno") => {
+    const it = sale.items.find((i) => i.id === itemId);
+    if (!it || !saleLive(it)) return;
+    setSale((st) => ({ ...st, items: st.items.map((i) => (i.id === itemId ? { ...i, state: why, endDay: day } : i)) }));
+    if (it.state === "Na regálu" && why === "Ukončeno") setDiscountOf(it.productId, null);
+  };
+  const endSaleCat = (id: string) => {
+    sale.items.filter((i) => i.catId === id && saleLive(i)).forEach((i) => { if (i.state === "Na regálu") setDiscountOf(i.productId, null); });
+    setSale((st) => ({ ...st, cats: st.cats.map((c) => (c.id === id ? { ...c, active: false } : c)), items: st.items.map((i) => (i.catId === id && saleLive(i) ? { ...i, state: "Ukončeno" as const, endDay: day } : i)) }));
+    setNotice("Kategorie ukončená – zboží se vrací za plnou cenu do svých regálů.");
+  };
+  const addToSale = (productId: string, catId: string, workerId?: string) => {
+    const p = productOf(productId);
+    const c = sale.cats.find((x) => x.id === catId && x.active);
+    if (!p || !c) return;
+    if (!saleRackOk) return setNotice("Na prodejně není slevový regál – postav ho v Zboží → Slevy nebo v Obchodě (stavěcí režim).");
+    if (p.shelf <= 0) return setNotice(`${p.name}: v regálu nic není.`);
+    if (sale.items.some((i) => saleLive(i) && i.productId === productId)) return setNotice(`${p.name} už ve slevovém regálu je.`);
+    const busy = new Set(sale.items.filter((i) => i.state === "Přesouvá se" && i.by).map((i) => i.by as string));
+    const w = workerId ? saleWorkers().find((x) => x.id === workerId) : freeSaleWorker(busy);
+    const now = nowMs ?? Date.now();
+    const item: SaleItem = { id: crypto.randomUUID(), catId, productId, name: p.name, day, via: "ručně",
+      ...(w ? { state: "Přesouvá se" as const, by: w.id, byName: w.name, dueMs: now + SALE_MOVE_MIN * 60000 } : { state: "Čeká na člověka" as const }) };
+    setSale((st) => ({ ...st, items: [...st.items, item].slice(-200) }));
+    setNotice(w ? `${w.name} odnáší ${p.name} do slevového regálu – hotovo asi za ${SALE_MOVE_MIN} min.` : `${p.name}: teď není nikdo volný – odnese se, jakmile se někdo uvolní.`);
+  };
+  // Každých 5 s: dokončit přesuny, přidělit čekající, hlídat vyprodání a konec platnosti.
+  useEffect(() => {
+    if (!saleReady || !productsReady || !clockReady || nowMs == null) return;
+    let items = sale.items;
+    let changed = false;
+    const set = (id: string, ch: Partial<SaleItem>) => { items = items.map((i) => (i.id === id ? { ...i, ...ch } : i)); changed = true; };
+    const catOf = (id: string) => sale.cats.find((c) => c.id === id);
+    const busy = new Set(items.filter((i) => i.state === "Přesouvá se" && i.by).map((i) => i.by as string));
+    items.forEach((i) => {
+      const p = productOf(i.productId);
+      const c = catOf(i.catId);
+      if (!p || !c || !c.active) { if (saleLive(i)) set(i.id, { state: "Ukončeno", endDay: day }); return; }
+      if (i.state === "Čeká na člověka") {
+        const w = freeSaleWorker(busy);
+        if (w) { busy.add(w.id); set(i.id, { state: "Přesouvá se", by: w.id, byName: w.name, dueMs: nowMs + SALE_MOVE_MIN * 60000 }); }
+      } else if (i.state === "Přesouvá se" && (i.dueMs ?? 0) <= nowMs) {
+        if (p.shelf <= 0) { set(i.id, { state: "Prodáno", endDay: day }); return; }
+        set(i.id, { state: "Na regálu" });
+        setDiscountOf(p.id, c.pct);
+        if (i.by) logFor(i.by, {}, `Přesunul(a) ${p.name} do slevového regálu (${c.name} −${c.pct} %)`);
+        addEvent("%", "green", `Ve slevovém regálu: ${p.name}`, `${c.name} −${c.pct} % · cedulka ${c.color} · ${i.byName ?? ""}`);
+      } else if (i.state === "Na regálu") {
+        if (p.shelf <= 0) { set(i.id, { state: "Prodáno", endDay: day }); addEvent("✓", "green", `Vyprodáno ze slev: ${p.name}`, c.name); }
+        else if (!p.discount) set(i.id, { state: "Ukončeno", endDay: day }); // slevu někdo zrušil jinde
+        else if (c.until === "date" && c.untilDay != null && day > c.untilDay) { set(i.id, { state: "Ukončeno", endDay: day }); setDiscountOf(p.id, null); }
+      }
+    });
+    // Kategorie s datem po termínu se samy ukončí.
+    const expired = sale.cats.filter((c) => c.active && c.until === "date" && c.untilDay != null && day > c.untilDay);
+    if (expired.length) { changed = true; addEvent("%", "gold", "Konec slevy", expired.map((c) => c.name).join(", ")); }
+    if (changed) setSale((st) => ({ cats: st.cats.map((c) => (expired.some((x) => x.id === c.id) ? { ...c, active: false } : c)), items: st.items.map((i) => items.find((x) => x.id === i.id) ?? i) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, saleReady, productsReady, clockReady]);
   // Údaje pro stránku WhatsApp: členové skupiny, kdo píše a které směny jde nabídnout (14 dní dopředu).
   const groupInfo = (): GroupInfo => {
     const next = [...grpPending].sort((a, b) => a.dueMs - b.dueMs)[0];
@@ -20872,6 +21145,7 @@ function Game() {
     restock: (id, workerId) => {
       const p = productOf(id);
       if (!p) return;
+      if (sale.items.some((i) => saleLive(i) && i.productId === id)) return setNotice(`${p.name} je ve slevovém regálu – nedoplňuje se. Až slevu ukončíš (Zboží → Slevy), dá se zase doplnit.`);
       if (p.warehouse === 0) return setNotice(isBake(p) ? `${p.name}: došel polotovar – nejdřív ho objednej.` : `${p.name}: ve skladu nic není – nejdřív objednej.`);
       if (isBake(p) && nowMin > BAKE_LAST_H * 60) return setNotice(`Po ${BAKE_LAST_H}:00 se už nepeče – doprodává se, co je na krámě. ${p.name} zkus zítra naplánovat víc do poslední vlny v ${BAKE_LAST_H}:00.`);
       if (isBake(p) && ovenBroken(equipment)) return setNotice("Všechny pece jsou porouchané – péct nejde. Zavolej servis (Přehled → Vybavení prodejny).");
@@ -23728,8 +24002,8 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clockReady, briefReady, day]);
 
-  const live = useRef({ ideas, staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career });
-  live.current = { ideas, staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career };
+  const live = useRef({ sale, ideas, staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career });
+  live.current = { sale, ideas, staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career };
   /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
   useEffect(() => {
     if (!storeLayoutReady || !mapStateReady) return;
@@ -24180,6 +24454,15 @@ function Game() {
       } else if (a.type === "issue") {
         if (p) addEvent("📱", "gold", `Výdej: ${p.name}`, `${Math.min(Math.round(a.qty ?? 0), p.warehouse)} ks · ${a.reason ?? ""} · ${who}`);
       } else if (a.type === "discount") {
+        // Zebra → slevový regál: ref „sale:<kategorie>“ = pracovník zboží rovnou přenesl do slevového regálu.
+        if (p && a.ref?.startsWith("sale:")) {
+          const cid = a.ref.slice(5);
+          const c = sale.cats.find((x) => x.id === cid && x.active);
+          if (c && !sale.items.some((i) => saleLive(i) && i.productId === p.id)) {
+            setSale((st) => ({ ...st, items: [...st.items, { id: crypto.randomUUID(), catId: cid, productId: p.id, name: p.name, state: "Na regálu" as const, by: a.by, byName: a.byName, day, via: "Zebra" as const }].slice(-200) }));
+            addEvent("📱", "green", `Do slevového regálu: ${p.name}`, `${c.name} −${c.pct} % · ${who}`);
+          }
+        }
         if (p) {
           const q = Math.min(90, Math.max(0, Math.round(a.qty ?? 0)));
           termLabels[p.id] = Math.round(p.price * (1 - q / 100) * 100) / 100; // sleva ze Zebry = rovnou nová cenovka
@@ -25842,7 +26125,8 @@ function Game() {
       // Ranní a večerní slevy: člověk na čerstvosti zlevní, co by se do konce trvanlivosti nestihlo prodat – nikdy pod nákupní cenu.
       const tdRound = TIMED_DISC.find((r) => r.h === h);
       if (tdRound && S.timedDiscount !== false && !sea?.closed) {
-        const cands = prods.filter((p) => canTimedDisc(p, d)).map((p) => ({ p, s: smartDiscount(p, d, h) })).filter(({ p, s }) => s.pct > discPct(p));
+        const saleIds = new Set((cur.sale?.items ?? []).filter(saleLive).map((i) => i.productId));
+        const cands = prods.filter((p) => canTimedDisc(p, d) && !saleIds.has(p.id)).map((p) => ({ p, s: smartDiscount(p, d, h) })).filter(({ p, s }) => s.pct > discPct(p));
         if (cands.length) {
           const freshOn = duty.find(({ x }) => x.fresh);
           if (freshOn) {
@@ -26306,8 +26590,9 @@ function Game() {
         const workers = duty
           .map(({ x }) => x)
           .filter((x) => !busy.has(x.employeeId) && !atTill.has(x.employeeId) && (["Krabicování / doplňování", "Brigádník", "Bez pozice"].includes(x.position) || x.fresh));
+        const onSaleRack = new Set((cur.sale?.items ?? []).filter(saleLive).map((i) => i.productId));
         const todo = prods
-          .filter((p) => !tasks.some((x) => x.productId === p.id))
+          .filter((p) => !tasks.some((x) => x.productId === p.id) && !onSaleRack.has(p.id))
           .filter((p) => !(isBake(p) && ovenBroken(eqList)))
           .filter((p) => {
             const l = levelOf(p, d);
@@ -27681,6 +27966,8 @@ function Game() {
                   ? "Nárok na dovolenou, žádosti o volno, kalendář, kdo kdy chybí, a pravidla pro schvalování."
                   : activePage === "Zásoby a zboží"
                   ? "Zboží podle kategorií – co dochází, co došlo a co je prošlé. Objednávej, odepisuj a posílej lidi doplňovat."
+                  : activePage === "Slevy"
+                  ? "Slevové kategorie (název, sleva, barva cedulky, do kdy platí) a slevový regál – zboží sem dáš ze seznamu nebo přes Zebru a někdo ze směny ho přenese."
                   : activePage === "Obchod"
                   ? "3D mapa prodejny. Klikni na regál, místnost nebo značku a pošli lidi doplnit, vytřít nebo vyřešit problém. Ve stavěcím režimu si prodejnu přestavíš."
                   : activePage === "Nastavení"
@@ -27767,6 +28054,10 @@ function Game() {
                 <LeavePage leaves={leaves} setLeaves={setLeaves} employees={employees} plan={safePlan} rules={leaveRules} setRules={setLeaveRules}
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
+              ) : activePage === "Slevy" ? (
+                <SalesPage sale={sale} products={products} day={day} dateOf={dateOf} rackOk={saleRackOk} workers={saleWorkers()}
+                  onAddCat={addSaleCat} onUpdateCat={updateSaleCat} onEndCat={endSaleCat} onAdd={addToSale} onEndItem={(id) => endSaleItem(id)}
+                  onBuildRack={buildSaleRack} onOpenMap={() => setActivePage("Obchod")} />
               ) : activePage === "Zásoby a zboží" ? (
                 <StockPage ovenSlotsN={ovenSlots(equipment)} ovenList={equipment.filter((e) => e.kind === "pec")} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
                   onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, stock: stockActions, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
@@ -27837,7 +28128,7 @@ function Game() {
                   tab="Uzávěrka měsíce" setTab={setOpsTab} hideTabs
                   sheetBlock={sheetBlock} onOpenSheets={() => { setOfficeTab("Výkazy k podpisu"); setActivePage("Kancelář"); }} />
               ) : activePage === "Obchod" ? (
-                <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState} newGoods={newGoods.items}
+                <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState} newGoods={newGoods.items} saleIds={sale.items.filter((i) => i.state === "Na regálu").map((i) => i.productId)} saleTag={Object.fromEntries(sale.items.filter((i) => i.state === "Na regálu").map((i) => { const c = sale.cats.find((x) => x.id === i.catId); return [i.productId, c ? { text: `${c.name} −${c.pct} %`, ...SALE_COLORS[c.color] } : { text: "sleva", bg: "#fde047", fg: "#713f12" }]; }))}
                   waste={{ lis: papers.lis ?? 0, bales: papers.bales ?? 0, bio: papers.bio ?? 0, vzp: papers.vzp ?? 0 }} onBale={() => paperAct("waste-bale", "")}
                   bakeMess={(ops.bakeMess ?? []).map((x) => ({ id: x.id, text: BAKE_MESS_INFO[x.kind].text, icon: BAKE_MESS_INFO[x.kind].icon, tongs: x.kind === "kleště", hours: Math.max(0, absHour - x.since) }))}
                   onCleanBakery={cleanBakery}

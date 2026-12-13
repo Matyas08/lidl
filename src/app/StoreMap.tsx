@@ -33,7 +33,7 @@ export type FixKind =
   | "regal" | "mopro" | "maso" | "oz" | "akce" | "mrazak" | "pec" | "pecivo" | "kasa" | "sco" | "vykup" | "dvere"
   | "vozik" | "pucka" | "mop" | "paleta" | "skladregal" | "chladbox" | "mriz" | "kamion" | "stul" | "skrinky" | "trezor" | "tiskarna" | "lis";
 export type MapDil = { label: string; ids: string[] };
-export type MapFixture = { id: string; kind: FixKind; name: string; x: number; y: number; w: number; d: number; dily?: MapDil[]; equipIds?: string[] };
+export type MapFixture = { id: string; kind: FixKind; name: string; x: number; y: number; w: number; d: number; dily?: MapDil[]; equipIds?: string[]; sale?: boolean }; // sale = slevový regál (zboží ze slevových kategorií)
 export type StoreLayout = { v: 1; rooms: MapRoom[]; fixtures: MapFixture[] };
 
 export type DirtKind = "rozlité" | "bláto" | "rozbité" | "obaly";
@@ -732,6 +732,8 @@ export type StoreMapProps = {
   newGoods?: MapProduct[]; // nové zboží po přestavbě, které ještě nemá místo v regálu (NOVÉ ZBOŽÍ 📦)
   waste?: { lis: number; bales: number; bio: number; vzp: number }; // lis na karton a odpad (drží page.tsx – Dokumenty)
   onBale?: () => void; // vylisovat balík kartonu
+  saleIds?: string[]; // zboží ve slevovém regálu (Zboží → Slevy) – v běžném regálu se neukazuje
+  saleTag?: Record<string, { text: string; bg: string; fg: string }>; // cedulka slevové kategorie u zboží
 };
 export type PalletPins = { cold: number; dry: number; apt: number; rack: number; moving: number }; // palety k rozvozu (kilka / sklad), aptzasy, položky v regálu aptzasu, právě se veze
 export type BakeMessPin = { id: string; text: string; icon: string; tongs: boolean; hours: number };
@@ -775,10 +777,13 @@ export default function StoreMap(props: StoreMapProps) {
 
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const assigned = useMemo(() => new Set(layout.fixtures.flatMap((f) => (f.dily ?? []).flatMap((x) => x.ids))), [layout]);
+  const saleSet = useMemo(() => new Set(props.saleIds ?? []), [props.saleIds]);
   const productsOf = (f: MapFixture): MapProduct[] => {
-    if (f.dily) return f.dily.flatMap((x) => x.ids).map((id) => byId.get(id)).filter((p): p is MapProduct => !!p);
+    // Slevový regál: zboží ze slevových kategorií. Z běžných regálů se to zboží přesunulo, takže tam není.
+    if (f.sale) return (props.saleIds ?? []).map((id) => byId.get(id)).filter((p): p is MapProduct => !!p);
+    if (f.dily) return f.dily.flatMap((x) => x.ids).filter((id) => !saleSet.has(id)).map((id) => byId.get(id)).filter((p): p is MapProduct => !!p);
     const cats = FIX[f.kind].cats;
-    return cats ? products.filter((p) => cats.includes(p.category) && !assigned.has(p.id)) : [];
+    return cats ? products.filter((p) => cats.includes(p.category) && !assigned.has(p.id) && !saleSet.has(p.id)) : [];
   };
   const equipOf = (f: MapFixture): MapEquip[] => {
     const ids = f.equipIds ?? FIX[f.kind].equip ?? [];
@@ -866,8 +871,15 @@ export default function StoreMap(props: StoreMapProps) {
     const r = selRoom ?? layout.rooms.find((x) => x.kind === "plocha") ?? layout.rooms[0];
     return r ? { x: snap(r.x + r.w / 2 - 2), y: snap(r.y + r.d / 2 - 2) } : { x: 2, y: 2 };
   };
-  const addFixture = (kind: FixKind) => {
+  const addFixture = (kind0: FixKind | "sleva") => {
     const p = spot();
+    if (kind0 === "sleva") {
+      const f = F(`f-sleva-${uid().slice(0, 8)}`, "regal", p.x, p.y, 4, 2, { name: "Slevový regál", sale: true, dily: [dil("Slevy", [])] });
+      setLayout((l) => ({ ...l, fixtures: [...l.fixtures, f] }));
+      setSel({ type: "fixture", id: f.id });
+      return;
+    }
+    const kind = kind0;
     const n = layout.fixtures.filter((f) => f.kind === kind).length + 1;
     const f = F(`f-${uid().slice(0, 8)}`, kind, p.x, p.y, undefined, undefined,
       kind === "regal" ? { name: `Regál R${n}`, dily: [dil("Díl 1", []), dil("Díl 2", []), dil("Díl 3", [])] } : kind === "kasa" ? { name: `Pokladna č. ${n}` } : kind === "pec" ? { name: `Pec č. ${n}` } : {});
@@ -912,6 +924,7 @@ export default function StoreMap(props: StoreMapProps) {
 
   /* --- značky nad vybavením --- */
   const markerInfo = (f: MapFixture): Mark3D | null => {
+    if (f.sale) { const n = props.saleIds?.length ?? 0; return n ? ({ tone: "green", text: `% sleva ${n}` }) : null; }
     const eq = equipOf(f);
     if (eq.some((e) => e.broken)) return ({ tone: "red", text: eq.some((e) => e.broken && e.fixAt != null) ? "⚙ opravuje se" : "⚙ porucha" });
     if (f.kind === "sco" && state.sco.length) return ({ tone: "amber", text: `! ${state.sco.length}` });
@@ -1329,6 +1342,32 @@ function InfoPanel(p: InfoProps) {
   const eq = p.equipOf(f);
   const list = p.productsOf(f);
   const low = list.filter((x) => x.warehouse > 0 && x.shelf < x.max && (x.shelf <= Math.ceil(x.min * 1.5) || lvlOf(x, day) === "expired") && !p.taskOf(x.id));
+
+  if (f.sale) {
+    return (
+      <>
+        {back}
+        <H title={f.name} sub="Slevový regál – zboží ze slevových kategorií (Zboží → Slevy). Přidat se dá ze seznamu nebo přes Zebru." />
+        {list.length ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {list.map((x) => {
+              const t = p.saleTag?.[x.id];
+              return (
+                <div key={x.id} style={{ border: "1px solid #eaecf0", borderRadius: 8, padding: "6px 8px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>
+                    <strong style={{ fontSize: 13 }}>{x.name}</strong>
+                    {t && <span style={{ background: t.bg, color: t.fg, fontSize: 11, fontWeight: 800, padding: "2px 7px", borderRadius: 5, whiteSpace: "nowrap" }}>{t.text}</span>}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#475467", marginTop: 2 }}>{x.shelf} ks · {kc(x.price * (1 - (x.discount ? (x.discountPct ?? 0) / 100 : 0)))} místo {kc(x.price)}</div>
+                </div>
+              );
+            })}
+          </div>
+        ) : <Note>Regál je prázdný. Zboží sem dáš v Zboží → Slevy, nebo přes Zebru.</Note>}
+        <button style={{ ...BTN_SM, marginTop: 10 }} onClick={() => p.onOpenPage("Slevy")}>Otevřít Slevy</button>
+      </>
+    );
+  }
 
   if (f.kind === "regal" && f.dily) {
     return (
@@ -2073,9 +2112,9 @@ function BuildPanel({ layout, sel, selFixture, selRoom, products, assigned, newG
   layout: StoreLayout; sel: Sel; selFixture?: MapFixture; selRoom?: MapRoom; products: MapProduct[]; assigned: Set<string>;
   newGoods: MapProduct[]; onPickFixture: (id: string) => void;
   patchFix: (id: string, p: Partial<MapFixture>) => void; patchRoom: (id: string, p: Partial<MapRoom>) => void;
-  onRotate: () => void; onDelete: () => void; onAddFixture: (k: FixKind) => void; onAddRoom: (k: RoomKind) => void; onReset: () => void;
+  onRotate: () => void; onDelete: () => void; onAddFixture: (k: FixKind | "sleva") => void; onAddRoom: (k: RoomKind) => void; onReset: () => void;
 }) {
-  const [addF, setAddF] = useState<FixKind>("regal");
+  const [addF, setAddF] = useState<FixKind | "sleva">("regal");
   const [addR, setAddR] = useState<RoomKind>("sklad");
   const [newOpen, setNewOpen] = useState(true);
   // Nové zboží, které ještě v žádném dílu není (po rozložení ho page.tsx převezme do sortimentu).
@@ -2087,8 +2126,9 @@ function BuildPanel({ layout, sel, selFixture, selRoom, products, assigned, newG
       <H title="Stavěcí režim" sub="Přidávej místnosti a vybavení, táhni je myší po mřížce. Změny se ukládají hned." />
       <Sect title="Přidat vybavení">
         <div style={{ display: "flex", gap: 6 }}>
-          <select value={addF} onChange={(e) => setAddF(e.target.value as FixKind)} style={{ ...INPUT, flex: 1 }}>
+          <select value={addF} onChange={(e) => setAddF(e.target.value as FixKind | "sleva")} style={{ ...INPUT, flex: 1 }}>
             {(Object.keys(FIX) as FixKind[]).filter((k) => FIX[k].build).map((k) => <option key={k} value={k}>{FIX[k].name}</option>)}
+            <option value="sleva">Slevový regál</option>
           </select>
           <button style={BTN_PRI} onClick={() => onAddFixture(addF)}>Přidat</button>
         </div>
@@ -2147,7 +2187,8 @@ function BuildPanel({ layout, sel, selFixture, selRoom, products, assigned, newG
           <div style={{ marginTop: 6 }}>{size(f.w, f.d, (w, d) => patchFix(f.id, { w, d }))}</div>
           {tools}
         </Sect>
-        {f.kind === "regal" && (waiting.length > 0 || newGoods.length > 0) && (
+        {f.sale && <Note>Slevový regál – zboží do něj přidáváš v Zboží → Slevy nebo přes Zebru, ne tady.</Note>}
+        {f.kind === "regal" && !f.sale && (waiting.length > 0 || newGoods.length > 0) && (
           <div style={{ marginTop: 12, border: "2px solid #fedf89", background: "#fffcf0", borderRadius: 10, padding: 8 }}>
             <button onClick={() => setNewOpen((o) => !o)} style={{ ...BTN, width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", background: "#fef0c7", borderColor: "#fedf89", color: "#7a4a03", fontWeight: 800 }}>
               <span>📦 NOVÉ ZBOŽÍ ({waiting.length})</span><span>{newOpen ? "▾" : "▸"}</span>
@@ -2171,7 +2212,7 @@ function BuildPanel({ layout, sel, selFixture, selRoom, products, assigned, newG
             ) : <Note>Všechno nové zboží je rozložené 👍</Note>)}
           </div>
         )}
-        {f.kind === "regal" && (
+        {f.kind === "regal" && !f.sale && (
           <Sect title={`Díly regálu (${f.dily?.length ?? 0})`}>
             <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
               <button style={BTN_SM} disabled={(f.dily?.length ?? 0) >= 6} onClick={() => setDily([...(f.dily ?? []), dil(`Díl ${(f.dily?.length ?? 0) + 1}`, [])])}>＋ Přidat díl</button>
@@ -2219,7 +2260,7 @@ function BuildPanel({ layout, sel, selFixture, selRoom, products, assigned, newG
           <div style={{ fontWeight: 800, color: "#7a4a03", fontSize: 13.5 }}>📦 NOVÉ ZBOŽÍ – čeká na místo ({waiting.length})</div>
           <Note>Vyber regál a v kategorii NOVÉ ZBOŽÍ 📦 ho rozlož do dílů.</Note>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-            {layout.fixtures.filter((x) => x.kind === "regal").map((x) => <button key={x.id} style={BTN_SM} onClick={() => onPickFixture(x.id)}>{x.name}</button>)}
+            {layout.fixtures.filter((x) => x.kind === "regal" && !x.sale).map((x) => <button key={x.id} style={BTN_SM} onClick={() => onPickFixture(x.id)}>{x.name}</button>)}
           </div>
           <div style={{ fontSize: 12, color: "#475467", marginTop: 6 }}>{waiting.map((x) => x.name).join(" · ")}</div>
         </div>

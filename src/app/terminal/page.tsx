@@ -55,6 +55,7 @@ const K_RAW = {
   map: "sms-store-map-v1", // mapa prodejny: denik teplot HACCP (zapisuje hra)
   layout: "sms-store-layout-v1", // rozložení prodejny (regály) – „Kde to je?“
   papers: "sms-papers-v1", // papírování (zapisuje hra) – stažení výrobků z prodeje (recall)
+  sale: "sms-sale-cats-v1", // slevové kategorie a slevový regál (zapisuje hra; terminál posílá „discount“ s ref sale:<kategorie>)
 };
 const K = Object.fromEntries(Object.entries(K_RAW).map(([k, v]) => [k, keyFor(v)])) as typeof K_RAW;
 const USER_KEY = "sms-terminal-user";
@@ -386,8 +387,10 @@ const STOCK_TYPES: ActType[] = ["restock", "bake", "writeoff", "count", "discoun
 /*  Synchronizace s databází                                           */
 /* ================================================================== */
 type HaccpRec = { unit: string; slot: string; value: number; by: string; time: string };
-type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops; labels: Record<string, number>; sales: Record<string, Record<string, number>>; haccp: Record<string, HaccpRec[]>; layout: unknown; recalls: TRecall[] };
-const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {}, labels: {}, sales: {}, haccp: {}, layout: null, recalls: [] };
+type Snap = { products: Product[]; employees: Employee[]; plan: Shift[]; dayPlans: Record<string, Shift[]>; start: string | null; equipment: Equip[]; stockTasks: StockTask[]; applied: string[]; sim: TAction[]; info: Info | null; ops: Ops; labels: Record<string, number>; sales: Record<string, Record<string, number>>; haccp: Record<string, HaccpRec[]>; layout: unknown; recalls: TRecall[]; sale: TSale };
+type TSale = { cats: { id: string; name: string; pct: number; color: string; active: boolean }[]; items: { productId: string; catId: string; state: string }[] };
+const SALE_BG: Record<string, [string, string]> = { "žlutá": ["#fde047", "#713f12"], "oranžová": ["#fdba74", "#7c2d12"], "červená": ["#fca5a5", "#7f1d1d"], "zelená": ["#86efac", "#14532d"], "modrá": ["#93c5fd", "#1e3a8a"], "růžová": ["#f9a8d4", "#831843"] };
+const EMPTY: Snap = { products: [], employees: [], plan: [], dayPlans: {}, start: null, equipment: [], stockTasks: [], applied: [], sim: [], info: null, ops: {}, labels: {}, sales: {}, haccp: {}, layout: null, recalls: [], sale: { cats: [], items: [] } };
 const obj = <T,>(x: unknown, fallback: T): T => (x && typeof x === "object" && !Array.isArray(x) ? (x as T) : fallback);
 
 const mergeActions = (a: TAction[], b: TAction[]): TAction[] => {
@@ -443,6 +446,7 @@ function useSync() {
         haccp: obj<Record<string, HaccpRec[]>>(obj<{ haccp?: unknown }>(get(K.map), {}).haccp, {}),
         layout: get(K.layout) ?? null,
         recalls: arr<TRecall>(obj<{ recalls?: unknown }>(get(K.papers), {}).recalls),
+        sale: { cats: arr<TSale["cats"][number]>(obj<{ cats?: unknown }>(get(K.sale), {}).cats), items: arr<TSale["items"][number]>(obj<{ items?: unknown }>(get(K.sale), {}).items) },
       });
       // Úkony a záznamy: sloučit, co má toto zařízení, s tím, co je v databázi (jiný terminál mohl přidat své).
       const remoteA = arr<TAction>(get(K.actions));
@@ -1384,6 +1388,33 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
                 <div style={{ fontWeight: 700, marginTop: 8, color: C.green }}>{!s.max ? "Sleva by šla pod nákupní cenu – nezlevňuj." : cur >= s.max ? `Už zlevněno na maximum bez ztráty (−${s.max} %).` : "Prodá se i bez slevy – nezlevňuj."}</div>
               )}
               {s.max > 0 && s.max > Math.max(cur, s.pct) && <Btn kind="ghost" style={{ width: "100%", marginTop: 8 }} onClick={() => setPrinted({ id: p.id, pct: s.max })}>🖨 Maximum bez ztráty −{s.max} %</Btn>}
+            </div>
+          );
+        })()}
+        {!pr && left >= 0 && canDiscount(ctx.role) && p.shelf > 0 && (() => {
+          const cats = ctx.snap.sale.cats.filter((c) => c.active);
+          const inRack = ctx.snap.sale.items.find((i) => i.productId === p.id && ["Přesouvá se", "Čeká na člověka", "Na regálu"].includes(i.state));
+          if (!cats.length) return null;
+          return (
+            <div style={S.card}>
+              <div style={S.h2}>🏷 Do slevového regálu</div>
+              {inRack ? <div style={{ ...S.small, marginTop: 4, color: C.green, fontWeight: 700 }}>Už je ve slevovém regálu ({ctx.snap.sale.cats.find((c) => c.id === inRack.catId)?.name ?? "sleva"}).</div> : (
+                <>
+                  <div style={{ ...S.small, margin: "4px 0 8px" }}>Vyber kategorii, nalep cedulku a přenes všech {p.shelf} ks do slevového regálu.</div>
+                  {cats.map((c) => {
+                    const [bg, fg] = SALE_BG[c.color] ?? ["#fde047", "#713f12"];
+                    return (
+                      <Btn key={c.id} style={{ width: "100%", marginTop: 6, background: bg, color: fg, border: `2px solid ${fg}` }}
+                        onClick={() => {
+                          const price = Math.round(p.price * (1 - c.pct / 100) * 100) / 100;
+                          ctx.act("discount", ok ? "scan" : "none", { ...pInfo(p), qty: c.pct, reason: `slevový regál – ${c.name}`, ref: `sale:${c.id}` });
+                          ctx.act("label", ok ? "scan" : "none", { ...pInfo(p), qty: price, note: `cedulka ${c.color}` });
+                          ctx.toast(`${p.name} → slevový regál (${c.name} −${c.pct} %)`, "ok"); setSel(null);
+                        }}>{c.name} −{c.pct} % · {kc(p.price * (1 - c.pct / 100))}</Btn>
+                    );
+                  })}
+                </>
+              )}
             </div>
           );
         })()}
