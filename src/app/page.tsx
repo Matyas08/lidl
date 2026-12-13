@@ -1920,7 +1920,14 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     { label: "Brigádníci (DPP / DPČ)", list: people.filter((e) => !e.role && !e.guestOf && isBrigadnik(e)) },
     { label: "Půjčení z jiných prodejen", list: people.filter((e) => !!e.guestOf && !e.external) },
     { label: "Externisté", list: people.filter((e) => !!e.external) },
-  ].map((g) => ({ ...g, list: [...g.list].sort((a, b) => { const sur = (n: string) => n.trim().split(" ").slice(-1)[0]; return sur(a.name).localeCompare(sur(b.name), "cs") || a.name.localeCompare(b.name, "cs"); }) })).filter((g) => g.list.length);
+  ].map((g) => ({ ...g, list: [...g.list].sort((a, b) => {
+    // Podle pozice: nejdřív funkce (manažer → zástupkyně → vedoucí → zástupci), pak pracovní pozice, nakonec příjmení.
+    const ROLE_RANK: Record<string, number> = { "Manažer prodejny": 0, "Zástupce manažera": 1, "Vedoucí směny": 2, "Zástupce vedoucího": 3, "Oblastní manažer": 4 };
+    const rr = (e: Employee) => (e.role ? ROLE_RANK[e.role] ?? 5 : 6);
+    const pr = (e: Employee) => { const i = e.position ? positionOrder(e.position) : -1; return i < 0 ? 99 : i; };
+    const sur = (n: string) => n.trim().split(" ").slice(-1)[0];
+    return rr(a) - rr(b) || pr(a) - pr(b) || sur(a.name).localeCompare(sur(b.name), "cs") || a.name.localeCompare(b.name, "cs");
+  }) })).filter((g) => g.list.length);
 
   const range = `${dateOf(days[0])} – ${dateOf(days[days.length - 1])}`;
   const Head = ({ title }: { title: string }) => (
