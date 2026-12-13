@@ -9156,8 +9156,9 @@ function BakeryPanel({ products, day, hour, woList, stats, plan, onApplyPlan, fr
 
 const STOCK_COLS = "minmax(180px, 1.8fr) minmax(140px, 1.3fr) minmax(140px, 1.3fr) minmax(110px, 1fr) minmax(120px, 1fr) minmax(260px, 2.1fr)";
 
-function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS = OVEN_PER }: {
+function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS = OVEN_PER, ovens = [] }: {
   slots?: number; // kolik druhů se vejde do všech funkčních pecí najednou
+  ovens?: { id: string; name: string; broken: boolean; fixAt?: number; fixBy?: string; fault?: string }[]; // všechny pece a jejich stav
   products: Product[];
   tasks: StockTask[];
   employees: Employee[];
@@ -9184,13 +9185,23 @@ function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
         <span style={{ width: 36, height: 36, borderRadius: 10, background: "#c2410c", color: "#fff", display: "grid", placeItems: "center", fontWeight: 800 }}>◐</span>
         <div style={{ flex: 1, minWidth: 200 }}>
-          <strong style={{ display: "block", fontSize: 16, color: "#101828" }}>Pekárna – pec</strong>
+          <strong style={{ display: "block", fontSize: 16, color: "#101828" }}>Pekárna – {ovens.length > 1 ? `pece (${ovens.length})` : "pec"}</strong>
           <small style={{ color: "#667085" }}>Najednou se vejdou {OVEN_SLOTS} {OVEN_SLOTS >= 5 || OVEN_SLOTS === 0 ? "druhů" : "druhy"} pečiva ({OVEN_PER} na každou funkční pec). Péct smí jen lidé se zaměřením Pekárna.</small>
         </div>
         <span style={{ fontWeight: 800, color: free ? "#067647" : "#b42318", background: "#fff", border: "1px solid #fed7aa", borderRadius: 20, padding: "3px 12px", fontSize: 13 }}>
           V peci {inOven.length}/{OVEN_SLOTS}
         </span>
       </div>
+      {ovens.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+          {ovens.map((o) => (
+            <span key={o.id} title={o.broken ? `${o.fault ?? "porucha"}${o.fixBy ? ` · opravuje ${o.fixBy}` : " – zavolej servis nebo Martina (mapa / Vybavení prodejny)"}` : "funguje – 4 místa"}
+              style={{ fontSize: 12.5, fontWeight: 700, borderRadius: 20, padding: "3px 10px", border: `1px solid ${o.broken ? "#fda29b" : "#abefc6"}`, background: o.broken ? "#fef3f2" : "#ecfdf3", color: o.broken ? "#b42318" : "#067647" }}>
+              {o.broken ? "⚙" : "✓"} {o.name} · {o.broken ? (o.fixAt != null ? "opravuje se" : "porucha – 4 místa mimo provoz") : "4 místa"}
+            </span>
+          ))}
+        </div>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, Math.min(OVEN_PER, OVEN_SLOTS))}, minmax(0, 1fr))`, gap: 8, marginBottom: 12 }}>
         {Array.from({ length: OVEN_SLOTS }, (_, i) => {
           const t = inOven[i];
@@ -9291,9 +9302,10 @@ function AwayPanel({ list, dateOf, onConfirm, onOrder }: {
   );
 }
 
-function StockPage({ ovenSlotsN, palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, away, onConfirmAway, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
   order: OrderBits;
   ovenSlotsN?: number;
+  ovenList?: { id: string; name: string; broken: boolean; fixAt?: number; fixBy?: string; fault?: string }[];
   pecBags?: Record<string, PecBagDay>;
   palUi?: PalUi;
   bakeMess?: BakeMess[];
@@ -9456,7 +9468,7 @@ function StockPage({ ovenSlotsN, palUi, bakeMess, onCleanBakery, pecBags, order,
               );
             })}
           </div>
-          <OvenPanel products={products} tasks={tasks} employees={employees} day={day} actions={actions} slots={ovenSlotsN} />
+          <OvenPanel products={products} tasks={tasks} employees={employees} day={day} actions={actions} slots={ovenSlotsN} ovens={ovenList} />
           {bakeDay}
           <BakeryPanel products={products} day={day} hour={hour} woList={woList} stats={bakeStats} plan={bakePlan} onApplyPlan={onApplyBakePlan} freshName={freshName} eveningOn={eveningOn} onEvening={onEvening} />
         </>
@@ -27450,7 +27462,7 @@ function Game() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage ovenSlotsN={ovenSlots(equipment)} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
+                <StockPage ovenSlotsN={ovenSlots(equipment)} ovenList={equipment.filter((e) => e.kind === "pec")} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
                   onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, stock: stockActions, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   away={awayRestocks} onConfirmAway={confirmAway}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
