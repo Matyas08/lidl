@@ -12296,11 +12296,12 @@ function SkillRadar({ progress, focus }: { progress: Record<keyof Skills, number
   );
 }
 
-function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns, onAssign, onExtend, onDecide, onNominate, onRemoveTrainer, att, onFocus, ext = [], onExtRespond, onExtDecline }: {
+function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns, onAssign, onExtend, onDecide, onNominate, onRemoveTrainer, att, onFocus, ext = [], onExtRespond, onExtDecline, onExtUndo }: {
   onExtend: (traineeId: string, extraDays: number) => void;
   ext?: ExtTrain[];
   onExtRespond?: (id: string, days: number) => void;
   onExtDecline?: (id: string) => void;
+  onExtUndo?: (id: string) => void;
   onFocus: (employeeId: string, f: Focus, on: boolean) => void;
   staff: Employee[];
   day: number;
@@ -12443,7 +12444,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
                       ))}
                     </select>
                     <button className="trn-btn-sm" onClick={() => onExtRespond?.(r.id, n)}>{n === r.days ? "Souhlasím" : `Navrhnout ${n} ${czPlural(n, "den", "dny", "dní")}`}</button>
-                    <button className="trn-btn-sm ghost" onClick={() => onExtDecline?.(r.id)}>Odmítnout</button>
+                    <button className="trn-btn-sm ghost" onClick={() => { if (window.confirm(`Opravdu odmítnout zaučení – ${r.name} (${short})?`)) onExtDecline?.(r.id); }}>Odmítnout</button>
                   </div>
                 )}
               </div>
@@ -12455,6 +12456,9 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
             {extDone.map((r) => (
               <div key={r.id}>
                 <b>{r.name}</b> · {r.store.replace("Prodejna ", "")} · {r.state === "Odmítnuto" ? "odmítnuto" : r.state === "Přijato" ? `u nás ${dateOf(r.start)}–${dateOf(r.start + r.days - 1)}` : `hotovo (${r.avg ?? 0} %) – vrátil(a) se`}
+                {r.state === "Odmítnuto" && r.start > day && onExtUndo && (
+                  <button className="trn-btn-sm" style={{ marginLeft: 8 }} onClick={() => onExtUndo(r.id)}>↩ Vrátit zpět</button>
+                )}
               </div>
             ))}
           </div>
@@ -23070,6 +23074,15 @@ function Game() {
     addEvent("◎", "gold", `Návrh zaučení: ${r.name}`, `${days} ${czPlural(days, "den", "dny", "dní")} místo ${r.days} · ${r.store.replace("Prodejna ", "")} odpovídá hned`);
     extAnswer(r, days);
   };
+  // Odmítnuto omylem: žádost se vrátí mezi otevřené (jde jen, dokud nováček nemá nastoupit).
+  const undoExt = (id: string) => {
+    const r = extTrains.find((x) => x.id === id);
+    if (!r || r.state !== "Odmítnuto" || r.start <= day) return;
+    setExtTrains((l) => l.map((x) => (x.id === id ? { ...x, state: "Nová", myDays: undefined, answerAbs: undefined } : x)));
+    officeMail(r.store, `Zaučení – ${r.name}`, `Ahoj, to odmítnutí bylo omylem, promiň. Jestli ${r.name.split(" ")[0]} ještě potřebuje zaučit, rádi ho/ji vezmeme – ozvu se hned s délkou.`);
+    addEvent("↩", "gold", `Zaučení vráceno zpět: ${r.name}`, `${r.store.replace("Prodejna ", "")} · žádost je zase otevřená`);
+    setNotice(`Žádost ${r.name} je zpátky – v Lidé → Zaučení ji teď můžeš přijmout.`);
+  };
   const declineExt = (id: string) => {
     const r = extTrains.find((x) => x.id === id);
     if (!r) return;
@@ -27493,7 +27506,7 @@ function Game() {
                 <TrainingPage staff={staff} day={day} dateOf={dateOf} apps={trainerApps}
                   lenkaAssigns={autoSettings.lenkaTrainers ?? true} setLenkaAssigns={(v) => setAutoSettings((s) => ({ ...s, lenkaTrainers: v }))}
                   onAssign={assignTrainer} onExtend={extendOnboarding} onDecide={decideTrainerApp} onNominate={nominateTrainer} onRemoveTrainer={removeTrainer} att={att} onFocus={setFocus}
-                  ext={extTrains} onExtRespond={respondExt} onExtDecline={declineExt} />
+                  ext={extTrains} onExtRespond={respondExt} onExtDecline={declineExt} onExtUndo={undoExt} />
               ) : activePage === "Reporty" ? (
                 <>
                   <ReportsPage reports={reports} reqs={reportReqs} staff={staff} day={day} absHour={absHour} dateOf={dateOf}
