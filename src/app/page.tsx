@@ -329,6 +329,9 @@ const coverageOf = (members: Member[], employees: Employee[], needs: Needs): Cov
 const missingText = (c: Coverage) => c.missing.map((x) => `${x.count}× ${x.label}`).join(", ");
 const missingCount = (c: Coverage) => c.missing.reduce((n, x) => n + x.count, 0);
 const positionOrder = (p: Position) => POSITIONS.findIndex((x) => x.name === p);
+// Zkratky funkcí do tisku: MP manažer prodejny, ZMP zástupce manažera, VS vedoucí směny, ZVS zástupce vedoucího.
+const ROLE_ABBR: Record<string, string> = { "Manažer prodejny": "MP", "Zástupce manažera": "ZMP", "Vedoucí směny": "VS", "Zástupce vedoucího": "ZVS" };
+const roleAbbr = (e: { role?: string }) => (e.role ? ROLE_ABBR[e.role] ?? "" : "");
 
 const m = (n: number, position: Position, coversCash = false): Member => ({
   employeeId: `e${n}`,
@@ -2004,7 +2007,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const projPct = proj ? Math.round((proj.v / proj.max) * 100) : 0;
                       return (
                         <tr key={e.id}>
-                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role ? "" : " · "}${uvazekOf(e)} h/týd.` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
+                          <td className="who">{short(e.name)}{roleAbbr(e) && <b style={{ marginLeft: 3, fontSize: 8, padding: "0 3px", border: "1px solid #9ca3af", borderRadius: 3 }}>{roleAbbr(e)}</b>}<small>{isBrigadnik(e) ? e.contract : e.role ? "" : "HPP"}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role ? "" : " · "}${uvazekOf(e)} h/týd.` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
                             {proj && <small style={{ display: "block", fontWeight: projPct >= LIMIT_WARN ? 700 : 400, color: projPct > 100 ? "#b42318" : projPct >= LIMIT_WARN ? "#b54708" : "#667085" }}>{projPct > 100 ? "⛔ " : projPct >= LIMIT_WARN ? "⚠ " : ""}{proj.txt}</small>}
                           </td>
                           {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{"own" in c && c.own ? "*" : ""}</span> : c.t}</td>)}
@@ -2035,7 +2038,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <div className="legend">
               {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
               <span><b>D</b> dovolená</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
-              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>z …</b> u hodin = fond podle úvazku (úvazek × týdny v měsíci), červeně = nad úvazek</span>
+              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>MP</b> manažer prodejny · <b>ZMP</b> zástupce manažera · <b>VS</b> vedoucí směny · <b>ZVS</b> zástupce vedoucího</span><span><b>z …</b> u hodin = fond podle úvazku (úvazek × týdny v měsíci), červeně = nad úvazek</span>
             </div>
             <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
           </div>
@@ -2133,7 +2136,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                   let hours = 0;
                   return (
                     <tr key={e.id}>
-                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}{e.contract === "HPP" && !e.external && !e.guestOf ? ` · úvazek ${uvazekOf(e)} h` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
+                      <td className="who">{e.name}{roleAbbr(e) && <b style={{ marginLeft: 4, fontSize: 9, padding: "0 4px", border: "1px solid #9ca3af", borderRadius: 3 }}>{roleAbbr(e)}</b>}<small>{e.external ? "externista · oblastní manažer" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : e.role ?? e.contract}{e.contract === "HPP" && !e.external && !e.guestOf ? ` · úvazek ${uvazekOf(e)} h` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
                       {days.map((d) => {
                         const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
                         const st = staffOf(d).find((x) => x.id === e.id) ?? e;
@@ -2162,6 +2165,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <span><span className="code M">M</span> mezisměna</span>
             <span><span className="code O">O</span> odpolední</span>
             <span><b>–</b> volno</span>
+            <span><b>MP</b> manažer prodejny · <b>ZMP</b> zástupce manažera · <b>VS</b> vedoucí směny · <b>ZVS</b> zástupce vedoucího</span>
             <span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span>
           </div>
           <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
