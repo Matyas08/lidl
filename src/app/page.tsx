@@ -55,6 +55,7 @@ type Employee = {
   name: string;
   contract: Contract;
   salary: number; // HPP: měsíční mzda
+  hoursWeek?: number; // HPP: úvazek v hodinách týdně (20 / 30 / 40) – bez hodnoty = 40 h (plný úvazek)
   status: Status;
   performance: number;
   rate?: number; // DPP / DPČ: hodinová sazba
@@ -84,7 +85,7 @@ type Employee = {
   resign?: Resignation; // podaná výpověď (běží výpovědní lhůta)
   focus?: Focus[]; // zaměření: jen tito lidé smí na pekárnu / dělat specialistu čerstvosti
   history?: { day: number; text: string }[];
-  contractDoc?: { contract: Contract; amount: number; position?: Position; role?: Role; day: number }; // podepsaná smlouva při nástupu
+  contractDoc?: { contract: Contract; amount: number; position?: Position; role?: Role; day: number; hoursWeek?: number }; // podepsaná smlouva při nástupu
   contractUntil?: number; // brigádník: dohoda platí do tohoto dne (jinak do 31. 12. roku nástupu)
   renewal?: Renewal; // prodloužení dohody: odpověď z WhatsAppu a rozhodnutí manažera
 };
@@ -101,6 +102,10 @@ const STATUSES: Status[] = ["Aktivní", "Dovolená", "Nemoc", "Volno", "Výpomoc
 // Limity podle zákoníku práce (ověř aktuální znění): DPP max. 300 h za rok u jednoho zaměstnavatele,
 // DPČ max. v průměru 20 h týdně (zákon dovoluje vyrovnání až za 52 týdnů – tady hlídáme poslední 4 týdny).
 const DPP_YEAR_LIMIT = 300;
+// Úvazky HPP (hodin týdně). Výchozí je plný úvazek 40 h – platí i pro všechny, kdo úvazek zadaný nemají.
+const UVAZKY = [40, 30, 20] as const;
+const FULL_WEEK = 40;
+const uvazekOf = (e: { contract: Contract; hoursWeek?: number }) => (e.contract === "HPP" ? e.hoursWeek ?? FULL_WEEK : 0);
 const DPC_WEEK_LIMIT = 20;
 const GAME_YEAR = 360; // herní rok = 12 měsíců po 30 dnech
 const DAY_SHORT = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"];
@@ -3328,7 +3333,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const lead = pos === "Vedení směny" || pos === "Manažer prodejny";
     const text = (e: Employee) => {
       const other = shiftOfMember(e.id);
-      return `${e.external ? "EXT · " : ""}${e.name} · ${lead && e.role ? e.role : e.contract}${e.external ? " · externista" : e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
+      return `${e.external ? "EXT · " : ""}${e.name} · ${lead && e.role ? e.role : e.contract}${e.external ? " · externista" : e.guestOf ? ` · ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}${obText(e)}${offDay(e) ? ` · obvykle chodí ${daysText(workDaysOf(e))}` : ""}${brigCheck && e.contract === "HPP" && !e.guestOf && !e.external ? (() => { const c = brigCheck(e, s); return c.note ? ` · ${(c.pct ?? 0) > 100 ? "🟠 " : ""}${c.note}` : ""; })() : ""}${brigCheck && isBrigadnik(e) && !e.guestOf ? (() => { const c = brigCheck(e, s); return ` · ${c.pct != null && c.pct >= LIMIT_DANGER ? "🔴 " : c.pct != null && c.pct >= LIMIT_WARN ? "🟠 " : ""}${c.note}${c.pct != null ? ` (${c.pct} %)` : ""}`; })() : ""}${other && other.id !== s.id ? ` (teď ${other.name})` : ""}`;
     };
     return (
       <div key={k} className={`pln-slot${mini ? " mini" : ""}`} title={mini ? label.replace("…", "") : undefined}>
@@ -4363,7 +4368,7 @@ function makeCandidate(day: number, lead = Math.random() < 0.15): Candidate {
   };
 }
 
-type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[]; role?: LeadRole; startDay?: number; early?: boolean }; // startDay = den nástupu, early = dřív, než může
+type Offer = { contract: Contract; amount: number; position: Position; trainingIds: string[]; workDays?: number[]; role?: LeadRole; startDay?: number; early?: boolean; hoursWeek?: number }; // startDay = den nástupu, early = dřív, než může
 
 function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, day, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, nameOf }: {
   day: number;
@@ -4382,6 +4387,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
   const [openId, setOpenId] = useState<string | null>(null);
   const [contract, setContract] = useState<Contract>("HPP");
   const [amount, setAmount] = useState("");
+  const [hoursWeek, setHoursWeek] = useState<number>(FULL_WEEK);
   const [position, setPosition] = useState<Position>("Krabicování / doplňování");
   const [chosen, setChosen] = useState<string[]>([]);
   const [role, setRole] = useState<LeadRole | "">("");
@@ -4452,6 +4458,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
     setOpenId(c.id);
     setContract(c.contract);
     setAmount(String(c.expected));
+    setHoursWeek(FULL_WEEK);
     setPosition(c.position);
     setRole(c.wantsRole ?? "");
     setChosen(trainings.filter((t) => t.mandatory).map((t) => t.id));
@@ -4464,7 +4471,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
     if (!Number.isFinite(n) || n <= 0) return;
     const asLead = contract === "HPP" && role ? role : undefined;
     if (asLead && c.interview?.state !== "Proběhl") return;
-    onOffer(c.id, { contract, amount: n, position: asLead ? "Vedení směny" : position, trainingIds: chosen, workDays: contract === "HPP" ? undefined : c.workDays ?? [0, 2, 4], role: asLead, startDay: Math.max(day, startDay), early: startDay < earliest(c) });
+    onOffer(c.id, { contract, amount: n, position: asLead ? "Vedení směny" : position, trainingIds: chosen, workDays: contract === "HPP" ? undefined : c.workDays ?? [0, 2, 4], role: asLead, startDay: Math.max(day, startDay), early: startDay < earliest(c), hoursWeek: contract === "HPP" ? hoursWeek : undefined });
     setOpenId(null);
   };
 
@@ -4488,7 +4495,8 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
       {candidates.length === 0 && <div className="empty-employees">Zatím nikdo neposlal životopis. Počkej, nebo podej inzerát.</div>}
       {candidates.filter((c) => (filter === "lead" ? !!c.wantsRole : filter === "other" ? !c.wantsRole : true)).map((c) => {
         const isOpen = openId === c.id;
-        const ratioPreview = c.expected ? Math.round((Number(amount) / c.expected) * 100) : 100;
+        const expFor = c.expected * (contract === "HPP" && c.contract === "HPP" ? hoursWeek / FULL_WEEK : 1); // HPP na kratší úvazek čeká poměrnou mzdu
+        const ratioPreview = expFor ? Math.round((Number(amount) / expFor) * 100) : 100;
         return (
           <div className="crew-block" key={c.id} style={c.wantsRole ? { borderLeft: "4px solid #1d4ed8" } : undefined}>
             <div className="add-row">
@@ -4590,6 +4598,18 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
                     <option>HPP</option><option>DPP</option><option>DPČ</option>
                   </select>
                 </label>
+                {contract === "HPP" && (
+                  <label>Úvazek
+                    <select value={hoursWeek} onChange={(e) => {
+                      const h = Number(e.target.value);
+                      // Mzda se přepočítá poměrně k úvazku – pak ji můžeš ještě upravit.
+                      if (c.contract === "HPP") setAmount(String(Math.round((c.expected * h) / FULL_WEEK / 100) * 100));
+                      setHoursWeek(h);
+                    }}>
+                      {UVAZKY.map((h) => <option key={h} value={h}>{h} h týdně{h === FULL_WEEK ? " (plný)" : ""}</option>)}
+                    </select>
+                  </label>
+                )}
                 <label>{contract === "HPP" ? "Měsíční mzda v Kč" : "Hodinová sazba v Kč"}
                   <input type="number" min="1" value={amount} onChange={(e) => setAmount(e.target.value)} required />
                 </label>
@@ -4657,9 +4677,9 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
 /* ---------- Pracovní smlouva / dohoda pro nově nastupující ---------- */
 // Zaměstnavatel je vymyšlená firma (ve hře nepoužíváme skutečné značky).
 const EMPLOYER = { name: "Jihočeský diskont s.r.o.", ico: "123 45 678", seat: "Pražská tř. 12, 370 04 České Budějovice" };
-type ContractTerms = { contract: Contract; amount: number; position?: Position; role?: Role; day: number };
+type ContractTerms = { contract: Contract; amount: number; position?: Position; role?: Role; day: number; hoursWeek?: number };
 const termsNow = (e: Employee): ContractTerms => ({
-  contract: e.contract, amount: e.contract === "HPP" ? e.salary : e.rate ?? DEFAULT_RATE, position: e.position, role: e.role, day: e.hiredDay ?? 1,
+  contract: e.contract, amount: e.contract === "HPP" ? e.salary : e.rate ?? DEFAULT_RATE, position: e.position, role: e.role, day: e.hiredDay ?? 1, hoursWeek: e.contract === "HPP" ? uvazekOf(e) : undefined,
 });
 const fullDate = (d: number) => {
   const x = GAME_START_MS == null ? null : new Date(GAME_START_MS + (d - 1) * 86400000 + 43200000);
@@ -4686,6 +4706,7 @@ function ContractView({ employee, onClose }: { employee: Employee; onClose: () =
   const changes: string[] = [];
   if (now.contract !== t.contract) changes.push(`typ úvazku: ${t.contract} → ${now.contract}`);
   if (job(now) !== job(t)) changes.push(`druh práce: ${job(t)} → ${job(now)}`);
+  if (now.contract === "HPP" && (now.hoursWeek ?? FULL_WEEK) !== (t.contract === "HPP" ? t.hoursWeek ?? FULL_WEEK : -1)) changes.push(`týdenní pracovní doba: ${now.hoursWeek ?? FULL_WEEK} hodin`);
   if (now.amount !== t.amount) changes.push(now.contract === "HPP" ? `měsíční mzda: ${money(now.amount)} hrubého` : `hodinová odměna: ${money(now.amount)} hrubého`);
   const lastChange = [...(employee.history ?? [])].reverse().find((h) => h.text.startsWith("Změna"))?.day ?? t.day;
   const lead = t.role === "Vedoucí směny" || t.role === "Zástupce vedoucího" || t.role === "Zástupce manažera" || t.role === "Manažer prodejny";
@@ -4734,7 +4755,7 @@ function ContractView({ employee, onClose }: { employee: Employee; onClose: () =
             <h3>3. Zkušební doba</h3>
             <p>Sjednává se zkušební doba <b>{lead ? "6 měsíců" : "3 měsíce"}</b> ode dne nástupu{lead ? " (vedoucí zaměstnanec)" : ""}.</p>
             <h3>4. Pracovní doba</h3>
-            <p>Stanovená týdenní pracovní doba je 40 hodin. Rozvržení do směn určuje zaměstnavatel rozpisem směn, a to i nerovnoměrně.</p>
+            <p>{(t.hoursWeek ?? FULL_WEEK) < FULL_WEEK ? <>Sjednává se kratší pracovní doba <b>{t.hoursWeek} hodin týdně</b>.</> : <>Stanovená týdenní pracovní doba je <b>40 hodin</b> (plný úvazek).</>} Rozvržení do směn určuje zaměstnavatel rozpisem směn, a to i nerovnoměrně.</p>
             <h3>5. Mzda</h3>
             <p>Měsíční mzda činí <b>{money(t.amount)} hrubého</b>. Mzda je splatná do 15. dne následujícího měsíce na účet zaměstnance.</p>
             <h3>6. Dovolená a výpovědní doba</h3>
@@ -4780,7 +4801,7 @@ function ContractView({ employee, onClose }: { employee: Employee; onClose: () =
   );
 }
 
-type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[]; role?: LeadRole; startDay?: number };
+type HireData = { name: string; contract: Contract; amount: number; position: Position; performance?: number; skills?: Skills; trainingQueue?: string[]; workDays?: number[]; role?: LeadRole; startDay?: number; hoursWeek?: number };
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
@@ -5655,6 +5676,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
   const pay = payRow(employee, monthOf(day), att, day);
   const [editContract, setEditContract] = useState<Contract>(employee.contract);
   const [editAmount, setEditAmount] = useState(String(employee.contract === "HPP" ? employee.salary : rateOf(employee)));
+  const [editHours, setEditHours] = useState<number>(employee.hoursWeek ?? FULL_WEEK);
   const [editPosition, setEditPosition] = useState<Position>(employee.position ?? member?.position ?? "Krabicování / doplňování");
   const [editRole, setEditRole] = useState<string>(employee.role ?? "");
   const [showContract, setShowContract] = useState(false);
@@ -5680,6 +5702,8 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
     if (editPosition !== (employee.position ?? member?.position)) notes.push(`pozice → ${editPosition}`);
     if (editContract === "HPP") {
       change.salary = amount;
+      change.hoursWeek = editHours;
+      if (editHours !== (employee.contract === "HPP" ? uvazekOf(employee) : -1)) notes.push(`úvazek ${editHours} h týdně`);
       if (amount !== employee.salary || editContract !== employee.contract) notes.push(`mzda ${money(amount)} měsíčně`);
     } else {
       change.rate = amount;
@@ -5849,6 +5873,19 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
               <option>HPP</option><option>DPP</option><option>DPČ</option>
             </select>
           </label>
+          {editContract === "HPP" && (
+            <label>Úvazek
+              <select value={editHours} onChange={(e) => {
+                const h = Number(e.target.value);
+                // Mzda se přepočítá poměrně – pak ji můžeš ještě ručně upravit.
+                const base = Number(editAmount) || employee.salary || 28000;
+                setEditAmount(String(Math.round((base * h) / editHours / 100) * 100));
+                setEditHours(h);
+              }}>
+                {UVAZKY.map((h) => <option key={h} value={h}>{h} h týdně{h === FULL_WEEK ? " (plný)" : ""}</option>)}
+              </select>
+            </label>
+          )}
           <label>{editContract === "HPP" ? "Měsíční mzda v Kč" : "Hodinová sazba v Kč"}
             <input type="number" min="1" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} required />
           </label>
@@ -9564,8 +9601,8 @@ const DEFAULT_COSTS: CostItem[] = [
   { id: "c7", name: "Servis chladicích zařízení", monthly: 5000 },
 ];
 
-const rateOf = (e: Employee) => (e.contract === "HPP" ? e.salary / HPP_MONTH_HOURS : e.rate ?? DEFAULT_RATE);
-const wageLabel = (e: Employee) => (e.contract === "HPP" ? `${money(e.salary)} / měs.` : `${money(rateOf(e))} / hod.`);
+const rateOf = (e: Employee) => (e.contract === "HPP" ? e.salary / (HPP_MONTH_HOURS * uvazekOf(e) / FULL_WEEK) : e.rate ?? DEFAULT_RATE);
+const wageLabel = (e: Employee) => (e.contract === "HPP" ? `${money(e.salary)} / měs. · úvazek ${uvazekOf(e)} h` : `${money(rateOf(e))} / hod.`);
 const employedOn = (e: Employee, day: number) => (e.hiredDay ?? 1) <= day && (e.terminatedDay == null || day <= e.terminatedDay);
 const shiftHours = (s: Shift) => ((toMin(s.end) - toMin(s.start) + 1440) % 1440) / 60;
 const isTx = (x: unknown) => Array.isArray(x) && x.every((t) => t && typeof t.id === "string" && typeof t.amount === "number");
@@ -9648,6 +9685,16 @@ function LimitBar({ pct, text, compact = false }: { pct: number; text?: string; 
 }
 const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, targetDay: number | null,
   hoursOn: (d: number) => number, horizon: number): BrigCheck => {
+  // HPP: jen upozornění, kolik má v týdnu (Po–Ne) proti svému úvazku – nad úvazek to jde, ale jsou to přesčasy.
+  if (e.contract === "HPP" && !e.guestOf && !e.external) {
+    const uv = uvazekOf(e);
+    if (targetDay === null) return { issue: null, note: "" };
+    const mon = targetDay - weekdayIndex(targetDay);
+    let total = 0;
+    for (let d = mon; d < mon + 7; d++) total += d < today ? att[d]?.[e.id]?.h ?? 0 : d === targetDay ? addH : hoursOn(d);
+    total = Math.round(total * 10) / 10;
+    return { issue: null, note: `týden ${total}/${uv} h${total > uv ? " – nad úvazek" : ""}`, pct: Math.round((total / uv) * 100) };
+  }
   if (!isBrigadnik(e) || e.guestOf) return { issue: null, note: "" };
   const worked = (d: number) => att[d]?.[e.id]?.h ?? 0;
   const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -17682,7 +17729,7 @@ function Game() {
   };
 
   // Nástup: zaměstnanec se rovnou zařadí do směny, kde jeho pozice chybí, a začne se počítat do mezd.
-  const hireEmployee = ({ name, contract, amount, position, performance, skills, trainingQueue, workDays, role, startDay }: HireData) => {
+  const hireEmployee = ({ name, contract, amount, position, performance, skills, trainingQueue, workDays, role, startDay, hoursWeek }: HireData) => {
     const id = crypto.randomUUID();
     // Den nástupu: dnes, nebo později. Do té doby nejde do směn, zaučení (HPP) začne v den nástupu.
     const start = Math.max(day, startDay ?? day);
@@ -17692,12 +17739,13 @@ function Game() {
       awaitStart: later || undefined,
       onboarding: contract === "HPP" ? startOnboarding(skills, start) : undefined,
       salary: contract === "HPP" ? amount : 0,
+      hoursWeek: contract === "HPP" ? hoursWeek ?? FULL_WEEK : undefined,
       rate: contract === "HPP" ? undefined : amount,
       role,
-      contractDoc: { contract, amount, position, role, day: start },
+      contractDoc: { contract, amount, position, role, day: start, hoursWeek: contract === "HPP" ? hoursWeek ?? FULL_WEEK : undefined },
       history: [
         { day, text: `Podepsána ${contract === "HPP" ? "pracovní smlouva" : contract === "DPP" ? "dohoda o provedení práce" : "dohoda o pracovní činnosti"}${later ? ` – nástup ${fullDate(start)}` : ""}` },
-        { day: start, text: `Nástup – ${contract}, ${contract === "HPP" ? `${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` },
+        { day: start, text: `Nástup – ${contract}, ${contract === "HPP" ? `úvazek ${hoursWeek ?? FULL_WEEK} h týdně, ${money(amount)} měsíčně` : `${money(amount)} za hodinu`}, ${role ?? position}` },
       ],
     };
     setStaff((list) => [...list, employee]);
@@ -17928,14 +17976,15 @@ function Game() {
   const offerCandidate = (candidateId: string, offer: Offer) => {
     const c = candidates.find((x) => x.id === candidateId);
     if (!c) return;
-    const ratio = offer.amount / c.expected - (offer.contract !== c.contract ? 0.05 : 0);
+    const uvF = offer.contract === "HPP" ? (offer.hoursWeek ?? FULL_WEEK) / FULL_WEEK : 1; // kratší úvazek = poměrně nižší mzda
+    const ratio = offer.amount / (c.expected * (c.contract === "HPP" ? uvF : 1)) - (offer.contract !== c.contract ? 0.05 : 0);
     const comparable = (offer.contract === "HPP") === (c.contract === "HPP");
     if (!comparable && offer.contract === "HPP" && offer.amount < 1000) {
       return setNotice("U HPP zadej měsíční mzdu, ne hodinovou sazbu.");
     }
     if (offer.role && c.interview?.state !== "Proběhl") return setNotice(`Na funkci ${offer.role.toLowerCase()} nejdřív udělej s ${c.name} pohovor (Nábor → 📅 Pohovor).`);
     const roleCut = c.wantsRole ? (!offer.role ? 0.25 : c.wantsRole === "Vedoucí směny" && offer.role === "Zástupce vedoucího" ? 0.06 : 0) : 0;
-    const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170) : (offer.amount * 170) / c.expected) - roleCut - (offer.early ? 0.05 : 0) + (c.interview?.state === "Proběhl" ? 0.05 : 0); // po pohovoru je uchazeč víc rozhodnutý
+    const effective = (comparable ? ratio : offer.contract === "HPP" ? offer.amount / (c.expected * 170 * uvF) : (offer.amount * 170) / c.expected) - roleCut - (offer.early ? 0.05 : 0) + (c.interview?.state === "Proběhl" ? 0.05 : 0); // po pohovoru je uchazeč víc rozhodnutý
     if (effective < 0.85) {
       setCandidates((list) => list.filter((x) => x.id !== candidateId));
       setIvResult(c.id, "Nabídku místa odmítl(a)");
@@ -17947,7 +17996,7 @@ function Game() {
     const performance = Math.max(40, Math.min(98, Math.round(base + mood)));
     hireEmployee({
       name: c.name, contract: offer.contract, amount: offer.amount, position: offer.position,
-      performance, skills: c.skills, trainingQueue: offer.trainingIds, workDays: offer.workDays, role: offer.role, startDay: offer.startDay,
+      performance, skills: c.skills, trainingQueue: offer.trainingIds, workDays: offer.workDays, role: offer.role, startDay: offer.startDay, hoursWeek: offer.hoursWeek,
     });
     setIvResult(c.id, `Přijat(a)${offer.role ? ` jako ${offer.role.toLowerCase()}` : ""} – nástup ${fullDate(offer.startDay ?? day)}`);
     setCandidates((list) => list.filter((x) => x.id !== candidateId));
@@ -19450,7 +19499,7 @@ function Game() {
               const as = ok.includes(pos) ? pos : alt && ok.includes(alt) ? alt : null;
               return { e, as, wk: weekHrs(e, d) };
             })
-            .filter((x): x is { e: Employee; as: Position; wk: number } => !!x.as && (isBrigadnik(x.e) || x.wk + len <= 40)) // HPP: hodiny v pořádku (max 40 h týdně)
+            .filter((x): x is { e: Employee; as: Position; wk: number } => !!x.as && (isBrigadnik(x.e) || x.wk + len <= uvazekOf(x.e))) // HPP: hodiny v pořádku (podle úvazku – 40 / 30 / 20 h týdně)
             .sort((a, b) => Number(isBrigadnik(a.e)) - Number(isBrigadnik(b.e)) || a.wk - b.wk || b.e.performance - a.e.performance)[0];
           const put = (x: { e: Employee; as: Position }) => {
             const m: Member = { employeeId: x.e.id, position: x.as, coversCash: false, ...(late ? { from: late, to: s0.end } : {}) };
