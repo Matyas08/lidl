@@ -13466,7 +13466,7 @@ const DOC_GROUPS: { key: DocRow["group"]; title: string; color: string; note: st
   { key: "nevi", title: "Zatím bez odpovědi", color: "#b54708", note: "Ještě neodpověděli – zeptej se jich na WhatsAppu." },
 ];
 /* --- Papírování prodejny (Dokumenty): recall, darování, palety, odpad, nástupy, výstupy, manka, přesčasy, klíče, incidenty, rozpisy --- */
-type RecallRec = { id: string; day: number; h: number; productId: string; name: string; category: Category; batch: string; reason: string; dueH: number; state: "Nové" | "Stahuje se" | "Staženo" | "Nesplněno"; who?: string; doneH?: number; qty?: number; value?: number; share?: number }; // share = jakou část zásoby tvoří stahovaná šarže (chybí = celá)
+type RecallRec = { id: string; day: number; h: number; productId: string; name: string; category: Category; batch: string; reason: string; dueH: number; state: "Nové" | "Stahuje se" | "Staženo" | "Nesplněno"; who?: string; doneH?: number; qty?: number; value?: number; share?: number; serious?: boolean }; // share = jakou část zásoby tvoří stahovaná šarže (chybí = celá)
 // Kolik kusů tvoří stahovaná šarže a kolik zůstane na regále / ve skladu (aptzas je součást skladu – srovná se sám).
 const recallCut = (p: { shelf: number; warehouse: number }, share = 1) => {
   const total = p.shelf + p.warehouse;
@@ -13480,10 +13480,11 @@ type PalletRec = { id: string; day: number; inPal: number; inCrate: number; retP
 type WasteRec = { id: string; day: number; kind: "Karton" | "Bioodpad" | "VŽP (kafilerie)"; qty: number; unit: string; money: number; signed: boolean; by?: string };
 type OnboardRec = { id: string; empId: string; name: string; day: number; items: Record<string, boolean>; closed?: number };
 type ExitRec = { id: string; empId: string; name: string; lastDay: number; keys: boolean; items: Record<string, "ano" | "ne" | "chybí">; closed?: number; charged?: boolean };
-type MankoRec = { id: string; day: number; empId: string; name: string; amount: number; state: "K podpisu" | "Rozporováno" | "Podepsáno" | "Zrušeno"; reason?: string; recount?: boolean; deducted?: boolean };
+type MankoRec = { id: string; day: number; empId: string; name: string; amount: number; state: "K podpisu" | "Rozporováno" | "Podepsáno" | "Zrušeno" | "Prokázána krádež" | "Vyřešeno"; reason?: string; recount?: boolean; deducted?: boolean; serious?: boolean; cams?: boolean };
 type OvertimeRec = { id: string; day: number; empId: string; name: string; leader: string; extra: number; reason: string; state: "Čeká" | "Schváleno" | "Zamítnuto" };
 type KeyRec = { day: number; openBy?: string; openAt?: string; closeBy?: string; closeId?: string; closeAt?: string; alarm?: "ok" | "nezastřeženo"; solved?: string };
-type IncidentRec = { id: string; day: number; time: string; kind: "Krádež" | "Poškozené zboží" | "Agresivní zákazník" | "Ztráty a nálezy"; text: string; value: number; who: string; state: "Nový" | "Předáno policii" | "Vyřešeno na místě" | "Uschováno" | "Vydáno majiteli" | "Předáno obci" | "Odepsáno"; signed: boolean; pid?: string; qty?: number };
+type IncidentRec = { id: string; day: number; time: string; kind: "Krádež" | "Poškozené zboží" | "Agresivní zákazník" | "Ztráty a nálezy" | "Pracovní úraz" | "Napadení" | "Vloupání"; text: string; value: number; who: string; state: "Nový" | "Předáno policii" | "Vyřešeno na místě" | "Uschováno" | "Vydáno majiteli" | "Předáno obci" | "Odepsáno" | "Záznam o úrazu sepsán" | "Nahlášeno pojišťovně"; signed: boolean; pid?: string; qty?: number;
+  serious?: boolean; empId?: string; sick?: number; fined?: boolean }; // serious = vážná věc s termínem a následky
 type RosterRec = { week: number; publishedDay?: number; sig?: string[]; repub?: number };
 type IncidSeed = { id: string; day: number; h: number; text: string; value: number; who: string };
 type PapersState = {
@@ -13493,6 +13494,7 @@ type PapersState = {
   onboard?: OnboardRec[]; exits?: ExitRec[]; manko?: MankoRec[]; overtime?: OvertimeRec[];
   keys?: Record<string, KeyRec>; incidents?: IncidentRec[]; rosters?: RosterRec[];
   seenCloses?: number[]; seenIncid?: string[];
+  docSeen?: Record<string, number>; // kolik záznamů ve složce už jsi viděl (štítek NOVÉ)
 };
 const EMPTY_PAPERS: PapersState = {};
 const RECALL_REASONS = [
@@ -13500,6 +13502,23 @@ const RECALL_REASONS = [
   "nadlimitní obsah plísňových toxinů", "možná kontaminace bakterií Listeria", "chybně uvedené datum spotřeby na obalu", "nadlimitní obsah pesticidů",
 ];
 const RECALL_SUBJECT = "STAŽENÍ Z PRODEJE – ";
+// Vážný recall (zdraví zákazníků): jen 3 hodiny na stažení a vysoká pokuta.
+const SERIOUS_RECALL = /Listeria|cizího tělesa/;
+// Pracovní úrazy: [co se stalo, min. dní nemoci, max. dní]. Nad 3 dny nemoci je povinný záznam o úrazu do 5 dnů.
+const INJURIES: [string, number, number][] = [
+  ["se pořezal(a) řezákem při rozbalování kartonů", 1, 4],
+  ["uklouzl(a) na mokré podlaze u výkupu lahví a narazil(a) si záda", 3, 10],
+  ["si přiskřípl(a) prsty paleťákem", 2, 7],
+  ["dostal(a) na nohu krabici s lahvemi", 4, 12],
+  ["spadl(a) ze schůdků při doplňování horní police", 5, 14],
+  ["se spálil(a) o plech v pekárně", 1, 5],
+];
+const ASSAULTS = [
+  "Zloděj při zadržení u východu udeřil %N do obličeje a utekl.",
+  "Podnapilý zákazník napadl %N u pokladny, když mu nechtěl(a) prodat alkohol.",
+  "Zákazník do %N strčil tak, že upadl(a) na regál, a odešel.",
+];
+const INJURY_FINE = 30000, BREAKIN_DOOR = 8000;
 // E-mail od oddělení kvality k recallu – stejný výrobek a šarže jako v Dokumentech i v Zebře.
 const recallMail = (r: RecallRec): Mail => ({
   ...newMail(crypto.randomUUID(), "Centrála", `${RECALL_SUBJECT}${r.name}`, "Kontrola kvality", `Den ${r.day} · ${pad(r.h)}:00`, "Urgentní", "Nový",
@@ -13541,10 +13560,10 @@ const papersTodo = (p: PapersState, day: number, rosters: RosterRow[]): Record<P
   waste: (p.waste ?? []).filter((r) => !r.signed).length + ((p.lis ?? 0) >= 100 ? 1 : 0),
   onboard: (p.onboard ?? []).filter((r) => !r.closed && Object.values(r.items).some((v) => !v)).length,
   exit: (p.exits ?? []).filter((r) => !r.closed && day >= r.lastDay - 2).length,
-  manko: (p.manko ?? []).filter((r) => r.state === "K podpisu" || r.state === "Rozporováno").length,
+  manko: (p.manko ?? []).filter((r) => r.state === "K podpisu" || r.state === "Rozporováno" || r.state === "Prokázána krádež").length,
   overtime: (p.overtime ?? []).filter((r) => r.state === "Čeká").length,
   keys: Object.values(p.keys ?? {}).filter((k) => k.alarm === "nezastřeženo" && !k.solved).length,
-  incident: (p.incidents ?? []).filter((r) => !r.signed && r.state !== "Uschováno").length,
+  incident: (p.incidents ?? []).filter((r) => !r.signed && r.state !== "Uschováno" && r.state !== "Záznam o úrazu sepsán").length,
   roster: rosters.filter((r) => (r.publishedDay == null && day >= r.due - 3) || (r.publishedDay != null && r.changed > 0)).length,
 });
 const PAPER_FOLDERS: { id: PaperFolderId; name: string; note: string }[] = [
@@ -13584,6 +13603,7 @@ function PapersPanel({ folder, p, day, rosters, onDuty, donateNow, act }: {
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <strong>{r.name}</strong><small style={{ color: "#667085" }}>šarže {r.batch} · {r.category}</small>
               {pTag(r.state === "Staženo" ? "#067647" : r.state === "Nesplněno" ? "#b42318" : r.state === "Stahuje se" ? "#1d4ed8" : "#b54708", r.state)}
+              {r.serious && pTag("#b42318", "VÁŽNÉ – zdraví zákazníků")}
             </div>
             <small style={{ color: "#475467" }}>Důvod: {r.reason} · vyhlášeno {hTime((r.day - 1) * 24 + r.h)} · stáhnout do {hTime(r.dueH)}</small>
             <small style={{ color: "#475467" }}>{r.share != null && r.share < 1 ? "Šarže je jen část zásoby – zbytek má jinou šarži a prodává se dál." : "Stahuje se celá zásoba."} Bere se z regálu, skladu i aptzasu.</small>
@@ -13724,7 +13744,7 @@ function PapersPanel({ folder, p, day, rosters, onDuty, donateNow, act }: {
         {!list.length && empty("Žádné manko – pokladny sedí.")}
         {list.map((r) => (
           <div key={r.id} style={pCard}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}><strong>{r.name}</strong><span style={{ color: "#b42318", fontWeight: 700 }}>−{money(r.amount)}</span><small style={{ color: "#667085" }}>uzávěrka {fullDate(r.day)}</small>{pTag(r.state === "Podepsáno" ? "#067647" : r.state === "Zrušeno" ? "#475467" : r.state === "Rozporováno" ? "#b42318" : "#b54708", r.state)}{r.deducted && pTag("#b42318", "strženo ze mzdy")}</div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}><strong>{r.name}</strong><span style={{ color: "#b42318", fontWeight: 700 }}>−{money(r.amount)}</span><small style={{ color: "#667085" }}>uzávěrka {fullDate(r.day)}</small>{pTag(r.state === "Podepsáno" || r.state === "Vyřešeno" ? "#067647" : r.state === "Zrušeno" ? "#475467" : r.state === "Rozporováno" || r.state === "Prokázána krádež" ? "#b42318" : "#b54708", r.state)}{r.serious && pTag("#b42318", "VÁŽNÉ")}{r.deducted && pTag("#b42318", "strženo ze mzdy")}</div>
             {r.reason && <small style={{ color: "#475467" }}>{r.state === "Zrušeno" ? r.reason : `Pokladní nesouhlasí: „${r.reason}“`}</small>}
             {r.state === "K podpisu" && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -13732,7 +13752,8 @@ function PapersPanel({ folder, p, day, rosters, onDuty, donateNow, act }: {
                 <button style={pBtn()} onClick={() => act("manko-deduct", r.id)}>Podepsáno a strhnout ze mzdy</button>
               </div>
             )}
-            {r.state === "Rozporováno" && <div style={{ display: "flex", gap: 6 }}><button style={pBtn(true)} onClick={() => act("manko-recount", r.id)}>Přepočítat zásuvku</button><button style={pBtn()} onClick={() => act("manko-insist", r.id)}>Trvám na manku</button></div>}
+            {r.state === "Rozporováno" && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>{r.serious && !r.cams && <button style={pBtn(true)} onClick={() => act("manko-cams", r.id)}>📹 Prověřit kamery</button>}<button style={pBtn(!r.serious)} onClick={() => act("manko-recount", r.id)}>Přepočítat zásuvku</button><button style={pBtn()} onClick={() => act("manko-insist", r.id)}>Trvám na manku</button></div>}
+            {r.state === "Prokázána krádež" && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><button style={pBtn(true)} onClick={() => act("manko-fire", r.id)}>Okamžité zrušení pracovního poměru</button><button style={pBtn()} onClick={() => act("manko-warn", r.id)}>Výtka + srážka ze mzdy</button></div>}
           </div>
         ))}
       </div>
@@ -13786,15 +13807,19 @@ function PapersPanel({ folder, p, day, rosters, onDuty, donateNow, act }: {
         {!list.length && empty("Zatím klid.")}
         {list.map((r) => (
           <div key={r.id} style={pCard}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}><strong>{r.kind}</strong><small style={{ color: "#667085" }}>{fullDate(r.day)} {r.time} · zapsal(a) {r.who}</small>{pTag(r.signed ? "#067647" : "#b54708", r.state + (r.signed ? " · podepsáno" : ""))}</div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}><strong>{r.kind}</strong>{r.serious && !r.signed && pTag("#b42318", "VÁŽNÉ")}<small style={{ color: "#667085" }}>{fullDate(r.day)} {r.time} · zapsal(a) {r.who}</small>{pTag(r.signed ? "#067647" : "#b54708", r.state + (r.signed ? " · podepsáno" : ""))}</div>
+            {r.serious && !r.signed && r.state === "Nový" && <small style={{ color: "#b42318", fontWeight: 600 }}>{r.kind === "Pracovní úraz" ? `Záznam o úrazu sepiš do ${fullDate(r.day + 5)}, jinak pokuta ${money(INJURY_FINE)} od inspektorátu.` : r.kind === "Vloupání" ? `Nahlas do ${fullDate(r.day + 2)}, jinak pojišťovna nic neproplatí.` : "Oznam to policii ještě dnes – kolega čeká, že se ho zastaneš."}</small>}
             <small style={{ color: "#475467" }}>{r.text}{r.value ? ` · hodnota ${money(r.value)}` : ""}</small>
             {!r.signed && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 {r.kind === "Krádež" && r.state === "Nový" && <><button style={pBtn()} onClick={() => act("inc", r.id, "Předáno policii")}>Předáno policii</button><button style={pBtn()} onClick={() => act("inc", r.id, "Vyřešeno na místě")}>Zaplatil na místě</button></>}
                 {r.kind === "Poškozené zboží" && r.state === "Nový" && <><button style={pBtn()} onClick={() => act("inc", r.id, "Vyřešeno na místě")}>Zákazník uhradil</button><button style={pBtn()} onClick={() => act("inc", r.id, "Odepsáno")}>Odepsat</button></>}
+                {r.kind === "Pracovní úraz" && r.state === "Nový" && <button style={pBtn(true)} onClick={() => act("inc", r.id, "Záznam o úrazu sepsán")}>Sepsat záznam o úrazu</button>}
+                {r.kind === "Napadení" && r.state === "Nový" && <button style={pBtn(true)} onClick={() => act("inc", r.id, "Předáno policii")}>Oznámit policii</button>}
+                {r.kind === "Vloupání" && r.state === "Nový" && <button style={pBtn(true)} onClick={() => act("inc-insure", r.id)}>Nahlásit policii a pojišťovně</button>}
                 {r.kind === "Agresivní zákazník" && r.state === "Nový" && <><button style={pBtn()} onClick={() => act("inc", r.id, "Předáno policii")}>Volána policie</button><button style={pBtn()} onClick={() => act("inc", r.id, "Vyřešeno na místě")}>Uklidnil se, odešel</button></>}
                 {r.kind === "Ztráty a nálezy" && r.state === "Uschováno" && <><button style={pBtn()} onClick={() => act("inc", r.id, "Vydáno majiteli")}>Vydáno majiteli</button>{day - r.day >= 3 && <button style={pBtn()} onClick={() => act("inc", r.id, "Předáno obci")}>Předat obci (ztráty a nálezy)</button>}</>}
-                {r.state !== "Nový" && r.state !== "Uschováno" && <button style={pBtn(true)} onClick={() => act("inc-sign", r.id)}>Podepsat záznam</button>}
+                {r.state !== "Nový" && r.state !== "Uschováno" && r.state !== "Záznam o úrazu sepsán" && <button style={pBtn(true)} onClick={() => act("inc-sign", r.id)}>Podepsat záznam</button>}
                 <button style={pBtn()} onClick={() => printHtml(paperHtml(`Záznam o incidentu – ${r.kind}`, `${fullDate(r.day)} ${r.time}`, `<p>${r.text}</p><p>Hodnota: ${money(r.value)}</p><p>Řešení: ${r.state}</p>`, `Zapsal(a): ${r.who}`))}>🖨 Tisk</button>
               </div>
             )}
@@ -13840,12 +13865,148 @@ const folderHtml = (f: PaperFolderId, p: PapersState): string | null => {
   }
 };
 
+/* --- Živé Dokumenty: stav složek, „Čeká na tebe“, poslední dění --- */
+type DocTone = "red" | "amber" | "ok" | "idle";
+type DocLive = { text: string; tone: DocTone; bar?: number };
+const DOC_TONE: Record<DocTone, { border: string; bg: string; text: string; rank: number }> = {
+  red: { border: "#fda29b", bg: "#fff5f4", text: "#b42318", rank: 0 },
+  amber: { border: "#fec84b", bg: "#fffaeb", text: "#b54708", rank: 1 },
+  ok: { border: "#a6f4c5", bg: "#f6fef9", text: "#067647", rank: 2 },
+  idle: { border: "#e4e7ec", bg: "#f9fafb", text: "#667085", rank: 3 },
+};
+const leftTxt = (mins: number) => mins <= 0 ? "po termínu!" : mins < 60 ? `zbývá ${mins} min` : `zbývá ${Math.floor(mins / 60)} h${mins % 60 ? ` ${mins % 60} min` : ""}`;
+// Kolik záznamů složka má (pro štítek NOVÉ) – klíče, palety a rozpisy přibývají samy každý den, ty se nepočítají.
+const paperCount = (id: string, p: PapersState): number => ({
+  recall: (p.recalls ?? []).length, donate: (p.donations ?? []).length, waste: (p.waste ?? []).length, onboard: (p.onboard ?? []).length,
+  exit: (p.exits ?? []).length, manko: (p.manko ?? []).length, overtime: (p.overtime ?? []).length, incident: (p.incidents ?? []).length,
+} as Record<string, number>)[id] ?? 0;
+const paperLive = (id: PaperFolderId, p: PapersState, day: number, absH: number, minute: number, rosters: RosterRow[], don: { count: number; value: number; pickup: number }): DocLive => {
+  const nowMin = absH * 60 + minute;
+  const hourNow = absH % 24;
+  switch (id) {
+    case "recall": {
+      const open = (p.recalls ?? []).find((r) => r.state === "Nové");
+      if (open) return { tone: "red", text: `${open.serious ? "VÁŽNÝ · " : ""}${open.name} – ${leftTxt(open.dueH * 60 - nowMin)}` };
+      const run = (p.recalls ?? []).find((r) => r.state === "Stahuje se");
+      if (run) return { tone: "amber", text: `Stahuje ${run.who?.split(" ")[0] ?? "směna"} – hotovo kolem ${pad((run.doneH ?? 0) % 24)}:00` };
+      const last = (p.recalls ?? []).slice(-1)[0];
+      return { tone: "idle", text: last ? `Klid · naposledy ${last.name} (${last.state.toLowerCase()})` : "Klid – žádný recall" };
+    }
+    case "donate": {
+      const ready = (p.donations ?? []).find((r) => r.state === "Připraveno");
+      if (ready) return { tone: "ok", text: `Připraveno ${ready.items.length} položek ✓ · svoz ${fullDate(ready.pickupDay)} v ${DONATE_H}:00` };
+      if (don.count && don.pickup - day <= 1) return { tone: "amber", text: `${don.pickup === day ? "Dnes" : "Zítra"} v ${DONATE_H}:00 svoz – připrav dar (${don.count} ${czPlural(don.count, "položka", "položky", "položek")})` };
+      return { tone: "idle", text: `Svoz ${fullDate(don.pickup)} v ${DONATE_H}:00 · teď ${don.count} ${czPlural(don.count, "položka", "položky", "položek")} k darování` };
+    }
+    case "pallet": {
+      const s = p.saldo ?? { pal: 0, crate: 0 };
+      if ((p.pallets ?? []).some((r) => r.state === "Nesedí")) return { tone: "red", text: "Řidič napočítal méně – přepočítej to s ním" };
+      const wait = (p.pallets ?? []).find((r) => r.state === "Čeká" && r.day === day);
+      if (wait && hourNow < PAL_DRIVER_UNTIL) return { tone: "amber", text: `Řidič čeká na vratky do ${PAL_DRIVER_UNTIL}:00 (${wait.retPal} palet)` };
+      if (s.pal > PAL_LIMIT) return { tone: "red", text: `Dlužíme ${s.pal} palet – nad limit ${PAL_LIMIT}, bude se platit` };
+      return { tone: s.pal > PAL_LIMIT - 3 ? "amber" : "idle", text: `Dlužíme ${s.pal} palet · ${s.crate} přepravek`, bar: Math.min(100, Math.round((s.pal / PAL_LIMIT) * 100)) };
+    }
+    case "waste": {
+      const lis = Math.min(100, Math.round(p.lis ?? 0));
+      if (lis >= 100) return { tone: "red", text: "Lis na karton je plný!", bar: 100 };
+      const un = (p.waste ?? []).filter((r) => !r.signed).length;
+      if (un) return { tone: "amber", text: `${un} ${czPlural(un, "odvozní lístek", "odvozní lístky", "odvozních lístků")} k podpisu · lis ${lis} %`, bar: lis };
+      return { tone: lis > 75 ? "amber" : "idle", text: `Lis ${lis} % · balíků u rampy ${p.bales ?? 0}`, bar: lis };
+    }
+    case "onboard": {
+      const open = (p.onboard ?? []).filter((r) => !r.closed && Object.values(r.items).some((v) => !v));
+      if (!open.length) return { tone: "idle", text: "Všichni noví mají vše vydané" };
+      const missing = ONB_ITEMS.filter(([k]) => open.some((r) => !r.items[k])).map(([, l]) => l.toLowerCase());
+      return { tone: "amber", text: `${open.map((r) => r.name.split(" ")[0]).join(", ")} – chybí ${missing.slice(0, 2).join(", ")}${missing.length > 2 ? "…" : ""}` };
+    }
+    case "exit": {
+      const open = (p.exits ?? []).filter((r) => !r.closed);
+      const late = open.find((r) => day > r.lastDay);
+      if (late) return { tone: "red", text: `${late.name} už odešel(a) a výstupní list není uzavřený` };
+      const soon = open.filter((r) => day >= r.lastDay - 2);
+      if (soon.length) return { tone: "amber", text: `${soon.map((r) => r.name.split(" ")[0]).join(", ")} končí ${fullDate(soon[0].lastDay)} – vybrat čip a oblečení` };
+      return { tone: "idle", text: open.length ? `${open.length} ${czPlural(open.length, "člověk odchází", "lidi odchází", "lidí odchází")} později` : "Nikdo neodchází" };
+    }
+    case "manko": {
+      const theft = (p.manko ?? []).find((r) => r.state === "Prokázána krádež");
+      if (theft) return { tone: "red", text: `${theft.name.split(" ")[0]} kradl(a) z pokladny – rozhodni` };
+      const big = (p.manko ?? []).find((r) => r.serious && r.state === "Rozporováno");
+      if (big) return { tone: "red", text: `Velké manko ${big.name.split(" ")[0]} −${money(big.amount)} – prověř kamery` };
+      const disp = (p.manko ?? []).filter((r) => r.state === "Rozporováno");
+      if (disp.length) return { tone: "red", text: `${disp[0].name.split(" ")[0]} nesouhlasí s mankem −${money(disp[0].amount)}` };
+      const k = (p.manko ?? []).filter((r) => r.state === "K podpisu");
+      if (k.length) return { tone: "amber", text: `${k.length} k podpisu · celkem −${money(k.reduce((n, r) => n + r.amount, 0))}` };
+      return { tone: "ok", text: "Pokladny sedí ✓" };
+    }
+    case "overtime": {
+      const w = (p.overtime ?? []).filter((r) => r.state === "Čeká");
+      if (!w.length) return { tone: "idle", text: "Nic nečeká na schválení" };
+      return { tone: w.some((r) => day - r.day >= 2) ? "red" : "amber", text: `${w.length} čeká · ${w.map((r) => `${r.name.split(" ")[0]} +${r.extra} h`).slice(0, 2).join(", ")}` };
+    }
+    case "keys": {
+      const bad = Object.values(p.keys ?? {}).find((k) => k.alarm === "nezastřeženo" && !k.solved);
+      if (bad) return { tone: "red", text: `${fullDate(bad.day)} nezastřeženo – zamykal(a) ${bad.closeBy?.split(" ")[0] ?? "?"}` };
+      const today = p.keys?.[String(day)];
+      const prev = p.keys?.[String(day - 1)];
+      if (today?.closeBy) return { tone: "ok", text: `Dnes zamkl(a) ${today.closeBy.split(" ")[0]} ${today.closeAt} · zastřeženo ✓` };
+      if (today?.openBy) return { tone: "ok", text: `Dnes otevřel(a) ${today.openBy.split(" ")[0]} v ${today.openAt}${prev?.closeBy ? ` · včera zamkl(a) ${prev.closeBy.split(" ")[0]}` : ""}` };
+      return { tone: "idle", text: prev?.closeBy ? `Včera zamkl(a) ${prev.closeBy.split(" ")[0]} ${prev.closeAt}` : "Zatím žádný záznam" };
+    }
+    case "incident": {
+      const hot = (p.incidents ?? []).filter((r) => r.serious && !r.signed && r.state === "Nový");
+      if (hot.length) return { tone: "red", text: `${hot.length > 1 ? `${hot.length} vážné věci · ` : ""}${hot[hot.length - 1].kind}: ${hot[hot.length - 1].text.split(/[.–]/)[0]}` };
+      const un = (p.incidents ?? []).filter((r) => !r.signed && r.state !== "Uschováno" && r.state !== "Záznam o úrazu sepsán");
+      if (un.length) return { tone: "amber", text: `${un.length} k vyřešení · ${un[un.length - 1].kind.toLowerCase()} ${fullDate(un[un.length - 1].day)} ${un[un.length - 1].time}` };
+      const kept = (p.incidents ?? []).filter((r) => r.state === "Uschováno");
+      if (kept.length) return { tone: "idle", text: `V kanceláři ${kept.length} ${czPlural(kept.length, "nalezená věc", "nalezené věci", "nalezených věcí")}` };
+      return { tone: "ok", text: "Klid na prodejně ✓" };
+    }
+    case "roster": {
+      const late = rosters.find((r) => r.publishedDay == null && day > r.due);
+      if (late) return { tone: "red", text: `Týden od ${fullDate(late.week)} je po termínu!` };
+      const soon = rosters.find((r) => r.publishedDay == null && day >= r.due - 3);
+      if (soon) return { tone: "amber", text: `Týden od ${fullDate(soon.week)} – zveřejnit ${soon.due === day ? "DNES" : `do ${fullDate(soon.due)}`}` };
+      const ch = rosters.find((r) => r.publishedDay != null && r.changed > 0);
+      if (ch) return { tone: "amber", text: `Změna v týdnu od ${fullDate(ch.week)} – zveřejnit změnu` };
+      const next = rosters.find((r) => r.publishedDay == null);
+      return { tone: "ok", text: next ? `Hotovo ✓ · další do ${fullDate(next.due)}` : "Všechno zveřejněno ✓" };
+    }
+  }
+};
+type DocFeed = { at: number; icon: string; text: string; folder: string; time?: string };
+const docFeed = (p: PapersState, absH: number): DocFeed[] => {
+  const at = (d: number, h: number) => (d - 1) * 24 + h;
+  const hOf = (t?: string) => Number((t ?? "0").split(":")[0]) || 0;
+  const out: DocFeed[] = [];
+  (p.recalls ?? []).forEach((r) => {
+    out.push({ at: at(r.day, r.h), icon: "⚠", text: `Centrála stáhla ${r.name} (šarže ${r.batch})`, folder: "recall" });
+    if (r.state === "Staženo" && r.doneH != null) out.push({ at: r.doneH, icon: "✓", text: `${r.who?.split(" ")[0] ?? "Směna"} stáhl(a) ${r.name} – ${r.qty ?? 0} ks`, folder: "recall" });
+    if (r.state === "Nesplněno") out.push({ at: r.dueH, icon: "✗", text: `Recall ${r.name} nestažen včas – pokuta`, folder: "recall" });
+  });
+  (p.incidents ?? []).forEach((r) => out.push({ at: at(r.day, hOf(r.time)), time: r.time, icon: r.kind === "Krádež" ? "🚓" : r.kind === "Ztráty a nálezy" ? "🔎" : r.kind === "Agresivní zákazník" || r.kind === "Napadení" ? "😠" : r.kind === "Pracovní úraz" ? "🩹" : r.kind === "Vloupání" ? "🚨" : "💥", text: `${r.kind}: ${r.text.split(/[.(]/)[0]} – zapsal(a) ${r.who.split(" ")[0]}`, folder: "incident" }));
+  (p.overtime ?? []).forEach((r) => out.push({ at: at(r.day, 22), icon: "⏱", text: `${r.leader.split(" ")[0]} nechal(a) ${r.name.split(" ")[0]} déle (+${r.extra} h)${r.state !== "Čeká" ? ` · ${r.state.toLowerCase()}` : ""}`, folder: "overtime" }));
+  (p.manko ?? []).forEach((r) => out.push({ at: at(r.day, 21), icon: "Kč", text: `Manko ${r.name.split(" ")[0]} −${money(r.amount)} · ${r.state.toLowerCase()}`, folder: "manko" }));
+  (p.pallets ?? []).forEach((r) => out.push({ at: at(r.day, 6), icon: "🚚", text: `Kamion přivezl ${r.inPal} palet a ${r.inCrate} přepravek${r.state === "Odjel bez vratek" ? " · odjel bez vratek" : r.state === "Podepsáno" ? " · vratky naložené" : ""}`, folder: "pallet" }));
+  (p.waste ?? []).forEach((r) => out.push({ at: at(r.day, 10), icon: "♻", text: `Odvoz: ${r.kind.toLowerCase()} ${r.qty} ${r.unit}`, folder: "waste" }));
+  (p.donations ?? []).forEach((r) => {
+    out.push({ at: at(r.preparedDay, 12), icon: "💚", text: `Připraven dar pro potravinovou banku (${r.items.length} položek)`, folder: "donate" });
+    if (r.state === "Předáno") out.push({ at: at(r.pickupDay, DONATE_H), icon: "💚", text: `Potravinová banka odvezla dar za ${money(r.total)}`, folder: "donate" });
+  });
+  Object.values(p.keys ?? {}).forEach((k) => {
+    if (k.openBy) out.push({ at: at(k.day, 6), time: k.openAt, icon: "🔑", text: `${k.openBy.split(" ")[0]} odemkl(a) prodejnu`, folder: "keys" });
+    if (k.closeBy) out.push({ at: at(k.day, hOf(k.closeAt)), time: k.closeAt, icon: k.alarm === "nezastřeženo" ? "🚨" : "🔒", text: `${k.closeBy.split(" ")[0]} zamkl(a)${k.alarm === "nezastřeženo" ? " a NEZASTŘEŽIL(A)" : " a zastřežil(a)"}`, folder: "keys" });
+  });
+  (p.onboard ?? []).forEach((r) => out.push({ at: at(r.day, 7), icon: "👋", text: `Nastupuje ${r.name}`, folder: "onboard" }));
+  (p.exits ?? []).forEach((r) => out.push({ at: at(r.lastDay, 20), icon: "🚪", text: `Poslední den: ${r.name}`, folder: "exit" }));
+  return out.filter((x) => x.at <= absH && x.at > absH - 24 * 7).sort((a, b) => b.at - a.at);
+};
+
 type DocFolder = { id: string; name: string; icon: string; docs: { id: string; name: string; note: string }[] };
 const DOC_FOLDERS: DocFolder[] = [
   { id: "brig", name: "Brigádníci", icon: "🗀", docs: [{ id: "renewal", name: "Kdo pokračuje po Novém roce", note: "Prodloužení dohod (DPP / DPČ) – kdo zůstává a kdo končí" }] },
 ];
-function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act, interviews }: {
-  employees: Employee[]; day: number; papers: PapersState; rosters: RosterRow[]; interviews: IvRecord[];
+function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act, interviews, absH, minute }: {
+  employees: Employee[]; day: number; papers: PapersState; rosters: RosterRow[]; interviews: IvRecord[]; absH: number; minute: number;
   onDuty: { id: string; name: string }[]; donateNow: { count: number; value: number; pickup: number };
   act: (action: string, id: string, arg?: string) => void;
 }) {
@@ -13854,6 +14015,17 @@ function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act
   const f = DOC_FOLDERS.find((x) => x.id === folder);
   const pf = PAPER_FOLDERS.find((x) => x.id === folder);
   const todo = papersTodo(papers, day, rosters);
+  const [allTodo, setAllTodo] = useState(false);
+  const [allFeed, setAllFeed] = useState(false);
+  // Štítek NOVÉ: při prvním otevření si zapamatuj, kolik toho ve složkách je; po otevření složky se smaže.
+  useEffect(() => {
+    PAPER_FOLDERS.forEach((x) => { if (papers.docSeen?.[x.id] == null) act("doc-seen", x.id, String(paperCount(x.id, papers))); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (pf && (papers.docSeen?.[pf.id] ?? 0) !== paperCount(pf.id, papers)) act("doc-seen", pf.id, String(paperCount(pf.id, papers)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [folder, papers]);
   if (folder === "iv") {
     const list = [...interviews].sort((a, b) => b.day - a.day || b.min - a.min);
     const allHtml = paperHtml("Pohovory – přehled", `Prodejna ${MY_STORE} · stav k ${fullDate(day)}`, htmlTable(["Datum", "Uchazeč", "Pozice", "Vedl(a)", "Dojem", "Výsledek"], list.map((r) => [`${fullDate(r.day)} ${minToTime(r.min)}`, r.name, r.role, r.byName.split(",")[0], ivImpression(r.score), r.result])));
@@ -13915,30 +14087,153 @@ function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act
         {f && <button className="skip-button" onClick={() => (doc ? setDoc(null) : setFolder(null))}>← Zpět</button>}
         {doc && <button className="start-button" onClick={print}>🖨 Tisk / PDF</button>}
       </div>
-      {!f && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 12 }}>
-          {DOC_FOLDERS.map((x) => (
-            <button key={x.id} onClick={() => setFolder(x.id)} style={{ textAlign: "left", border: "1px solid #e4e7ec", borderRadius: 12, padding: 14, background: "#fffbeb", cursor: "pointer", font: "inherit" }}>
-              <div style={{ fontSize: 34 }}>📁</div>
-              <strong style={{ display: "block", fontSize: 15 }}>{x.name}</strong>
-              <small style={{ color: "#667085" }}>{x.docs.length} {czPlural(x.docs.length, "dokument", "dokumenty", "dokumentů")}</small>
-            </button>
-          ))}
-          <button onClick={() => setFolder("iv")} style={{ textAlign: "left", border: "1px solid #e4e7ec", borderRadius: 12, padding: 14, background: "#fffbeb", cursor: "pointer", font: "inherit" }}>
-            <div style={{ fontSize: 34 }}>📁</div>
-            <strong style={{ display: "block", fontSize: 15 }}>Pohovory</strong>
-            <small style={{ color: "#667085" }}>{interviews.length} {czPlural(interviews.length, "záznam", "záznamy", "záznamů")} z pohovorů</small>
-          </button>
-          {PAPER_FOLDERS.map((x) => (
-            <button key={x.id} onClick={() => setFolder(x.id)} style={{ position: "relative", textAlign: "left", border: "1px solid #e4e7ec", borderRadius: 12, padding: 14, background: "#fffbeb", cursor: "pointer", font: "inherit" }}>
-              {todo[x.id] > 0 && <span style={{ position: "absolute", right: 10, top: 10, background: "#d92d20", color: "#fff", borderRadius: 999, fontSize: 11, fontWeight: 700, padding: "1px 7px" }}>{todo[x.id]}</span>}
-              <div style={{ fontSize: 34 }}>📁</div>
-              <strong style={{ display: "block", fontSize: 15 }}>{x.name}</strong>
-              <small style={{ color: "#667085" }}>{x.note}</small>
-            </button>
-          ))}
-        </div>
-      )}
+      {!f && (() => {
+        const P = papers;
+        const nowMin = absH * 60 + minute;
+        const T: { key: string; tone: DocTone; icon: string; title: string; sub: string; folder: string; due: number; btns: { label: string; primary?: boolean; run: () => void }[] }[] = [];
+        (P.recalls ?? []).filter((r) => r.state === "Nové").forEach((r) => T.push({ key: r.id, tone: "red", icon: "⚠", title: `${r.serious ? "VÁŽNÝ recall" : "Recall"}: ${r.name}`, sub: `šarže ${r.batch} · ${leftTxt(r.dueH * 60 - nowMin)}`, folder: "recall", due: r.dueH,
+          btns: [{ label: "Stáhnu sám", primary: true, run: () => act("recall-self", r.id) }, { label: "Pověřit…", run: () => setFolder("recall") }] }));
+        (P.pallets ?? []).forEach((r) => {
+          if (r.state === "Nesedí") T.push({ key: r.id, tone: "red", icon: "🚚", title: "Řidič napočítal míň palet", sub: r.note ?? "", folder: "pallet", due: 0,
+            btns: [{ label: "Přepočítat", primary: true, run: () => act("pallet-dispute", r.id) }, { label: "Podepsat jeho", run: () => act("pallet-accept", r.id) }] });
+          else if (r.state === "Čeká" && r.day === day && absH % 24 < PAL_DRIVER_UNTIL) T.push({ key: r.id, tone: "amber", icon: "🚚", title: "Řidič čeká na prázdné palety", sub: `do ${PAL_DRIVER_UNTIL}:00 · ${r.retPal} palet, ${r.retCrate} přepravek`, folder: "pallet", due: (day - 1) * 24 + PAL_DRIVER_UNTIL,
+            btns: [{ label: "Naložit a podepsat", primary: true, run: () => act("pallet-load", r.id) }] });
+        });
+        if ((P.lis ?? 0) >= 100) T.push({ key: "lis", tone: "red", icon: "📦", title: "Lis na karton je plný", sub: "Karton se hromadí ve skladu", folder: "waste", due: 0, btns: [{ label: "Vylisovat balík", primary: true, run: () => act("waste-bale", "") }] });
+        (P.waste ?? []).filter((r) => !r.signed).forEach((r) => T.push({ key: r.id, tone: "amber", icon: "♻", title: `Odvozní lístek: ${r.kind}`, sub: `${fullDate(r.day)} · ${r.qty} ${r.unit}`, folder: "waste", due: r.day * 24 + 99,
+          btns: [{ label: "Podepsat", primary: true, run: () => act("waste-sign", r.id) }] }));
+        (P.keys ? Object.values(P.keys) : []).filter((k) => k.alarm === "nezastřeženo" && !k.solved).forEach((k) => T.push({ key: `k${k.day}`, tone: "red", icon: "🚨", title: `Nezastřeženo ${fullDate(k.day)}`, sub: `zamykal(a) ${k.closeBy ?? "?"} · vyjížděla ostraha`, folder: "keys", due: 0,
+          btns: [...(k.closeId ? [{ label: "Napomenout", primary: true, run: () => act("key-warn", String(k.day)) }] : []), { label: "Bez postihu", run: () => act("key-ok", String(k.day)) }] }));
+        (P.manko ?? []).forEach((r) => {
+          if (r.state === "Rozporováno") T.push({ key: r.id, tone: "red", icon: "Kč", title: `${r.serious ? "VELKÉ manko" : "Manko"} ${r.name} −${money(r.amount)}`, sub: `${r.serious ? "podezření na krádež · " : ""}nesouhlasí: „${r.reason ?? ""}“`, folder: "manko", due: r.day * 24,
+            btns: r.serious && !r.cams ? [{ label: "📹 Prověřit kamery", primary: true, run: () => act("manko-cams", r.id) }, { label: "Přepočítat", run: () => act("manko-recount", r.id) }]
+              : [{ label: "Přepočítat zásuvku", primary: true, run: () => act("manko-recount", r.id) }, { label: "Trvám na manku", run: () => act("manko-insist", r.id) }] });
+          else if (r.state === "Prokázána krádež") T.push({ key: r.id, tone: "red", icon: "📹", title: `Krádež z pokladny: ${r.name}`, sub: r.reason ?? "", folder: "manko", due: 0,
+            btns: [{ label: "Okamžitě ukončit PP", primary: true, run: () => act("manko-fire", r.id) }, { label: "Výtka + srážka", run: () => act("manko-warn", r.id) }] });
+          else if (r.state === "K podpisu") T.push({ key: r.id, tone: day - r.day >= 3 ? "red" : "amber", icon: "Kč", title: `Manko ${r.name} −${money(r.amount)}`, sub: `uzávěrka ${fullDate(r.day)} · čeká na podpis`, folder: "manko", due: r.day * 24 + 50,
+            btns: [{ label: "Podepsat", primary: true, run: () => act("manko-sign", r.id) }, { label: "Strhnout ze mzdy", run: () => act("manko-deduct", r.id) }] });
+        });
+        (P.overtime ?? []).filter((r) => r.state === "Čeká").forEach((r) => T.push({ key: r.id, tone: day - r.day >= 2 ? "red" : "amber", icon: "⏱", title: `Přesčas ${r.name} +${r.extra} h`, sub: `${fullDate(r.day)} · ${r.reason} (nechal(a) ${r.leader.split(" ")[0]})`, folder: "overtime", due: r.day * 24 + 48,
+          btns: [{ label: "Schválit", primary: true, run: () => act("ot-approve", r.id) }, { label: "Zamítnout", run: () => act("ot-reject", r.id) }] }));
+        rosters.forEach((r) => {
+          if (r.publishedDay == null && day >= r.due - 3) T.push({ key: `r${r.week}`, tone: day >= r.due ? "red" : "amber", icon: "📅", title: `Zveřejnit rozpis – týden od ${fullDate(r.week)}`, sub: day > r.due ? "po termínu (14 dní předem)!" : r.due === day ? "termín je DNES" : `termín ${fullDate(r.due)}`, folder: "roster", due: r.due * 24,
+            btns: [{ label: "Zveřejnit", primary: true, run: () => act("roster-pub", String(r.week)) }] });
+          else if (r.publishedDay != null && r.changed > 0) T.push({ key: `r${r.week}`, tone: "amber", icon: "📅", title: `Změna rozpisu – týden od ${fullDate(r.week)}`, sub: `změněno ${r.changed} ${czPlural(r.changed, "den", "dny", "dní")} po zveřejnění`, folder: "roster", due: r.week * 24,
+            btns: [{ label: "Zveřejnit změnu", primary: true, run: () => act("roster-pub", String(r.week)) }] });
+        });
+        if (!(P.donations ?? []).some((r) => r.state === "Připraveno") && donateNow.count > 0 && donateNow.pickup - day <= 1) T.push({ key: "don", tone: "amber", icon: "💚", title: `Svoz potravinové banky ${donateNow.pickup === day ? "dnes" : "zítra"} v ${DONATE_H}:00`, sub: `${donateNow.count} ${czPlural(donateNow.count, "položka", "položky", "položek")} s trvanlivostí do zítřka (≈ ${money(donateNow.value)})`, folder: "donate", due: (donateNow.pickup - 1) * 24 + DONATE_H,
+          btns: [{ label: "Připravit dar", primary: true, run: () => act("donate-prepare", "") }] });
+        (P.onboard ?? []).filter((r) => !r.closed && Object.values(r.items).some((v) => !v)).forEach((r) => T.push({ key: r.id, tone: "amber", icon: "👋", title: `Nástup: ${r.name}`, sub: `chybí: ${ONB_ITEMS.filter(([k]) => !r.items[k]).map(([, l]) => l.toLowerCase()).join(", ")}`, folder: "onboard", due: r.day * 24 + 60,
+          btns: [{ label: "Vydat vše", primary: true, run: () => act("onb-all", r.id) }] }));
+        (P.exits ?? []).filter((r) => !r.closed && day >= r.lastDay - 2).forEach((r) => T.push({ key: r.id, tone: day > r.lastDay ? "red" : "amber", icon: "🚪", title: `Odchod: ${r.name}`, sub: `poslední den ${fullDate(r.lastDay)} · čip, oblečení, potvrzení`, folder: "exit", due: r.lastDay * 24,
+          btns: [{ label: "Otevřít výstupní list", primary: true, run: () => setFolder("exit") }] }));
+        (P.incidents ?? []).forEach((r) => {
+          if (r.serious && !r.signed && r.state === "Nový") { T.push({ key: r.id, tone: "red", icon: r.kind === "Pracovní úraz" ? "🩹" : r.kind === "Vloupání" ? "🚨" : "😠", title: `${r.kind}${r.empId ? `: ${r.text.split(" ").slice(0, 2).join(" ")}` : ` ${fullDate(r.day)}`}`,
+            sub: r.kind === "Pracovní úraz" ? `záznam o úrazu do ${fullDate(r.day + 5)}, jinak pokuta ${money(INJURY_FINE)}` : r.kind === "Vloupání" ? `škoda ${money(r.value)} · nahlásit do ${fullDate(r.day + 2)}, jinak pojišťovna nic` : "oznam policii ještě dnes",
+            folder: "incident", due: r.day * 24,
+            btns: [r.kind === "Pracovní úraz" ? { label: "Sepsat záznam o úrazu", primary: true, run: () => act("inc", r.id, "Záznam o úrazu sepsán") }
+              : r.kind === "Vloupání" ? { label: "Policie + pojišťovna", primary: true, run: () => act("inc-insure", r.id) }
+              : { label: "Oznámit policii", primary: true, run: () => act("inc", r.id, "Předáno policii") }] }); return; }
+          if (!r.signed && r.state !== "Uschováno" && r.state !== "Záznam o úrazu sepsán") T.push({ key: r.id, tone: "amber", icon: r.kind === "Krádež" ? "🚓" : r.kind === "Agresivní zákazník" ? "😠" : "💥", title: `${r.kind} ${fullDate(r.day)} ${r.time}`, sub: r.text, folder: "incident", due: r.day * 24 + 70,
+            btns: r.state === "Nový" ? [{ label: "Vyřešit…", primary: true, run: () => setFolder("incident") }] : [{ label: "Podepsat záznam", primary: true, run: () => act("inc-sign", r.id) }] });
+          else if (r.state === "Uschováno" && day - r.day >= 3) T.push({ key: r.id, tone: "idle", icon: "🔎", title: "Nalezená věc leží v kanceláři", sub: r.text, folder: "incident", due: r.day * 24 + 90,
+            btns: [{ label: "Předat obci", primary: true, run: () => act("inc", r.id, "Předáno obci") }] });
+        });
+        T.sort((a, b) => DOC_TONE[a.tone].rank - DOC_TONE[b.tone].rank || a.due - b.due);
+        const shown = allTodo ? T : T.slice(0, 6);
+        const reds = T.filter((x) => x.tone === "red").length;
+
+        const rows = renewalRows(employees);
+        const answered = rows.filter((r) => r.group !== "nevi").length;
+        const lastIv = [...interviews].sort((a, b) => b.day - a.day || b.min - a.min)[0];
+        const cards: { id: string; name: string; live: DocLive; badge: number; isNew: number; order: number }[] = [
+          { id: "brig", name: "Brigádníci", order: 0, badge: 0, isNew: 0,
+            live: rows.length ? { tone: (answered < rows.length ? "amber" : "ok") as DocTone, text: answered < rows.length ? `${answered} z ${rows.length} odpovědělo, ${rows.length - answered} ještě ne` : `Všech ${rows.length} odpovědělo ✓`, bar: Math.round((answered / rows.length) * 100) } : { tone: "idle" as DocTone, text: "Žádní brigádníci s dohodou" } },
+          { id: "iv", name: "Pohovory", order: 1, badge: 0, isNew: 0,
+            live: lastIv ? { tone: (lastIv.day === day ? "ok" : "idle") as DocTone, text: `${lastIv.day === day ? "Dnes" : fullDate(lastIv.day)}: ${lastIv.name} · ${lastIv.result}` } : { tone: "idle" as DocTone, text: "Zatím žádný pohovor" } },
+          ...PAPER_FOLDERS.map((x, k) => ({ id: x.id as string, name: x.name, order: k + 2, badge: todo[x.id],
+            isNew: Math.max(0, paperCount(x.id, P) - (P.docSeen?.[x.id] ?? paperCount(x.id, P))),
+            live: paperLive(x.id, P, day, absH, minute, rosters, donateNow) })),
+        ].sort((a, b) => DOC_TONE[a.live.tone].rank - DOC_TONE[b.live.tone].rank || a.order - b.order);
+
+        const feed = docFeed(P, absH);
+        const feedShown = allFeed ? feed.slice(0, 40) : feed.slice(0, 7);
+        const whenOf = (x: DocFeed) => {
+          const d = Math.floor(x.at / 24) + 1;
+          const t = x.time ?? `${pad(x.at % 24)}:00`;
+          return d === day ? `dnes ${t}` : d === day - 1 ? `včera ${t}` : `${fullDate(d)} ${t}`;
+        };
+        return (
+          <div style={{ display: "grid", gap: 16 }}>
+            <style>{`@keyframes docPulse{0%{box-shadow:0 0 0 0 rgba(217,45,32,.55)}70%{box-shadow:0 0 0 9px rgba(217,45,32,0)}100%{box-shadow:0 0 0 0 rgba(217,45,32,0)}}
+              .doc-card{transition:transform .12s ease, box-shadow .12s ease}.doc-card:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(16,24,40,.08)}
+              .doc-todo{transition:background .12s}.doc-todo:hover{background:#f9fafb}`}</style>
+
+            {/* Čeká na tebe */}
+            <div style={{ border: `1.5px solid ${T.length ? (reds ? DOC_TONE.red.border : DOC_TONE.amber.border) : DOC_TONE.ok.border}`, borderRadius: 14, background: "#fff", overflow: "hidden" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: T.length ? (reds ? DOC_TONE.red.bg : DOC_TONE.amber.bg) : DOC_TONE.ok.bg }}>
+                {reds > 0 && <span style={{ width: 10, height: 10, borderRadius: 99, background: "#d92d20", animation: "docPulse 1.6s infinite" }} />}
+                <strong style={{ fontSize: 15 }}>{T.length ? "Čeká na tebe" : "Všechno vyřízeno ✓"}</strong>
+                <small style={{ color: "#667085" }}>{T.length ? `${T.length} ${czPlural(T.length, "věc", "věci", "věcí")}${reds ? ` · ${reds} ${czPlural(reds, "hoří", "hoří", "hoří")}` : ""}` : "V papírech nic nečeká – dobrá práce."}</small>
+              </div>
+              {shown.map((x) => (
+                <div key={x.key} className="doc-todo" style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 14px", borderTop: "1px solid #f2f4f7", flexWrap: "wrap" }}>
+                  <span style={{ width: 4, alignSelf: "stretch", borderRadius: 4, background: DOC_TONE[x.tone].text }} />
+                  <span style={{ width: 26, textAlign: "center", fontSize: x.icon.length > 2 ? 12 : 18, fontWeight: 700, color: DOC_TONE[x.tone].text }}>{x.icon}</span>
+                  <span onClick={() => setFolder(x.folder)} style={{ flex: 1, minWidth: 200, cursor: "pointer" }}>
+                    <strong style={{ display: "block", fontSize: 13.5 }}>{x.title}</strong>
+                    <small style={{ color: x.tone === "red" ? DOC_TONE.red.text : "#667085" }}>{x.sub.length > 110 ? x.sub.slice(0, 110) + "…" : x.sub}</small>
+                  </span>
+                  <span style={{ display: "flex", gap: 6 }}>{x.btns.map((b) => <button key={b.label} style={pBtn(b.primary)} onClick={b.run}>{b.label}</button>)}</span>
+                </div>
+              ))}
+              {T.length > 6 && <button onClick={() => setAllTodo((v) => !v)} style={{ width: "100%", border: 0, borderTop: "1px solid #f2f4f7", background: "#fff", padding: 8, font: "inherit", fontSize: 12.5, fontWeight: 600, color: "#1d4ed8", cursor: "pointer" }}>{allTodo ? "Méně" : `Zobrazit všech ${T.length}`}</button>}
+            </div>
+
+            {/* Složky */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12 }}>
+              {cards.map((x) => {
+                const tn = DOC_TONE[x.live.tone];
+                return (
+                  <button key={x.id} className="doc-card" onClick={() => setFolder(x.id)} style={{ position: "relative", textAlign: "left", border: `1.5px solid ${tn.border}`, borderRadius: 12, padding: 14, background: tn.bg, cursor: "pointer", font: "inherit", opacity: x.live.tone === "idle" ? 0.82 : 1, display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span style={{ position: "absolute", right: 10, top: 10, display: "flex", gap: 4 }}>
+                      {x.isNew > 0 && <span style={{ background: "#1d4ed8", color: "#fff", borderRadius: 999, fontSize: 10, fontWeight: 800, padding: "2px 7px", letterSpacing: 0.4 }}>NOVÉ{x.isNew > 1 ? ` ${x.isNew}` : ""}</span>}
+                      {x.badge > 0 && <span style={{ background: "#d92d20", color: "#fff", borderRadius: 999, fontSize: 11, fontWeight: 700, padding: "1px 7px" }}>{x.badge}</span>}
+                    </span>
+                    <div style={{ fontSize: 30, display: "flex", alignItems: "center", gap: 8 }}>
+                      {x.live.tone === "idle" ? "📁" : "📂"}
+                      {x.live.tone === "red" && <span style={{ width: 9, height: 9, borderRadius: 99, background: "#d92d20", animation: "docPulse 1.6s infinite" }} />}
+                    </div>
+                    <strong style={{ display: "block", fontSize: 15 }}>{x.name}</strong>
+                    <small style={{ color: tn.text, fontWeight: x.live.tone === "red" || x.live.tone === "amber" ? 600 : 400, lineHeight: 1.35 }}>{x.live.text}</small>
+                    {x.live.bar != null && (
+                      <div style={{ height: 6, background: "#e4e7ec", borderRadius: 99, marginTop: 4 }}>
+                        <div style={{ width: `${Math.max(3, x.live.bar)}%`, height: 6, borderRadius: 99, background: x.live.tone === "red" ? "#d92d20" : x.live.tone === "amber" ? "#f79009" : "#12b76a", transition: "width .4s" }} />
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Poslední dění */}
+            <div style={{ border: "1px solid #e4e7ec", borderRadius: 14, background: "#fff", padding: "10px 14px" }}>
+              <strong style={{ fontSize: 15 }}>Poslední dění</strong>
+              {!feed.length && <p style={{ color: "#98a2b3", fontSize: 13, margin: "6px 0 0" }}>Zatím se nic nestalo.</p>}
+              <div style={{ display: "grid", marginTop: 6 }}>
+                {feedShown.map((x, k) => (
+                  <div key={k} onClick={() => setFolder(x.folder)} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "6px 0", borderTop: k ? "1px solid #f2f4f7" : 0, cursor: "pointer" }}>
+                    <span style={{ width: 24, textAlign: "center", fontSize: x.icon.length > 2 ? 11 : 15, fontWeight: 700, color: "#475467" }}>{x.icon}</span>
+                    <span style={{ flex: 1, fontSize: 13 }}>{x.text}</span>
+                    <small style={{ color: "#98a2b3", whiteSpace: "nowrap" }}>{whenOf(x)}</small>
+                  </div>
+                ))}
+              </div>
+              {feed.length > 7 && <button onClick={() => setAllFeed((v) => !v)} style={{ border: 0, background: "none", padding: "6px 0 0", font: "inherit", fontSize: 12.5, fontWeight: 600, color: "#1d4ed8", cursor: "pointer" }}>{allFeed ? "Méně" : "Zobrazit víc"}</button>}
+            </div>
+          </div>
+        );
+      })()}
       {f && !doc && (
         <div style={{ display: "grid", gap: 8 }}>
           {f.docs.map((d) => (
@@ -24737,8 +25032,16 @@ function Game() {
       .map((e) => ({ id: crypto.randomUUID(), empId: e.id, name: e.name, lastDay: e.terminatedDay ?? e.resign?.lastDay ?? day, keys: canLead(e) || isManagement(e.id), items: {} }));
     const seenC = P.seenCloses ?? [];
     const closes = (ops.closes ?? []).filter((c) => c.day >= st && !seenC.includes(c.day));
+    let bigExtra = 0;
     const newManko: MankoRec[] = closes.flatMap((c) => c.rows.filter((r) => r.diff < 0).map((r) => {
       const dispute = chance(0.2);
+      // Vážné: občas chybí v kase tisíce – podezření, že si někdo bere peníze.
+      if (chance(0.12)) {
+        const amount = 800 + Math.round(Math.random() * 30) * 100;
+        bigExtra += Math.max(0, amount + r.diff);
+        return { id: crypto.randomUUID(), day: c.day, empId: r.id, name: r.name, amount, serious: true, state: "Rozporováno" as const,
+          reason: pick(["Nevím, jak se to mohlo stát, počítala jsem to dvakrát", "Já jsem nic nevzal(a), to musel být někdo jiný", "Kasa byla chvíli otevřená, když jsem odběhla na samoobsluhu"]) };
+      }
       return { id: crypto.randomUUID(), day: c.day, empId: r.id, name: r.name, amount: -r.diff, state: dispute ? "Rozporováno" as const : "K podpisu" as const,
         reason: dispute ? pick(["Při předávce zásuvky jsem odbíhala a kasu převzal kolega", "Vracela jsem zákaznici peníze, asi se to špatně zapsalo", "Myslím, že je to chyba v přepočtu"]) : undefined };
     }));
@@ -24748,7 +25051,8 @@ function Game() {
     if (!newOnb.length && !newEx.length && !closes.length && !seeds.length) return;
     newOnb.forEach((r) => addEvent("📄", "gold", `Nástupní list: ${r.name}`, "Vydej oblečení, čip, přístup do Zebry a skříňku – Dokumenty → Nástupy"));
     newEx.forEach((r) => addEvent("📄", "gold", `Výstupní list: ${r.name}`, `Poslední den ${fullDate(r.lastDay)} – co musí vrátit najdeš v Dokumenty → Výstupy`));
-    newManko.forEach((r) => addEvent("Kč", "red", `Manko k podpisu: ${r.name}`, `−${money(r.amount)} z uzávěrky${r.state === "Rozporováno" ? " · pokladní nesouhlasí" : ""} – Dokumenty → Manka pokladních`));
+    newManko.forEach((r) => addEvent("Kč", "red", `${r.serious ? "VELKÉ manko" : "Manko k podpisu"}: ${r.name}`, `−${money(r.amount)} z uzávěrky${r.serious ? " · podezření na krádež – prověř kamery" : r.state === "Rozporováno" ? " · pokladní nesouhlasí" : ""} – Dokumenty → Manka pokladních`));
+    if (bigExtra > 0) paperMoney("Výdaj", "Velké manko na pokladně", bigExtra, "Chybí v kase po uzávěrce");
     setPapers((p) => ({
       ...p,
       onboard: [...(p.onboard ?? []), ...newOnb].slice(-60),
@@ -24773,6 +25077,10 @@ function Game() {
     const money_: [Tx["kind"], string, number, string][] = [];
     const prodFix: Record<string, Partial<Product>> = {};
     const posts: Omit<LeadPending, "id">[] = [];
+    const bossNag: string[] = [];
+    const hurt = new Map<string, number>(); // úraz / napadení: kdo jde na nemocenskou a do kdy
+    const incPatch: Record<string, Partial<IncidentRec>> = {}; // změny existujících incidentů (termíny)
+    const perfHit: Record<string, number> = {};
     const leadOnDuty = chatContacts(staff).filter((c) => c.kind === "lead" && dutyIds.has(c.id));
     const names = (d: number) => planOn(d).flatMap((s) => s.members).map((m) => staff.find((e) => e.id === m.employeeId)?.name).filter(Boolean) as string[];
     for (let t = from + 1; t <= absHour; t++) {
@@ -24791,17 +25099,33 @@ function Game() {
       if (h === closeH + 1 && !closed) {
         const last = [...shifts].filter((s) => !s.inventory).sort((a, b) => spillEnd(b.start, b.end) - spillEnd(a.start, a.end));
         const cl = leaderOf(last.slice(0, 1)) ?? leaderOf(last);
-        const bad = chance(0.04);
+        const bad = chance(0.06);
         P.keys = { ...(P.keys ?? {}), [dk]: { ...(P.keys?.[dk] ?? { day: d }), closeBy: cl?.name ?? "Matyáš Tibitanzl", closeId: cl?.id, closeAt: `${closeH}:${pick(["10", "15", "20", "25"])}`, alarm: bad ? "nezastřeženo" : "ok" } };
         if (bad) {
           evs.push(["🚨", "red", "Prodejna nezastřežená!", `${cl?.name ?? "Kdo zamykal"} po zavíračce nezapnul(a) alarm – vyjížděla ostraha (1 500 Kč). Řeš v Dokumenty → Klíče a alarm`]);
           money_.push(["Výdaj", "Výjezd ostrahy", 1500, `Nezastřežená prodejna ${fullDate(d)}`]);
+          // Vážné: než ostraha dojela, někdo se vloupal.
+          if (chance(0.4)) {
+            const loot = products.filter((p) => p.shelf > 0 && !prodFix[p.id] && (p.category === "Nápoje" || p.category === "Drogerie" || p.category === "Akční zboží" || p.category === "Sladké a slané")).sort((a, b) => b.price - a.price).slice(0, 12);
+            let value = 0;
+            const gone: string[] = [];
+            loot.forEach((p) => { if (chance(0.6)) { const n = Math.min(p.shelf, 2 + Math.floor(Math.random() * 8)); prodFix[p.id] = { shelf: p.shelf - n }; value += Math.round(n * p.price); gone.push(`${p.name} ${n} ks`); } });
+            value = Math.max(value, 3000);
+            const time = `${pad(1 + Math.floor(Math.random() * 3))}:${pad(5 + Math.floor(Math.random() * 50))}`;
+            P.incidents = [...(P.incidents ?? []), { id: crypto.randomUUID(), day: d, time, kind: "Vloupání" as const, serious: true,
+              text: `V noci někdo vypáčil zadní dveře u rampy – prodejna nebyla zastřežená (zamykal(a) ${cl?.name ?? "?"}). Chybí: ${gone.slice(0, 6).join(", ") || "drobnosti z pokladního prostoru"}. Dveře je potřeba opravit (${money(BREAKIN_DOOR)}).`,
+              value, who: "ostraha", state: "Nový" as const, signed: false }].slice(-150);
+            money_.push(["Výdaj", "Oprava dveří po vloupání", BREAKIN_DOOR, fullDate(d)]);
+            evs.push(["🚨", "red", "VLOUPÁNÍ do prodejny!", `Škoda asi ${money(value)} + dveře ${money(BREAKIN_DOOR)}. Do 2 dnů nahlas policii a pojišťovně (Dokumenty → Incidenty), jinak škodu nikdo neproplatí.`]);
+            bossNag.push(`Matyáši, volala mi ostraha – v noci se k vám někdo vloupal, protože prodejna nebyla zastřežená. Prosím nahlas to policii a pojišťovně a promluv si s ${cl?.name.split(" ")[0] ?? "tím, kdo zamykal"}. Tohle se nesmí opakovat.`);
+          }
         }
         // Přesčas: vedoucí po zavíračce nechal někoho zůstat déle.
-        if (chance(isPromoDay(d) ? 0.45 : 0.2)) {
+        if (chance(isPromoDay(d) ? 0.75 : 0.45)) {
           const pool = last.slice(0, 1).flatMap((s) => s.members).map((m) => staff.find((e) => e.id === m.employeeId)).filter((e): e is Employee => !!e && e.id !== cl?.id && e.id !== MANAGER_ID && isPresent(e));
-          if (pool.length) {
-            const e = pick(pool);
+          const picked = pool.length ? [pick(pool)] : [];
+          if (picked.length && pool.length > 1 && chance(0.3)) picked.push(pick(pool.filter((x) => x.id !== picked[0].id)));
+          for (const e of picked) {
             const r: OvertimeRec = { id: crypto.randomUUID(), day: d, empId: e.id, name: e.name, leader: cl?.name ?? "vedoucí", extra: pick([0.5, 1, 1, 1.5, 2]), reason: pick(OT_REASONS), state: "Čeká" };
             P.overtime = [...(P.overtime ?? []), r].slice(-150);
             evs.push(["⏱", "gold", `Přesčas ke schválení: ${e.name}`, `+${r.extra} h – ${r.reason} (nechal(a) ${r.leader})`]);
@@ -24870,19 +25194,21 @@ function Game() {
         money_.push(["Výdaj", "Odvoz bioodpadu", kg * BIO_KG, `${kg} kg`]);
       }
       // Recall: centrála stáhne šarži z prodeje, je na to 6 hodin.
-      if (h === 10 && !closed && !(P.recalls ?? []).some((r) => r.state === "Nové" || r.state === "Stahuje se") && chance(0.08)) {
+      if ([9, 13, 17].includes(h) && !closed && !(P.recalls ?? []).some((r) => r.state === "Nové" || r.state === "Stahuje se") && chance(0.1)) {
         const pool = products.filter((p) => !p.rescue && !p.promo && p.shelf + p.warehouse > 0);
         if (pool.length) {
           const p = pick(pool);
           // Šarže = jedna dodávka: často je to jen část zásoby (zbytek má jinou šarži a prodává se dál).
           const share = chance(0.3) ? 1 : Math.round((0.35 + Math.random() * 0.5) * 100) / 100;
-          const r: RecallRec = { id: crypto.randomUUID(), day: d, h, productId: p.id, name: p.name, category: p.category, batch: `L${Math.floor(10000 + Math.random() * 89999)}`, reason: pick(RECALL_REASONS), dueH: t + 6, state: "Nové", share };
+          const reason = pick(RECALL_REASONS);
+          const serious = SERIOUS_RECALL.test(reason);
+          const r: RecallRec = { id: crypto.randomUUID(), day: d, h, productId: p.id, name: p.name, category: p.category, batch: `L${Math.floor(10000 + Math.random() * 89999)}`, reason, dueH: t + (serious ? 3 : 6), state: "Nové", share, serious };
           P.recalls = [...(P.recalls ?? []), r].slice(-60);
           recallMails.push(recallMail(r));
           const cut0 = recallCut(p, share);
-          evs.push(["⚠", "red", `Stažení z prodeje: ${p.name}`, `Šarže ${r.batch} – ${r.reason}. ${share >= 1 ? `Celá zásoba (${cut0.qty} ks)` : `Asi ${cut0.qty} ks z ${p.shelf + p.warehouse}`} – regál, sklad i aptzas. Stáhnout do ${pad((t + 6) % 24)}:00 (Dokumenty → Stažení výrobků)`]);
+          evs.push(["⚠", "red", `${serious ? "VÁŽNÉ – " : ""}Stažení z prodeje: ${p.name}`, `Šarže ${r.batch} – ${r.reason}. ${share >= 1 ? `Celá zásoba (${cut0.qty} ks)` : `Asi ${cut0.qty} ks z ${p.shelf + p.warehouse}`} – regál, sklad i aptzas. Stáhnout do ${pad(r.dueH % 24)}:00${serious ? `, jinak pokuta ${money(25000)}` : ""} (Dokumenty → Stažení výrobků)`]);
           const w = leadOnDuty[0];
-          if (w) posts.push({ who: w.id, grp: LEAD_GROUP, dueMs: Date.now() + devOffset() + 20000, text: `Hele, přišel recall 😬 ${p.name}, šarže ${r.batch}. Musí to pryč z regálu i ze skladu do ${pad((t + 6) % 24)}:00, koukněte i na aptzas. Kdo to vezme?` });
+          if (w) posts.push({ who: w.id, grp: LEAD_GROUP, dueMs: Date.now() + devOffset() + 20000, text: serious ? `🚨 Vážnej recall – ${p.name}, šarže ${r.batch} (${r.reason}). Musí to pryč do ${pad(r.dueH % 24)}:00, jde o zdraví lidí. Nechte toho a stáhněte to hned, i ze skladu a aptzasu!` : `Hele, přišel recall 😬 ${p.name}, šarže ${r.batch}. Musí to pryč z regálu i ze skladu do ${pad(r.dueH % 24)}:00, koukněte i na aptzas. Kdo to vezme?` });
         }
       }
       P.recalls = (P.recalls ?? []).map((r) => {
@@ -24898,8 +25224,10 @@ function Game() {
           const c = p ? recallCut(p, r.share) : null;
           const qty = c ? c.qty : 0;
           if (p && c) prodFix[p.id] = { shelf: c.shelf, warehouse: c.warehouse, ...(c.shelf === 0 ? { discount: false } : {}) };
-          money_.push(["Výdaj", "Pokuta – nestažený výrobek", 8000, `${r.name}, šarže ${r.batch}`]);
-          evs.push(["⚠", "red", `Recall nestažen včas: ${r.name}`, "Tomáš volal, že tohle se stát nesmí – pokuta 8 000 Kč"]);
+          const fine = r.serious ? 25000 : 8000;
+          money_.push(["Výdaj", "Pokuta – nestažený výrobek", fine, `${r.name}, šarže ${r.batch}`]);
+          evs.push(["⚠", "red", `Recall nestažen včas: ${r.name}`, `Tomáš volal, že tohle se stát nesmí – pokuta ${money(fine)}`]);
+          if (r.serious) bossNag.push(`Matyáši, tohle je vážný. ${r.name} (šarže ${r.batch}) se prodával ještě po termínu stažení – ${r.reason}. Centrála to bude řešit a pokuta je ${money(fine)}. Prosím, recall s nebezpečím pro zdraví má vždycky přednost před vším ostatním.`);
           return { ...r, state: "Nesplněno" as const, qty };
         }
         return r;
@@ -24919,7 +25247,33 @@ function Game() {
       if (isOpenHour(h - 1) && !closed) {
         const who = pick(names(d).length ? names(d) : ["Matyáš Tibitanzl"]);
         const time = `${pad(h - 1)}:${pad(5 + Math.floor(Math.random() * 50))}`;
-        if (chance(0.012)) {
+        // Kdo je teď opravdu na prodejně (směna běží v tuhle hodinu).
+        const hereNow = shifts.filter((s) => !s.inventory && toMin(s.start) <= (h - 1) * 60 && spillEnd(s.start, s.end) > (h - 1) * 60).flatMap((s) => s.members)
+          .map((m) => staff.find((e) => e.id === m.employeeId)).filter((e): e is Employee => !!e && e.id !== MANAGER_ID && !e.external && isPresent(e) && !hurt.has(e.id));
+        if (hereNow.length && chance(0.006)) {
+          const e = pick(hereNow);
+          const [what, a, b] = pick(INJURIES);
+          const sick = a + Math.floor(Math.random() * (b - a + 1));
+          const serious = sick > 3;
+          hurt.set(e.id, d + sick - 1);
+          P.incidents = [...(P.incidents ?? []), { id: crypto.randomUUID(), day: d, time, kind: "Pracovní úraz" as const, serious, empId: e.id, sick,
+            text: `${e.name} ${what}. ${serious ? `Lékař ho/ji poslal na nemocenskou na ${sick} dní – záznam o úrazu musí být sepsaný do 5 dnů.` : `Ošetřeno, doma ${sick} ${czPlural(sick, "den", "dny", "dní")}.`}`,
+            value: 0, who, state: "Nový" as const, signed: false }].slice(-150);
+          evs.push(["🩹", serious ? "red" : "gold", `Pracovní úraz: ${e.name}`, `${what} – nemocenská ${sick} ${czPlural(sick, "den", "dny", "dní")}, ze směn vypadne${serious ? ". Sepiš záznam o úrazu do 5 dnů (Dokumenty → Incidenty)" : ""}`]);
+          const w = leadOnDuty.find((c) => c.id !== e.id);
+          if (w) posts.push({ who: w.id, grp: LEAD_GROUP, dueMs: Date.now() + devOffset() + 15000, text: serious ? `Kurňa, ${e.name.split(" ")[0]} ${what} 😟 Odvezli ho/ji na pohotovost, bude doma asi ${sick} dní. Musíme za něj/ni najít náhradu na směny.` : `${e.name.split(" ")[0]} ${what}, ošetřili jsme to lékárničkou, ale půjde domů. Zapsala jsem to do knihy úrazů.` });
+        } else if (hereNow.length && chance(0.003)) {
+          const e = pick(hereNow);
+          const off = chance(0.5);
+          if (off) hurt.set(e.id, d + 1);
+          P.incidents = [...(P.incidents ?? []), { id: crypto.randomUUID(), day: d, time, kind: "Napadení" as const, serious: true, empId: e.id, sick: off ? 2 : 0,
+            text: `${pick(ASSAULTS).replace("%N", e.name)}${off ? " Je otřesený(á), zbytek dne a zítřek má volno." : ""} Je potřeba to oznámit policii.`,
+            value: 0, who, state: "Nový" as const, signed: false }].slice(-150);
+          evs.push(["😠", "red", `Napadení kolegy: ${e.name}`, "Zavolej policii a postarej se o kolegu (Dokumenty → Incidenty)"]);
+          const w = leadOnDuty.find((c) => c.id !== e.id);
+          if (w) posts.push({ who: w.id, grp: LEAD_GROUP, dueMs: Date.now() + devOffset() + 12000, text: `Mati, máme tu průšvih 😡 Někdo napadl ${e.name.split(" ")[0]}. Je v pořádku, ale je dost otřesená/ý. Voláš policii ty, nebo já?` });
+        }
+        if (chance(0.03)) {
           const glass = products.filter((p) => isGlass(p) && p.shelf > 0 && !prodFix[p.id]);
           if (glass.length) {
             const p = pick(glass);
@@ -24927,9 +25281,9 @@ function Game() {
             prodFix[p.id] = { shelf: p.shelf - n };
             P.incidents = [...(P.incidents ?? []), { id: crypto.randomUUID(), day: d, time, kind: "Poškozené zboží" as const, text: `Zákazník u regálu shodil ${n}× ${p.name}, ${pick(["sklo po celé uličce", "rozbité o podlahu", "vozík narazil do regálu"])}. Uklizeno.`, value: Math.round(n * p.price), who, state: "Nový" as const, signed: false, pid: p.id, qty: n }].slice(-150);
           }
-        } else if (chance(0.005)) {
+        } else if (chance(0.012)) {
           P.incidents = [...(P.incidents ?? []), { id: crypto.randomUUID(), day: d, time, kind: "Agresivní zákazník" as const, text: pick(["Zákazník křičel na pokladní kvůli frontě a odmítal odejít.", "Podnapilý zákazník obtěžoval ostatní a nadával kolegům.", "Zákaznice se pohádala kvůli akční ceně a hodila zboží na pás."]), value: 0, who, state: "Nový" as const, signed: false }].slice(-150);
-        } else if (chance(0.007)) {
+        } else if (chance(0.018)) {
           P.incidents = [...(P.incidents ?? []), { id: crypto.randomUUID(), day: d, time, kind: "Ztráty a nálezy" as const, text: `Nalezeno: ${pick(LOST_ITEMS)} (${pick(["u pokladny 2", "ve vozíku", "u výkupu lahví", "v uličce s pečivem", "na parkovišti u vchodu"])}). Uschováno v kanceláři.`, value: 0, who, state: "Uschováno" as const, signed: false }].slice(-150);
         }
       }
@@ -24944,16 +25298,53 @@ function Game() {
         (P.exits ?? []).filter((r) => !r.closed && d === r.lastDay + 3).forEach((r) => evs.push(["📄", "gold", `Nedořešený odchod: ${r.name}`, "Výstupní list není uzavřený (čip, oblečení, potvrzení)"]));
       }
       if (h === 9) rosterRows.filter((r) => r.publishedDay == null && r.due === d).forEach((r) => evs.push(["📅", "red", "Dnes musí ven rozpis směn", `Týden od ${fullDate(r.week)} – zveřejni v Dokumenty → Zveřejněné rozpisy`]));
+      // Když papíry leží: rozpis po termínu → ozve se Tomáš; neschválený přesčas → připomene vedoucí; nepodepsané manko → připomene zástupkyně.
+      if (h === 10) rosterRows.filter((r) => r.publishedDay == null && d === r.due + 1).forEach((r) => bossNag.push(`Ahoj Matyáši, ještě nevidím zveřejněný rozpis na týden od ${fullDate(r.week)}. Má viset 14 dní předem, ať se lidi můžou zařídit – zvládneš ho dnes pověsit? 🙂 (Dokumenty → Zveřejněné rozpisy)`));
+      if (h === 10) (P.incidents ?? []).forEach((r) => {
+        const cur = { ...r, ...(incPatch[r.id] ?? {}) };
+        if (cur.kind === "Pracovní úraz" && cur.serious && cur.state === "Nový") {
+          if (d === r.day + 3) { const w = mgrMembers().find((c) => c.id === LENKA_ID) ?? mgrMembers()[0]; if (w) posts.push({ who: w.id, grp: MGR_GROUP, dueMs: Date.now() + devOffset() + 20000, text: `Pozor, u úrazu ${nameOf(r.empId ?? "")} pořád chybí záznam o úrazu – do 5 dnů musí být sepsaný, jinak hrozí pokuta od inspektorátu 😬` }); }
+          if (d === r.day + 5 && !cur.fined) {
+            incPatch[r.id] = { ...(incPatch[r.id] ?? {}), fined: true };
+            money_.push(["Výdaj", "Pokuta – inspektorát práce", INJURY_FINE, `Nesepsaný záznam o úrazu (${nameOf(r.empId ?? "")})`]);
+            evs.push(["🩹", "red", "Pokuta od inspektorátu práce", `Záznam o úrazu ${nameOf(r.empId ?? "")} nebyl sepsaný do 5 dnů – ${money(INJURY_FINE)}`]);
+            bossNag.push(`Matyáši, přišla pokuta ${money(INJURY_FINE)} od inspektorátu – úraz ${nameOf(r.empId ?? "")} nebyl včas zapsaný. Záznam o úrazu má přednost, příště to prosím pohlídej.`);
+          }
+        }
+        if (cur.kind === "Vloupání" && cur.state === "Nový" && d === r.day + 2) {
+          incPatch[r.id] = { ...(incPatch[r.id] ?? {}), state: "Odepsáno" };
+          evs.push(["🚨", "red", "Pojišťovna vloupání neproplatí", `Škoda ${money(r.value)} nebyla nahlášena do 2 dnů – jde celá za prodejnou`]);
+        }
+        if (cur.kind === "Napadení" && cur.state === "Nový" && d === r.day + 1 && cur.empId) {
+          perfHit[cur.empId] = (perfHit[cur.empId] ?? 0) + 8;
+          evs.push(["😠", "red", `${nameOf(cur.empId)}: „nikdo to neřešil“`, "Napadení kolegy zůstalo bez policie i bez podpory – nálada a výkon jdou dolů"]);
+        }
+      });
+      if (h === 12) (P.overtime ?? []).filter((r) => r.state === "Čeká" && d === r.day + 2).forEach((r) => {
+        const c = chatContacts(staff).find((x) => x.kind === "lead" && x.name === r.leader);
+        if (c) posts.push({ who: c.id, grp: LEAD_GROUP, dueMs: Date.now() + devOffset() + 25000, text: `Mati, schválíš prosím ten přesčas ${r.name.split(" ")[0]} z ${fullDate(r.day)}? (+${r.extra} h) Ptá se mě, jestli to dostane zaplacený 🙏` });
+      });
+      if (h === 13) (P.manko ?? []).filter((r) => r.state === "K podpisu" && d === r.day + 3).slice(0, 1).forEach((r) => {
+        const w = mgrMembers().find((c) => c.id === LENKA_ID) ?? mgrMembers()[0];
+        if (w) posts.push({ who: w.id, grp: MGR_GROUP, dueMs: Date.now() + devOffset() + 30000, text: `Hele, ještě nám visí nepodepsaný zápis o manku – ${r.name} (−${money(r.amount)}). Ať to nezdrží výplaty, mrkneš na to v Dokumentech? 🙂` });
+      });
     }
     // Sloučit se stavem, který mezitím mohly změnit jiné části (nástupy, výstupy, manka, krádeže).
     const baseInc = new Set((papers.incidents ?? []).map((x) => x.id));
     const addInc = (P.incidents ?? []).filter((x) => !baseInc.has(x.id));
     setPapers((cur) => ({ ...cur, ...P, onboard: cur.onboard, exits: cur.exits, manko: cur.manko, seenCloses: cur.seenCloses, seenIncid: cur.seenIncid,
-      incidents: [...(cur.incidents ?? []), ...addInc].slice(-150) }));
+      incidents: [...(cur.incidents ?? []).map((x) => (incPatch[x.id] ? { ...x, ...incPatch[x.id] } : x)), ...addInc].slice(-150) }));
+    if (hurt.size || Object.keys(perfHit).length) setStaff((list) => list.map((x) => {
+      const until = hurt.get(x.id);
+      const hit = perfHit[x.id] ?? 0;
+      if (until == null && !hit) return x;
+      return { ...x, ...(until != null ? { status: "Nemoc" as Status, sickUntil: Math.max(until, x.sickUntil ?? 0), sickFrom: undefined } : {}), performance: Math.max(0, x.performance - hit) };
+    }));
     if (Object.keys(prodFix).length) setProducts((list) => list.map((x) => (prodFix[x.id] ? { ...x, ...prodFix[x.id] } : x)));
     money_.forEach(([k, c, a, n]) => paperMoney(k, c, a, n));
     evs.forEach(([i, tone, ti, tx]) => addEvent(i, tone, ti, tx));
     queueLead(posts);
+    if (bossNag.length) setBossMsgs((l) => [...l, ...bossNag.map((text, i) => ({ id: crypto.randomUUID(), from: "boss" as const, text, stamp, ms: Date.now() + devOffset() + i, topic: "Rozpis" }))].slice(-400));
     if (recallMails.length) setMails((list) => [...recallMails, ...list]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, papersReady, clockReady, staffReady, productsReady, planReady, papers.start]);
@@ -25159,12 +25550,14 @@ function Game() {
       case "inc": {
         const r = (papers.incidents ?? []).find((x) => x.id === id);
         if (!r || !arg) return;
+        if (r.kind === "Napadení" && arg === "Předáno policii") addEvent("🚓", "green", "Napadení oznámeno policii", `${nameOf(r.empId ?? "")} ocenil(a), že ses ho/ji zastal(a)`);
+        if (r.kind === "Pracovní úraz" && arg === "Záznam o úrazu sepsán") addEvent("🩹", "green", "Záznam o úrazu sepsán", `${nameOf(r.empId ?? "")}${r.serious ? " · oznámeno inspektorátu a pojišťovně" : ""}`);
         if (r.kind === "Poškozené zboží" && arg === "Vyřešeno na místě") paperMoney("Příjem", "Náhrada za rozbité zboží", r.value, r.text);
         if (r.kind === "Poškozené zboží" && arg === "Odepsáno") {
           const p = products.find((x) => x.id === r.pid);
           if (p && r.qty) setWriteoffs((l) => [woRecord(p, r.qty as number, "Poškozené", me, day, clock, "rozbil zákazník (incident)"), ...l]);
         }
-        upd("incidents", (l) => l.map((x) => (x.id === id ? { ...x, state: arg as IncidentRec["state"], signed: arg === "Vydáno majiteli" || arg === "Předáno obci" ? true : x.signed } : x)), []);
+        upd("incidents", (l) => l.map((x) => (x.id === id ? { ...x, state: arg as IncidentRec["state"], signed: arg === "Vydáno majiteli" || arg === "Předáno obci" || arg === "Záznam o úrazu sepsán" ? true : x.signed } : x)), []);
         return;
       }
       case "inc-sign":
@@ -25185,6 +25578,52 @@ function Game() {
           addEvent("📅", day > (row?.due ?? day) ? "gold" : "green", "Rozpis směn zveřejněn", `Týden od ${fullDate(week)}${day > (row?.due ?? day) ? " – po termínu (14 dní předem)" : ""}`);
         }
         setNotice(`Rozpis na týden od ${fullDate(week)} je zveřejněný.`);
+        return;
+      }
+      case "manko-cams": {
+        const r = (papers.manko ?? []).find((x) => x.id === id);
+        if (!r) return;
+        if (chance(0.5)) {
+          upd("manko", (l) => l.map((x) => (x.id === id ? { ...x, state: "Prokázána krádež", cams: true, reason: `Na kamerách je vidět, jak si ${r.name.split(" ")[0]} při uzávěrce schovává bankovky do kapsy.` } : x)), []);
+          addEvent("📹", "red", `Kamery: ${r.name} si brala peníze`, "Rozhodni, co dál – Dokumenty → Manka pokladních");
+          setNotice(`Kamery potvrdily krádež – ${r.name}. Rozhodni: okamžité zrušení pracovního poměru, nebo výtka a srážka.`);
+        } else {
+          upd("manko", (l) => l.map((x) => (x.id === id ? { ...x, state: "K podpisu", cams: true, serious: false, reason: "Na kamerách nic podezřelého – spíš chyba při vracení peněz zákazníkovi" } : x)), []);
+          setNotice("Na kamerách nic podezřelého. Manko je zpátky k podpisu jako chyba.");
+        }
+        return;
+      }
+      case "manko-fire":
+      case "manko-warn": {
+        const r = (papers.manko ?? []).find((x) => x.id === id);
+        if (!r) return;
+        if (action === "manko-fire") {
+          const back = Math.round(r.amount / 2);
+          setStaff((l) => l.map((x) => (x.id === r.empId ? { ...x, terminatedDay: day, history: [...(x.history ?? []), { day, text: "Okamžité zrušení pracovního poměru – krádež peněz z pokladny" }] } : x)));
+          paperMoney("Příjem", "Vrácené peníze z manka", back, r.name);
+          addEvent("×", "red", `Okamžité zrušení PP: ${r.name}`, `Krádež z pokladny prokázána kamerami · vrátil(a) ${money(back)}`);
+          setNotice(`${r.name} končí okamžitě. Polovinu (${money(back)}) vrátil(a), výstupní list najdeš v Dokumentech.`);
+        } else {
+          giveDiscipline(r.empId, "Výtka", `Krádež peněz z pokladny ${fullDate(r.day)} (kamery)`);
+          giveDiscipline(r.empId, "Srážka", `Náhrada manka ${fullDate(r.day)}`, r.amount);
+          setNotice(`${r.name}: výtka a srážka ${money(r.amount)} ze mzdy. Zůstává, ale je pod dohledem.`);
+        }
+        upd("manko", (l) => l.map((x) => (x.id === id ? { ...x, state: "Vyřešeno", deducted: action === "manko-warn" } : x)), []);
+        return;
+      }
+      case "inc-insure": {
+        const r = (papers.incidents ?? []).find((x) => x.id === id);
+        if (!r) return;
+        const back = Math.round(r.value * 0.6);
+        paperMoney("Příjem", "Pojistné plnění – vloupání", back, fullDate(r.day));
+        upd("incidents", (l) => l.map((x) => (x.id === id ? { ...x, state: "Nahlášeno pojišťovně" } : x)), []);
+        addEvent("🛡", "green", "Vloupání nahlášeno", `Policie sepsala protokol, pojišťovna proplatí ${money(back)} (60 % škody)`);
+        setNotice(`Nahlášeno policii i pojišťovně – proplatí ${money(back)}. Nezapomeň záznam podepsat.`);
+        return;
+      }
+      case "doc-seen": {
+        const n = Number(arg ?? 0);
+        setPapers((p) => ((p.docSeen?.[id] ?? -1) === n ? p : { ...p, docSeen: { ...(p.docSeen ?? {}), [id]: n } }));
         return;
       }
       case "roster-print": {
@@ -28168,7 +28607,7 @@ function Game() {
                   </div>
                 </>
               ) : activePage === "Dokumenty" ? (
-                <DocumentsPage employees={employees} day={day} papers={papers} rosters={rosterRows} onDuty={papersOnDuty} donateNow={donateNow} act={paperAct} interviews={ivRecs} />
+                <DocumentsPage employees={employees} day={day} papers={papers} rosters={rosterRows} onDuty={papersOnDuty} donateNow={donateNow} act={paperAct} interviews={ivRecs} absH={absHour} minute={minute} />
               ) : activePage === "WhatsApp" ? (
                 <WhatsAppPage contacts={chatContacts(staff)} onDutyOf={chatOnDuty} list={chatList} chats={chats} pending={chatPending} seen={chatSeen}
                   bossMsgs={bossMsgs} bossPending={bossPending} bossUnread={bossUnread} onSendBoss={sendToBoss} onSend={sendChat}
