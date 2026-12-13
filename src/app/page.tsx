@@ -23044,15 +23044,31 @@ function Game() {
     addEvent("◎", "green", `Domluveno zaučení: ${r.name}`, `z ${short} · ${n} ${czPlural(n, "den", "dny", "dní")} od ${dateOf(start)}`);
     setNotice(`${r.name} (${short}) se u nás bude zaučovat ${n} ${czPlural(n, "den", "dny", "dní")} od ${dateOf(start)}. ${r.role ? " Zaučovat ho/ji můžeš jen ty, Lenka nebo Markéta." : ""} Vyber trenéra v Lidé → Zaučení a zapiš ho/ji do směn s trenérem v Docházce.`);
   };
+  // Odpověď vedoucího druhé prodejny na tvůj návrh délky – hned (na přání, dřív za 1–2 hodiny).
+  const extAnswer = (r: ExtTrain, mine: number) => {
+    const diff = Math.abs(mine - r.days);
+    const short = r.store.replace("Prodejna ", "");
+    if (chance(diff <= 3 ? 0.85 : diff <= 7 ? 0.55 : 0.3)) {
+      officeMail(r.store, `Zaučení – ${r.name}`, `Ahoj, ${mine} ${czPlural(mine, "den", "dny", "dní")} je v pohodě, beru. ${r.name.split(" ")[0]} přijde ${dateOf(Math.max(r.start, day + 1))}.`);
+      acceptExt(r, mine, "them");
+      return true;
+    }
+    const counter = Math.round((mine + r.days) / 2);
+    setExtTrains((l) => l.map((x) => (x.id === r.id ? { ...x, state: "Protinávrh", days: counter, myDays: undefined, answerAbs: undefined } : x)));
+    officeMail(r.store, `Zaučení – ${r.name}`, mine > r.days
+      ? `Ahoj, ${mine} ${czPlural(mine, "den", "dny", "dní")} je na nás moc, potřebujeme ho/ji co nejdřív na směny. Co třeba ${counter}?`
+      : `Ahoj, za ${mine} ${czPlural(mine, "den", "dny", "dní")} se to nenaučí, pak bychom to museli dohánět u nás. Dáme aspoň ${counter}?`);
+    addEvent("◎", "gold", `Protinávrh od ${short}`, `${r.name} · ${counter} ${czPlural(counter, "den", "dny", "dní")}`);
+    setNotice(`${short} hned odpověděl(a): ${mine} ${czPlural(mine, "den", "dny", "dní")} nejde, navrhují ${counter}. Odpověz v Lidé → Zaučení.`);
+    return false;
+  };
   const respondExt = (id: string, n: number) => {
     const r = extTrains.find((x) => x.id === id);
     if (!r || (r.state !== "Nová" && r.state !== "Protinávrh")) return;
     const days = Math.max(EXT_MIN_DAYS, Math.min(EXT_MAX_DAYS, Math.round(n)));
     if (days === r.days) return acceptExt(r, days, "me");
-    const ans = absHour + 1 + Math.floor(Math.random() * 2);
-    setExtTrains((l) => l.map((x) => (x.id === id ? { ...x, state: "Jednáme", myDays: days, answerAbs: ans } : x)));
-    addEvent("◎", "gold", `Návrh zaučení: ${r.name}`, `${days} ${czPlural(days, "den", "dny", "dní")} místo ${r.days} · čeká se na ${r.store.replace("Prodejna ", "")}`);
-    setNotice(`Navrhl(a) jsi ${days} ${czPlural(days, "den", "dny", "dní")}. ${r.store.replace("Prodejna ", "")} odpoví do hodiny–dvou.`);
+    addEvent("◎", "gold", `Návrh zaučení: ${r.name}`, `${days} ${czPlural(days, "den", "dny", "dní")} místo ${r.days} · ${r.store.replace("Prodejna ", "")} odpovídá hned`);
+    extAnswer(r, days);
   };
   const declineExt = (id: string) => {
     const r = extTrains.find((x) => x.id === id);
@@ -23067,22 +23083,8 @@ function Game() {
     extTick.current = absHour;
     if (prev === null || absHour <= prev) return;
     // Odpověď na tvůj návrh délky.
-    extTrains.filter((r) => r.state === "Jednáme" && r.myDays != null && absHour >= (r.answerAbs ?? 0)).forEach((r) => {
-      const mine = r.myDays as number;
-      const diff = Math.abs(mine - r.days);
-      const short = r.store.replace("Prodejna ", "");
-      if (chance(diff <= 3 ? 0.85 : diff <= 7 ? 0.55 : 0.3)) {
-        officeMail(r.store, `Zaučení – ${r.name}`, `Ahoj, ${mine} ${czPlural(mine, "den", "dny", "dní")} je v pohodě, beru. ${r.name.split(" ")[0]} přijde ${dateOf(Math.max(r.start, day + 1))}.`);
-        acceptExt(r, mine, "them");
-      } else {
-        const counter = Math.round((mine + r.days) / 2);
-        setExtTrains((l) => l.map((x) => (x.id === r.id ? { ...x, state: "Protinávrh", days: counter, myDays: undefined, answerAbs: undefined } : x)));
-        officeMail(r.store, `Zaučení – ${r.name}`, mine > r.days
-          ? `Ahoj, ${mine} ${czPlural(mine, "den", "dny", "dní")} je na nás moc, potřebujeme ho/ji co nejdřív na směny. Co třeba ${counter}?`
-          : `Ahoj, za ${mine} ${czPlural(mine, "den", "dny", "dní")} se to nenaučí, pak bychom to museli dohánět u nás. Dáme aspoň ${counter}?`);
-        addEvent("◎", "gold", `Protinávrh od ${short}`, `${r.name} · ${counter} ${czPlural(counter, "den", "dny", "dní")}`);
-      }
-    });
+    // (Starší uložené návrhy, které ještě čekaly na odpověď – vyřídí se hned.)
+    extTrains.filter((r) => r.state === "Jednáme" && r.myDays != null).forEach((r) => extAnswer(r, r.myDays as number));
     // Dokončené zaučení: poděkování a XP.
     extTrains.filter((r) => r.state === "Přijato" && r.empId).forEach((r) => {
       const e = staff.find((x) => x.id === r.empId);
