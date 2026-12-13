@@ -1397,10 +1397,10 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
           if (!cats.length) return null;
           return (
             <div style={S.card}>
-              <div style={S.h2}>🏷 Do slevového regálu</div>
+              <div style={S.h2}>🏷 {p.category === "Pečivo" ? "Zlevnit podle slevové kategorie" : "Do slevového regálu"}</div>
               {inRack ? <div style={{ ...S.small, marginTop: 4, color: C.green, fontWeight: 700 }}>Už je ve slevovém regálu ({ctx.snap.sale.cats.find((c) => c.id === inRack.catId)?.name ?? "sleva"}).</div> : (
                 <>
-                  <div style={{ ...S.small, margin: "4px 0 8px" }}>Vyber kategorii, nalep cedulku a přenes všech {p.shelf} ks do slevového regálu.</div>
+                  <div style={{ ...S.small, margin: "4px 0 8px" }}>{p.category === "Pečivo" ? `Vyber kategorii a nalep cedulku – pečivo (${p.shelf} ks) zůstává na svém místě, nikam se nenese.` : `Vyber kategorii, nalep cedulku a přenes všech ${p.shelf} ks do slevového regálu.`}</div>
                   {cats.map((c) => {
                     const [bg, fg] = SALE_BG[c.color] ?? ["#fde047", "#713f12"];
                     return (
@@ -1409,7 +1409,7 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
                           const price = Math.round(p.price * (1 - c.pct / 100) * 100) / 100;
                           ctx.act("discount", ok ? "scan" : "none", { ...pInfo(p), qty: c.pct, reason: `slevový regál – ${c.name}`, ref: `sale:${c.id}` });
                           ctx.act("label", ok ? "scan" : "none", { ...pInfo(p), qty: price, note: `cedulka ${c.color}` });
-                          ctx.toast(`${p.name} → slevový regál (${c.name} −${c.pct} %)`, "ok"); setSel(null);
+                          ctx.toast(p.category === "Pečivo" ? `${p.name} zlevněno na místě (${c.name} −${c.pct} %)` : `${p.name} → slevový regál (${c.name} −${c.pct} %)`, "ok"); setSel(null);
                         }}>{c.name} −{c.pct} % · {kc(p.price * (1 - c.pct / 100))}</Btn>
                     );
                   })}
