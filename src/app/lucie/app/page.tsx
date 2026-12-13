@@ -3,7 +3,7 @@
  *  /lucie – aplikace pro skutečnou zástupkyni manažera (spoluhráče).
  *  Čte snímek, který zapisuje hra („sms-cohrac-snap-v1“), a posílá úkony („sms-cohrac-actions-v1“).
  *  Na jiném zařízení funguje jen s databází Supabase – stejně jako terminál Zebra.
- *  Prodejna: výchozí ČB – Vltava, jinou jde zvolit adresou /lucie?prodejna=kohinoor.
+ *  Prodejna: ČB – Kohinoor (Vltava jen ručně adresou /lucie/app?prodejna=vltava).
  * ====================================================================== */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { coDb, coChan, coReadKey, coWriteKey, CO_AUTH_KEY } from "../sync";
@@ -26,22 +26,19 @@ type ChatKey = "dm" | "lead" | "mgr";
 
 export default function LuciePage() {
   const [mounted, setMounted] = useState(false);
-  const [storeId, setStoreId] = useState<StoreId>("vltava");
+  // Lucie je natrvalo na ČB – Kohinoor. Vltavu jde otevřít jen ručně adresou /lucie/app?prodejna=vltava.
+  const [storeId, setStoreId] = useState<StoreId>("kohinoor");
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("prodejna");
-    if (q === "kohinoor" || q === "vltava") { setStoreId(q); setMounted(true); return; }
-    void Promise.all([coReadKey(keyFor(CO_SNAP_KEY, STORES.kohinoor)), coReadKey(keyFor(CO_SNAP_KEY, STORES.vltava))]).then(([k, v]) => {
-      const ks = k as CoSnap | null, vs = v as CoSnap | null;
-      if (ks?.on && (!vs?.on || (ks.at ?? 0) >= (vs.at ?? 0))) setStoreId("kohinoor");
-      setMounted(true);
-    });
+    if (q === "vltava") setStoreId("vltava");
+    setMounted(true);
   }, []);
   if (!mounted) return <div style={{ padding: 40, fontFamily: "system-ui" }}>Načítám…</div>;
   return <App storeId={storeId} />;
 }
 
 function App({ storeId }: { storeId: StoreId }) {
-  const storeHref = (path: string) => (storeId === "kohinoor" ? `${path}?prodejna=kohinoor` : path);
+  const storeHref = (path: string) => (storeId === "vltava" ? `${path}?prodejna=vltava` : `${path}?prodejna=kohinoor`);
   const profile = STORES[storeId];
   const K = useMemo(() => ({ snap: keyFor(CO_SNAP_KEY, profile), acts: keyFor(CO_ACT_KEY, profile) }), [profile]);
   const [snap, setSnap] = useState<CoSnap | null>(null);
@@ -298,7 +295,7 @@ function Shifts({ snap, pending, onFill }: { snap: CoSnap; pending: CoAction[]; 
   if (!snap.holes.length) return <div className="lu-stack"><Props snap={snap} /><section className="lu-card"><h3>Směny</h3><p className="lu-mute">Na týden dopředu jsou všechny směny obsazené 👍</p></section></div>;
   return (
     <div className="lu-stack">
-      <p className="lu-hint">Kde chybí lidi na příštích 7 dní. Klikni na směnu a navrhni, koho tam dát – Matyáš to jedním klikem schválí. Hra hlídá odpočinek 11 h, limity brigádníků i dovolené. Celý plán směn můžeš upravovat i v <a href="/lucie">celé hře</a>.</p>
+      <p className="lu-hint">Kde chybí lidi na příštích 7 dní. Klikni na směnu a navrhni, koho tam dát – Matyáš to jedním klikem schválí. Hra hlídá odpočinek 11 h, limity brigádníků i dovolené. Celý plán směn můžeš upravovat i v <a href="/lucie?prodejna=kohinoor">celé hře</a>.</p>
       <Props snap={snap} />
       {snap.holes.map((h) => {
         const k = `${h.d}-${h.shiftId}`;
