@@ -13022,12 +13022,62 @@ function BossPage({ msgs, pending, onSend, hour, stamp, stats }: {
 
 /* ---------- WhatsApp: chat s Tomášem, Lenkou a vedoucími (kteří podle zpráv opravdu jednají) ---------- */
 
-type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[]; who?: string; take?: { day: number; shiftId: string; position: Position }; sys?: boolean }; // sys = systémové oznámení ve skupině („X se připojil(a)“) // who = kdo zprávu napsal (jen ve skupině), take = hlásí se o směnu a čeká na zapsání do rozpisu
+type ChatMsg = { id: string; from: "me" | "them"; text: string; stamp: string; ms: number; done?: string[]; who?: string; take?: { day: number; shiftId: string; position: Position }; sys?: boolean; ideaId?: string; ideaOpen?: boolean }; // sys = systémové oznámení ve skupině („X se připojil(a)“) // who = kdo zprávu napsal (jen ve skupině), take = hlásí se o směnu a čeká na zapsání do rozpisu
 // Skupina „Brigádníci“: nabídneš volnou směnu a kdo může, vezme si ji (zapíše se do plánu).
 const BRIG_GROUP = "grp-brigadnici";
 // Skupina „Vedení“: zástupkyně a všichni vedoucí (noví se přidají sami). Neformální – tykání, řeší se tu cokoli k provozu,
 // vedoucí si píšou i mezi sebou a po zavíračce vedoucí odpolední pošle zpětnou vazbu (co se stihlo, co nefunguje, co má ranní).
 const LEAD_GROUP = "grp-vedeni";
+/* ---------- Nápady od kolegů ----------
+ * Vedoucí na směně občas (zhruba jednou za 2–3 dny) sám navrhne něco, co jde opravdu udělat: ochutnávku,
+ * tahák k pokladnám, ležák na čelo regálu, čelování, nové cedulky, posezení pro tým. Schválíš / odmítneš
+ * tlačítkem ve zprávě. Po schválení to připraví, v daný den to běží (prodej cíleného zboží jde nahoru)
+ * a po skončení přijde do skupiny Vedení vyhodnocení (+ XP). */
+type IdeaKind = "tasting-cheese" | "tasting-bread" | "tasting-fruit" | "tasting-meat" | "till-hit" | "push-slow" | "facing" | "signs" | "team";
+type Idea = {
+  id: string; kind: IdeaKind; by: string; day: number; msgId?: string; cid?: string;
+  state: "Návrh" | "Schváleno" | "Zamítnuto" | "Běží" | "Hotovo";
+  runDay?: number; days: number; from?: number; to?: number; // kdy to běží (from/to = hodiny, bez nich celý den)
+  cat?: Category; productIds?: string[]; factor: number; cost: number; label: string; result?: string;
+};
+type IdeaDef = { label: string; icon: string; when: "weekend" | "tomorrow"; days: number; from?: number; to?: number; factor: number; cost: number; cat?: Category; target?: "best" | "slow" | "shelfCat"; pitch: string[]; prep: string; go: string };
+const IDEA_DEFS: Record<IdeaKind, IdeaDef> = {
+  "tasting-cheese": { label: "Ochutnávka sýrů", icon: "🧀", when: "weekend", days: 1, from: 9, to: 13, factor: 1.4, cost: 300, cat: "MOPRO",
+    pitch: ["Co kdybychom v sobotu dopoledne udělali ochutnávku sýrů u MOPRA? Stolek, párátka, pár druhů – lidi to mají rádi a hned se víc prodá 🧀", "Napadlo mě udělat v sobotu ochutnávku sýrů. Stojí to pár stovek za zboží a chlazené se pak prodává mnohem líp. Co ty na to?"],
+    prep: "nachystám stolek u MOPRA, prkénko, párátka a cedulku, nakrájím 4–5 druhů sýrů a postavím tam někoho ze směny", go: "Ochutnávka sýrů jede 🧀 Lidi se zastavují a berou" },
+  "tasting-bread": { label: "Ochutnávka pečiva", icon: "🥐", when: "weekend", days: 1, from: 8, to: 12, factor: 1.35, cost: 200, cat: "Pečivo",
+    pitch: ["Co takhle v sobotu ráno ochutnávka čerstvého pečiva u pekárny? Voní to po celém obchodě a lidi pak berou víc 🥐", "Mohli bychom v sobotu dopoledne dát ochutnávku pečiva – kousky koláčů a chleba. Lidi to milujou."],
+    prep: "napeču navíc pár plechů, nakrájím to na kousky na tácy a dám cedulku „Ochutnejte“ hned u regálu s pečivem", go: "Ochutnávka pečiva běží 🥐 voní to až ke vchodu" },
+  "tasting-fruit": { label: "Ochutnávka ovoce", icon: "🍊", when: "weekend", days: 1, from: 9, to: 13, factor: 1.3, cost: 250, cat: "Ovoce a zelenina",
+    pitch: ["Co kdybychom v sobotu udělali ochutnávku ovoce hned u vchodu? Mandarinky, jablka… je to první, co lidi uvidí 🍊", "Napadla mě sobotní ochutnávka ovoce na začátku prodejny. Dobře to rozjede prodej celé zeleniny."],
+    prep: "nachystám tác s nakrájeným ovocem u vchodu, ubrousky a cedulku, kontrolovat to bude člověk na čerstvosti", go: "Ochutnávka ovoce u vchodu jede 🍊" },
+  "tasting-meat": { label: "Ochutnávka uzenin", icon: "🥓", when: "weekend", days: 1, from: 10, to: 14, factor: 1.3, cost: 350, cat: "MASO",
+    pitch: ["Co udělat v sobotu ochutnávku uzenin u masa? Salámy, šunka – chlapi u toho vždycky zastaví 😄", "Mohli bychom v sobotu kolem oběda dát ochutnávku uzenin, maso by se prodávalo líp."],
+    prep: "připravím ochutnávku 3–4 druhů uzenin u pultu s masem, rukavice, párátka a cedulku", go: "Ochutnávka uzenin běží 🥓" },
+  "till-hit": { label: "Tahák k pokladnám", icon: "🛒", when: "tomorrow", days: 3, factor: 1.3, cost: 0, target: "best",
+    pitch: ["{p} se prodává jak divý. Co kdybych ho dal(a) na pár dní i k pokladnám? Lidi si ho přihodí do košíku 🙂"],
+    prep: "zítra ráno postavím k pokladnám malou paletku s {p} a cedulku s cenou, nechám to tam 3 dny", go: "{p} stojí u pokladen, lidi si ho berou 👍" },
+  "push-slow": { label: "Ležák na čelo regálu", icon: "📦", when: "tomorrow", days: 3, factor: 1.7, cost: 0, target: "slow",
+    pitch: ["{p} máme ve skladu hromadu a moc to nejde. Co kdybych to dal(a) na pár dní na čelo regálu s velkou cedulkou? 📦"],
+    prep: "zítra ráno přestavím čelo regálu, dám tam {p} s velkou cedulkou a nechám to tam 3 dny", go: "{p} je na čele regálu s cedulkou" },
+  facing: { label: "Ranní čelování", icon: "✨", when: "tomorrow", days: 1, from: 7, to: 13, factor: 1.05, cost: 0,
+    pitch: ["Co kdybychom zítra ráno před otevřením prošli všechny regály s čelováním? 15 minut a obchod vypadá úplně jinak ✨", "Regály vypadají trochu rozházeně. Zítra ráno bych s lidmi prošel(a) čelování, ať je to hezký na otevření."],
+    prep: "zítra v 6:45 rozdělím ranní na uličky a projdeme čelování, ať je všechno hezky vpředu a srovnané", go: "Čelování hotové ✨ regály vypadají paráda" },
+  signs: { label: "Nové cedulky nad regály", icon: "🪧", when: "tomorrow", days: 7, factor: 1.08, cost: 180, target: "shelfCat",
+    pitch: ["Zákazníci se ptají, kde co je – hlavně {c}. Co kdybych udělal(a) nové cedulky nad regály? Stojí to pár korun za tisk 🪧"],
+    prep: "dnes vytisknu a zalaminuju nové cedulky, zítra ráno je pověsím nad {c} – zákazníci to najdou hned", go: "Nové cedulky nad {c} visí 🪧" },
+  team: { label: "Posezení pro tým", icon: "🍕", when: "tomorrow", days: 1, factor: 1, cost: 1500,
+    pitch: ["Lidi toho teď mají hodně. Nešlo by po zavíračce udělat malé posezení pro tým – pizza a něco k pití? Hrozně by to ocenili 🍕"],
+    prep: "objednám na zítra po zavíračce pizzu a pití do svačinárny a dám vědět lidem ze směny", go: "Posezení po zavíračce – díky, lidi jsou nadšení 🍕" },
+};
+const ideaEnd = (x: Idea) => (x.runDay ?? 0) + x.days - 1;
+// Kolikrát víc se prodá dané zboží v danou hodinu kvůli běžícím nápadům (ochutnávka, tahák u pokladen…).
+const ideaFactor = (list: Idea[] | undefined, d: number, h: number, p: { id: string; category: Category }) => (list ?? []).reduce((f, x) => {
+  if ((x.state !== "Běží" && x.state !== "Schváleno") || x.runDay == null || d < x.runDay || d > ideaEnd(x) || x.factor === 1) return f;
+  if (x.from != null && x.to != null && (h < x.from || h >= x.to)) return f;
+  const hit = x.productIds?.length ? x.productIds.includes(p.id) : x.cat ? x.cat === p.category : true;
+  return hit ? f * x.factor : f;
+}, 1);
 // Neformální začátky zpráv – ať vedení nepíše pořád „hele“.
 const CASUAL_OPEN = ["Hele", "Čau", "Ahoj", "Jo a", "Mimochodem", "Lidi", "Tak", "Hej", "Pozor", "Prosím vás", "Jen info", "Koukám, že", "Mrkněte", "Ještě", "Hm,", "Dobrý, tak", "Rychlovka:", "Pro info:", "Jo, a ještě", "Halo"];
 const CASUAL_ASK = ["Šlo by", "Můžeš prosím", "Zvládneš", "Hoď prosím", "Mrkni prosím", "Dej prosím", "Prosím tě", "Kdybys stihl(a),", "Když budeš mít chvilku,", "Vezmi to prosím"];
@@ -13825,13 +13875,14 @@ function ChatHeads({ heads, nameOf, avatarOf, msgsOf, unreadOf, onOpen, onSend, 
   );
 }
 
-function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup, onTake, lead: leadAll, mgr, onSendLead, openReq }: {
+function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs, bossPending, bossUnread, onSendBoss, onSend, onAdd, onRemove, onOpen, stamp, aiStatus, group, onSendGroup, onTake, onIdea, lead: leadAll, mgr, onSendLead, openReq }: {
   group: GroupInfo;
   lead: LeadGroupInfo;
   mgr: LeadGroupInfo;
   onSendLead: (text: string, grp: string) => void;
   onSendGroup: (text: string, offer?: { day: number; shiftId: string; count: number }) => void;
   onTake: (msgId: string) => void;
+  onIdea?: (cid: string, msgId: string, yes: boolean) => void; // nápad od kolegy: schválit / teď ne
   aiStatus: string | null;
   contacts: ChatContact[];
   onDutyOf: (id: string) => boolean;
@@ -13876,7 +13927,7 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   const lead = isMgrG ? mgr : leadAll;
   const anyGroup = isGroup || isLeadG;
   const cur = byId.get(open);
-  const curMsgs = isBoss ? bossMsgs.map((m) => ({ id: m.id, from: m.from === "me" ? "me" as const : "them" as const, text: m.text, stamp: m.stamp, ms: m.ms, topic: m.topic, done: undefined as string[] | undefined, who: undefined as string | undefined, take: undefined as ChatMsg["take"] })) : msgsOf(open).map((m) => ({ ...m, topic: undefined as string | undefined }));
+  const curMsgs = isBoss ? bossMsgs.map((m) => ({ id: m.id, from: m.from === "me" ? "me" as const : "them" as const, text: m.text, stamp: m.stamp, ms: m.ms, topic: m.topic, done: undefined as string[] | undefined, who: undefined as string | undefined, take: undefined as ChatMsg["take"], ideaOpen: undefined as boolean | undefined })) : msgsOf(open).map((m) => ({ ...m, topic: undefined as string | undefined }));
   const typing = isBoss ? bossPending.length > 0 : isGroup ? group.typing != null : isLeadG ? lead.typing != null : pending.some((p) => p.contactId === open);
   // Skupina: jména členů a nabídka volné směny (den + směna).
   const grpName = (id?: string) => group.members.find((x) => x.id === id)?.name ?? leadAll.members.find((x) => x.id === id)?.name ?? mgr.members.find((x) => x.id === id)?.name ?? byId.get(id ?? "")?.name ?? (isLeadG ? "Vedoucí" : "Brigádník");
@@ -14055,6 +14106,12 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
               <span style={{ whiteSpace: "pre-wrap" }}>{m.text}</span>
               {m.done && m.done.length > 0 && <div className="wa-done">✓ {m.done.join(" · ")}</div>}
               {isGroup && m.take && <div className="wa-done" style={{ color: "#b54708" }}>Čeká na zapsání – klikni na ⋮ a „Zapsat do rozpisu směn“</div>}
+              {m.ideaOpen && onIdea && open && (
+                <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                  <button onClick={() => onIdea(open, m.id, true)} style={{ border: 0, borderRadius: 16, padding: "5px 12px", background: "#16a34a", color: "#fff", fontWeight: 700, cursor: "pointer", font: "inherit", fontSize: 13 }}>✓ Schválit</button>
+                  <button onClick={() => onIdea(open, m.id, false)} style={{ border: "1px solid #d0d5dd", borderRadius: 16, padding: "5px 12px", background: "#fff", color: "#344054", fontWeight: 600, cursor: "pointer", font: "inherit", fontSize: 13 }}>Teď ne</button>
+                </div>
+              )}
               <small>{m.stamp ? m.stamp.split(" · ").pop() : timeOf(m.ms)}{m.from === "me" ? " ✓✓" : ""}</small>
             </div>
           ))}
@@ -17444,6 +17501,7 @@ function Game() {
   const [chatList, setChatList] = usePersisted<string[]>("sms-chat-list-v1", [], Array.isArray);
   const [chatSeen, setChatSeen] = usePersisted<Record<string, number>>("sms-chat-seen-v1", {}, isPlainObject);
   const [chatAuto, setChatAuto] = usePersisted<Record<string, number>>("sms-chat-auto-v1", {}, isPlainObject); // co už kolegové napsali sami (aby se neopakovali)
+  const [ideas, setIdeas, ideasReady] = usePersisted<Idea[]>("sms-ideas-v1", [], Array.isArray); // nápady od kolegů (ochutnávky, tahák u pokladen…)
   const prevStatus = useRef<Record<string, Status>>({});
   const chatInflight = useRef<Set<string>>(new Set());
   // Skupina Brigádníci: odpovědi, které teprve „přijdou“ (včetně toho, kdo si vezme nabídnutou směnu).
@@ -19211,6 +19269,112 @@ function Game() {
     addEvent("✓", "green", "Volná směna obsazena", `${e.name} – ${where} (${position})`);
     setNotice(`${e.name} je zapsán(a) v Docházce: ${where} (${position}).`);
   };
+  /* --- Nápady od kolegů: návrh → schválení → příprava → běží → vyhodnocení --- */
+  const ideaText = (x: Idea, t: string) => {
+    const pn = x.productIds?.length ? products.find((q) => q.id === x.productIds![0])?.name ?? "to zboží" : "";
+    return t.replace(/\{p\}/g, pn).replace(/\{c\}/g, (x.cat ?? "").toLowerCase());
+  };
+  const ideaWhen = (x: Idea) => `${weekdayOf(x.runDay ?? day).toLowerCase()} ${dateOf(x.runDay ?? day)}${x.from != null && x.to != null ? ` ${x.from}:00–${x.to}:00` : x.days > 1 ? ` (${x.days} dny)` : ""}`;
+  const ideaChat = (cid: string, text: string, extra: Partial<ChatMsg> = {}) =>
+    setChats((c) => ({ ...c, [cid]: [...(c[cid] ?? []), { id: crypto.randomUUID(), from: "them" as const, text, stamp, ms: Date.now() + devOffset(), ...(cid === LEAD_GROUP ? { who: extra.who } : {}), ...extra }].slice(-300) }));
+  // Tlačítka ve zprávě: Schválit / Teď ne.
+  const decideIdea = (cid: string, msgId: string, yes: boolean) => {
+    const m = (chats[cid] ?? []).find((x) => x.id === msgId);
+    const x = ideas.find((i) => i.id === m?.ideaId);
+    if (!m || !x || x.state !== "Návrh") return;
+    const def = IDEA_DEFS[x.kind];
+    const patchMsg = (done: string) => setChats((c) => ({ ...c, [cid]: (c[cid] ?? []).map((y) => (y.id === msgId ? { ...y, ideaOpen: false, done: [done] } : y)) }));
+    if (!yes) {
+      setIdeas((l) => l.map((i) => (i.id === x.id ? { ...i, state: "Zamítnuto" as const } : i)));
+      patchMsg("Zamítnuto");
+      window.setTimeout(() => ideaChat(cid, pick(["Jasně, tak třeba jindy 🙂", "Ok, nevadí 👍", "Rozumím, tak to necháme na jindy."])), 2500);
+      return;
+    }
+    // Kdy: ochutnávky v nejbližší sobotu (aspoň zítra), ostatní od zítřka.
+    let run = day + 1;
+    if (def.when === "weekend") while (weekdayIndex(run) !== 5) run++;
+    const y: Idea = { ...x, state: "Schváleno", runDay: run };
+    setIdeas((l) => l.map((i) => (i.id === x.id ? y : i)));
+    if (x.cost > 0) { pushTx("Výdaj", "Nápady a ochutnávky", x.cost, `${x.label} (${nameOf(x.by)})`); setCash((c) => c - x.cost); }
+    patchMsg(`Schváleno – ${ideaWhen(y)}${x.cost ? ` · ${money(x.cost)}` : ""}`);
+    addEvent(def.icon, "green", `Schváleno: ${x.label}`, `${nameOf(x.by)} to připraví na ${ideaWhen(y)}`);
+    window.setTimeout(() => ideaChat(cid, `Super, díky 👍 Na ${ideaWhen(y)} ${ideaText(y, def.prep)}.`), 2500);
+  };
+  // Každou hodinu: občas nový nápad, spuštění schválených a vyhodnocení skončených.
+  const ideaTick = useRef<number | null>(null);
+  useEffect(() => {
+    if (!ideasReady || !clockReady || !staffReady || !chatsReady || !productsReady) return;
+    if (ideaTick.current === absHour) return;
+    ideaTick.current = absHour;
+    let list = ideas;
+    const upd = (id: string, ch: Partial<Idea>) => { list = list.map((i) => (i.id === id ? { ...i, ...ch } : i)); };
+    // 1) Spustit, co dnes začíná.
+    list.filter((x) => x.state === "Schváleno" && x.runDay != null && (day > x.runDay || (day === x.runDay && hour >= (x.from ?? 7)))).forEach((x) => {
+      const def = IDEA_DEFS[x.kind];
+      upd(x.id, { state: "Běží" });
+      addEvent(def.icon, "green", `Běží: ${x.label}`, ideaWhen(x));
+      ideaChat(LEAD_GROUP, ideaText(x, def.go), { who: x.by });
+      if (x.kind === "team") {
+        setStaff((l) => l.map((e) => (e.terminatedDay == null && !e.external && !e.guestOf ? { ...e, performance: Math.min(100, e.performance + 2), history: [...(e.history ?? []), { day, text: "Posezení pro tým po zavíračce" }] } : e)));
+      }
+    });
+    // 2) Vyhodnotit, co skončilo.
+    list.filter((x) => x.state === "Běží" && x.runDay != null && (day > ideaEnd(x) || (day === ideaEnd(x) && hour >= (x.to ?? 21)))).forEach((x) => {
+      const def = IDEA_DEFS[x.kind];
+      if (x.kind === "team") {
+        upd(x.id, { state: "Hotovo", result: "Tým si to užil, výkon všech +2 %" });
+        pplXp(10, "Posezení pro tým");
+        ideaChat(LEAD_GROUP, "Díky za včerejší posezení 🙏 lidi o tom pořád mluví, nálada je hned lepší.", { who: x.by });
+        return;
+      }
+      const targets = products.filter((q) => (x.productIds?.length ? x.productIds.includes(q.id) : x.cat ? q.category === x.cat : true));
+      let sold = 0, rev = 0;
+      for (let d = x.runDay ?? day; d <= ideaEnd(x); d++) targets.forEach((q) => { const n = prodSales[String(d)]?.[q.id] ?? 0; sold += n; rev += n * q.price; });
+      const share = x.from != null && x.to != null ? (x.to - x.from) / 14 : 1;
+      const extra = Math.round(rev * (1 - 1 / x.factor) * share);
+      const good = extra >= x.cost;
+      const result = `Prodáno ${sold} ks za ${money(rev)}, z toho odhadem ${money(extra)} navíc${x.cost ? ` (náklady ${money(x.cost)})` : ""}`;
+      upd(x.id, { state: "Hotovo", result });
+      pplXp(good ? 15 : 5, `${x.label} (${nameOf(x.by)})`);
+      addEvent(def.icon, good ? "green" : "gold", `Vyhodnoceno: ${x.label}`, result);
+      ideaChat(LEAD_GROUP, good
+        ? `${x.label} se povedla 👌 ${result}. Klidně bych to někdy zopakoval(a).`
+        : `${x.label} – nic moc 😕 ${result}. Příště bych to zkusil(a) jinak.`, { who: x.by });
+    });
+    // 3) Nový nápad: zhruba jednou za 2–3 dny přes den, od vedoucího na směně, jen když žádný nečeká na odpověď.
+    const S2 = { ...DEFAULT_AUTO, ...autoSettings };
+    const lastDay = Math.max(-99, ...list.map((x) => x.day));
+    if (S2.chatIncoming !== false && hour >= 9 && hour <= 17 && day - lastDay >= 2 && !list.some((x) => x.state === "Návrh") && chance(0.2)) {
+      const leads = chatContacts(staff).filter((c) => c.kind === "lead" && chatOnDuty(c.id) && c.id !== CO_HUMAN.id);
+      const by = leads.length ? pick(leads) : null;
+      if (by) {
+        const recent = new Set(list.filter((x) => x.day > day - 10).map((x) => x.kind));
+        const best = [...products].filter((q) => !q.promo && q.shelf + q.warehouse > 10).sort((a, b) => b.perHour - a.perHour)[0];
+        const slow = [...products].filter((q) => !q.promo && q.warehouse > q.max).sort((a, b) => b.warehouse / Math.max(0.1, b.perHour) - a.warehouse / Math.max(0.1, a.perHour))[0];
+        const shelfCats = (["Trvanlivé a koření", "Sladké a slané", "Nápoje", "Drogerie"] as Category[]);
+        const kinds = (Object.keys(IDEA_DEFS) as IdeaKind[]).filter((k) => !recent.has(k)
+          && (IDEA_DEFS[k].target !== "best" || !!best) && (IDEA_DEFS[k].target !== "slow" || !!slow)
+          && (!IDEA_DEFS[k].cat || products.some((q) => q.category === IDEA_DEFS[k].cat)));
+        if (kinds.length) {
+          const kind = pick(kinds);
+          const def = IDEA_DEFS[kind];
+          const x: Idea = {
+            id: crypto.randomUUID(), kind, by: by.id, day, state: "Návrh", days: def.days, from: def.from, to: def.to,
+            cat: def.target === "shelfCat" ? pick(shelfCats) : def.cat,
+            productIds: def.target === "best" && best ? [best.id] : def.target === "slow" && slow ? [slow.id] : undefined,
+            factor: def.factor, cost: def.cost, label: def.label, cid: by.id,
+          };
+          const msgId = crypto.randomUUID();
+          x.msgId = msgId;
+          list = [...list, x].slice(-60);
+          setChats((c) => ({ ...c, [by.id]: [...(c[by.id] ?? []), { id: msgId, from: "them" as const, text: ideaText(x, pick(def.pitch)) + (x.cost ? ` (náklady asi ${money(x.cost)})` : ""), stamp, ms: Date.now() + devOffset(), ideaId: x.id, ideaOpen: true }].slice(-300) }));
+          addEvent("💡", "gold", `Nápad od ${by.name}`, `${def.icon} ${x.label} – schval nebo odmítni ve WhatsAppu`);
+        }
+      }
+    }
+    if (list !== ideas) setIdeas(list);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, ideasReady, clockReady, staffReady, chatsReady, productsReady]);
   // Údaje pro stránku WhatsApp: členové skupiny, kdo píše a které směny jde nabídnout (14 dní dopředu).
   const groupInfo = (): GroupInfo => {
     const next = [...grpPending].sort((a, b) => a.dueMs - b.dueMs)[0];
@@ -20323,8 +20487,6 @@ function Game() {
           ["tip-pekarna", "Kdybychom večer pekli trochu méně a spíš dopékali podle potřeby, bylo by míň vyhazování pečiva."],
           ["praise", "Zákaznice mi teď říkala, že je u nás vždycky hezky čisto a milá obsluha. Tak to předávám 😊"],
           ["complain", "Jeden pán si stěžoval, že nemohl najít trvanlivé mléko. Možná bychom mohli dát lepší cedulku."],
-          ["idea-tasting", "Co kdybychom o víkendu udělali ochutnávku? Třeba sýrů nebo pečiva – lidi to mají rádi a víc koupí."],
-          ["idea-team", "Nešlo by někdy udělat malé posezení pro tým? Lidi by to ocenili, poslední dobou toho bylo hodně."],
           ["coffee", "Kávovar ve svačinárně zase hází chyby 🙄 Kdyby šlo, koupíme nový, ten starý už dosluhuje."],
           ["small-talk", pick(["Dneska je venku hrozná zima, lidi chodí zmrzlí 🥶", "Mám dneska dobrou náladu, tak ti jen chci říct, že je fajn s tebou dělat 🙂", "Konečně pátek… teda aspoň v mé hlavě 😄", "Viděl(a) jsem, že naproti otevírají nový obchod. Snad nám nepřetáhnou zákazníky 😬"])],
           ["ask", "Můžu se zeptat, jestli bych příští měsíc mohl(a) zkusit i jinou pozici? Rád(a) bych se něco nového naučil(a)."],
@@ -23566,8 +23728,8 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clockReady, briefReady, day]);
 
-  const live = useRef({ staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career });
-  live.current = { staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career };
+  const live = useRef({ ideas, staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career });
+  live.current = { ideas, staff, safePlan, trainings, results, stats, products, stockTasks, today, cash, att, days, payrolls, txs, costs, mails, leaves, autoSettings, candidates, plan, dayPlans, sessions, pendingReplies, trainerApps, writeoffs, promoSent, reportReqs, awayRestocks, equipment, attFixes, bakeStats, bakePlan, ops, labels, reviewStart, office, remodels, career };
   /* --- Obchod (mapa prodejny): každou herní hodinu přibude špína, plní se výkup lahví, samoobsluha volá obsluhu --- */
   useEffect(() => {
     if (!storeLayoutReady || !mapStateReady) return;
@@ -24965,7 +25127,7 @@ function Game() {
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
           const pct = discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * remodelF * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * extDemand(dh, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p));
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * remodelF * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * extDemand(dh, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p)) * ideaFactor(cur.ideas, dh, h, p);
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -27718,7 +27880,7 @@ function Game() {
                     if (id === BOSS_CHAT) { if (lastMs > bossSeen) setBossSeen(lastMs); }
                     else if (lastMs > (chatSeen[id] ?? 0)) setChatSeen((x) => ({ ...x, [id]: lastMs }));
                   }}
-                  stamp={stamp} aiStatus={aiStatus} group={groupInfo()} onSendGroup={sendGroup} onTake={confirmTake}
+                  stamp={stamp} aiStatus={aiStatus} group={groupInfo()} onSendGroup={sendGroup} onTake={confirmTake} onIdea={decideIdea}
                   lead={leadInfo()} mgr={mgrInfo()} onSendLead={sendLeadGroup} openReq={waOpenReq} />
               ) : activePage === "Výpomoc" ? (
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
