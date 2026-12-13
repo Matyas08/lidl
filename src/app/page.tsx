@@ -16208,7 +16208,7 @@ type PromoTrack = { id: string; name: string; key: string; campaign: string; fro
 type PromoMove = { id: string; promoId: string; name: string; store: string; qty: number; day: number; answerAbs: number; state: "Čeká" | "Odvezeno" | "Zamítnuto"; reason?: string };
 type PromoEval = { day: number; pct: number; xp: number };
 type TillStat = { day: number; empId: string; name: string; hours: number; ipm: number; storno: number; post: number; refunds: number; diff: number };
-type TillProbe = { id: string; empId: string; name: string; day: number; dueAbs: number; state: "Prověřuje se" | "Prokázáno" | "Neprokázáno" | "Vyřešeno"; result?: string; loss?: number; action?: string; byTomas?: boolean };
+type TillProbe = { id: string; empId: string; name: string; day: number; dueAbs: number; state: "Prověřuje se" | "Prokázáno" | "Neprokázáno" | "Vyřešeno"; result?: string; loss?: number; action?: string; byTomas?: boolean; kind?: "storna" | "manko" };
 type Fraud = { empId: string; since: number; loss: number };
 type DevStep = "talk" | "skills" | "perf" | "shifts" | "course" | "tomas";
 type DevTarget = "Zástupce vedoucího" | "Vedoucí směny" | "Zástupce manažera";
@@ -16354,7 +16354,7 @@ type FcRow = { d: number; closed: boolean; w: Weather | null; pay: { f: number; 
 type FcPast = { d: number; fc: number; actual: number };
 type PromoItemView = { id: string; name: string; price: number; arrive: number; qty: number; est: number; factor: number; rec: number | null; track?: PromoTrack; left: number; discountPct: number; exists: boolean; perDay: number };
 type PromoRunView = { key: string; name: string; icon: string; from: number; until: number; items: PromoItemView[]; ev?: PromoEval };
-type TillAgg = { empId: string; name: string; days: number; hours: number; ipm: number; storno: number; stornoH: number; post: number; refunds: number; manko: number; flag: string | null };
+type TillAgg = { empId: string; name: string; days: number; hours: number; ipm: number; storno: number; stornoH: number; post: number; refunds: number; manko: number; mankoN?: number; flag: string | null; flagKind?: "storna" | "manko" };
 type DevCand = { id: string; name: string; perf: number; skills?: Skills; position?: Position };
 
 function MgmtPage(props: {
@@ -16368,7 +16368,7 @@ function MgmtPage(props: {
   onOpenPlan: () => void; onOpenStock: () => void;
   onFactor: (id: string, f: number) => void; onDiscount: (id: string, pct: number) => void;
   onMove: (promoId: string, store: string, qty: number) => void; onReturn: (runKey: string) => void; onCloseEval: (runKey: string) => void;
-  onProbe: (empId: string) => void; onProbeAction: (probeId: string, action: "vypoved" | "vytka" | "skoleni" | "ok") => void; onReviewed: () => void;
+  onProbe: (empId: string, kind?: "storna" | "manko") => void; onProbeAction: (probeId: string, action: "vypoved" | "vytka" | "skoleni" | "ok") => void; onReviewed: () => void;
   onNominate: (empId: string, target: DevTarget) => void; onTalk: (planId: string) => void; onCourse: (planId: string) => void;
   onTomas: (planId: string) => void; onPromote: (planId: string) => void; onCancel: (planId: string) => void;
   visitFixed: Record<string, boolean>; visitElapsed: number; onVisitGo: (kind: VisitKind) => void;
@@ -16633,7 +16633,7 @@ function MgmtPage(props: {
                     <span style={{ color: r.manko < 0 ? "#b42318" : undefined }}>{r.manko ? money(r.manko) : "–"}</span>
                     <span>
                       {pr ? pill(pr.state === "Prověřuje se" ? "🎥 prověřuje se" : "Prokázáno – rozhodni", pr.state === "Prokázáno" ? "#fef3f2" : "#eef4ff", pr.state === "Prokázáno" ? "#b42318" : "#1d4ed8")
-                        : r.flag ? <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}><span style={{ color: "#b42318", fontSize: 12 }}>⚠ {r.flag}</span><button className="skip-button" style={{ padding: "2px 8px" }} onClick={() => props.onProbe(r.empId)}>Prověřit kamery</button></span>
+                        : r.flag ? <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}><span style={{ color: "#b42318", fontSize: 12 }}>⚠ {r.flag}</span><button className="skip-button" style={{ padding: "2px 8px" }} onClick={() => props.onProbe(r.empId, r.flagKind)}>Prověřit kamery</button></span>
                         : <span style={{ color: "#067647", fontSize: 12 }}>v pořádku</span>}
                     </span>
                   </div>
@@ -16641,7 +16641,7 @@ function MgmtPage(props: {
               })}
             </div>
           )}
-          <p style={{ ...small, marginTop: 6 }}>Běžné jsou 0–1 storno po zaplacení za týden (zákazník si to rozmyslel). Nováčci a horší pokladní mají víc storen při skenování – to je spíš na školení než na podvod.</p>
+          <p style={{ ...small, marginTop: 6 }}>Běžné jsou 0–1 storno po zaplacení za týden (zákazník si to rozmyslel). Nováčci a horší pokladní mají víc storen při skenování – to je spíš na školení než na podvod. Manko od 500 Kč za 14 dní nebo 3× a víc se označí – kamery ukážou, jestli jde o chyby při vracení, nebo o braní peněz. Jednotlivá manka k podpisu najdeš v Dokumentech → Manka pokladních.</p>
         </div>
         <div className="panel subpage-panel">
           <div className="panel-heading"><div><h2>Prověrky</h2><p>Kamerový záznam projde vedoucí do hodiny. Když se podvod prokáže, rozhodneš ty.</p></div></div>
@@ -20999,13 +20999,14 @@ function Game() {
       };
     });
   // Kontrola pokladních: součty za 14 dní.
+  const MANKO_BIG = 500;
   const tillAgg: TillAgg[] = (() => {
     const list = (mgmt.tillStats ?? []).filter((x) => x.day > day - 14);
     const by = new Map<string, TillAgg>();
     list.forEach((x) => {
-      const a = by.get(x.empId) ?? { empId: x.empId, name: x.name, days: 0, hours: 0, ipm: 0, storno: 0, stornoH: 0, post: 0, refunds: 0, manko: 0, flag: null };
+      const a = by.get(x.empId) ?? { empId: x.empId, name: x.name, days: 0, hours: 0, ipm: 0, storno: 0, stornoH: 0, post: 0, refunds: 0, manko: 0, mankoN: 0, flag: null };
       a.ipm = (a.ipm * a.hours + x.ipm * x.hours) / Math.max(1, a.hours + x.hours);
-      a.days += 1; a.hours += x.hours; a.storno += x.storno; a.post += x.post; a.refunds += x.refunds; a.manko += Math.min(0, x.diff);
+      a.days += 1; a.hours += x.hours; a.storno += x.storno; a.post += x.post; a.refunds += x.refunds; a.manko += Math.min(0, x.diff); if (x.diff < 0) a.mankoN = (a.mankoN ?? 0) + 1;
       by.set(x.empId, a);
     });
     const rows = Array.from(by.values()).map((a) => ({ ...a, stornoH: a.hours ? a.storno / a.hours : 0 }));
@@ -21013,6 +21014,12 @@ function Game() {
     const med = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0.6;
     rows.forEach((r) => {
       r.flag = r.post >= 4 ? "hodně storen po zaplacení" : r.hours >= 6 && r.stornoH > Math.max(1.2, med * 2) ? "hodně storen" : null;
+      r.flagKind = r.flag ? "storna" : undefined;
+      // Manko: velké (500 Kč a víc za 14 dní) nebo opakované (3× a víc).
+      if (!r.flag && (r.manko <= -MANKO_BIG || (r.mankoN ?? 0) >= 3)) {
+        r.flag = r.manko <= -MANKO_BIG ? `velké manko ${money(r.manko)}` : `opakované manko (${r.mankoN}×)`;
+        r.flagKind = "manko";
+      }
     });
     return rows.sort((a, b) => (b.flag ? 1 : 0) - (a.flag ? 1 : 0) || b.hours - a.hours);
   })();
@@ -21229,6 +21236,20 @@ function Game() {
         o = mgmtXp(o, 30, `Odhalen podvod na pokladně (${p.name})`);
         addEvent("🎥", "red", `Podvod na pokladně prokázán: ${p.name}`, `Škoda asi ${money(loss)} – rozhodni v Řízení → Kontrola pokladních`);
         setNotice(`🎥 Kamery potvrdily podvod: ${p.name}. Rozhodni, co dál (Řízení → Kontrola pokladních).`);
+      } else if (p.kind === "manko") {
+        // Manko: buď chyby při vracení peněz, nebo si bere peníze ze zásuvky (spíš ten, kdo je méně spolehlivý).
+        const missing = -(o.tillStats ?? []).filter((x) => x.empId === p.empId && x.day > day - 14).reduce((n, x) => n + Math.min(0, x.diff), 0);
+        const rel = staff.find((x) => x.id === p.empId)?.skills?.spolehlivost ?? 3;
+        if (missing > 0 && chance(rel <= 2 ? 0.4 : rel === 3 ? 0.2 : 0.08)) {
+          o = { ...o, probes: (o.probes ?? []).map((x) => (x.id === p.id ? { ...x, state: "Prokázáno" as const, loss: missing, result: "Na záznamu je vidět, že si při rozměňování bere bankovky ze zásuvky. Manko není chyba, ale krádež." } : x)) };
+          o = mgmtXp(o, 25, `Odhalena krádež z pokladny (${p.name})`);
+          addEvent("🎥", "red", `Krádež z pokladny prokázána: ${p.name}`, `Chybí ${money(missing)} – rozhodni v Řízení → Kontrola pokladních`);
+          setNotice(`🎥 Kamery ukázaly, že ${p.name} bere peníze ze zásuvky. Rozhodni, co dál (Řízení → Kontrola pokladních).`);
+        } else {
+          const res = pick(["Na záznamu je vidět, že se plete při vracení – dává zákazníkům víc, hlavně ve frontě a ve spěchu. Nic si nebere.", "Peníze si nebere. Manko vzniká při rozměňování a vracení drobných – pomůže doškolení a počítat vrácené peníze nahlas.", "Krádež to není – několikrát vrátila na pětistovku jako na tisícovku. Chyba z nepozornosti."]);
+          o = { ...o, probes: (o.probes ?? []).map((x) => (x.id === p.id ? { ...x, state: "Neprokázáno" as const, result: res } : x)) };
+          addEvent("🎥", "gold", `Prověrka manka: ${p.name}`, "Krádež se nepotvrdila – chyby při vracení peněz");
+        }
       } else {
         const res = pick(["Záznam je v pořádku – storna dělá kvůli chybám při skenování, ne kvůli penězům.", "Storna jsou na žádost zákazníků (rozmysleli si nákup), peníze jdou do pokladny. Vše sedí.", "Nic podezřelého – spíš je pomalejší a víc se plete. Pomohlo by doškolení."]);
         o = { ...o, probes: (o.probes ?? []).map((x) => (x.id === p.id ? { ...x, state: "Neprokázáno" as const, result: res } : x)) };
@@ -21417,9 +21438,9 @@ function Game() {
     addEvent(run.icon, pctV >= 75 ? "green" : "gold", `Akce ${run.name} vyhodnocena`, `prodáno ${pctV} % (${del - out} z ${del} ks)`);
     setNotice(`Akce ${run.name}: prodáno ${pctV} %. ${pctV >= 90 ? "Výborně odhadnuté množství!" : pctV >= 75 ? "Dobré." : "Příště objednej míň (Akce z letáku → úprava množství)."}`);
   };
-  const mgProbe = (empId: string) => {
+  const mgProbe = (empId: string, kind: "storna" | "manko" = "storna") => {
     if ((mgmt.probes ?? []).some((p) => p.empId === empId && p.state === "Prověřuje se")) return;
-    setMgmt((o) => ({ ...o, probes: [...(o.probes ?? []), { id: crypto.randomUUID(), empId, name: nameOf(empId), day, dueAbs: absHour + 1, state: "Prověřuje se" as const }].slice(-40) }));
+    setMgmt((o) => ({ ...o, probes: [...(o.probes ?? []), { id: crypto.randomUUID(), empId, name: nameOf(empId), day, dueAbs: absHour + 1, state: "Prověřuje se" as const, kind }].slice(-40) }));
     setNotice(`Vedoucí projde záznamy z kamer u pokladen (${nameOf(empId)}) – výsledek do hodiny.`);
   };
   const mgProbeAction = (probeId: string, action: "vypoved" | "vytka" | "skoleni" | "ok") => {
@@ -21431,11 +21452,11 @@ function Game() {
       text = "okamžité ukončení pracovního poměru";
       bossSays(`Správně, s krádeží se nesmlouvá. ${p.name.split(" ")[0]} u nás končí.`, "Pokladny");
     } else if (action === "vytka") {
-      giveDiscipline(p.empId, "Výtka", "Podvod na pokladně – storna po zaplacení");
+      giveDiscipline(p.empId, "Výtka", p.kind === "manko" ? "Krádež peněz z pokladní zásuvky" : "Podvod na pokladně – storna po zaplacení");
       if (p.loss) giveDiscipline(p.empId, "Srážka", "Náhrada škody z pokladny", p.loss);
       text = `výtka a srážka ${money(p.loss ?? 0)}`;
     } else if (action === "skoleni") {
-      setStaff((l) => l.map((x) => (x.id === p.empId ? { ...x, performance: Math.min(100, x.performance + 2), history: [...(x.history ?? []), { day, text: "Doškolení pokladny po kontrole storen" }] } : x)));
+      setStaff((l) => l.map((x) => (x.id === p.empId ? { ...x, performance: Math.min(100, x.performance + 2), history: [...(x.history ?? []), { day, text: p.kind === "manko" ? "Doškolení pokladny – vracení peněz (po prověrce manka)" : "Doškolení pokladny po kontrole storen" }] } : x)));
       text = "doškolení pokladny";
     } else text = "uzavřeno bez opatření";
     setMgmt((o) => ({ ...o, probes: (o.probes ?? []).map((x) => (x.id === probeId ? { ...x, state: "Vyřešeno" as const, action: text } : x)) }));
