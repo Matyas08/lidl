@@ -4816,6 +4816,68 @@ type HireData = { name: string; contract: Contract; amount: number; position: Po
 
 const czPlural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
+// Úvazky podle toho, kolik kdo opravdu chodí: průměr hodin týdně za poslední 4 týdny (dovolená a nemoc se nepočítají).
+// ≥ 34 h → 40 h, ≥ 24 h → 30 h, jinak 20 h. Hra jen navrhne – nastavíš sám (mzda se přepočítá poměrně).
+const UV_WINDOW = 28;
+const uvSuggest = (avg: number) => (avg >= 34 ? 40 : avg >= 24 ? 30 : 20);
+function UvazekPanel({ employees, att, day, onUpdate }: {
+  employees: Employee[]; att: AttMap; day: number;
+  onUpdate: (id: string, change: Partial<Employee>, note: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rows = employees
+    .filter((e) => e.contract === "HPP" && !e.external && !e.guestOf && e.terminatedDay == null)
+    .map((e) => {
+      const from = Math.max(e.hiredDay ?? 1, day - UV_WINDOW);
+      let hours = 0, absent = 0;
+      for (let d = from; d < day; d++) {
+        const a = att[d]?.[e.id];
+        if (a?.s === "Dovolená" || a?.s === "Nemoc") absent++;
+        else if (a) hours += a.h;
+      }
+      const span = day - from - absent;
+      const avg = span >= 7 ? Math.round((hours / (span / 7)) * 10) / 10 : null;
+      const cur = uvazekOf(e);
+      const sug = avg == null ? null : uvSuggest(avg);
+      return { e, avg, cur, sug };
+    })
+    .sort((a, b) => Number(b.sug != null && b.sug !== b.cur) - Number(a.sug != null && a.sug !== a.cur) || (a.avg ?? 99) - (b.avg ?? 99));
+  const diff = rows.filter((r) => r.sug != null && r.sug !== r.cur);
+  const apply = (r: (typeof rows)[number]) => {
+    if (r.sug == null) return;
+    const salary = Math.round((r.e.salary * r.sug) / r.cur / 100) * 100;
+    onUpdate(r.e.id, { hoursWeek: r.sug, salary }, `Změna: úvazek ${r.sug} h týdně podle odpracovaných hodin (⌀ ${String(r.avg).replace(".", ",")} h), mzda ${money(salary)} měsíčně`);
+  };
+  return (
+    <div className="panel subpage-panel" style={{ padding: "10px 16px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <strong style={{ fontSize: 14 }}>⚖ Úvazky podle odpracovaných hodin</strong>
+        <span style={{ fontSize: 12.5, color: diff.length ? "#b54708" : "#067647" }}>{diff.length ? `${diff.length} ${czPlural(diff.length, "návrh", "návrhy", "návrhů")} na změnu` : "úvazky sedí s tím, kolik lidé chodí"}</span>
+        <button className="skip-button" style={{ marginLeft: "auto", minHeight: 32 }} onClick={() => setOpen((o) => !o)}>{open ? "Skrýt" : "Zobrazit"}</button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 10 }}>
+          <p style={{ fontSize: 12.5, color: "#667085", margin: "0 0 8px" }}>Průměr hodin týdně za poslední 4 týdny (dovolená a nemoc se nepočítají). Od 34 h → 40 h, od 24 h → 30 h, méně → 20 h. Mzda se při změně přepočítá poměrně – pak ji můžeš upravit v profilu.</p>
+          {diff.length > 1 && <button className="start-button" style={{ marginBottom: 8 }} onClick={() => diff.forEach(apply)}>Nastavit všechny návrhy ({diff.length})</button>}
+          <div style={{ display: "grid", gap: 4 }}>
+            {rows.map((r) => (
+              <div key={r.e.id} style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", padding: "6px 8px", borderRadius: 8, border: "1px solid #eaecf0", background: r.sug != null && r.sug !== r.cur ? "#fffcf5" : "#fff", fontSize: 13 }}>
+                <strong style={{ minWidth: 160 }}>{r.e.name}</strong>
+                <span style={{ color: "#667085", minWidth: 60 }}>{roleAbbr(r.e) || "HPP"}</span>
+                <span style={{ minWidth: 110 }}>úvazek <b>{r.cur} h</b></span>
+                <span style={{ minWidth: 150, color: "#475467" }}>{r.avg == null ? "málo dat (nový)" : <>chodí ⌀ <b>{String(r.avg).replace(".", ",")} h</b> týdně</>}</span>
+                {r.sug != null && r.sug !== r.cur
+                  ? <button className="skip-button" style={{ minHeight: 30, marginLeft: "auto" }} onClick={() => apply(r)}>→ Nastavit {r.sug} h</button>
+                  : <span style={{ marginLeft: "auto", color: "#067647", fontSize: 12 }}>{r.avg == null ? "" : "✓ sedí"}</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence }: {
   onAbsence: (id: string, kind: "Nemoc" | "Dovolená", from: number, to: number) => void;
   ivSlots: (d: number) => { id: string; name: string; start: string; end: string }[];
@@ -5090,6 +5152,8 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
               <span style={{ marginLeft: "auto", fontSize: 12, color: "#667085" }}>Fixní mzdy HPP <strong style={{ color: "#344054" }}>{money(payroll)}</strong> · + {hourly} na DPP/DPČ podle hodin · cíl prodejny 35–45 lidí</span>
             </div>
           </div>
+
+          <UvazekPanel employees={employees} att={att} day={day} onUpdate={onUpdate} />
 
           {attention.length > 0 && (
             <div className="panel subpage-panel" style={{ padding: "10px 16px", borderColor: "#fedf89", background: "#fffcf5" }}>
