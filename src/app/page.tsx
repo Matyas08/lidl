@@ -2255,10 +2255,13 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
   };
   const brigResults = new Map<string, BrigCheck>();
   const brigCheck = (e: Employee, s: Shift): BrigCheck => {
-    const key = `${e.id}|${s.id}|${s.start}|${s.end}`;
+    // Kdo už ve směně je a má vlastní čas (Časová osa), počítá se mu jen ten – ne celá směna.
+    const mine = shown.find((sh) => sh.id === s.id)?.members.find((m) => m.employeeId === e.id);
+    const addH = mine && hasOwnTime(mine) ? memberHours(s, mine) : shiftHours(s);
+    const key = `${e.id}|${s.id}|${s.start}|${s.end}|${addH}`;
     const hit = brigResults.get(key);
     if (hit) return hit;
-    const r = brigPlanCheck(e, shiftHours(s), att, day, selDay, (d) => hoursMapOf(d).get(e.id) ?? 0, lastDay);
+    const r = brigPlanCheck(e, addH, att, day, selDay, (d) => hoursMapOf(d).get(e.id) ?? 0, lastDay);
     brigResults.set(key, r);
     return r;
   };
@@ -2677,9 +2680,9 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, employees
                     {n > 0 && <span className="off">{n} nepřítomno</span>}
                     {(() => {
                       // Brigádníci, kteří by tímto dnem přetáhli nebo se blížili limitu DPP / DPČ.
-                      const hits = pl.flatMap((sh) => sh.members.map((m) => ({ e: employees.find((x) => x.id === m.employeeId), sh })))
-                        .filter((x): x is { e: Employee; sh: Shift } => !!x.e && isBrigadnik(x.e) && !x.e.guestOf)
-                        .map((x) => ({ ...x, r: brigPlanCheck(x.e, shiftHours(x.sh), att, day, d, (dd) => hoursMapOf(dd).get(x.e.id) ?? 0, lastDay) }))
+                      const hits = pl.flatMap((sh) => sh.members.map((m) => ({ e: employees.find((x) => x.id === m.employeeId), sh, m })))
+                        .filter((x): x is { e: Employee; sh: Shift; m: Member } => !!x.e && isBrigadnik(x.e) && !x.e.guestOf)
+                        .map((x) => ({ ...x, r: brigPlanCheck(x.e, memberHours(x.sh, x.m), att, day, d, (dd) => hoursMapOf(dd).get(x.e.id) ?? 0, lastDay) }))
                         .filter((x) => x.r.issue || (x.r.pct ?? 0) >= LIMIT_WARN);
                       if (!hits.length) return null;
                       const over = hits.some((x) => x.r.issue);
