@@ -6537,6 +6537,111 @@ function HelpPicker({ mail, employees, planOf, onSend, dateOf }: {
   );
 }
 
+/* Vzhled stránky E-maily – třípanelová pošta v duchu Outlooku (světlá; tmavý režim řeší přepínač ☾ v záhlaví). */
+const OL_COLORS = ["#0f6cbd", "#8764b8", "#038387", "#c239b3", "#ca5010", "#498205", "#986f0b", "#4f6bed", "#b146c2", "#da3b01"];
+const olColor = (s: string) => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return OL_COLORS[h % OL_COLORS.length]; };
+const olInitials = (name: string) => {
+  const w = name.replace(/^Vedoucí – /, "").replace(/^Prodejna /, "").split(/\s+/).filter((x) => x.length > 2);
+  const clean = w.length ? w : [name];
+  return (clean.length > 1 ? clean[0][0] + clean[1][0] : clean[0].slice(0, 2)).toUpperCase();
+};
+const olAddr = (name: string) => {
+  const slug = name.replace(/^Vedoucí – /, "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "");
+  return `${slug || "zprava"}@prodejny-jih.cz`;
+};
+const MAIL_CSS = `
+.ol { margin-top: 22px; border: 1px solid #d1d1d1; border-radius: 8px; overflow: hidden; background: #fff; color: #242424; font-family: "Segoe UI", "Segoe UI Variable", system-ui, -apple-system, Arial, sans-serif; }
+.ol button, .ol input, .ol select, .ol textarea { font-family: inherit; }
+.ol-top { display: flex; align-items: center; gap: 14px; background: #0f6cbd; padding: 6px 12px; }
+.ol-logo { display: flex; align-items: center; gap: 8px; color: #fff; font-weight: 600; font-size: 15px; min-width: 150px; }
+.ol-logo i { width: 24px; height: 24px; border-radius: 5px; background: #fff; color: #0f6cbd; display: grid; place-items: center; font-style: normal; font-size: 14px; }
+.ol-search { flex: 1; max-width: 560px; margin: 0 auto; background: rgba(255,255,255,.2); border: 1px solid rgba(255,255,255,.4); color: #fff; border-radius: 4px; padding: 6px 12px; font-size: 13px; outline: none; }
+.ol-search::placeholder { color: rgba(255,255,255,.85); }
+.ol-search:focus { background: #fff; color: #242424; }
+.ol-me { width: 28px; height: 28px; border-radius: 50%; background: #fff; color: #0f6cbd; display: grid; place-items: center; font-size: 11px; font-weight: 700; margin-left: auto; }
+.ol-ribbon { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 6px 10px; background: #fafafa; border-bottom: 1px solid #e0e0e0; }
+.ol-sep { width: 1px; height: 20px; background: #d1d1d1; margin: 0 6px; }
+.ol-new { background: #0f6cbd; color: #fff; border: 0; border-radius: 4px; padding: 6px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.ol-new:hover { background: #115ea3; }
+.ol-cmd { background: transparent; border: 0; border-radius: 4px; padding: 6px 10px; font-size: 13px; color: #242424; cursor: pointer; }
+.ol-cmd:hover:not(:disabled) { background: #ebebeb; }
+.ol-cmd:disabled { opacity: .4; cursor: default; }
+.ol-body { display: grid; grid-template-columns: 210px 370px minmax(0, 1fr); min-height: 640px; }
+.ol-folders { background: #f5f5f5; border-right: 1px solid #e0e0e0; padding: 8px 6px; }
+.ol-fh { font-size: 12px; font-weight: 600; color: #616161; padding: 8px 10px 4px; }
+.ol-folder { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 4px; padding: 7px 10px; font-size: 13.5px; color: #242424; cursor: pointer; }
+.ol-folder:hover { background: #ebebeb; }
+.ol-folder.on { background: #e1ecf8; font-weight: 600; }
+.ol-folder.on::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: #0f6cbd; }
+.ol-folder .ico { width: 16px; text-align: center; color: #0f6cbd; }
+.ol-folder .n { margin-left: auto; font-size: 12px; color: #616161; }
+.ol-folder .n.b { color: #0f6cbd; font-weight: 600; }
+.ol-list { border-right: 1px solid #e0e0e0; overflow-y: auto; max-height: 780px; background: #fff; }
+.ol-lh { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; justify-content: space-between; padding: 10px 14px 8px; background: #fff; border-bottom: 1px solid #e8e8e8; font-size: 16px; font-weight: 600; }
+.ol-lh small { font-size: 12px; font-weight: 400; color: #616161; }
+.ol-none { padding: 28px 16px; text-align: center; color: #616161; font-size: 13px; }
+.ol-item { position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 10px; align-items: start; width: 100%; text-align: left; background: #fff; border: 0; border-bottom: 1px solid #f0f0f0; padding: 10px 12px 10px 16px; cursor: pointer; font-size: 13px; }
+.ol-item:hover { background: #f5f5f5; }
+.ol-item.sel { background: #e8f1fb; }
+.ol-item.unread::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: #0f6cbd; }
+.ol-av { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 600; flex-shrink: 0; }
+.ol-av.big { width: 40px; height: 40px; font-size: 14px; }
+.ol-mid { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ol-from, .ol-subj, .ol-prev { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ol-from { font-size: 14px; color: #242424; }
+.ol-subj { font-size: 13px; color: #424242; }
+.ol-prev { font-size: 12.5px; color: #707070; }
+.ol-item.unread .ol-from { font-weight: 700; }
+.ol-item.unread .ol-subj { font-weight: 600; color: #0f6cbd; }
+.ol-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.ol-time { font-size: 12px; color: #616161; white-space: nowrap; }
+.ol-item.unread .ol-time { color: #0f6cbd; font-weight: 600; }
+.ol-flag { color: #c50f1f; font-size: 15px; line-height: 1; }
+.ol-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.ol-tag { border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.ol-read { padding: 18px 26px 24px; overflow-y: auto; max-height: 780px; background: #fff; min-width: 0; }
+.ol-rs { margin: 0 0 10px; font-size: 20px; font-weight: 600; color: #242424; line-height: 1.3; }
+.ol-meta { display: flex; align-items: center; gap: 12px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid #ececec; }
+.ol-who { display: flex; flex-direction: column; min-width: 0; }
+.ol-who b { font-size: 14px; }
+.ol-who small { font-size: 12px; color: #616161; }
+.ol-when { margin-left: auto; font-size: 12px; color: #616161; white-space: nowrap; }
+.ol-text { white-space: pre-wrap; font-size: 14px; line-height: 1.55; color: #242424; margin-bottom: 18px; }
+.ol-track { background: #f7f7f7; border: 1px solid #e3e3e3; border-radius: 6px; padding: 12px 14px; margin-bottom: 14px; }
+.ol-th { font-size: 12px; font-weight: 700; color: #424242; margin-bottom: 8px; }
+.ol-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.ol label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; font-weight: 600; color: #616161; }
+.ol select, .ol-track input, .ol-reply textarea, .ol-track textarea { border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; padding: 6px 8px; font-size: 13px; color: #242424; font-weight: 400; }
+.ol select:focus, .ol-track input:focus, .ol-reply textarea:focus, .ol-track textarea:focus, .ol-compose:focus { outline: 2px solid #0f6cbd; outline-offset: -1px; border-color: #0f6cbd; }
+.ol-note { margin-top: 10px; }
+.ol-note textarea { resize: vertical; }
+.ol-reply { border: 1px solid #d1d1d1; border-radius: 6px; overflow: hidden; margin-bottom: 14px; }
+.ol-rh { padding: 8px 12px; background: #fafafa; border-bottom: 1px solid #e3e3e3; font-size: 13px; color: #424242; }
+.ol-reply textarea { display: block; width: 100%; border: 0; border-radius: 0; resize: vertical; box-sizing: border-box; padding: 10px 12px; font-size: 14px; }
+.ol-ra { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid #f0f0f0; }
+.ol-hist { font-size: 12.5px; color: #616161; }
+.ol-hist summary { cursor: pointer; color: #0f6cbd; margin-bottom: 4px; }
+.ol-blank { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 420px; color: #616161; font-size: 13px; }
+.ol-blank div { font-size: 54px; color: #c8d9ec; line-height: 1; }
+.ol-blank b { font-size: 16px; color: #424242; }
+.ol-ch { display: flex; gap: 6px; margin-bottom: 10px; }
+.ol-row { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #e8e8e8; padding: 4px 0; }
+.ol-row span { width: 62px; font-size: 13px; color: #616161; }
+.ol-row select, .ol-row input { flex: 1; border: 0; background: transparent; padding: 6px 4px; font-size: 14px; }
+.ol-row select:focus, .ol-row input:focus { outline: none; }
+.ol-compose { display: block; width: 100%; box-sizing: border-box; margin-top: 12px; border: 0; padding: 4px 0; font-size: 14px; line-height: 1.55; resize: vertical; font-family: inherit; }
+.ol-compose:focus { outline: none; }
+.ol .crew-block { margin: 0 0 16px; }
+@media (max-width: 1150px) { .ol-body { grid-template-columns: 180px 300px minmax(0, 1fr); } }
+@media (max-width: 860px) {
+  .ol-body { grid-template-columns: 1fr; }
+  .ol-folders { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid #e0e0e0; padding: 6px; }
+  .ol-fh { display: none; }
+  .ol-folder { width: auto; white-space: nowrap; }
+  .ol-list { border-right: 0; max-height: 420px; }
+}
+`;
+
 function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees, planOf, onSendHelp, dateOf, onSent }: {
   onSent: (store: string, toName: string, subject: string, body: string) => void;
   helpEmployees: (d: number) => Employee[];
@@ -6637,144 +6742,152 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
     setNotice(`Zpráva pro ${to} byla odeslána.`);
   };
 
-  const label = { color: "#667085", fontSize: 11, fontWeight: 700, display: "block", marginBottom: 4 } as const;
+  const replyRef = useRef<HTMLTextAreaElement>(null);
+  const senderOf = (x: Mail) => (x.sent ? x.store : x.from.replace(/^Vedoucí – /, ""));
+  const olIcon: Record<Folder, string> = { "Doručené": "✉", "Nepřečtené": "●", "Odeslané": "➤", "Archivované": "▣", "Vyžadují řešení": "⚑" };
+  const olName: Record<Folder, string> = { "Doručené": "Doručená pošta", "Nepřečtené": "Nepřečtené", "Odeslané": "Odeslaná pošta", "Archivované": "Archiv", "Vyžadují řešení": "Vyžadují řešení" };
+  const tag = (lbl: string, text?: string) => { const [bg, fg] = CHIP[lbl] ?? CHIP["Nový"]; return <span className="ol-tag" style={{ background: bg, color: fg }}>{text ?? lbl}</span>; };
+  const unreadCount = mails.filter(inFolder["Nepřečtené"]).length;
 
   return (
-    <div style={{ marginTop: 22 }}>
-      <div className="panel">
-        <div className="panel-heading">
-          <div><h2>Komunikace</h2><p>Zprávy z jiných prodejen a od centrály, úkoly a kontroly</p></div>
-          <button className="start-button" onClick={() => setComposing(!composing)}>{composing ? "Zrušit" : "+ Nová zpráva"}</button>
-        </div>
+    <div className="ol">
+      <style>{MAIL_CSS}</style>
+      <div className="ol-top">
+        <div className="ol-logo"><i>✉</i>Pošta</div>
+        <input className="ol-search" placeholder="Hledat v poště" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="ol-me" title={MY_STORE}>{olInitials(MY_STORE)}</div>
+      </div>
+      <div className="ol-ribbon">
+        <button className="ol-new" onClick={() => { setComposing(true); setSelectedId(null); }}>✎ Nová pošta</button>
+        <span className="ol-sep" />
+        <button className="ol-cmd" disabled={!selected || selected.sent} onClick={() => { replyRef.current?.focus(); replyRef.current?.scrollIntoView({ block: "center", behavior: "smooth" }); }}>↩ Odpovědět</button>
+        <button className="ol-cmd" disabled={!selected} onClick={() => selected && forward(selected)}>↪ Přeposlat vedení</button>
+        <button className="ol-cmd" disabled={!selected} onClick={() => selected && update(selected.id, { archived: !selected.archived }, selected.archived ? "Vráceno z archivu" : "Archivováno")}>▣ {selected?.archived ? "Vrátit z archivu" : "Archivovat"}</button>
+        <button className="ol-cmd" disabled={!selected || selected.sent || !selected.read} onClick={() => { if (selected) { update(selected.id, { read: false }); setSelectedId(null); } }}>● Označit jako nepřečtené</button>
+      </div>
 
-        {composing && (
-          <form className="employee-form" onSubmit={compose}>
-            <h3>Nová zpráva</h3>
-            <label>Příjemce
-              <select value={to} onChange={(e) => setTo(e.target.value)}>{STORES.map((s) => <option key={s}>{s}</option>)}</select>
-            </label>
-            <label>Předmět
-              <input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} required />
-            </label>
-            <label style={{ gridColumn: "1 / -1" }}>Obsah
-              <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={4}
-                style={{ padding: 10, border: "1px solid #d5dce5", borderRadius: 8, resize: "vertical" }} required />
-            </label>
-            <button className="start-button" type="submit">Odeslat zprávu</button>
-          </form>
-        )}
+      <div className="ol-body">
+        <nav className="ol-folders">
+          <div className="ol-fh">⌄ Složky</div>
+          {FOLDERS.map((f) => {
+            const n = mails.filter(inFolder[f]).length;
+            const blue = f === "Nepřečtené" || f === "Doručené";
+            const shown = f === "Doručené" ? unreadCount : n;
+            return (
+              <button key={f} className={`ol-folder${folder === f ? " on" : ""}`} onClick={() => { setFolder(f); setComposing(false); }}>
+                <span className="ico">{olIcon[f]}</span>{olName[f]}
+                {shown > 0 && <span className={`n${blue ? " b" : ""}`}>{shown}</span>}
+              </button>
+            );
+          })}
+        </nav>
 
-        <div className="time-controls" style={{ marginBottom: 12 }}>
-          {FOLDERS.map((f) => (
-            <button key={f} className={`speed-button ${folder === f ? "selected" : ""}`} onClick={() => setFolder(f)}>
-              {f} ({mails.filter(inFolder[f]).length})
-            </button>
-          ))}
-        </div>
-        <div className="toolbar">
-          <input placeholder="Hledat podle prodejny, předmětu, odesílatele nebo obsahu…" value={query} onChange={(e) => setQuery(e.target.value)} />
-        </div>
-
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16, alignItems: "start" }}>
-          <div>
-            {visible.length === 0 && <div className="empty-employees">V této složce nic není.</div>}
-            {visible.map((x) => {
-              const [icon, bg, fg] = CATEGORY[x.category] ?? CATEGORY["Zpráva"];
-              return (
-                <button key={x.id} className="task-item" onClick={() => open(x)}
-                  style={{ alignItems: "flex-start", background: x.id === selectedId ? "#f1f6ff" : "#ffffff" }}>
-                  <span style={{ width: 36, height: 36, borderRadius: 10, background: bg, color: fg, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, flexShrink: 0 }}>{icon}</span>
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    <strong style={{ fontWeight: x.read ? 600 : 800 }}>
-                      {!x.read && <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: "#2463eb", marginRight: 6 }} />}
-                      {x.sent ? `Komu: ${x.store} – ` : ""}{x.subject}
-                    </strong>
-                    <small>{x.category} · {x.time}</small>
-                    <span style={{ display: "block", fontSize: 13, color: "#475467", margin: "4px 0 6px" }}>
-                      {x.body.length > 110 ? `${x.body.slice(0, 110)}…` : x.body}
+        <section className="ol-list">
+          <div className="ol-lh"><span>{olName[folder]}</span><small>{visible.length} {visible.length === 1 ? "zpráva" : visible.length >= 2 && visible.length <= 4 ? "zprávy" : "zpráv"}</small></div>
+          {visible.length === 0 && <div className="ol-none">V této složce nic není.</div>}
+          {visible.map((x) => {
+            const name = senderOf(x);
+            const urgent = x.priority === "Vysoká" || x.priority === "Urgentní";
+            return (
+              <button key={x.id} className={`ol-item${x.id === selectedId ? " sel" : ""}${!x.read && !x.sent ? " unread" : ""}`} onClick={() => { open(x); setComposing(false); }}>
+                <span className="ol-av" style={{ background: olColor(name) }}>{olInitials(name)}</span>
+                <span className="ol-mid">
+                  <span className="ol-from">{x.sent ? `Komu: ${name}` : name}</span>
+                  <span className="ol-subj">{x.subject}</span>
+                  <span className="ol-prev">{x.body.replace(/\s+/g, " ").slice(0, 100)}</span>
+                  {!x.sent && (urgent || (x.status !== "Nový" && x.status !== "Vyřešený") || (x.overdue && x.status !== "Vyřešený")) && (
+                    <span className="ol-tags">
+                      {urgent && tag(x.priority, x.priority)}
+                      {x.overdue && x.status !== "Vyřešený" ? tag("Urgentní", "Po termínu") : x.status !== "Nový" && x.status !== "Vyřešený" ? tag(x.status) : null}
                     </span>
-                    {!x.sent && (
-                      <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        <Chip label={x.priority} text={`${x.priority} priorita`} />
-                        <Chip label={x.status} />
-                        {x.overdue && x.status !== "Vyřešený" && <Chip label="Urgentní" text="Po termínu" />}
-                        {x.deadline && !x.overdue && x.status !== "Vyřešený" && <Chip label="Čeká na odpověď" text={`Termín: ${x.deadline}`} />}
-                      </span>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                  )}
+                </span>
+                <span className="ol-side">
+                  <span className="ol-time">{x.time}</span>
+                  {urgent && <b className="ol-flag">!</b>}
+                </span>
+              </button>
+            );
+          })}
+        </section>
 
-          <div className="panel" style={{ margin: 0 }}>
-            {!selected ? (
-              <div className="empty-employees">Vyber zprávu vlevo a zobrazí se její obsah.</div>
-            ) : (
-              <>
-                <h3 style={{ marginBottom: 4 }}>{selected.subject}</h3>
-                <p style={{ margin: "0 0 12px", fontSize: 12 }}>
-                  {selected.sent ? "Odesláno" : `Od: ${selected.from}`} · {selected.store} · {selected.time}
-                </p>
-                <p style={{ color: "#344054", fontSize: 14, whiteSpace: "pre-wrap" }}>{selected.body}</p>
-                {selected.help && !selected.sent && (
-                  <HelpPicker key={selected.id} mail={selected} employees={helpEmployees} planOf={planOf} onSend={onSendHelp} dateOf={dateOf} />
-                )}
+        <section className="ol-read">
+          {composing ? (
+            <form onSubmit={compose}>
+              <div className="ol-ch"><button className="ol-new" type="submit">➤ Odeslat</button><button className="ol-cmd" type="button" onClick={() => setComposing(false)}>🗑 Zahodit</button></div>
+              <div className="ol-row"><span>Komu</span><select value={to} onChange={(e) => setTo(e.target.value)}>{STORES.map((s) => <option key={s}>{s}</option>)}</select></div>
+              <div className="ol-row"><span>Předmět</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} placeholder="Přidat předmět" required /></div>
+              <textarea className="ol-compose" value={body} onChange={(e) => setBody(e.target.value)} rows={14} placeholder="Napište zprávu…" required />
+            </form>
+          ) : !selected ? (
+            <div className="ol-blank"><div>✉</div><b>Nic není vybráno</b><span>Vyberte zprávu, kterou chcete přečíst.</span></div>
+          ) : (
+            <>
+              <h2 className="ol-rs">{selected.subject}</h2>
+              {!selected.sent && <div className="ol-tags" style={{ marginBottom: 12 }}>
+                {tag(selected.priority, `${selected.priority} priorita`)}{tag(selected.status)}
+                {selected.overdue && selected.status !== "Vyřešený" && tag("Urgentní", "Po termínu")}
+                {selected.deadline && !selected.overdue && selected.status !== "Vyřešený" && tag("Čeká na odpověď", `Termín: ${selected.deadline}`)}
+                <span className="ol-tag" style={{ background: "#f0f0f0", color: "#424242" }}>{selected.category}</span>
+              </div>}
+              <div className="ol-meta">
+                <span className="ol-av big" style={{ background: olColor(senderOf(selected)) }}>{olInitials(senderOf(selected))}</span>
+                <div className="ol-who">
+                  <b>{selected.sent ? `Vedoucí – ${MY_STORE}` : selected.from}</b>
+                  <small>{selected.sent ? `Komu: ${selected.store} <${olAddr(selected.store)}>` : `<${olAddr(selected.from)}>`}</small>
+                  <small>{selected.sent ? "Odesláno" : `Komu: Vedoucí – ${MY_STORE}`}</small>
+                </div>
+                <span className="ol-when">{selected.time}</span>
+              </div>
+              <div className="ol-text">{selected.body}</div>
+              {selected.help && !selected.sent && (
+                <HelpPicker key={selected.id} mail={selected} employees={helpEmployees} planOf={planOf} onSend={onSendHelp} dateOf={dateOf} />
+              )}
 
-                {!selected.sent && (
-                  <>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, margin: "14px 0" }}>
-                      <div>
-                        <span style={label}>STAV</span>
-                        <select className="assign-select" value={selected.status} onChange={(e) => setStatus(selected, e.target.value as MailStatus)}>
-                          {MAIL_STATUSES.map((s) => <option key={s}>{s}</option>)}
-                        </select>
-                      </div>
-                      <div>
-                        <span style={label}>PRIORITA</span>
-                        <select className="assign-select" value={selected.priority} onChange={(e) => update(selected.id, { priority: e.target.value as Priority }, `Priorita: ${e.target.value}`)}>
-                          {PRIORITIES.map((p) => <option key={p}>{p}</option>)}
-                        </select>
-                      </div>
-                      <div>
-                        <span style={label}>PŘIDĚLENO</span>
-                        <select className="assign-select" value={selected.assignee} onChange={(e) => assign(selected, e.target.value)}>
+              {!selected.sent && (
+                <>
+                  <div className="ol-track">
+                    <div className="ol-th">Sledování úkolu</div>
+                    <div className="ol-grid">
+                      <label>Stav
+                        <select value={selected.status} onChange={(e) => setStatus(selected, e.target.value as MailStatus)}>{MAIL_STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
+                      </label>
+                      <label>Priorita
+                        <select value={selected.priority} onChange={(e) => update(selected.id, { priority: e.target.value as Priority }, `Priorita: ${e.target.value}`)}>{PRIORITIES.map((p) => <option key={p}>{p}</option>)}</select>
+                      </label>
+                      <label>Přiděleno
+                        <select value={selected.assignee} onChange={(e) => assign(selected, e.target.value)}>
                           <option value="">Nikdo</option>
                           {team.map((e) => <option key={e.id} value={e.id}>{withContract(e)}</option>)}
                         </select>
-                      </div>
-                      <div>
-                        <span style={label}>TERMÍN</span>
-                        <input className="assign-select" placeholder="Např. Dnes do 14:00" value={selected.deadline} onChange={(e) => update(selected.id, { deadline: e.target.value })} />
-                      </div>
+                      </label>
+                      <label>Termín
+                        <input placeholder="Např. Dnes do 14:00" value={selected.deadline} onChange={(e) => update(selected.id, { deadline: e.target.value })} />
+                      </label>
                     </div>
+                    <label className="ol-note">Poznámka o provedené kontrole
+                      <textarea value={selected.note} onChange={(e) => update(selected.id, { note: e.target.value })} rows={2} placeholder="Co jsi zkontroloval a jaký byl výsledek…" />
+                    </label>
+                  </div>
 
-                    <span style={label}>POZNÁMKA O PROVEDENÉ KONTROLE</span>
-                    <textarea value={selected.note} onChange={(e) => update(selected.id, { note: e.target.value })} rows={3}
-                      placeholder="Co jsi zkontroloval a jaký byl výsledek…"
-                      style={{ width: "100%", padding: 10, border: "1px solid #d5dce5", borderRadius: 8, resize: "vertical", marginBottom: 12 }} />
-
-                    <span style={label}>ODPOVĚĎ</span>
-                    <textarea value={reply} onChange={(e) => setReply(e.target.value)} rows={3} placeholder="Napiš odpověď odesílateli…"
-                      style={{ width: "100%", padding: 10, border: "1px solid #d5dce5", borderRadius: 8, resize: "vertical", marginBottom: 10 }} />
-                    <div className="time-controls">
-                      <button className="start-button" onClick={() => sendReply(selected)}>Odpovědět</button>
-                      <button className="skip-button" onClick={() => forward(selected)}>Přeposlat vedení</button>
-                      <button className="skip-button" onClick={() => update(selected.id, { archived: !selected.archived }, selected.archived ? "Vráceno z archivu" : "Archivováno")}>
-                        {selected.archived ? "Vrátit z archivu" : "Archivovat"}
-                      </button>
+                  <div className="ol-reply">
+                    <div className="ol-rh">↩ Odpovědět – {selected.from}</div>
+                    <textarea ref={replyRef} value={reply} onChange={(e) => setReply(e.target.value)} rows={4} placeholder="Napište odpověď…" />
+                    <div className="ol-ra">
+                      <button className="ol-new" onClick={() => sendReply(selected)}>➤ Odeslat</button>
+                      <button className="ol-cmd" onClick={() => setReply("")}>Zahodit</button>
                     </div>
-                  </>
-                )}
+                  </div>
+                </>
+              )}
 
-                <div style={{ marginTop: 16, borderTop: "1px solid #edf0f4", paddingTop: 10 }}>
-                  <span style={label}>HISTORIE</span>
-                  {selected.history.map((h, i) => <div key={i} style={{ fontSize: 12, color: "#667085" }}>{h}</div>)}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
+              <details className="ol-hist">
+                <summary>Historie zprávy ({selected.history.length})</summary>
+                {selected.history.map((h, i) => <div key={i}>{h}</div>)}
+              </details>
+            </>
+          )}
+        </section>
       </div>
     </div>
   );
