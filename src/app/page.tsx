@@ -6320,6 +6320,7 @@ type Mail = {
   overdue?: boolean;
   auto?: boolean; // přišlo automaticky
   help?: HelpRequest; // žádost o výpomoc z jiné prodejny
+  group?: string; // ruční kategorie (Docházka / Prodejna / Lidé / Žádosti); když chybí, určí se automaticky
 };
 type HelpRequest = { count: number; day: number; shift: string; store: string; sent?: string[] };
 type Loan = { employeeId: string; day: number; store: string };
@@ -6537,6 +6538,18 @@ function HelpPicker({ mail, employees, planOf, onSend, dateOf }: {
   );
 }
 
+/* Kategorie e-mailů: Docházka, Prodejna, Lidé, Žádosti – určí se automaticky z předmětu a druhu zprávy, jde přepsat ručně. */
+const MAIL_GROUPS = ["Docházka", "Prodejna", "Lidé", "Žádosti"] as const;
+type MailGroup = (typeof MAIL_GROUPS)[number];
+const GROUP_COLOR: Record<MailGroup, string> = { "Docházka": "#0f6cbd", "Prodejna": "#498205", "Lidé": "#8764b8", "Žádosti": "#ca5010" };
+const mailGroupOf = (x: Mail): MailGroup => {
+  if ((MAIL_GROUPS as readonly string[]).includes(x.group ?? "")) return x.group as MailGroup;
+  const t = normCz(`${x.subject} ${x.category}`);
+  if (x.help || /zadost|zadam|prosba|prosime|ke schvaleni|schvaleni/.test(t)) return "Žádosti";
+  if (/dochaz|smen|omluvenk|nemoc|dovolen|vykaz|korektur|cipn|mzd|prescas|pracovni doba/.test(t)) return "Docházka";
+  if (x.category === "Personální požadavek" || /zaucen|nabor|uchazec|vypoved|skoleni|hodnoceni|pohovor|disciplin|napomenuti|pochval|zamestnan|brigad|smlouv|dohod|trener|kariera/.test(t)) return "Lidé";
+  return "Prodejna";
+};
 /* Vzhled stránky E-maily – třípanelová pošta v duchu Outlooku (světlá; tmavý režim řeší přepínač ☾ v záhlaví). */
 const OL_COLORS = ["#0f6cbd", "#8764b8", "#038387", "#c239b3", "#ca5010", "#498205", "#986f0b", "#4f6bed", "#b146c2", "#da3b01"];
 const olColor = (s: string) => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return OL_COLORS[h % OL_COLORS.length]; };
@@ -6632,6 +6645,14 @@ const MAIL_CSS = `
 .ol-compose { display: block; width: 100%; box-sizing: border-box; margin-top: 12px; border: 0; padding: 4px 0; font-size: 14px; line-height: 1.55; resize: vertical; font-family: inherit; }
 .ol-compose:focus { outline: none; }
 .ol .crew-block { margin: 0 0 16px; }
+.ol-sq { display: inline-block; width: 11px; height: 11px; border-radius: 3px; vertical-align: -1px; }
+.ol-cats { display: flex; overflow-x: auto; padding: 0 8px; border-bottom: 1px solid #e8e8e8; background: #fff; }
+.ol-cat { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 8px 10px; font-size: 13px; color: #424242; cursor: pointer; white-space: nowrap; }
+.ol-cat:hover { background: #f5f5f5; }
+.ol-cat.on { font-weight: 600; color: #0f6cbd; border-bottom-color: #0f6cbd; }
+.ol-cat small { margin-left: 5px; font-size: 11px; color: #616161; font-weight: 400; }
+.ol-gtag { background: transparent; border: 1px solid; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.ol-gtag i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; }
 @media (max-width: 1150px) { .ol-body { grid-template-columns: 180px 300px minmax(0, 1fr); } }
 @media (max-width: 860px) {
   .ol-body { grid-template-columns: 1fr; }
@@ -6655,6 +6676,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
   setNotice: (text: string) => void;
 }) {
   const [folder, setFolder] = useState<Folder>("Doručené");
+  const [cat, setCat] = useState<MailGroup | null>(null);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [reply, setReply] = useState("");
@@ -6675,6 +6697,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
   const q = query.trim().toLowerCase();
   const visible = mails
     .filter(inFolder[folder])
+    .filter((x) => !cat || mailGroupOf(x) === cat)
     .filter((x) => !q || [x.store, x.subject, x.from, x.body].some((t) => t.toLowerCase().includes(q)));
   const selected = mails.find((x) => x.id === selectedId) ?? null;
   const team = employees.filter((e) => e.status === "Aktivní");
@@ -6748,6 +6771,8 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
   const olName: Record<Folder, string> = { "Doručené": "Doručená pošta", "Nepřečtené": "Nepřečtené", "Odeslané": "Odeslaná pošta", "Archivované": "Archiv", "Vyžadují řešení": "Vyžadují řešení" };
   const tag = (lbl: string, text?: string) => { const [bg, fg] = CHIP[lbl] ?? CHIP["Nový"]; return <span className="ol-tag" style={{ background: bg, color: fg }}>{text ?? lbl}</span>; };
   const unreadCount = mails.filter(inFolder["Nepřečtené"]).length;
+  const gTag = (g: MailGroup) => <span className="ol-tag ol-gtag" style={{ borderColor: GROUP_COLOR[g], color: GROUP_COLOR[g] }}><i style={{ background: GROUP_COLOR[g] }} />{g}</span>;
+  const inGroup = (g: MailGroup) => mails.filter(inFolder[folder]).filter((x) => mailGroupOf(x) === g);
 
   return (
     <div className="ol">
@@ -6780,11 +6805,30 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
               </button>
             );
           })}
+          <div className="ol-fh" style={{ marginTop: 10 }}>⌄ Kategorie</div>
+          <button className={`ol-folder${cat === null ? " on" : ""}`} onClick={() => setCat(null)}><span className="ico">▦</span>Všechny kategorie</button>
+          {MAIL_GROUPS.map((g) => {
+            const un = mails.filter((x) => inbox(x) && !x.read && mailGroupOf(x) === g).length;
+            return (
+              <button key={g} className={`ol-folder${cat === g ? " on" : ""}`} onClick={() => setCat(cat === g ? null : g)}>
+                <span className="ico"><i className="ol-sq" style={{ background: GROUP_COLOR[g] }} /></span>{g}
+                {un > 0 && <span className="n b">{un}</span>}
+              </button>
+            );
+          })}
         </nav>
 
         <section className="ol-list">
           <div className="ol-lh"><span>{olName[folder]}</span><small>{visible.length} {visible.length === 1 ? "zpráva" : visible.length >= 2 && visible.length <= 4 ? "zprávy" : "zpráv"}</small></div>
-          {visible.length === 0 && <div className="ol-none">V této složce nic není.</div>}
+          <div className="ol-cats">
+            <button className={`ol-cat${cat === null ? " on" : ""}`} onClick={() => setCat(null)}>Vše</button>
+            {MAIL_GROUPS.map((g) => (
+              <button key={g} className={`ol-cat${cat === g ? " on" : ""}`} style={cat === g ? { color: GROUP_COLOR[g], borderBottomColor: GROUP_COLOR[g] } : undefined} onClick={() => setCat(cat === g ? null : g)}>
+                {g}{inGroup(g).length > 0 && <small>{inGroup(g).length}</small>}
+              </button>
+            ))}
+          </div>
+          {visible.length === 0 && <div className="ol-none">{cat ? `V kategorii ${cat} nic není.` : "V této složce nic není."}</div>}
           {visible.map((x) => {
             const name = senderOf(x);
             const urgent = x.priority === "Vysoká" || x.priority === "Urgentní";
@@ -6795,12 +6839,11 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                   <span className="ol-from">{x.sent ? `Komu: ${name}` : name}</span>
                   <span className="ol-subj">{x.subject}</span>
                   <span className="ol-prev">{x.body.replace(/\s+/g, " ").slice(0, 100)}</span>
-                  {!x.sent && (urgent || (x.status !== "Nový" && x.status !== "Vyřešený") || (x.overdue && x.status !== "Vyřešený")) && (
-                    <span className="ol-tags">
-                      {urgent && tag(x.priority, x.priority)}
-                      {x.overdue && x.status !== "Vyřešený" ? tag("Urgentní", "Po termínu") : x.status !== "Nový" && x.status !== "Vyřešený" ? tag(x.status) : null}
-                    </span>
-                  )}
+                  <span className="ol-tags">
+                    {gTag(mailGroupOf(x))}
+                    {!x.sent && urgent && tag(x.priority, x.priority)}
+                    {!x.sent && (x.overdue && x.status !== "Vyřešený" ? tag("Urgentní", "Po termínu") : x.status !== "Nový" && x.status !== "Vyřešený" ? tag(x.status) : null)}
+                  </span>
                 </span>
                 <span className="ol-side">
                   <span className="ol-time">{x.time}</span>
@@ -6824,12 +6867,13 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
           ) : (
             <>
               <h2 className="ol-rs">{selected.subject}</h2>
-              {!selected.sent && <div className="ol-tags" style={{ marginBottom: 12 }}>
-                {tag(selected.priority, `${selected.priority} priorita`)}{tag(selected.status)}
+              <div className="ol-tags" style={{ marginBottom: 12 }}>
+                {gTag(mailGroupOf(selected))}
+                {!selected.sent && <>{tag(selected.priority, `${selected.priority} priorita`)}{tag(selected.status)}
                 {selected.overdue && selected.status !== "Vyřešený" && tag("Urgentní", "Po termínu")}
                 {selected.deadline && !selected.overdue && selected.status !== "Vyřešený" && tag("Čeká na odpověď", `Termín: ${selected.deadline}`)}
-                <span className="ol-tag" style={{ background: "#f0f0f0", color: "#424242" }}>{selected.category}</span>
-              </div>}
+                <span className="ol-tag" style={{ background: "#f0f0f0", color: "#424242" }}>{selected.category}</span></>}
+              </div>
               <div className="ol-meta">
                 <span className="ol-av big" style={{ background: olColor(senderOf(selected)) }}>{olInitials(senderOf(selected))}</span>
                 <div className="ol-who">
@@ -6849,6 +6893,9 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                   <div className="ol-track">
                     <div className="ol-th">Sledování úkolu</div>
                     <div className="ol-grid">
+                      <label>Kategorie
+                        <select value={mailGroupOf(selected)} onChange={(e) => update(selected.id, { group: e.target.value }, `Kategorie: ${e.target.value}`)}>{MAIL_GROUPS.map((g) => <option key={g}>{g}</option>)}</select>
+                      </label>
                       <label>Stav
                         <select value={selected.status} onChange={(e) => setStatus(selected, e.target.value as MailStatus)}>{MAIL_STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
                       </label>
