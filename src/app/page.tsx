@@ -16458,7 +16458,7 @@ type WeekStats = { revenue: number; writeOffs: number; woPct: number; staff: num
 type WeekReport = { id: string; week: number; day: number; time: string; late: boolean; stats: WeekStats; problems: string; plan: string; quality: number; by?: string }; // by = napsala zástupkyně
 type MeetTask = { id: string; meetingId: string; leaderId: string; leaderName: string; text: string; due: number; state: "Zadáno" | "Hotovo" | "Nesplněno"; result?: string; doneDay?: number; doneTime?: string };
 type Meeting = { id: string; day: number; time: string; note?: string };
-type Transfer = { id: string; day: number; time: string; store: string; productId: string; name: string; qty: number; state: "Čeká na odpověď" | "Na cestě" | "Přijato" | "Zamítnuto"; askAbs: number; answerAbs: number; arriveAbs?: number; reason?: string };
+type Transfer = { id: string; day: number; time: string; store: string; productId: string; name: string; qty: number; state: "Čeká na odpověď" | "Na cestě" | "Přijato" | "Zamítnuto"; askAbs: number; answerAbs: number; arriveAbs?: number; reason?: string; askQty?: number; chat?: { me: boolean; text: string }[] }; // chat = rozhovor s prodejnou (domluva proběhne hned)
 type RepriceItem = { productId: string; name: string; old: number; now: number };
 type Reprice = { id: string; day: number; from: number; items: RepriceItem[]; applied: boolean; state: "Nové" | "Provedeno" | "Pozdě"; doneDay?: number };
 type OfficeState = { start?: number; sheets?: Timesheet[]; reports?: WeekReport[]; meetings?: Meeting[]; tasks?: MeetTask[]; transfers?: Transfer[]; reprices?: Reprice[]; nagged?: number[] };
@@ -16656,7 +16656,7 @@ function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekS
     return (
       <>
         <div className="panel subpage-panel">
-          <div className="panel-heading"><div><h2>Žádost o převod zboží</h2><p>Když ti něco dojde a závoz je daleko, požádej okolní prodejnu. Odpoví do pár hodin; když souhlasí, zboží přiveze jejich auto (doprava 250 Kč) a přijmeš ho jako běžnou dodávku – i přes Zebru.</p></div></div>
+          <div className="panel-heading"><div><h2>Žádost o převod zboží</h2><p>Když ti něco dojde a závoz je daleko, zavolej okolní prodejně. Domluva proběhne hned (máte to? – kolik dáte? – bereme – posíláme); jejich auto zboží přiveze za hodinu dvě (doprava 250 Kč) a přijmeš ho jako běžnou dodávku – i přes Zebru.</p></div></div>
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 3fr) 100px auto", gap: 8, alignItems: "end" }}>
             <label style={{ fontSize: 13, fontWeight: 600 }}>Prodejna
               <select value={tStore} onChange={(ev) => setTStore(ev.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
@@ -16674,16 +16674,32 @@ function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekS
             <label style={{ fontSize: 13, fontWeight: 600 }}>Kusů
               <input type="number" min="1" value={tQty} onChange={(ev) => setTQty(ev.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }} />
             </label>
-            <button className="start-button" disabled={!sel} onClick={() => { if (sel) { onTransfer(tStore, sel.id, qty); setTProd(""); setTQ(""); setTQty("10"); } }}>Odeslat žádost</button>
+            <button className="start-button" disabled={!sel} onClick={() => { if (sel) { onTransfer(tStore, sel.id, qty); setTProd(""); setTQ(""); setTQty("10"); } }}>Zavolat a domluvit</button>
           </div>
         </div>
         <div className="panel subpage-panel">
           <div className="panel-heading"><div><h2>Převody</h2></div></div>
           {list.length === 0 && <div className="empty-employees">Zatím žádný převod.</div>}
-          {[...list].reverse().slice(0, 30).map((t) => (
-            <div key={t.id} style={{ display: "grid", gridTemplateColumns: "100px minmax(0, 2fr) minmax(0, 2fr) 70px minmax(0, 2fr)", gap: 10, alignItems: "center", padding: "8px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
-              <span>{dateOf(t.day)} {t.time}</span><span>{t.store.replace("Prodejna ", "")}</span><strong>{t.name}</strong><span>{t.qty} ks</span>
-              <span>{t.state === "Přijato" ? pill("✓ přijato", "#e8f7ed", "#16743a") : t.state === "Zamítnuto" ? <>{pill("zamítnuto", "#feeceb", "#b42318")} <span style={{ color: "#667085" }}>{t.reason}</span></> : t.state === "Na cestě" ? pill(`na cestě · kolem ${pad((t.arriveAbs ?? 0) % 24)}:00`, "#e8efff", "#2456b8") : pill("čeká na odpověď", "#fff4e5", "#b54708")}</span>
+          {[...list].reverse().slice(0, 30).map((t, i) => (
+            <div key={t.id} style={{ padding: "8px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "100px minmax(0, 2fr) minmax(0, 2fr) 90px minmax(0, 2fr)", gap: 10, alignItems: "center" }}>
+                <span>{dateOf(t.day)} {t.time}</span><span>{t.store.replace("Prodejna ", "")}</span><strong>{t.name}</strong>
+                <span>{t.askQty != null && t.askQty !== t.qty ? `${t.qty} z ${t.askQty} ks` : `${t.qty} ks`}</span>
+                <span>{t.state === "Přijato" ? pill("✓ přijato", "#e8f7ed", "#16743a") : t.state === "Zamítnuto" ? <>{pill("zamítnuto", "#feeceb", "#b42318")} <span style={{ color: "#667085" }}>{t.reason}</span></> : t.state === "Na cestě" ? pill(`na cestě · kolem ${pad((t.arriveAbs ?? 0) % 24)}:00`, "#e8efff", "#2456b8") : pill("čeká na odpověď", "#fff4e5", "#b54708")}</span>
+              </div>
+              {t.chat && t.chat.length > 0 && (
+                <details open={i === 0} style={{ marginTop: 6 }}>
+                  <summary style={{ cursor: "pointer", color: "#2456b8", fontSize: 12 }}>Rozhovor s prodejnou</summary>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6, maxWidth: 520 }}>
+                    {t.chat.map((c, k) => (
+                      <div key={k} style={{ alignSelf: c.me ? "flex-end" : "flex-start", maxWidth: "80%", padding: "6px 10px", borderRadius: 12, background: c.me ? "#dcf8c6" : "#f2f4f7", color: "#101828", fontSize: 13 }}>
+                        {!c.me && <div style={{ fontSize: 11, fontWeight: 700, color: "#667085" }}>{t.store.replace("Prodejna ", "")}</div>}
+                        {c.text}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
           ))}
         </div>
@@ -21851,12 +21867,36 @@ function Game() {
   const askTransfer = (store: string, productId: string, qty: number) => {
     const p = products.find((x) => x.id === productId);
     if (!p) return;
-    let ans = absHour + 1 + Math.floor(Math.random() * 3);
-    if (ans % 24 >= 20 || ans % 24 < 7) ans = (Math.floor(ans / 24) + (ans % 24 >= 20 ? 1 : 0)) * 24 + 8;
-    const tr: Transfer = { id: crypto.randomUUID(), day, time: clock, store, productId, name: p.name, qty, state: "Čeká na odpověď", askAbs: absHour, answerAbs: ans };
+    // Domluva proběhne hned jako rozhovor: „máte to?“ – „máme“ – „kolik dáte?“ – „tolik“ – „bereme“ – „posíláme“.
+    const short = store.replace("Prodejna ", "");
+    const chat: { me: boolean; text: string }[] = [{ me: true, text: pick([`Ahoj, nemáte u vás ${p.name}? Dochází nám.`, `Čau, máte ${p.name}? Potřebovali bychom přeposlat.`]) }];
+    const okT = chance(qty > 40 ? 0.7 : 0.9);
+    if (!okT) {
+      const reason = pick(["sami toho máme málo", "nemáme dnes volné auto", "čekáme na vlastní závoz", "nemáme to skladem"]);
+      chat.push({ me: false, text: `Ahoj, bohužel – ${reason}.` }, { me: true, text: "Dobře, nevadí, zkusím jinde. Díky." });
+      const trNo: Transfer = { id: crypto.randomUUID(), day, time: clock, store, productId, name: p.name, qty, askQty: qty, state: "Zamítnuto", askAbs: absHour, answerAbs: absHour, reason, chat };
+      setOffice((o) => ({ ...o, transfers: [...(o.transfers ?? []), trNo].slice(-60) }));
+      addEvent("⇄", "red", `Převod zamítnut: ${p.name}`, `${short} – ${reason}`);
+      setNotice(`${short}: ${reason}. Zkus jinou prodejnu.`);
+      return;
+    }
+    const give = qty <= 5 || chance(0.7) ? qty : Math.max(1, Math.round(qty * (0.4 + Math.random() * 0.5)));
+    const arr = absHour + 1 + Math.floor(Math.random() * 2);
+    chat.push(
+      { me: false, text: pick(["Ahoj, jo, máme.", "Čau, máme, jo."]) },
+      { me: true, text: `Super, kolik byste mohli dát? Potřebuju ${qty} ks.` },
+      { me: false, text: give === qty ? `${qty} ks není problém.` : `Můžeme ${give} ks, víc nám nezbyde.` },
+      { me: true, text: give === qty ? "Ok, bereme." : `Ok, ${give} ks bereme.` },
+      { me: false, text: `Ok, posíláme. Auto u vás bude kolem ${pad(arr % 24)}:00.` },
+    );
+    const tr: Transfer = { id: crypto.randomUUID(), day, time: clock, store, productId, name: p.name, qty: give, askQty: qty, state: "Na cestě", askAbs: absHour, answerAbs: absHour, arriveAbs: arr, chat };
     setOffice((o) => ({ ...o, transfers: [...(o.transfers ?? []), tr].slice(-60) }));
-    addEvent("⇄", "gold", `Žádost o převod: ${p.name}`, `${qty} ks od ${store.replace("Prodejna ", "")}`);
-    setNotice(`Žádost odeslána – ${store.replace("Prodejna ", "")} odpoví do pár hodin.`);
+    setProducts((cur) => cur.map((x) => (x.id === productId ? withInbound(x, [...inboundOf(x), { qty: give, at: arr }]) : x)));
+    pushTx("Výdaj", "Doprava", 250, `Převod ${p.name} z ${short}`);
+    setCash((c) => c - 250);
+    officeMail(store, `Převod zboží – ${p.name}`, `Ahoj, posíláme ${give} ks ${p.name}${give !== qty ? ` (víc dát nemůžeme, chtěli jste ${qty})` : ""}. Auto u vás bude kolem ${pad(arr % 24)}:00.`);
+    addEvent("⇄", "green", `Převod schválen: ${p.name}`, `${give} ks z ${short}, dorazí kolem ${pad(arr % 24)}:00`);
+    setNotice(`${short} pošle ${give}${give !== qty ? ` z ${qty}` : ""} ks – dorazí kolem ${pad(arr % 24)}:00.`);
   };
   const repriceLabels = (id: string) => {
     const r = (office.reprices ?? []).find((x) => x.id === id);
