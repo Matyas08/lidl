@@ -9687,7 +9687,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
     d, cats: cats.filter((c) => deliversOn(c.name, d)),
     cart: lines.filter((x) => Math.floor(x.at / 24) + 1 === d && !express).length,
   }));
-  const byLabel = (by?: string) => (by === "sys" ? { cls: "sys", t: "návrh systému" } : by?.startsWith("zebra:") ? { cls: "zebra", t: `📱 Zebra · ${by.slice(6).split(" ")[0]}` } : by ? { cls: "lead", t: `od ${proposals.find((x) => x.by === by)?.byName.split(" ")[0] ?? "vedoucího"}` } : { cls: "", t: "ty" });
+  const byLabel = (by?: string) => (by === "sys" ? { cls: "sys", t: "návrh systému" } : by === "asist" ? { cls: "zebra", t: "od asistentky" } : by?.startsWith("zebra:") ? { cls: "zebra", t: `📱 Zebra · ${by.slice(6).split(" ")[0]}` } : by ? { cls: "lead", t: `od ${proposals.find((x) => x.by === by)?.byName.split(" ")[0] ?? "vedoucího"}` } : { cls: "", t: "ty" });
 
   return (
     <div className="ord">
@@ -18462,6 +18462,577 @@ function MgmtPage(props: {
   );
 }
 
+/* ---------- Asistentka manažera: zadáš jí úkol, ona připraví dokument z aktuálních dat prodejny ---------- */
+const ASSIST = { name: "Rozálie Kubrtová", first: "Rozálie", mark: "RK", role: "asistentka manažera" };
+type AsKind = "odpisy" | "objednavka" | "smeny" | "vysledky" | "porada" | "vlastni";
+type AsBlock =
+  | { t: "h"; x: string }
+  | { t: "p"; x: string }
+  | { t: "ul"; x: string[] }
+  | { t: "kpi"; x: { l: string; v: string; s?: string; bad?: boolean }[] }
+  | { t: "table"; head: string[]; rows: (string | number)[][]; num?: number[] }; // num = sloupce zarovnané doprava
+type AsOrder = { orderDay: number; at: number; cost: number; items: { id: string; qty: number }[] }; // jedna objednávka z týdenního plánu (odeslat orderDay do 22:00)
+type AsDoc = {
+  title: string; sub: string; blocks: AsBlock[]; ai: boolean; wide?: boolean;
+  orders?: AsOrder[]; discounts?: { id: string; pct: number }[];
+};
+type AsJob = {
+  id: string; kind: AsKind; text: string; day: number; stamp: string; startMs: number; dueMs: number;
+  state: "Pracuje" | "Hotovo" | "Nejde"; doc?: AsDoc; seen?: boolean; used?: number[]; discounted?: boolean;
+};
+const isAsJobs = (x: unknown): x is AsJob[] => Array.isArray(x) && x.every((j) => j && typeof j.id === "string" && typeof j.dueMs === "number");
+const AS_MAX = 25; // kolik dokumentů si pamatuje
+const AS_SECS: Record<AsKind, number> = { odpisy: 40, objednavka: 60, smeny: 40, vysledky: 30, porada: 60, vlastni: 45 };
+const AS_KINDS: { key: Exclude<AsKind, "vlastni">; icon: string; name: string; note: string; task: string }[] = [
+  { key: "odpisy", icon: "✕", name: "Jak snížit odpisy", note: "Co se vyhazuje, proč, co hrozí teď a co s tím", task: "Připrav mi podklady k tomu, jak snížit odpisy." },
+  { key: "objednavka", icon: "🚚", name: "Celotýdenní objednávka", note: "Co, kolik a na který závoz – rovnou do košíku", task: "Udělej mi podklad k vytvoření celotýdenní objednávky." },
+  { key: "smeny", icon: "◷", name: "Směny na příštích 7 dní", note: "Díry ve směnách, hodiny lidí, kdo chybí", task: "Připrav mi podklady ke směnám na příštích 7 dní." },
+  { key: "vysledky", icon: "Kč", name: "Výsledky za 7 dní", note: "Tržby, náklady, mzdy a porovnání", task: "Připrav mi výsledky prodejny za posledních 7 dní." },
+  { key: "porada", icon: "☰", name: "Podklady na poradu", note: "To nejdůležitější ze všeho na pár řádků", task: "Připrav mi podklady na poradu vedoucích." },
+];
+const AS_TITLE: Record<AsKind, string> = {
+  odpisy: "Jak snížit odpisy", objednavka: "Podklad k celotýdenní objednávce", smeny: "Směny na příštích 7 dní",
+  vysledky: "Výsledky za posledních 7 dní", porada: "Podklady na poradu vedoucích", vlastni: "Podklady",
+};
+// Čeho se úkol týká (i když ho napíšeš vlastními slovy a s překlepy).
+const asNorm = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+// Hotový text pro někoho (oznámení, dopis…), ne podklad s čísly – tabulky se k němu nepřikládají.
+const asIsText = (text: string) => /dopis|mail|zprav|plakat|navod|letak|oznamen|inzerat|nastenk|pozvank/.test(asNorm(text));
+const asTopics = (text: string): Exclude<AsKind, "vlastni">[] => {
+  const t = asNorm(text);
+  const out: Exclude<AsKind, "vlastni">[] = [];
+  if (/odpis|prosl|plytva|vyhaz|expirac|trvanliv/.test(t)) out.push("odpisy");
+  if (/objedn|zavoz|zasob/.test(t)) out.push("objednavka");
+  if (/smen|dochazk|rozpis|brigad|hodin|prescas|dovolen/.test(t)) out.push("smeny");
+  if (/trzb|naklad|zisk|ztrat|vysled|financ|penez|penize|mzd/.test(t)) out.push("vysledky");
+  if (/porad[auy]\b|poradu|schuz/.test(t)) out.push("porada");
+  return out;
+};
+// Zadání, které přesně sedí na hotový typ dokumentu; jinak vlastní úkol (text podle zadání + data k tématu).
+const asKindOf = (text: string): AsKind => {
+  const t = asTopics(text);
+  const plain = /podklad|priprav|udelej|prehled|snizit|vytvor/.test(asNorm(text));
+  if (t.includes("porada") && !asIsText(text)) return "porada";
+  return t.length === 1 && plain && text.length <= 110 && !asIsText(text) ? t[0] : "vlastni";
+};
+
+type AsCtx = {
+  day: number; hour: number; absHour: number; cash: number; products: Product[]; wos: WriteOffRec[]; days: DayRecord[]; txs: Tx[];
+  employees: Employee[]; staffOf: (d: number) => Employee[]; planOf: (d: number) => Shift[]; dateOf: (d: number) => string;
+};
+type AsPart = { blocks: AsBlock[]; points: string[]; orders?: AsOrder[]; discounts?: { id: string; pct: number }[] };
+const asDay = (c: AsCtx, d: number) => `${DAY_SHORT[weekdayIndex(d)]} ${c.dateOf(d)}`;
+const asNum = (n: number, dec = 0) => n.toLocaleString("cs-CZ", { maximumFractionDigits: dec });
+
+/* Odpisy: co se odepisuje, proč, co hrozí teď a konkrétní kroky. */
+const asWriteOffs = (c: AsCtx): AsPart => {
+  const { day, products } = c;
+  const own = c.wos.filter((w) => !w.central && w.day >= day - 30 && w.day <= day);
+  const inRange = (a: number, b: number) => own.filter((w) => w.day >= a && w.day <= b);
+  const sum = (l: WriteOffRec[]) => l.reduce((n, w) => n + w.storeValue, 0);
+  const wk = sum(inRange(day - 7, day - 1)), prev = sum(inRange(day - 14, day - 8)), all = sum(own);
+  const recs = c.days.filter((r) => r.day >= day - 7 && r.day < day);
+  const rev = recs.reduce((n, r) => n + r.revenue, 0);
+  // Procento z tržeb počítá z uzavřených dnů, stejně jako Finance.
+  const woPct = rev ? (recs.reduce((n, r) => n + r.writeOffs, 0) / rev) * 100 : null;
+  const group = (key: (w: WriteOffRec) => string) => {
+    const m = new Map<string, { v: number; q: number; list: WriteOffRec[] }>();
+    own.forEach((w) => { const g = m.get(key(w)) ?? { v: 0, q: 0, list: [] }; g.v += w.storeValue; g.q += w.qty; g.list.push(w); m.set(key(w), g); });
+    return [...m.entries()].map(([k, g]) => ({ k, ...g })).sort((a, b) => b.v - a.v);
+  };
+  const reasons = group((w) => w.reason), cats = group((w) => w.category), items = group((w) => w.productId);
+  const span = Math.max(1, Math.min(30, day - Math.min(day, ...own.map((w) => w.day)) + 1));
+  const advise = (id: string, list: WriteOffRec[]) => {
+    const p = products.find((x) => x.id === id);
+    const why = group2(list);
+    if (why === "Prošlé" || why === "Zkažené / plíseň") {
+      if (p?.rescue) return "dávat do tašek jen tolik, co se do večera prodá";
+      const perWeek = Math.max(1, Math.round((list.reduce((n, w) => n + w.qty, 0) / span) * 7));
+      if (p && isBake(p)) return `péct asi o ${perWeek} ks týdně méně, hlavně v poslední vlně`;
+      return `objednávat asi o ${perWeek} ks týdně méně a hlídat válcování`;
+    }
+    if (why === "Poškozené") return "opatrně s paletákem a při vybalování";
+    if (why === "Manko / krádež") return "dát víc na oči, častější kontrola regálu";
+    if (why === "Chyba dodávky") return "přepočítat hned při příjmu a reklamovat";
+    return "prověřit s vedoucím směny";
+  };
+  const group2 = (list: WriteOffRec[]) => {
+    const m = new Map<string, number>();
+    list.forEach((w) => m.set(w.reason, (m.get(w.reason) ?? 0) + w.storeValue));
+    return [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  };
+  // Co hrozí teď: končí dnes nebo zítra a nestihne se prodat.
+  const risk = products.filter((p) => canTimedDisc(p, day)).map((p) => ({ p, s: smartDiscount(p, day, c.hour), now: discPct(p) }))
+    .filter((x) => x.s.surplus > 0 || x.s.pct > 0).sort((a, b) => b.s.surplus * b.p.price - a.s.surplus * a.p.price);
+  const discounts = risk.filter((x) => x.s.pct > x.now).map((x) => ({ id: x.p.id, pct: x.s.pct }));
+  const expired = products.filter((p) => p.shelf > 0 && p.expires < day);
+  // Čerstvé zboží, kterého je na prodejně a na cestě víc, než se do konce trvanlivosti prodá.
+  const over = products.filter((p) => !p.rescue && !p.promo && !isBake(p) && p.shelfLife <= 14 && dailySales(p, day) > 0)
+    .map((p) => ({ p, have: usableStock(p, day) + p.ordered, can: Math.round(dailySales(p, day) * p.shelfLife) }))
+    .filter((x) => x.have - x.can >= packOf(x.p) / 2).sort((a, b) => (b.have - b.can) * b.p.price - (a.have - a.can) * a.p.price);
+  const weak = c.employees.filter((e) => !e.guestOf && !e.external && (e.skills?.cerstvost ?? 5) <= 2 && e.position === "Krabicování / doplňování");
+  const leads = c.employees.filter((e) => hasFocus(e, "Čerstvost") && e.role && e.id !== MANAGER_ID).map((e) => e.name.split(" ")[0]);
+  const who = leads.length ? leads.slice(0, 2).join(", ") : "vedoucí směny";
+
+  const spoiled = items.filter((x) => { const p = products.find((y) => y.id === x.k); return !!p && !p.rescue && !isBake(p) && ["Prošlé", "Zkažené / plíseň"].includes(group2(x.list)); });
+  const steps: (string | number)[][] = [];
+  if (expired.length) steps.push([`Odepsat prošlé z regálu: ${expired.slice(0, 5).map((p) => p.name).join(", ")}${expired.length > 5 ? "…" : ""}`, "vedoucí na směně", "hned"]);
+  if (discounts.length) steps.push([`Zlevnit ${discounts.length} ${czPlural(discounts.length, "položku", "položky", "položek")}, které končí dnes nebo zítra (tabulka níže)`, "vedoucí na směně", "dnes"]);
+  if (over.length) steps.push([`Neobjednávat, dokud se nedoprodá: ${over.slice(0, 5).map((x) => x.p.name).join(", ")}`, "ty / vedoucí", "příští objednávka"]);
+  if (spoiled.length) steps.push([`Snížit objednávky u položek, které se nejvíc kazí: ${spoiled.slice(0, 3).map((x) => x.list[0].name).join(", ")}`, "ty / vedoucí", "tento týden"]);
+  if (cats.some((x) => x.k === "Pečivo")) steps.push(["Upravit plán pečení podle skutečného prodeje (Zboží → Pekárna), v poslední vlně péct málo", "Pekárna", "tento týden"]);
+  if (weak.length) steps.push([`Zaučit ve válcování: ${weak.slice(0, 5).map((e) => e.name).join(", ")} (slabší čerstvost)`, who, "do 14 dnů"]);
+  steps.push(["Obchůzka trvanlivosti každé ráno a v 18:00", who, "denně"]);
+
+  const points: string[] = [];
+  points.push(own.length ? `Odpisy za posledních 7 dní: ${money(wk)}${woPct != null ? ` (${asNum(woPct, 1)} % tržeb, cíl ${WO_TARGET_PCT} %)` : ""}${prev ? `, týden předtím ${money(prev)}` : ""}.` : "Za posledních 30 dní není v evidenci žádný odpis.");
+  if (reasons[0]) points.push(`Nejvíc peněz jde na důvod „${reasons[0].k}“ – ${pct(reasons[0].v, all)} % odpisů za 30 dní.`);
+  if (items[0]) points.push(`Nejvíc se vyhodilo: ${items.slice(0, 3).map((x) => `${x.list[0].name} (${x.q} ks)`).join(", ")}.`);
+  if (risk.length) points.push(`Teď hrozí odpis u ${risk.length} ${czPlural(risk.length, "položky", "položek", "položek")}, které končí dnes nebo zítra.`);
+  if (woPct != null && woPct > WO_TARGET_PCT) points.push(`Kdyby se odpisy dostaly na ${WO_TARGET_PCT} % tržeb, ušetří to asi ${money(Math.round(((woPct - WO_TARGET_PCT) / 100) * (rev / recs.length) * 30))} měsíčně.`);
+
+  return {
+    points, discounts,
+    blocks: [
+      { t: "kpi", x: [
+        { l: "Odpisy za 7 dní", v: money(wk), s: prev ? `týden předtím ${money(prev)}` : "bez porovnání", bad: prev > 0 && wk > prev },
+        { l: "Podíl z tržeb", v: woPct != null ? `${asNum(woPct, 1)} %` : "–", s: `cíl do ${WO_TARGET_PCT} %`, bad: woPct != null && woPct > WO_TARGET_PCT },
+        { l: "Za 30 dní", v: money(all), s: `${own.length} ${czPlural(own.length, "záznam", "záznamy", "záznamů")}` },
+        { l: "Hrozí teď", v: String(risk.length), s: "položek končí dnes nebo zítra", bad: risk.length > 0 },
+      ] },
+      { t: "h", x: "Hlavní zjištění" }, { t: "ul", x: points },
+      { t: "h", x: "Co udělat" }, { t: "table", head: ["Krok", "Kdo", "Kdy"], rows: steps },
+      ...(risk.length ? [{ t: "h", x: "Co hrozí teď" } as AsBlock, { t: "table", head: ["Zboží", "V regálu", "Končí", "Nestihne se prodat", "Sleva teď", "Navržená sleva"], num: [1, 3, 4, 5],
+        rows: risk.slice(0, 20).map((x) => [x.p.name, `${x.p.shelf} ks`, x.p.expires === day ? "dnes" : "zítra", `~${x.s.surplus} ks`, x.now ? `${x.now} %` : "–", x.s.pct > x.now ? `${x.s.pct} %` : x.now ? "stačí" : "nejde bez ztráty"]) } as AsBlock] : []),
+      ...(items.length ? [{ t: "h", x: "Nejhorší položky za 30 dní" } as AsBlock, { t: "table", head: ["Zboží", "Kusů", "Ztráta", "Hlavní důvod", "Návrh"], num: [1, 2],
+        rows: items.slice(0, 10).map((x) => [x.list[0].name, x.q, money(x.v), group2(x.list), advise(x.k, x.list)]) } as AsBlock] : []),
+      ...(reasons.length ? [{ t: "h", x: "Důvody odpisů za 30 dní" } as AsBlock, { t: "table", head: ["Důvod", "Kusů", "Ztráta", "Podíl"], num: [1, 2, 3], rows: reasons.map((x) => [x.k, x.q, money(x.v), `${pct(x.v, all)} %`]) } as AsBlock] : []),
+      ...(cats.length ? [{ t: "h", x: "Podle sortimentu" } as AsBlock, { t: "table", head: ["Sortiment", "Kusů", "Ztráta", "Podíl"], num: [1, 2, 3], rows: cats.map((x) => [x.k, x.q, money(x.v), `${pct(x.v, all)} %`]) } as AsBlock] : []),
+      ...(over.length ? [{ t: "h", x: "Čerstvé zboží, kterého je moc" } as AsBlock, { t: "table", head: ["Zboží", "Na prodejně a na cestě", "Prodá se do konce trvanlivosti", "Navíc"], num: [1, 2, 3],
+        rows: over.slice(0, 12).map((x) => [x.p.name, `${x.have} ks`, `~${x.can} ks`, `${x.have - x.can} ks`]) } as AsBlock] : []),
+    ],
+  };
+};
+
+// Kolikrát víc (nebo míň) se v den d prodává proti běžnému dni – svátky, počasí, výplaty, akční den.
+const asDayFactor = (d: number, cat: Category) => {
+  const s = seasonOf(d);
+  return (!s ? 1 : s.closed ? 0 : seasonCat(s, cat) * (s.closeAt != null ? 0.45 : 1)) * extDemand(d, cat) * (isPromoDay(d) ? 1.1 : 1);
+};
+// Běžný prodej za hodinu očištěný o sezónu: skutečné prodeje posledních 7 dní vydělené tím, jak silný který den byl.
+// Bez toho by se vánoční nápor započítal dvakrát (jednou v prodejích, podruhé v předpovědi) a objednalo by se moc.
+const asBaseRate = (p: Product, day: number) => {
+  let sold = 0, weight = 0, n = 0;
+  for (let d = day - 1; d >= Math.max(1, day - 7); d--) {
+    const m = SALES_HIST[String(d)], f = asDayFactor(d, p.category);
+    if (!m || f <= 0) continue;
+    sold += m[p.id] ?? 0; weight += f; n++;
+  }
+  if (n < 2) return rateOfSale(p, day);
+  const w = Math.min(0.85, n * 0.15);
+  return Math.max(p.perHour * 0.4, (sold / weight / OPEN_HOURS) * w + p.perHour * (1 - w));
+};
+
+/* Týdenní objednávka: projede příštích 7 závozů hodinu po hodině a ke každému spočítá, kolik čeho objednat. */
+const asOrderPlan = (c: AsCtx): { orders: AsOrder[]; byProduct: Map<string, number[]>; slots: number[]; express: Product[] } => {
+  const { day, absHour } = c;
+  const first = nextDelivery(absHour);
+  const slots = Array.from({ length: 7 }, (_, i) => first + i * 24);
+  const byProduct = new Map<string, number[]>();
+  const express: Product[] = [];
+  const facCache = new Map<string, number>();
+  const fac = (d: number, cat: Category) => {
+    const k = `${d}|${cat}`;
+    let v = facCache.get(k);
+    if (v == null) { v = asDayFactor(d, cat); facCache.set(k, v); }
+    return v;
+  };
+  c.products.forEach((p) => {
+    if (p.rescue || p.promo) return; // akční zboží posílá centrála, tašky vznikají na prodejně
+    const r = asBaseRate(p, day);
+    const demand = (from: number, to: number) => {
+      let n = 0;
+      for (let t = from + 1; t <= to; t++) if (isOpenHour(t % 24)) { const d = Math.floor(t / 24) + 1; n += r * fac(d, p.category); }
+      return n;
+    };
+    const ds = deliveryDaysOf(p.category);
+    const wasted = p.shelfLife <= 14 && !isBake(p) ? (woRecent(p, day) * 0.7) / ds.length : 0;
+    const pack = packOf(p);
+    const inb = inboundOf(p);
+    let stock = usableStock(p, day), t0 = absHour, firstSlot = true;
+    const row = slots.map(() => 0);
+    slots.forEach((T, i) => {
+      if (!deliversOn(p.category, Math.floor(T / 24) + 1)) return;
+      const before = stock + inb.filter((x) => x.at > t0 && x.at <= T).reduce((n, x) => n + x.qty, 0) - demand(t0, T);
+      if (firstSlot) {
+        const out = runOutAt(p, absHour, day);
+        if (r > 0 && out != null && out < T) express.push(p);
+      }
+      stock = Math.max(0, before);
+      let T2 = T + 24;
+      while (!deliversOn(p.category, Math.floor(T2 / 24) + 1)) T2 += 24;
+      let want = demand(T, T2) * 1.1 + p.min;
+      if (p.shelfLife <= 7 && !isBake(p)) want = Math.min(want, demand(T, T + p.shelfLife * 24) + p.min);
+      if (wasted > 0) want = Math.max(p.min, want - wasted);
+      const room = Math.max(0, firstSlot ? whCap(p) - p.warehouse - p.ordered : whCap(p) - Math.max(0, stock - p.max));
+      const need = Math.min(room, want - stock);
+      if (need > 0) {
+        const q = Math.min(Math.floor(room / pack) * pack, Math.ceil(need / pack) * pack);
+        row[i] = q;
+        stock += q;
+      }
+      t0 = T; firstSlot = false;
+    });
+    if (row.some((q) => q > 0)) byProduct.set(p.id, row);
+  });
+  const price = new Map(c.products.map((p) => [p.id, p]));
+  const orders = slots.map((T, i) => {
+    const items = [...byProduct.entries()].filter(([, row]) => row[i] > 0).map(([id, row]) => ({ id, qty: row[i] }));
+    return { orderDay: Math.floor((T - (24 + DELIVERY_H - ORDER_CUTOFF_H)) / 24) + 1, at: T, items, cost: Math.round(items.reduce((n, x) => n + orderCost(price.get(x.id)!, x.qty), 0)) };
+  }).filter((o) => o.items.length);
+  return { orders, byProduct, slots, express };
+};
+const asWeekOrder = (c: AsCtx): AsPart => {
+  const { day, products } = c;
+  const { orders, byProduct, slots, express } = asOrderPlan(c);
+  const total = orders.reduce((n, o) => n + o.cost, 0);
+  const pcs = orders.reduce((n, o) => n + o.items.reduce((a, x) => a + x.qty, 0), 0);
+  const seasons = [...new Map(slots.map((T) => seasonOf(Math.floor(T / 24) + 1)).filter((s): s is Season => !!s).map((s) => [s.key, s])).values()];
+  const slotDays = slots.map((T) => Math.floor(T / 24) + 1);
+  const wasted = products.filter((p) => p.shelfLife <= 14 && !isBake(p) && woRecent(p, day) >= packOf(p)).sort((a, b) => woRecent(b, day) * b.price - woRecent(a, day) * a.price);
+  const biggest = [...orders].sort((a, b) => b.cost - a.cost)[0];
+  const points: string[] = [];
+  if (!orders.length) points.push("Na příštích 7 závozů není potřeba nic objednávat – zásoby stačí.");
+  else {
+    points.push(`Na týden vychází ${byProduct.size} druhů zboží za ${money(total)} v ${orders.length} ${czPlural(orders.length, "objednávce", "objednávkách", "objednávkách")}. Na účtu je teď ${money(c.cash)}.`);
+    points.push(`Nejdražší je objednávka, která odchází ${asDay(c, biggest.orderDay)}: ${money(biggest.cost)}.`);
+    if (orders[0].cost > c.cash) points.push(`Pozor: už první objednávka (${money(orders[0].cost)}) je dražší než peníze na účtu.`);
+  }
+  if (express.length) points.push(`Dojde dřív, než přijede závoz – zvaž expres: ${express.slice(0, 8).map((p) => p.name).join(", ")}${express.length > 8 ? ` a dalších ${express.length - 8}` : ""}.`);
+  seasons.slice(0, 3).forEach((s) => points.push(`${s.icon} ${s.name}: ${s.note}`));
+  if (wasted.length) points.push(`Objednávám schválně méně, protože se minulý týden odepisovalo: ${wasted.slice(0, 5).map((p) => p.name).join(", ")}.`);
+  const tables: AsBlock[] = [];
+  CATEGORIES.forEach((cat) => {
+    const list = products.filter((p) => p.category === cat.name && byProduct.has(p.id)).sort((a, b) => a.name.localeCompare(b.name, "cs"));
+    if (!list.length) return;
+    // Jen dny, kdy se tenhle sortiment opravdu vozí.
+    const cols = slotDays.map((d, i) => ({ d, i })).filter((x) => deliversOn(cat.name, x.d));
+    const sum = (p: Product) => byProduct.get(p.id)!.reduce((n, q) => n + q, 0);
+    tables.push({ t: "h", x: `${cat.name} – závoz ${deliveryDaysText(cat.name)}` });
+    tables.push({ t: "table", head: ["Zboží", "Běžný prodej/den", "Zásoba a na cestě", ...cols.map((x) => asDay(c, x.d)), "Celkem", "Cena"], num: [1, 2, ...cols.map((_, k) => 3 + k), 3 + cols.length, 4 + cols.length],
+      rows: [
+        ...list.map((p) => [p.name, Math.round(asBaseRate(p, day) * OPEN_HOURS), usableStock(p, day) + p.ordered, ...cols.map((x) => byProduct.get(p.id)![x.i] || "–"), `${sum(p)} ks`, money(orderCost(p, sum(p)))]),
+        ["Celkem", "", "", ...cols.map((x) => list.reduce((n, p) => n + byProduct.get(p.id)![x.i], 0) || "–"), `${list.reduce((n, p) => n + sum(p), 0)} ks`, money(list.reduce((n, p) => n + orderCost(p, sum(p)), 0))],
+      ] });
+  });
+  return {
+    points, orders,
+    blocks: [
+      { t: "kpi", x: [
+        { l: "Celkem za týden", v: money(total), s: `${asNum(pcs)} ks` },
+        { l: "Objednávek", v: String(orders.length), s: "vždy do 22:00 den předem" },
+        { l: "Na účtu teď", v: money(c.cash), s: "platí se hned při objednávce", bad: !!orders[0] && orders[0].cost > c.cash },
+        { l: "Dojde před závozem", v: String(express.length), s: "položek – zvaž expres", bad: express.length > 0 },
+      ] },
+      { t: "h", x: "Na co myslet" }, { t: "ul", x: points },
+      ...(orders.length ? [{ t: "h", x: "Kdy co odeslat" } as AsBlock, { t: "table", head: ["Odeslat do 22:00", "Přijede v 6:00", "Druhů", "Kusů", "Cena"], num: [2, 3, 4],
+        rows: orders.map((o) => [asDay(c, o.orderDay), asDay(c, Math.floor(o.at / 24) + 1), o.items.length, o.items.reduce((n, x) => n + x.qty, 0), money(o.cost)]) } as AsBlock] : []),
+      ...tables,
+      { t: "p", x: "Množství vychází ze skutečného prodeje posledních dní, zásoby, zboží na cestě, trvanlivosti, svátků a nedávných odpisů. Pozdější dny jsou odhad – před odesláním je zkontroluj, nebo si nech udělat nový podklad. Akční zboží posílá centrála, proto tu není." },
+    ],
+  };
+};
+
+/* Směny: díry v příštích 7 dnech, hodiny lidí proti úvazku a kdo chybí. */
+const asShifts = (c: AsCtx): AsPart => {
+  const ds = Array.from({ length: 7 }, (_, i) => c.day + i);
+  const hours = new Map<string, { h: number; n: number }>();
+  const rows: (string | number)[][] = [];
+  let holes = 0, bad = 0;
+  const away = new Map<string, { name: string; st: string; days: number[] }>();
+  ds.forEach((d) => {
+    const staff = c.staffOf(d);
+    const by = new Map(staff.map((e) => [e.id, e]));
+    staff.forEach((e) => {
+      if (e.guestOf || !["Dovolená", "Nemoc", "Výpomoc", "Školení"].includes(e.status)) return;
+      const k = `${e.id}|${e.status}`;
+      const a = away.get(k) ?? { name: e.name, st: e.status, days: [] };
+      a.days.push(d); away.set(k, a);
+    });
+    if (seasonOf(d)?.closed) { rows.push([asDay(c, d), "zavřeno (svátek)", "", "", "–"]); return; }
+    c.planOf(d).forEach((s) => {
+      const ok = s.members.filter((m) => isPresent(by.get(m.employeeId)));
+      ok.forEach((m) => { const x = hours.get(m.employeeId) ?? { h: 0, n: 0 }; hours.set(m.employeeId, { h: x.h + memberHours(s, m), n: x.n + 1 }); });
+      const cov = coverageOf(s.members, staff, needsOf(s));
+      const over = d === c.day && !isOvernight(s) && toMin(s.end) <= c.hour * 60; // dnešní směna, která už skončila
+      const miss = over ? 0 : missingCount(cov);
+      holes += miss; if (miss) bad++;
+      rows.push([asDay(c, d), `${s.name} ${s.start}–${s.end}`, ok.length, over ? "už skončila" : missingText(cov) || "obsazeno", s.members.length > ok.length ? s.members.filter((m) => !isPresent(by.get(m.employeeId))).map((m) => by.get(m.employeeId)?.name ?? "?").join(", ") : "–"]);
+    });
+  });
+  const people = c.employees.filter((e) => !e.guestOf && !e.external && e.id !== MANAGER_ID).map((e) => {
+    const x = hours.get(e.id) ?? { h: 0, n: 0 };
+    const off = ds.filter((d) => [...away.entries()].some(([k, a]) => k.startsWith(`${e.id}|`) && a.days.includes(d))).length;
+    const want = e.contract === "HPP" ? Math.round((uvazekOf(e) * (7 - off)) / 7) : 0;
+    return { e, ...x, off, want, diff: want ? x.h - want : 0 };
+  });
+  const under = people.filter((x) => x.want && x.diff <= -8).sort((a, b) => a.diff - b.diff);
+  const over = people.filter((x) => (x.want && x.diff >= 8) || (x.e.contract === "DPČ" && x.h > DPC_WEEK_LIMIT)).sort((a, b) => b.h - a.h);
+  const points: string[] = [];
+  points.push(holes ? `V příštích 7 dnech chybí ${holes} ${czPlural(holes, "člověk", "lidé", "lidí")} na ${bad} ${czPlural(bad, "směně", "směnách", "směnách")}.` : "Všechny směny na příštích 7 dní jsou obsazené.");
+  if (under.length) points.push(`Málo hodin proti úvazku: ${under.slice(0, 6).map((x) => `${x.e.name} (${hlH(x.h)} z ${x.want} h)`).join(", ")}.`);
+  if (over.length) points.push(`Moc hodin: ${over.slice(0, 6).map((x) => `${x.e.name} (${hlH(x.h)})`).join(", ")}.`);
+  if (away.size) points.push(`Nepřítomní: ${[...away.values()].map((a) => `${a.name} – ${a.st.toLowerCase()} ${a.days.length} ${czPlural(a.days.length, "den", "dny", "dní")}`).slice(0, 8).join(", ")}.`);
+  if (holes && under.length) points.push("Na díry ber nejdřív lidi na HPP, kterým chybí hodiny, potom brigádníky.");
+  return {
+    points,
+    blocks: [
+      { t: "kpi", x: [
+        { l: "Chybí lidí", v: String(holes), s: `na ${bad} ${czPlural(bad, "směně", "směnách", "směnách")}`, bad: holes > 0 },
+        { l: "Málo hodin", v: String(under.length), s: "lidí na HPP pod úvazkem", bad: under.length > 0 },
+        { l: "Moc hodin", v: String(over.length), s: "přes úvazek nebo limit", bad: over.length > 0 },
+        { l: "Nepřítomní", v: String(new Set([...away.keys()].map((k) => k.split("|")[0])).size), s: "aspoň jeden den" },
+      ] },
+      { t: "h", x: "Hlavní zjištění" }, { t: "ul", x: points },
+      { t: "h", x: "Směny po dnech" }, { t: "table", head: ["Den", "Směna", "Přijde", "Chybí", "Zapsaný, ale nepřijde"], num: [2], rows },
+      { t: "h", x: "Hodiny lidí na 7 dní" }, { t: "table", head: ["Jméno", "Smlouva", "Směn", "Hodin", "Má mít", "Rozdíl"], num: [2, 3, 4, 5],
+        rows: people.sort((a, b) => a.diff - b.diff || a.e.name.localeCompare(b.e.name, "cs")).map((x) => [x.e.name, x.e.contract === "HPP" ? `HPP ${uvazekOf(x.e)} h` : x.e.contract, x.n, hlH(x.h), x.want ? `${x.want} h` : "–", x.want ? `${x.diff > 0 ? "+" : ""}${hlH(x.diff)}` : "–"]) },
+    ],
+  };
+};
+
+/* Výsledky: posledních 7 uzavřených dní proti předchozím 7. */
+const asResults = (c: AsCtx): AsPart => {
+  const w = weekSummary(c.day - 7, c.days, c.txs, c.wos, c.day);
+  const p = weekSummary(c.day - 14, c.days, c.txs, c.wos, c.day);
+  if (!w.list.length || c.day < 2) return { points: ["Ještě není uzavřený žádný den, výsledky zatím nejdou porovnat."], blocks: [{ t: "p", x: "Ještě není uzavřený žádný den, výsledky zatím nejdou porovnat." }] };
+  // Před začátkem hry žádný předchozí týden není.
+  const prev = c.day - 14 >= 1 && p.list.length ? p : undefined;
+  const n0 = weekNotes(w, prev);
+  const cz = (l: string[]) => l.map((x) => x.replace(/(\d)\.(\d+ %)/g, "$1,$2"));
+  const n = { good: cz(n0.good), bad: cz(n0.bad) };
+  const line = (l: string, f: (r: DayRecord) => number, share = true) => [l, money(f(w.rec)), share && w.rec.revenue ? `${asNum((f(w.rec) / w.rec.revenue) * 100, 1)} %` : "–", prev ? money(f(prev.rec)) : "–", prev ? diffText(f(w.rec), f(prev.rec)) : "–"];
+  return {
+    points: [`Tržby za 7 dní: ${money(w.rec.revenue)}${prev ? ` (${diffText(w.rec.revenue, prev.rec.revenue)} proti předchozím 7 dnům)` : ""}, výsledek ${signed(w.result)}.`, ...n.bad],
+    blocks: [
+      { t: "kpi", x: [
+        { l: "Tržby", v: money(w.rec.revenue), s: prev ? `${diffText(w.rec.revenue, prev.rec.revenue)} proti předchozím 7 dnům` : "bez porovnání" },
+        { l: "Výsledek", v: signed(w.result), s: prev ? `předtím ${signed(prev.result)}` : undefined, bad: w.result < 0 },
+        { l: "Zákazníků", v: asNum(w.rec.customers), s: w.rec.customers ? `průměrný nákup ${money(w.rec.revenue / w.rec.customers)}` : undefined },
+        { l: "Na účtu teď", v: money(c.cash), bad: c.cash < 0 },
+      ] },
+      ...(n.good.length ? [{ t: "h", x: "Co šlo dobře" } as AsBlock, { t: "ul", x: n.good } as AsBlock] : []),
+      ...(n.bad.length ? [{ t: "h", x: "Na co si dát pozor" } as AsBlock, { t: "ul", x: n.bad } as AsBlock] : []),
+      { t: "h", x: "Z čeho se výsledek skládá" },
+      { t: "table", head: ["Položka", "Posledních 7 dní", "Podíl z tržeb", "Předchozích 7 dní", "Změna"], num: [1, 2, 3, 4], rows: [
+        line("Tržby", (r) => r.revenue, false), line("Nákup zboží", (r) => r.purchases), line("Mzdy", (r) => r.wages), line("Provozní náklady", (r) => r.costs),
+        line("Odpisy", (r) => r.writeOffs), line("Ostatní výdaje", (r) => r.extra), line("Ostatní příjmy", (r) => r.income, false), line("Výsledek", resultOf, false) ] },
+      { t: "h", x: "Po dnech" },
+      { t: "table", head: ["Den", "Tržby", "Zákazníků", "Mzdy", "Odpisy", "Výsledek"], num: [1, 2, 3, 4, 5], rows: w.list.map((r) => [asDay(c, r.day), money(r.revenue), asNum(r.customers), money(r.wages), money(r.writeOffs), signed(resultOf(r))]) },
+    ],
+  };
+};
+const AS_BUILD: Record<"odpisy" | "objednavka" | "smeny" | "vysledky", (c: AsCtx) => AsPart> = { odpisy: asWriteOffs, objednavka: asWeekOrder, smeny: asShifts, vysledky: asResults };
+const asMeeting = (c: AsCtx): AsPart => {
+  const parts = [["Výsledky", asResults(c)], ["Odpisy", asWriteOffs(c)], ["Směny a lidé", asShifts(c)], ["Objednávky na týden", asWeekOrder(c)]] as [string, AsPart][];
+  return {
+    points: parts.flatMap(([, p]) => p.points.slice(0, 2)),
+    blocks: [
+      ...parts.flatMap(([name, p], i): AsBlock[] => [{ t: "h", x: `${i + 1}. ${name}` }, { t: "ul", x: p.points }]),
+      { t: "h", x: `${parts.length + 1}. Úkoly z porady` },
+      { t: "table", head: ["Úkol", "Kdo", "Do kdy"], rows: [["\u00a0", "", ""], ["\u00a0", "", ""], ["\u00a0", "", ""], ["\u00a0", "", ""]] },
+      { t: "p", x: "Úkoly, které mají vedoucí opravdu udělat, zadej v Kancelář → Porada vedoucích." },
+    ],
+  };
+};
+const asPartFor = (kind: AsKind, text: string, c: AsCtx): AsPart => {
+  if (kind === "porada") return asMeeting(c);
+  if (kind !== "vlastni") return AS_BUILD[kind](c);
+  const parts = asTopics(text).map((t) => (t === "porada" ? asMeeting(c) : AS_BUILD[t](c)));
+  return { points: parts.flatMap((p) => p.points), blocks: parts.flatMap((p) => p.blocks), orders: parts.find((p) => p.orders)?.orders, discounts: parts.find((p) => p.discounts)?.discounts };
+};
+// Data z dokumentu jako text pro AI (tabulky zkrácené, ať se vejdou do limitu).
+const asFacts = (blocks: AsBlock[], max = 7000) => {
+  const out = blocks.map((b) => b.t === "h" ? `\n${b.x}:` : b.t === "p" ? b.x : b.t === "ul" ? b.x.map((x) => `- ${x}`).join("\n")
+    : b.t === "kpi" ? b.x.map((k) => `${k.l}: ${k.v}${k.s ? ` (${k.s})` : ""}`).join("; ")
+    : [b.head.join(" | "), ...b.rows.slice(0, 14).map((r) => r.join(" | "))].join("\n")).join("\n").replace(/\u00a0/g, " ");
+  return out.length > max ? `${out.slice(0, max)}…` : out;
+};
+// Text od AI (## nadpis, - odrážka, odstavec) → bloky dokumentu.
+const asParse = (text: string): AsBlock[] => {
+  const out: AsBlock[] = [];
+  text.split("\n").map((l) => l.replace(/\*\*|__|`/g, "").trim()).filter((l) => l && !/^-{3,}$/.test(l)).forEach((l) => {
+    const last = out[out.length - 1];
+    if (/^#{1,4}\s+/.test(l)) out.push({ t: "h", x: l.replace(/^#{1,4}\s+/, "") });
+    else if (/^([-*•]|\d+[.)])\s+/.test(l)) { const x = l.replace(/^([-*•]|\d+[.)])\s+/, ""); if (last?.t === "ul") last.x.push(x); else out.push({ t: "ul", x: [x] }); }
+    else out.push({ t: "p", x: l });
+  });
+  return out;
+};
+const asEsc = (s: string | number) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const asDocHtml = (d: AsDoc) => {
+  const body = d.blocks.map((b) => {
+    if (b.t === "h") return `<h2>${asEsc(b.x)}</h2>`;
+    if (b.t === "p") return `<p>${asEsc(b.x)}</p>`;
+    if (b.t === "ul") return `<ul>${b.x.map((x) => `<li>${asEsc(x)}</li>`).join("")}</ul>`;
+    if (b.t === "kpi") return `<table class="k"><tr>${b.x.map((k) => `<td><small>${asEsc(k.l)}</small><br><b>${asEsc(k.v)}</b>${k.s ? `<br><small>${asEsc(k.s)}</small>` : ""}</td>`).join("")}</tr></table>`;
+    const cls = (i: number) => (b.num?.includes(i) ? ' class="r"' : "");
+    return `<table><thead><tr>${b.head.map((h, i) => `<th${cls(i)}>${asEsc(h)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r) => `<tr>${r.map((x, i) => `<td${cls(i)}>${asEsc(x)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  }).join("\n");
+  return `<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><title>${asEsc(d.title)}</title><style>@page{size:A4 ${d.wide ? "landscape" : "portrait"};margin:14mm}body{font-family:Arial,sans-serif;color:#101828;font-size:13px;line-height:1.45;margin:24px}h1{margin:0 0 4px;font-size:22px}h2{font-size:15px;margin:18px 0 6px;page-break-after:avoid}.n{color:#667085;font-size:12px;margin:0 0 12px}p{margin:0 0 8px}ul{margin:0 0 8px;padding-left:20px}li{margin-bottom:3px}table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:10px}th,td{border:1px solid #d0d5dd;padding:4px 7px;text-align:left;vertical-align:top}th{background:#f2f4f7}tr{page-break-inside:avoid}.r{text-align:right;white-space:nowrap}.k b{font-size:16px}.k small{color:#667085}@media print{body{margin:0}}</style></head><body><h1>${asEsc(d.title)}</h1><p class="n">${asEsc(d.sub)}</p>${body}<p class="n" style="margin-top:28px">Vypracovala: ${ASSIST.name}, ${ASSIST.role}</p></body></html>`;
+};
+const asDownload = (d: AsDoc) => {
+  const url = URL.createObjectURL(new Blob(["\ufeff", asDocHtml(d)], { type: "application/msword" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = `${d.title.replace(/[\\/:*?"<>|]/g, "").slice(0, 70)}.doc`;
+  document.body.appendChild(a); a.click(); a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+};
+const AS_CSS = `
+.asi { display: grid; gap: 16px; }
+.asi-who { display: flex; gap: 12px; align-items: center; }
+.asi-av { width: 44px; height: 44px; border-radius: 50%; background: #0e7090; color: #fff; display: grid; place-items: center; font-weight: 800; flex: 0 0 44px; }
+.asi-who strong { display: block; color: #101828; font-size: 15px; }
+.asi-who small { color: #667085; font-size: 13px; }
+.asi textarea { width: 100%; box-sizing: border-box; min-height: 76px; resize: vertical; font: inherit; font-size: 14px; border: 1px solid #d0d5dd; border-radius: 10px; padding: 10px 12px; background: #fff; color: #101828; }
+.asi-quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.asi-quick button { display: flex; gap: 10px; align-items: flex-start; text-align: left; border: 1px solid #e4e7ec; background: #fff; border-radius: 10px; padding: 10px 12px; font: inherit; cursor: pointer; }
+.asi-quick button:hover { border-color: #0e7090; }
+.asi-quick i { font-style: normal; width: 22px; text-align: center; color: #0e7090; font-weight: 800; font-size: 14px; }
+.asi-quick b { display: block; font-size: 13.5px; color: #101828; }
+.asi-quick small { display: block; font-size: 12px; color: #667085; margin-top: 2px; }
+.asi-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-top: 1px solid #edf0f4; padding: 10px 2px; }
+.asi-row .tx { flex: 1; min-width: 190px; }
+.asi-row .tx strong { display: block; font-size: 14px; color: #101828; }
+.asi-row .tx small { font-size: 12px; color: #667085; }
+.asi-new { background: #cff9fe; color: #0e7090; border-radius: 6px; padding: 1px 7px; font-size: 11px; font-weight: 800; margin-left: 6px; }
+.asi-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.asi-do { border: 1px solid #a5e8f0; background: #f0fdff; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; display: grid; gap: 8px; font-size: 13px; color: #344054; }
+.asi-do .ln { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.asi-do .ln span { flex: 1; min-width: 180px; }
+.asi-doc { background: #fff; border: 1px solid #e4e7ec; border-radius: 6px; padding: 26px 30px; color: #101828; font-size: 14px; line-height: 1.5; min-width: 0; }
+.asi-doc h1 { font-size: 22px; margin: 0 0 4px; }
+.asi-doc h3 { font-size: 15px; margin: 20px 0 6px; }
+.asi-doc p { margin: 0 0 8px; }
+.asi-doc ul { margin: 0 0 8px; padding-left: 20px; }
+.asi-doc li { margin-bottom: 4px; }
+.asi-doc .sub { color: #667085; font-size: 13px; margin-bottom: 14px; }
+.asi-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.asi-kpi div { border: 1px solid #e4e7ec; border-radius: 8px; padding: 9px 12px; }
+.asi-kpi span, .asi-kpi small { display: block; font-size: 12px; color: #667085; }
+.asi-kpi b { display: block; font-size: 18px; }
+.asi-tw { overflow-x: auto; margin-bottom: 8px; }
+.asi-doc table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.asi-doc th { text-align: left; font-size: 12px; color: #475467; background: #f8fafc; }
+.asi-doc th, .asi-doc td { border: 1px solid #e4e7ec; padding: 6px 8px; vertical-align: top; }
+.asi-doc .r { text-align: right; white-space: nowrap; }
+@media (max-width: 640px) { .asi-doc { padding: 16px 14px; } }
+`;
+function AssistantPage({ jobs, day, hour, nowMs, dateOf, aiNote, onAssign, onOpen, onDelete, onRedo, onCart, onDiscounts }: {
+  jobs: AsJob[]; day: number; hour: number; nowMs: number; dateOf: (d: number) => string; aiNote: string | null;
+  onAssign: (text: string, kind?: AsKind) => void; onOpen: (id: string) => void; onDelete: (id: string) => void; onRedo: (j: AsJob) => void;
+  onCart: (j: AsJob, o: AsOrder) => void; onDiscounts: (j: AsJob) => void;
+}) {
+  const [text, setText] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const job = jobs.find((j) => j.id === openId && j.doc);
+  const send = () => { const v = text.trim(); if (!v) return; onAssign(v.slice(0, 600)); setText(""); };
+  if (job?.doc) {
+    const d = job.doc;
+    return (
+      <div className="panel subpage-panel">
+        <style>{AS_CSS}</style>
+        <div className="asi-acts">
+          <button className="skip-button" onClick={() => setOpenId(null)}>← Zpět</button>
+          <button className="start-button" onClick={() => printHtml(asDocHtml(d))}>🖨 Tisk / PDF</button>
+          <button className="skip-button" onClick={() => asDownload(d)}>Stáhnout do Wordu</button>
+          <button className="skip-button" onClick={() => { onRedo(job); setOpenId(null); }}>Udělat znovu z čerstvých dat</button>
+        </div>
+        {!!d.orders?.length && (
+          <div className="asi-do">
+            <strong>Vložit do košíku objednávek</strong>
+            {d.orders.map((o) => {
+              const used = job.used?.includes(o.at);
+              const now = o.orderDay === day && hour < ORDER_CUTOFF_H;
+              return (
+                <div key={o.at} className="ln">
+                  <span>Odeslat {DAY_SHORT[weekdayIndex(o.orderDay)]} {dateOf(o.orderDay)} do {ORDER_CUTOFF_H}:00 · {o.items.length} {czPlural(o.items.length, "druh", "druhy", "druhů")} · {money(o.cost)}</span>
+                  {used ? <b style={{ color: "#067647" }}>✓ v košíku</b>
+                    : now ? <button className="start-button" onClick={() => onCart(job, o)}>🛒 Do košíku</button>
+                    : <small style={{ color: "#667085" }}>{o.orderDay > day ? `půjde vložit ${DAY_SHORT[weekdayIndex(o.orderDay)]} ${dateOf(o.orderDay)}` : "uzávěrka už proběhla"}</small>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {!!d.discounts?.length && (
+          <div className="asi-do">
+            <div className="ln">
+              <span>{job.day === day ? `Zlevnit ${d.discounts.length} ${czPlural(d.discounts.length, "položku", "položky", "položek")}, které končí dnes nebo zítra, podle návrhu v dokumentu.` : "Návrh slev platil jen v den, kdy dokument vznikl. Nech ho udělat znovu."}</span>
+              {job.discounted ? <b style={{ color: "#067647" }}>✓ zlevněno</b> : job.day === day && <button className="start-button" onClick={() => onDiscounts(job)}>Zlevnit podle návrhu</button>}
+            </div>
+          </div>
+        )}
+        <article className="asi-doc">
+          <h1>{d.title}</h1>
+          <p className="sub">{d.sub}</p>
+          {d.blocks.map((b, i) => b.t === "h" ? <h3 key={i}>{b.x}</h3> : b.t === "p" ? <p key={i}>{b.x}</p>
+            : b.t === "ul" ? <ul key={i}>{b.x.map((x, k) => <li key={k}>{x}</li>)}</ul>
+            : b.t === "kpi" ? <div key={i} className="asi-kpi">{b.x.map((k) => <div key={k.l}><span>{k.l}</span><b style={k.bad ? { color: "#b42318" } : undefined}>{k.v}</b>{k.s && <small>{k.s}</small>}</div>)}</div>
+            : (
+              <div key={i} className="asi-tw"><table>
+                <thead><tr>{b.head.map((h, k) => <th key={k} className={b.num?.includes(k) ? "r" : undefined}>{h}</th>)}</tr></thead>
+                <tbody>{b.rows.map((r, n) => <tr key={n}>{r.map((x, k) => <td key={k} className={b.num?.includes(k) ? "r" : undefined}>{x}</td>)}</tr>)}</tbody>
+              </table></div>
+            ))}
+          <p className="sub" style={{ margin: "22px 0 0" }}>Vypracovala: {ASSIST.name}, {ASSIST.role}</p>
+        </article>
+      </div>
+    );
+  }
+  return (
+    <div className="panel subpage-panel">
+      <style>{AS_CSS}</style>
+      <div className="asi">
+        <div className="asi-who">
+          <span className="asi-av">{ASSIST.mark}</span>
+          <div><strong>{ASSIST.name}</strong><small>Tvoje asistentka. Zadej jí úkol a do minuty ti připraví dokument z aktuálních dat prodejny.</small></div>
+        </div>
+        <div>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={600} aria-label="Úkol pro asistentku"
+            placeholder="Napiš, co má připravit. Třeba: Napiš oznámení pro brigádníky, jak se na Štědrý den pracuje."
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); }} />
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}><button className="start-button" disabled={!text.trim()} onClick={send}>Zadat úkol</button></div>
+        </div>
+        <div className="asi-quick">
+          {AS_KINDS.map((k) => (
+            <button key={k.key} onClick={() => onAssign(k.task, k.key)}><i>{k.icon}</i><span><b>{k.name}</b><small>{k.note}</small></span></button>
+          ))}
+        </div>
+        {aiNote && <div style={{ fontSize: 12.5, color: "#93370d", background: "#fffaeb", border: "1px solid #fedf89", borderRadius: 10, padding: "8px 12px" }}>AI teď neodpovídá, takže dokumenty budou bez slovního komentáře a vlastní texty nepůjdou napsat. {aiNote}</div>}
+        <div>
+          <h3 style={{ margin: "4px 0 8px", fontSize: 15, color: "#101828" }}>Úkoly a dokumenty</h3>
+          {!jobs.length && <div className="empty-employees">Zatím jsi jí nic nezadal. Klikni na některý z úkolů nahoře.</div>}
+          {jobs.map((j) => {
+            const left = Math.ceil((j.dueMs - nowMs) / 1000);
+            return (
+              <div key={j.id} className="asi-row">
+                <span className="tx">
+                  <strong>{j.doc?.title ?? (j.kind === "vlastni" ? j.text.slice(0, 90) : AS_TITLE[j.kind])}{j.state === "Hotovo" && !j.seen && <span className="asi-new">NOVÉ</span>}</strong>
+                  <small>{j.state === "Pracuje" ? (left > 0 ? `Připravuje… asi ${left} s` : "Dokončuje…") : j.state === "Nejde" ? "Tenhle text umí napsat jen s AI a ta teď neodpovídá. Zkus to znovu později." : `Hotovo · zadáno ${dateOf(j.day)}`}</small>
+                </span>
+                {j.state === "Hotovo" && <button className="start-button" onClick={() => { onOpen(j.id); setOpenId(j.id); }}>Otevřít</button>}
+                {j.state === "Nejde" && <button className="start-button" onClick={() => onRedo(j)}>Zkusit znovu</button>}
+                <button className="skip-button" onClick={() => onDelete(j.id)} aria-label={`Smazat: ${j.text.slice(0, 60)}`}>{j.state === "Pracuje" ? "Zrušit" : "Smazat"}</button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Hlavní menu: 7 skupin, každá má své záložky (stránky). Terminál a Nastavení jsou pod menu v jednom řádku.
 type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab; mg?: MgmtTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
@@ -18473,7 +19044,7 @@ const NAV_GROUPS: NavGroup[] = [
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, { label: "Slevy", page: "Slevy" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
-  { icon: "✎", label: "Kancelář", tabs: [{ label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), ofTab("Porada vedoucích"), ofTab("Převody zboží"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
+  { icon: "✎", label: "Kancelář", tabs: [{ label: "Asistentka", page: "Asistentka" }, { label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), ofTab("Porada vedoucích"), ofTab("Převody zboží"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
   { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
 ];
 // Ikony menu (čárové SVG, barva podle textu).
@@ -19101,6 +19672,7 @@ function Game() {
   const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); setActivePage(t.page); };
   const pplBadgeRef = useRef(0);
   const casesBadgeRef = useRef(0);
+  const asBadgeRef = useRef(0);
   const navBadge = (t: NavTab): number => {
     if (t.mg) return mgmtBadge(t.mg);
     switch (t.office ?? t.ops ?? t.page) {
@@ -19115,6 +19687,7 @@ function Game() {
       case "Kariéra": return !career.promoted && career.xp >= RANKS[RANKS.length - 1].xp ? 1 : 0;
       case "Přecenění": return (office.reprices ?? []).filter((r) => r.state === "Nové" && day >= r.from).length;
       case "Dokumenty": return papersBadge;
+      case "Asistentka": return asBadgeRef.current;
       case "Komunikace": return unread;
       case "WhatsApp": return bossUnread + chatUnread;
       case "Výpomoc": return openHelp;
@@ -21835,6 +22408,82 @@ function Game() {
     if (!x) return;
     setOrderProps((l) => l.map((q) => (q.id === id ? { ...q, state: "Zamítnuto" } : q)));
     setNotice(`Návrh objednávky od ${x.byName} jsi zamítl.`);
+  };
+
+  /* --- Asistentka manažera: úkoly, příprava dokumentů, objednávka do košíku --- */
+  const [asJobs, setAsJobs, asReady] = usePersisted<AsJob[]>("sms-assistant-v1", [], isAsJobs);
+  asBadgeRef.current = asJobs.filter((j) => j.state === "Hotovo" && !j.seen).length;
+  const asBusy = useRef<Set<string>>(new Set());
+  const asAssign = (text: string, kind?: AsKind) => {
+    const k = kind ?? asKindOf(text);
+    const ms = Date.now() + devOffset();
+    setAsJobs((l) => [{ id: crypto.randomUUID(), kind: k, text, day, stamp, startMs: ms, dueMs: ms + AS_SECS[k] * 1000, state: "Pracuje" as const }, ...l].slice(0, AS_MAX));
+    setNotice(`${ASSIST.first}: „Jasně, hned se do toho pustím. Dám vědět, až to bude.“`);
+  };
+  const asFinish = async (j: AsJob) => {
+    const part = asPartFor(j.kind, j.text, {
+      day, hour, absHour, cash, products, wos: writeoffs, days, txs, employees, planOf: planOfDay, dateOf,
+      staffOf: (d) => (d === day ? employees : expectedForDay(employees, leaves, d, loans)),
+    });
+    const own = j.kind === "vlastni";
+    const facts = asFacts(part.blocks, own ? 5000 : 7000);
+    const system = [
+      `Jsi ${ASSIST.name}, ${ASSIST.role} na prodejně ${MY_STORE} (potraviny, diskont). Připravuješ dokumenty pro manažera Matyáše Tibitanzla. Je to hra, ale chovej se jako na skutečné prodejně.`,
+      own
+        ? "Splň přesně zadání. Když chce text pro někoho (oznámení, dopis, návod), napiš rovnou hotový text k použití. Nejvýš 350 slov."
+        : "Data a tabulky už v dokumentu jsou. Napiš k nim jen krátké slovní doporučení: co je podle dat nejdůležitější, proč, a co udělat jako první. Nejvýš 130 slov, data znovu nevypisuj.",
+      "Piš česky, věcně a jednoduše. Používej jen čísla a jména z dat níže, nic si nevymýšlej; když něco nevíš, napiš to. Nepoužívej názvy skutečných obchodů. Pravidlu „staré dopředu, nové dozadu“ se tu říká válcování.",
+      "Formát: nadpisy řádkem začínajícím ##, odrážky řádkem začínajícím pomlčkou, jinak běžné odstavce. Žádný pozdrav, žádný podpis, žádné tabulky.",
+      facts ? `Data k úkolu:\n${facts}` : "",
+      own ? `Stav prodejny:\n${storeContext().slice(0, 7000)}` : "",
+    ].filter(Boolean).join("\n\n");
+    const ai = await askAI(system, [{ role: "user", content: `Zadání od Matyáše: ${j.text}` }]);
+    const said = ai ? asParse(ai) : [];
+    // Vlastní text bez AI a bez dat k tématu nejde udělat – radši to přizná, než aby odevzdala prázdný dokument.
+    if (!said.length && !part.blocks.length) {
+      setAsJobs((l) => l.map((x) => (x.id === j.id ? { ...x, state: "Nejde" as const } : x)));
+      return setNotice(`${ASSIST.first}: „Tohle teď nezvládnu napsat, AI neodpovídá. Zkus mi to zadat znovu později.“`);
+    }
+    const aiHead = own && said[0]?.t === "h" ? (said.shift() as { x: string }).x : null;
+    const title = own ? aiHead ?? `${j.text.charAt(0).toUpperCase()}${j.text.slice(1, 80)}` : AS_TITLE[j.kind];
+    const blocks: AsBlock[] = own
+      ? [...said, ...(said.length ? [] : [{ t: "p", x: `Zadání: ${j.text}` } as AsBlock, { t: "p", x: "AI teď neodpovídá, proto tu je jen přehled dat k tématu bez textu na míru." } as AsBlock]), ...(part.blocks.length && said.length && !asIsText(j.text) ? [{ t: "h", x: "Data k tématu" } as AsBlock] : []), ...(said.length && asIsText(j.text) ? [] : part.blocks)]
+      : said.length ? [...part.blocks.slice(0, 1), { t: "h", x: `Doporučení (${ASSIST.first})` }, ...said, ...part.blocks.slice(1)] : part.blocks;
+    const doc: AsDoc = { title, sub: `Prodejna ${MY_STORE} · stav k ${fullDate(day)} ${clock}`, blocks, ai: said.length > 0, ...(own && said.length && asIsText(j.text) ? {} : { wide: !!part.orders?.length, orders: part.orders, discounts: part.discounts }) };
+    setAsJobs((l) => l.map((x) => (x.id === j.id ? { ...x, state: "Hotovo" as const, day, seen: false, doc } : x)));
+    addEvent("📄", "green", `${ASSIST.first} připravila dokument`, title);
+    setNotice(`${ASSIST.first}: „Hotovo, ${title} máš v Kancelář → Asistentka.“`);
+  };
+  useEffect(() => {
+    if (!clockReady || !asReady || !productsReady || !staffReady || !planReady || !dayPlansReady || !leavesReady || nowMs == null) return;
+    asJobs.filter((j) => j.state === "Pracuje" && j.dueMs <= nowMs && !asBusy.current.has(j.id)).forEach((j) => {
+      asBusy.current.add(j.id);
+      void asFinish(j).catch(() => { setAsJobs((l) => l.map((x) => (x.id === j.id ? { ...x, state: "Nejde" as const } : x))); }).finally(() => { asBusy.current.delete(j.id); });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, asJobs, asReady, clockReady, productsReady, staffReady, planReady, dayPlansReady, leavesReady]);
+  // Objednávka z týdenního podkladu do košíku: co už v košíku nebo na cestě je, nechá být, a hlídá volné místo ve skladu.
+  const asCart = (j: AsJob, o: AsOrder) => {
+    if (o.orderDay !== day || hour >= ORDER_CUTOFF_H) return setNotice("Tahle objednávka už teď vložit nejde – uzávěrka je ve 22:00 den před závozem.");
+    const add: OrderDraft = {};
+    let skipped = 0;
+    o.items.forEach((it) => {
+      const p = productOf(it.id);
+      if (!p || orderDraft[it.id] || inboundOf(p).some((x) => x.at === o.at)) { skipped++; return; }
+      const pack = packOf(p);
+      const q = Math.min(it.qty, Math.floor(Math.max(0, whCap(p) - p.warehouse - p.ordered) / pack) * pack);
+      if (q > 0) add[it.id] = { qty: q, by: "asist" }; else skipped++;
+    });
+    const n = Object.keys(add).length;
+    if (n) setOrderDraft((d) => ({ ...add, ...d }));
+    setAsJobs((l) => l.map((x) => (x.id === j.id ? { ...x, used: [...(x.used ?? []), o.at] } : x)));
+    setNotice(`${n ? `V košíku je ${n} ${czPlural(n, "druh", "druhy", "druhů")} zboží. Zkontroluj ho ve Zboží → Objednávka zboží a odešli do 22:00.` : "Do košíku nebylo co přidat."}${skipped ? ` ${skipped} ${czPlural(skipped, "položku", "položky", "položek")} jsem vynechala – už jsou v košíku, na cestě, nebo na ně není místo.` : ""}`);
+  };
+  const asDiscounts = (j: AsJob) => {
+    let n = 0;
+    (j.doc?.discounts ?? []).forEach((x) => { const p = productOf(x.id); if (p && p.shelf > 0 && p.expires >= day && discPct(p) < x.pct) { applyDiscount(x.id, x.pct); n++; } });
+    setAsJobs((l) => l.map((x) => (x.id === j.id ? { ...x, discounted: true } : x)));
+    setNotice(n ? `Zlevněno ${n} ${czPlural(n, "položka", "položky", "položek")}, cenovky se přepsaly samy.` : "Nebylo co zlevnit – zboží už je zlevněné nebo prodané.");
   };
 
   // Kolegové píšou sami: jednou za herní hodinu se podívají, jestli se v prodejně něco nestalo, a napíšou (max. 2 zprávy za hodinu).
@@ -29532,6 +30181,8 @@ function Game() {
                   ? "Žádosti lidí, stížnosti zákazníků, vadné zboží a akční dny. Každý případ má skutečnou příčinu – projdi stopy, rozhodni a sleduj, jestli oprava zabrala."
                   : activePage === "Rozhovory"
                   ? "Lidé za tebou chodí s prosbami a problémy, telefon zvoní a občas se rozjede delší příběh. Tvoje rozhodnutí mají následky."
+                  : activePage === "Asistentka"
+                  ? "Zadej úkol a dostaneš hotový dokument: odpisy, objednávka na týden, směny nebo cokoli vlastního."
                   : activePage === "Minihry"
                   ? "Práci můžeš udělat i sám: doplnit regál, poskládat paletu, sednout na pokladnu nebo roztřídit ovoce. Výsledek se propíše do prodejny a přidá XP."
                   : activePage === "WhatsApp"
@@ -29685,6 +30336,11 @@ function Game() {
                     <InspectionList list={ops.insp ?? []} dateOf={dateOf} limit={8} />
                   </div>
                 </>
+              ) : activePage === "Asistentka" ? (
+                <AssistantPage jobs={asJobs} day={day} hour={hour} nowMs={nowMs ?? Date.now()} dateOf={dateOf} aiNote={aiStatus} onAssign={asAssign}
+                  onOpen={(id) => setAsJobs((l) => l.map((x) => (x.id === id ? { ...x, seen: true } : x)))}
+                  onDelete={(id) => setAsJobs((l) => l.filter((x) => x.id !== id))}
+                  onRedo={(j) => asAssign(j.text, j.kind)} onCart={asCart} onDiscounts={asDiscounts} />
               ) : activePage === "Dokumenty" ? (
                 <DocumentsPage employees={employees} day={day} papers={papers} rosters={rosterRows} onDuty={papersOnDuty} donateNow={donateNow} act={paperAct} interviews={ivRecs} absH={absHour} minute={minute} />
               ) : activePage === "WhatsApp" ? (
@@ -29774,7 +30430,7 @@ function CoModeBar(p: { name: string; first: string; dayPlans: Record<string, Sh
         if (!pt) return;
         CO_HOLD.add(k);
         const raw = k.replace(/^sms-(@[a-z]+\/)?/, "");
-        out.push({ key: k, label: CO_LABELS[raw] ?? raw, patch: pt });
+        out.push({ key: k, label: CO_LABELS[raw] ?? (raw === "assistant-v1" ? "Asistentka" : raw), patch: pt });
       });
       setPatches((old) => (JSON.stringify(old) === JSON.stringify(out) ? old : out));
     };
