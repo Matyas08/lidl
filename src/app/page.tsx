@@ -20422,6 +20422,9 @@ function Game() {
             if (!inShift.has(e.id) || e.status === "Aktivní") return e;
             if (!late) return { ...e, status: "Aktivní" as Status };
             if (e.status === "Školení" || (e.status === "Nemoc" && e.sickUntil != null && e.sickUntil < d)) return { ...e, status: "Aktivní" as Status };
+            // „Volno“ = jen nemá svůj den (brigádník) nebo host z jiné prodejny nemá dnešek v dnech výpomoci. Když ho ale
+            // do směny zapsal manažer (např. zaučovaná Magda z Vimperku), do směny patří – dovolená, nemoc a výpomoc jinde to nejsou.
+            if (e.status === "Volno" && (e.hiredDay ?? 1) <= d && expectedForDay([{ ...e, status: "Aktivní" as Status, guestOf: undefined }], leaves, d, loans)[0]?.status === "Aktivní") return { ...e, status: "Aktivní" as Status };
             return e;
           });
           const covNow = () => coverageOf(cur().members, covStaff, needsOf(s0));
