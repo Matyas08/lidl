@@ -19573,7 +19573,10 @@ function Game() {
   const offerDayLabel = (d: number) => `${d === day ? "dnes" : d === day + 1 ? "zítra" : weekdayOf(d).toLowerCase()} ${dateOf(d)}`;
   // Proč si brigádník směnu v den d vzít nemůže (null = může): nepřítomnost, jiná směna, odpočinek 11 h, limit DPP / DPČ.
   const offerIssue = (e: Employee, d: number, sh: Shift): string | null => {
-    const status = d === day ? e.status : expectedForDay(employees, leaves, d, loans).find((x) => x.id === e.id)?.status ?? "Aktivní";
+    // Dnes se bere skutečný stav (např. Školení), ale schválená dovolená / nemoc / výpomoc zapsaná v datech platí vždy –
+    // i když se stav člověka ještě nepřepnul (jinak ho zástupkyně zapsala, hlídání nepřítomných ho vyřadilo a dokola).
+    const byData = expectedForDay([e], leaves, d, loans)[0]?.status ?? "Aktivní";
+    const status = d === day ? (e.status !== "Aktivní" ? e.status : byData) : byData;
     if (status !== "Aktivní") return status === "Dovolená" ? "mám ten den dovolenou" : status === "Nemoc" ? "jsem nemocný/á" : status === "Výpomoc" ? "jsem ten den na výpomoci jinde" : status === "Školení" ? "mám ten den školení" : "ten den nemůžu";
     if (e.resign?.state === "Podaná" && e.resign.lastDay < d) return "to už tu nebudu pracovat";
     if ((e.hiredDay ?? 1) > d) return "to ještě nenastupuju";
@@ -20428,6 +20431,7 @@ function Game() {
             .filter((e) => isPresent(e) && e.terminatedDay == null && e.id !== MANAGER_ID && !isDeputy(e.id) && !e.guestOf && !e.external && (e.hiredDay ?? 1) <= d)
             .filter((e) => (pos === "Vedení směny" ? canLead(e) : !e.role && !isManagement(e.id)))
             .filter((e) => !inDay(d, e.id) && !offerIssue(e, d, cur()))
+            .filter((e) => !has(`fill-${d}-${s0.id}-${e.id}`)) // stejného člověka do stejné směny znovu nezapisovat (pojistka proti smyčce)
             .map((e) => {
               const ok = positionsFor(e, undefined, s0).map((p) => p.name);
               const as = ok.includes(pos) ? pos : alt && ok.includes(alt) ? alt : null;
@@ -20441,6 +20445,7 @@ function Game() {
             dm.set(s0.id, [...(dm.get(s0.id) ?? []), m]);
             extra.set(d, dm);
             patches.push({ d, shiftId: s0.id, m });
+            mark(`fill-${d}-${s0.id}-${x.e.id}`);
             lines.push(`${x.e.name} → ${offerDayLabel(d)} ${s0.name.toLowerCase()}${late ? ` (od ${late})` : ""}, ${x.as.toLowerCase()}`);
             logFor(x.e.id, {}, `${first(gapDep())} tě zapsala na směnu: ${offerDayLabel(d)} ${s0.name} ${late ?? s0.start}–${s0.end} (${x.as})`);
           };
