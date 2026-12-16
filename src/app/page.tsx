@@ -2705,7 +2705,9 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
   );
 }
 
-function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, nowMin, employees, leaves, setNotice, dateOf, loans, att, deputies = [], onDelegated, onSpecialDay }: {
+function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans, day, nowMin, employees, leaves, setNotice, dateOf, loans, att, deputies = [], onDelegated, onSpecialDay }: {
+  only?: "hours"; // jen záložka „Hodiny lidí“ (jinak celý plán bez ní)
+  onGoPlan?: () => void; // z Hodin lidí přepne na plán vybraného dne
   nowMin: number;
   att: AttMap;
   onSpecialDay?: (items: { id: string; text: string }[]) => void; // zvláštní den: zprávy dotčeným lidem na WhatsApp
@@ -2733,7 +2735,6 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, nowMin, e
   const days = Array.from({ length: 7 }, (_, i) => weekStart + i);
   const outOfPlan = (d: number) => d < day || d > lastDay;
   const selDay = sel === "template" ? null : Math.min(Math.max(sel, day), lastDay);
-  const [hoursOpen, setHoursOpen] = useState(true); // panel „Hodiny lidí“
   const pickDay = (d: number) => {
     setSel(d);
     setWeekOff(Math.max(0, Math.round((weekStartOf(d) - weekStartOf(day)) / 7))); // panel hodin ukazuje týden vybraného dne
@@ -3138,6 +3139,25 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, nowMin, e
     onDelegated?.(by, d, msg);
   };
 
+  // Záložka „Hodiny lidí“ (vedle Karet, Tabulky, Časové osy a Korektur).
+  if (only === "hours") return (
+    <div className="pln">
+      <style>{PLN_CSS}</style>
+      <div className="pln-card">
+        <div className="pln-head">
+          <div>
+            <h2>Hodiny lidí</h2>
+            <p>Kdo má kolik hodin, komu ještě chybí do úvazku a koho můžeš dát na směnu.</p>
+          </div>
+        </div>
+        <HoursPanel employees={employees} leaves={leaves} loans={loans} att={att} day={day} nowMin={nowMin} lastDay={lastDay}
+          weekStart={weekStart} moveWeek={(dir) => setWeekOff((w) => (dir === 0 ? 0 : Math.max(0, w + dir)))}
+          dateOf={dateOf} rawPlanOf={planOfDayLocal} staffOf={staffOf} selDay={selDay}
+          onAdd={hoursAdd} onRemove={hoursRemove} onPickDay={(d) => { onGoPlan?.(); pickDay(d); }} setNotice={setNotice} />
+      </div>
+    </div>
+  );
+
   return (
     <div className="pln">
       <style>{PLN_CSS}</style>
@@ -3325,22 +3345,6 @@ function PlanPage({ template, setTemplate, dayPlans, setDayPlans, day, nowMin, e
           <span><span className="pln-dot ok" /> nováček + trenér spolu</span>
           <span><span className="pln-dot warn" /> nováček bez trenéra</span>
         </div>}
-      </div>
-
-      <div className="pln-card">
-        <div className="pln-head" style={hoursOpen ? undefined : { marginBottom: 0 }}>
-          <div>
-            <h2>Hodiny lidí</h2>
-            <p>Kdo má kolik hodin, komu ještě chybí do úvazku a koho můžeš dát na směnu.</p>
-          </div>
-          <button className="pln-btn" aria-expanded={hoursOpen} onClick={() => setHoursOpen((x) => !x)}>{hoursOpen ? "Sbalit" : "Rozbalit"}</button>
-        </div>
-        {hoursOpen && (
-          <HoursPanel employees={employees} leaves={leaves} loans={loans} att={att} day={day} nowMin={nowMin} lastDay={lastDay}
-            weekStart={weekStart} moveWeek={(dir) => setWeekOff((w) => (dir === 0 ? 0 : Math.max(0, w + dir)))}
-            dateOf={dateOf} rawPlanOf={planOfDayLocal} staffOf={staffOf} selDay={selDay}
-            onAdd={hoursAdd} onRemove={hoursRemove} onPickDay={pickDay} setNotice={setNotice} />
-        )}
       </div>
 
       <div className="pln-bar" id="pln-editor" style={{ scrollMarginTop: 12 }}>
@@ -6874,6 +6878,9 @@ type Mail = {
   overdue?: boolean;
   auto?: boolean; // přišlo automaticky
   help?: HelpRequest; // žádost o výpomoc z jiné prodejny
+  issues?: MailIssue[]; // co vedoucí našel(a) při obchůzce – u každé položky jde rovnou rozhodnout
+  solver?: { name: string; text: string }; // komu jsi to předal a co odpověděl(a)
+  prevent?: string; // zvolené opatření „ať se to neopakuje“
   group?: string; // ruční kategorie (Docházka / Prodejna / Lidé / Žádosti); když chybí, určí se automaticky
 };
 type HelpRequest = { count: number; day: number; shift: string; store: string; sent?: string[] };
@@ -7207,6 +7214,29 @@ const MAIL_CSS = `
 .ol-cat small { margin-left: 5px; font-size: 11px; color: #616161; font-weight: 400; }
 .ol-gtag { background: transparent; border: 1px solid; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
 .ol-gtag i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; }
+.ol-iss { border: 1px solid #e3e3e3; border-radius: 6px; margin-bottom: 14px; overflow: hidden; }
+.ol-iss-h { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; background: #f7f7f7; border-bottom: 1px solid #e3e3e3; font-size: 13px; }
+.ol-iss-h span { color: #616161; font-size: 12px; }
+.ol-iss-h button { margin-left: auto; }
+.ol-iss-r { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; border-top: 1px solid #f0f0f0; }
+.ol-iss-h + .ol-iss-r { border-top: 0; }
+.ol-iss-r > i { width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: #fde7e9; color: #b10e1c; }
+.ol-iss-r.warn > i { background: #fff4ce; color: #8a5a00; }
+.ol-iss-r.run > i { background: #e1ecf8; color: #0f6cbd; }
+.ol-iss-r.ok > i { background: #dff6dd; color: #0e700e; }
+.ol-iss-r > span:not(.ol-iss-b) { flex: 1 1 200px; display: flex; flex-direction: column; font-size: 14px; color: #242424; }
+.ol-iss-r small { font-size: 12.5px; color: #616161; }
+.ol-iss-b { display: flex; flex-wrap: wrap; gap: 6px; }
+.ol-act { border: 1px solid #c8c8c8; background: #fff; color: #242424; border-radius: 4px; padding: 6px 12px; font-size: 13px; cursor: pointer; text-align: left; }
+.ol-act:hover { background: #f5f5f5; }
+.ol-act.main { border-color: #0f6cbd; color: #0f6cbd; font-weight: 600; }
+.ol-act small { display: block; font-size: 11.5px; color: #616161; font-weight: 400; margin-top: 1px; }
+.ol-solver { white-space: pre-wrap; background: #e8f1fb; border-radius: 6px; padding: 10px 14px; margin-bottom: 14px; font-size: 13.5px; line-height: 1.5; color: #242424; }
+.ol-solver b { display: block; font-size: 12.5px; }
+.ol-prev-box { border: 1px solid #e3e3e3; border-radius: 6px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px; color: #242424; }
+.ol-prev-box p { margin: 4px 0 10px; color: #424242; line-height: 1.5; }
+.ol-prev-box p.ok { margin: 0; color: #0e700e; font-weight: 600; }
+.ol-prev-box div { display: flex; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 1150px) { .ol-body { grid-template-columns: 180px 300px minmax(0, 1fr); } }
 @media (max-width: 860px) {
   .ol-body { grid-template-columns: 1fr; }
@@ -7217,7 +7247,8 @@ const MAIL_CSS = `
 }
 `;
 
-function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees, planOf, onSendHelp, dateOf, onSent }: {
+function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees, planOf, onSendHelp, dateOf, onSent, issueUi }: {
+  issueUi: MailIssueUi;
   onSent: (store: string, toName: string, subject: string, body: string) => void;
   helpEmployees: (d: number) => Employee[];
   planOf: (d: number) => Shift[];
@@ -7438,6 +7469,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                 <span className="ol-when">{selected.time}</span>
               </div>
               <div className="ol-text">{selected.body}</div>
+              {!!selected.issues?.length && <MailIssues mail={selected} ui={issueUi} />}
               {selected.help && !selected.sent && (
                 <HelpPicker key={selected.id} mail={selected} employees={helpEmployees} planOf={planOf} onSend={onSendHelp} dateOf={dateOf} />
               )}
@@ -7491,6 +7523,109 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
         </section>
       </div>
     </div>
+  );
+}
+
+/* ---------- E-mail od vedoucích „problémy na prodejně“: položky s rozhodnutím ---------- */
+type IssueCause = "valc" | "cer" | "dop" | "obj" | "moc";
+type MailIssue = { pid: string; name: string; kind: "expired" | "out" | "low" | "soon"; cause?: IssueCause; by?: string; done?: string };
+type IssueAct = "odepsat" | "zlevnit" | "nechat" | "doplnit" | "objednat" | "expres";
+type IssueLive = { text: string; done?: string; act?: IssueAct; tone: "bad" | "warn" | "ok" | "run" };
+const ISSUE_SUBJECT = ": problémy na prodejně";
+// Jak je na tom položka právě teď (podle skutečné zásoby) a co s ní jde udělat.
+const issueLive = (i: MailIssue, p: Product | undefined, day: number, abs: number, tasks: StockTask[]): IssueLive => {
+  const ok = (done: string): IssueLive => ({ done, text: done, tone: "ok" });
+  if (i.done) return ok(i.done);
+  if (!p) return ok("Už není v sortimentu");
+  const lv = levelOf(p, day);
+  if (tasks.some((t) => t.productId === p.id)) return { text: isBake(p) ? "Právě se peče" : "Někdo to právě doplňuje", tone: "run" };
+  if (lv === "expired") return { text: `Na regálu je ${p.shelf} ks po datu spotřeby`, act: "odepsat", tone: "bad" };
+  if (i.kind === "soon") {
+    if (lv === "soon") return { text: `${p.shelf} ks na regálu, trvanlivost končí ${p.expires <= day ? "dnes" : "zítra"}`, act: "zlevnit", tone: "warn" };
+    return ok(p.discount ? `Zlevněno −${discPct(p)} %` : p.shelf === 0 ? "Doprodáno" : "V pořádku");
+  }
+  if (lv !== "out" && lv !== "low") return ok(i.kind === "expired" ? "Prošlé kusy jsou pryč, regál je v pořádku" : "Doplněno");
+  if (p.promo || p.rescue) return p.warehouse > 0 && !p.rescue ? { text: `Na regálu ${p.shelf} ks, ve skladu ${p.warehouse} ks`, act: "doplnit", tone: "warn" } : ok("Doprodáno, znovu se neobjednává");
+  if (isBake(p) && p.warehouse > 0) return ok("Dopeče se podle plánu pečení");
+  if (p.warehouse > 0) return { text: `${p.shelf === 0 ? "Prázdný regál" : `Na regálu jen ${p.shelf} ks`}, ve skladu je ${p.warehouse} ks`, act: "doplnit", tone: p.shelf === 0 ? "bad" : "warn" };
+  if (p.ordered > 0) return ok(`Na cestě ${p.ordered} ks${p.orderAt != null ? `, dorazí ${hourLabel(p.orderAt, day)}` : ""}`);
+  void abs;
+  return { text: `${p.shelf === 0 ? "Prázdný regál" : `Na regálu jen ${p.shelf} ks`}, ve skladu nic a nic není objednané`, act: "objednat", tone: "bad" };
+};
+// Příčina: proč se to stalo (podle toho e-mail nabídne opatření).
+const issueCause = (p: Product, day: number, freshOn: boolean): Pick<MailIssue, "cause" | "by"> => {
+  const lv = levelOf(p, day);
+  if (lv === "expired" || lv === "soon") return p.fifo ? { cause: "valc", by: p.fifo.by } : lv === "expired" && !freshOn ? { cause: "cer" } : { cause: "moc" };
+  return { cause: p.warehouse > 0 ? "dop" : "obj" };
+};
+const makeIssue = (p: Product, day: number, freshOn: boolean): MailIssue => {
+  const lv = levelOf(p, day);
+  return { pid: p.id, name: p.name, kind: lv === "ok" ? "low" : lv, ...issueCause(p, day, freshOn) };
+};
+const femName = (n: string) => /á$/.test(n.trim()) || WOMEN.includes(n.trim().split(" ")[0]);
+const CAUSE_INFO: Record<IssueCause, { why: (who: string) => string; label: (who: string) => string; hint: string }> = {
+  valc: { why: (w) => `nové kusy šly dopředu a staré zůstaly vzadu${w ? ` (doplňoval/a ${w})` : ""}`, label: (w) => `Domluvit válcování${w ? `: ${w}` : ""}`, hint: "Zlepší se v čerstvosti a příště bude válcovat líp" },
+  cer: { why: () => "na směně neměl nikdo na starosti čerstvost", label: () => "Určit čerstvost na dnešek a zítřek", hint: "Zaškrtne ❦ na směnách, kde chybí" },
+  moc: { why: () => "zboží je víc, než se stihne prodat", label: () => "Objednávat míň", hint: "Sníží minimum u těchto položek o 20 %" },
+  dop: { why: () => "zboží leželo ve skladu a nikdo ho nedoplnil", label: () => "Poslat doplnit všechno, co dochází", hint: "Volní lidé na směně projdou i ostatní regály" },
+  obj: { why: () => "objednalo se pozdě, nebo málo", label: () => "Držet větší zásobu", hint: "Zvedne minimum u těchto položek o 25 %, objedná se dřív" },
+};
+const ISSUE_BTN: Record<IssueAct, string> = { odepsat: "Odepsat", zlevnit: "Zlevnit", nechat: "Nechat za plnou", doplnit: "Poslat doplnit", objednat: "Objednat", expres: "Expres do 2 h" };
+// Doporučená sleva, při které se neprodělá (0 = zlevnit beze ztráty nejde).
+const issuePct = (p: Product, day: number, h: number) => smartDiscount(p, day, h).pct || Math.min(15, safeMaxPct(p));
+
+type MailIssueUi = {
+  products: Product[]; tasks: StockTask[]; day: number; abs: number;
+  onAct: (mailId: string, pid: string, act: IssueAct) => void;
+  onAll: (mailId: string) => void;
+  onPrevent: (mailId: string, cause: IssueCause) => void;
+};
+function MailIssues({ mail, ui }: { mail: Mail; ui: MailIssueUi }) {
+  const issues = mail.issues ?? [];
+  const rows = issues.map((i) => { const p = ui.products.find((x) => x.id === i.pid); return { i, p, live: issueLive(i, p, ui.day, ui.abs, ui.tasks) }; });
+  const doneN = rows.filter((r) => r.live.done).length;
+  const todo = rows.filter((r) => r.live.act).length;
+  const causes = [...new Set(issues.map((i) => i.cause).filter((c): c is IssueCause => !!c))];
+  const whoOf = (c: IssueCause) => issues.find((i) => i.cause === c && i.by)?.by ?? "";
+  const first = mail.from.split(" ")[0];
+  const closed = mail.status === "Vyřešený";
+  return (
+    <>
+      <div className="ol-iss">
+        <div className="ol-iss-h">
+          <b>Co je potřeba rozhodnout</b>
+          <span>{doneN} z {rows.length} hotovo</span>
+          {!closed && todo > 0 && <button className="ol-new" onClick={() => ui.onAll(mail.id)}>Ať to vyřeší {first}</button>}
+        </div>
+        {rows.map(({ i, p, live }) => (
+          <div key={i.pid} className={`ol-iss-r ${live.tone}`}>
+            <i aria-hidden="true">{live.tone === "ok" ? "✓" : live.tone === "run" ? "◐" : "!"}</i>
+            <span><b>{i.name}</b><small>{live.text}</small></span>
+            {!closed && live.act && p && (
+              <span className="ol-iss-b">
+                <button className="ol-act main" onClick={() => ui.onAct(mail.id, i.pid, live.act as IssueAct)}>
+                  {ISSUE_BTN[live.act]}{live.act === "zlevnit" && issuePct(p, ui.day, ui.abs % 24) > 0 ? ` −${issuePct(p, ui.day, ui.abs % 24)} %` : ""}
+                </button>
+                {live.act === "zlevnit" && <button className="ol-act" onClick={() => ui.onAct(mail.id, i.pid, "nechat")}>{ISSUE_BTN.nechat}</button>}
+                {live.act === "objednat" && <button className="ol-act" onClick={() => ui.onAct(mail.id, i.pid, "expres")}>{ISSUE_BTN.expres}</button>}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+      {mail.solver && <div className="ol-solver"><b>{mail.solver.name}</b>{mail.solver.text}</div>}
+      {causes.length > 0 && (
+        <div className="ol-prev-box">
+          <b>Ať se to neopakuje</b>
+          <p>Proč k tomu došlo: {causes.map((c) => CAUSE_INFO[c].why(whoOf(c))).join("; ")}.</p>
+          {mail.prevent ? <p className="ok">✓ {mail.prevent}</p> : (
+            <div>
+              {causes.map((c) => <button key={c} className="ol-act" title={CAUSE_INFO[c].hint} onClick={() => ui.onPrevent(mail.id, c)}>{CAUSE_INFO[c].label(whoOf(c))}<small>{CAUSE_INFO[c].hint}</small></button>)}
+            </div>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -15810,8 +15945,8 @@ const FIX_COLS = "1.5fr 1.3fr 1.1fr 1.6fr 2.4fr 1.5fr";
 
 // Horní přepínač stránky Docházka: Karty a Tabulka (plán směn), Časová osa a Korektury docházky vedle sebe.
 function ShiftViewBar({ view, setView, openFixes }: {
-  view: "plan" | "line" | "fix";
-  setView: (v: "plan" | "line" | "fix") => void;
+  view: "plan" | "line" | "fix" | "hours";
+  setView: (v: "plan" | "line" | "fix" | "hours") => void;
   openFixes: number;
 }) {
   const [layout, setLayout] = useState<"cards" | "rows">("cards");
@@ -15832,7 +15967,7 @@ function ShiftViewBar({ view, setView, openFixes }: {
     background: on ? "#e8efff" : "#fff", color: on ? "#1a3a8a" : "#344054", fontWeight: on ? 700 : 600,
   });
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 22, marginBottom: view === "plan" ? 0 : 16 }}>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 22, marginBottom: view === "plan" || view === "hours" ? 0 : 16 }}>
       <div role="group" aria-label="Zobrazení docházky" style={{ display: "flex", flexWrap: "wrap", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden", background: "#fff" }}>
         <button style={btn(view === "plan" && layout === "cards", true)} aria-pressed={view === "plan" && layout === "cards"} onClick={() => pickLayout("cards")}>Karty</button>
         <button style={btn(view === "plan" && layout === "rows")} aria-pressed={view === "plan" && layout === "rows"} onClick={() => pickLayout("rows")}>Tabulka</button>
@@ -15841,8 +15976,9 @@ function ShiftViewBar({ view, setView, openFixes }: {
           Korektury docházky
           {openFixes > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{openFixes}</span>}
         </button>
+        <button style={btn(view === "hours")} aria-pressed={view === "hours"} onClick={() => setView("hours")}>Hodiny lidí</button>
       </div>
-      {view !== "plan" && <span style={{ fontSize: 12, color: "#667085" }}>Směny a lidi do nich přidáš v zobrazení Karty nebo Tabulka.</span>}
+      {(view === "line" || view === "fix") && <span style={{ fontSize: 12, color: "#667085" }}>Směny a lidi do nich přidáš v zobrazení Karty nebo Tabulka.</span>}
     </div>
   );
 }
@@ -18557,7 +18693,7 @@ export default function Home() {
 function Game() {
   const [activePage, setActivePage] = useState("Přehled");
   // Stránka Docházka: plán směn (Karty / Tabulka), časová osa dne, nebo korektury čipování.
-  const [shiftView, setShiftView] = useState<"plan" | "line" | "fix">("plan");
+  const [shiftView, setShiftView] = useState<"plan" | "line" | "fix" | "hours">("plan");
   // Herní čas = skutečný čas (obnovuje se každých 5 s).
   const [nowMs, setNowMs] = useState<number | null>(null);
   useEffect(() => {
@@ -22283,6 +22419,144 @@ function Game() {
       setNotice(`${p.name}: sleva −${v} % (${money2(newPrice)}), cenovka se přepsala sama. Lidé ho budou brát zhruba ${discBoost(v).toFixed(1)}× víc.`);
     },
   };
+
+  /* --- E-mail „problémy na prodejně“: rozhodnutí u položek --- */
+  const orderQtyOf = (p: Product) => recommendQty(p, absHour, day) || Math.min(packOf(p), Math.max(0, whCap(p) - p.warehouse - p.ordered));
+  const patchIssueMail = (id: string, fn: (m: Mail) => Mail) => setMails((list) => list.map((x) => (x.id === id ? fn(x) : x)));
+  const mailIssueAct = (mailId: string, pid: string, act: IssueAct) => {
+    const p = productOf(pid);
+    if (!p) return;
+    const closeIssue = (done: string) => patchIssueMail(mailId, (m) => ({ ...m, issues: m.issues?.map((i) => (i.pid === pid ? { ...i, done } : i)) }));
+    if (act === "odepsat") stockActions.writeOff(pid);
+    else if (act === "doplnit") {
+      stockActions.restock(pid);
+      if (!pickWorker(p.category)) return; // nikdo volný – nic se nestalo, položka zůstává otevřená
+    } else if (act === "nechat") closeIssue("Necháno za plnou cenu");
+    else if (act === "zlevnit") {
+      const pct = issuePct(p, day, absHour % 24);
+      if (pct > 0) stockActions.discount(pid, pct);
+      else { closeIssue("Zlevnit beze ztráty nejde, necháno za plnou cenu"); setNotice(`${p.name}: se slevou by se prodělalo, zůstává plná cena.`); }
+    } else {
+      const qty = orderQtyOf(p);
+      if (qty <= 0) return setNotice(`${p.name}: sklad je plný, objednat už nejde.`);
+      placeOrder([{ id: pid, qty }], act === "expres");
+    }
+    patchIssueMail(mailId, (m) => ({ ...m, status: m.status === "Nový" ? "V řešení" : m.status, history: [...m.history, `${stamp} · ${p.name}: ${ISSUE_BTN[act].toLowerCase()}`] }));
+  };
+  // Nechat celé na tom, kdo psal (nebo na zástupkyni). Když už není na směně, vezme to jiný vedoucí.
+  const mailIssuesAll = (mailId: string, byId?: string) => {
+    const m = mails.find((x) => x.id === mailId);
+    if (!m?.issues) return;
+    const e = employees.find((x) => (byId ? x.id === byId : x.name === m.from) && dutyIds.has(x.id))
+      ?? employees.find((x) => dutyIds.has(x.id) && x.id !== MANAGER_ID && (canLead(x) || isManagement(x.id)));
+    if (!e) return setNotice("Na směně teď není žádný vedoucí, kdo by to převzal. Rozhodni to sám, nebo počkej na další směnu.");
+    const g = femName(e.name) ? "a" : "";
+    const off: string[] = [], sale: string[] = [], keep: string[] = [], fill: Product[] = [], buy: { id: string; qty: number }[] = [], stuck: string[] = [];
+    m.issues.forEach((i) => {
+      const p = productOf(i.pid);
+      const act = issueLive(i, p, day, absHour, stockTasks).act;
+      if (!p || !act) return;
+      if (act === "zlevnit") {
+        const pct = issuePct(p, day, absHour % 24);
+        if (pct > 0) { stockActions.discount(p.id, pct); sale.push(`${p.name} −${pct} %`); } else keep.push(p.id);
+        return;
+      }
+      if (act === "odepsat") {
+        patchProduct(p.id, { shelf: 0, discount: false, discountPct: undefined });
+        setToday((a) => ({ ...a, writeOffs: a.writeOffs + Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR) }));
+        logWriteOff(woRecord(p, p.shelf, "Prošlé", e.name, day, clock, "obchůzka prodejny"));
+        off.push(`${p.name} (${p.shelf} ks)`);
+        if (isBake(p) || p.rescue) return;
+      }
+      if (p.warehouse > 0) fill.push(p);
+      else if (!p.promo && !p.ordered) { const qty = orderQtyOf(p); if (qty > 0) buy.push({ id: p.id, qty }); else stuck.push(p.name); }
+    });
+    if (![off, sale, keep, fill, buy, stuck].some((x) => x.length)) return setNotice("Už není co řešit, zbytek se právě doplňuje.");
+    const { created, left } = fill.length ? restockBatch(fill) : { created: [] as StockTask[], left: [] as string[] };
+    if (buy.length) placeOrder(buy, false);
+    const names = (ids: string[]) => ids.map((id) => productOf(id)?.name ?? "").filter(Boolean).join(", ");
+    const text = [
+      off.length ? `Odepsal${g} jsem: ${off.join(", ")}.` : "",
+      sale.length ? `Zlevnil${g} jsem: ${sale.join(", ")}.` : "",
+      keep.length ? `Za plnou cenu nechávám (se slevou bychom prodělali): ${names(keep)}.` : "",
+      created.length ? `Doplňuje se: ${names(created.map((c) => c.productId))}.` : "",
+      buy.length ? `Objednal${g} jsem: ${buy.map((b) => `${productOf(b.id)?.name} ${b.qty} ks`).join(", ")}.` : "",
+      left.length ? `Na doplnění teď nemám volného člověka: ${left.join(", ")}.` : "",
+      stuck.length ? `Objednat nešlo, není místo ve skladu: ${stuck.join(", ")}.` : "",
+    ].filter(Boolean).join("\n");
+    patchIssueMail(mailId, (x) => ({
+      ...x, read: true, assignee: e.id, status: x.status === "Vyřešený" ? x.status : "V řešení", solver: { name: e.name, text },
+      issues: x.issues?.map((i) => (keep.includes(i.pid) ? { ...i, done: "Necháno za plnou cenu" } : i)),
+      history: [...x.history, `${stamp} · Převzal${g} ${e.name}`],
+    }));
+    logFor(e.id, { tasks: 1 }, "Vyřešil(a) problémy na prodejně z e-mailu");
+    addEvent("✓", "green", `${e.name} to převzal${g}`, m.subject);
+    setNotice(`${e.name}: ${text.replace(/\n/g, " ")}`);
+  };
+  // Opatření, aby se problém neopakoval (jedno na e-mail).
+  const mailPrevent = (mailId: string, cause: IssueCause) => {
+    const m = mails.find((x) => x.id === mailId);
+    if (!m?.issues || m.prevent) return;
+    const mine = m.issues.filter((i) => i.cause === cause);
+    let done = "";
+    if (cause === "valc") {
+      const e = staff.find((x) => x.name === mine.find((i) => i.by)?.by && x.terminatedDay == null);
+      if (!e) return setNotice("Kdo to doplňoval, už tu nepracuje.");
+      const sk: Skills = { pokladna: 2, cerstvost: 2, sklad: 2, pekarna: 1, spolehlivost: 3, ...(e.skills ?? {}) };
+      updateEmployee(e.id, { skills: { ...sk, cerstvost: Math.min(5, sk.cerstvost + 1) } }, "Domluva: válcování (staré dopředu)");
+      done = `${e.name}: domluveno, staré kusy půjdou dopředu a nové dozadu.`;
+    } else if (cause === "cer") {
+      let n = 0;
+      const plans: Record<string, Shift[]> = {};
+      [day, day + 1].forEach((d) => {
+        const st = new Map(helpEmployees(d).map((e) => [e.id, e]));
+        const base = dayPlans[String(d)] ?? plan;
+        const next = base.map((s) => {
+          if (s.inventory || !s.members.length || s.members.some((x) => x.fresh)) return s;
+          const f = s.members.find((x) => x.position !== "Hlavní pokladní" && !isLeadPos(x.position) && isPresent(st.get(x.employeeId)) && hasFocus(st.get(x.employeeId), "Čerstvost"));
+          if (!f) return s;
+          n++;
+          return { ...s, members: s.members.map((x) => (x === f ? { ...x, fresh: true } : x)) };
+        });
+        if (next.some((s, i) => s !== base[i])) plans[String(d)] = next;
+      });
+      if (!n) return setNotice("Na směnách už čerstvost někdo má, nebo na nich není nikdo se zaměřením Čerstvost (Training → Zaměření).");
+      setDayPlans((dp) => ({ ...dp, ...plans }));
+      done = `Čerstvost určena na ${n} ${czPlural(n, "směně", "směnách", "směnách")} (dnes a zítra).`;
+    } else if (cause === "dop") {
+      stockActions.restockLow();
+      done = "Lidé dostali za úkol projít a doplnit všechny regály, kde něco dochází.";
+    } else {
+      const ids = new Set(mine.map((i) => i.pid));
+      setProducts((list) => list.map((p) => (!ids.has(p.id) ? p : {
+        ...p, min: cause === "obj" ? Math.max(p.min, Math.min(Math.floor(p.max * 0.6), Math.ceil(p.min * 1.25))) : Math.max(1, Math.floor(p.min * 0.8)),
+      })));
+      done = `${cause === "obj" ? "Minimum zvednuto, bude se objednávat dřív" : "Minimum sníženo, bude se objednávat míň"}: ${mine.map((i) => i.name).join(", ")}.`;
+    }
+    patchIssueMail(mailId, (x) => ({ ...x, prevent: done, history: [...x.history, `${stamp} · Opatření: ${done}`] }));
+    if (cause !== "dop") setNotice(done);
+  };
+  // Hotové položky se v e-mailu zapíšou jako vyřešené; když je hotovo všechno, e-mail se sám uzavře.
+  // Starší e-maily (jen seznam názvů) se přitom převedou na nové položky.
+  useEffect(() => {
+    if (CO_MODE || !mailsReady || !productsReady || !clockReady) return;
+    const next = new Map<string, Mail>();
+    mails.forEach((m) => {
+      if (m.sent || m.status === "Vyřešený") return;
+      let issues = m.issues;
+      if (!issues && m.auto && m.subject.endsWith(ISSUE_SUBJECT)) {
+        const hit = products.filter((p) => m.body.includes(p.name));
+        issues = hit.filter((p) => !hit.some((q) => q.id !== p.id && q.name.length > p.name.length && q.name.includes(p.name))).map((p) => makeIssue(p, day, true));
+      }
+      if (!issues?.length) return;
+      const upd = issues.map((i) => { const done = i.done ?? issueLive(i, products.find((p) => p.id === i.pid), day, absHour, stockTasks).done; return done === i.done ? i : { ...i, done }; });
+      if (m.issues && upd.every((i, n) => i === issues[n])) return;
+      const all = upd.every((i) => i.done);
+      next.set(m.id, { ...m, issues: upd, ...(all ? { status: "Vyřešený" as MailStatus, archived: true, history: [...m.history, `${stamp} · Všechno vyřešeno, přesunuto do archivu`] } : {}) });
+    });
+    if (next.size) setMails((list) => list.map((m) => next.get(m.id) ?? m));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mails, products, stockTasks, day, mailsReady, productsReady, clockReady]);
 
   /* --- Žádosti o volno --- */
   // Kontrola žádosti o volno podle pravidel dovolených (nárok, obsazenost).
@@ -27700,18 +27974,33 @@ function Game() {
         }
         const mine = prods.filter((p) => l.areas.includes(p.category));
         const expired = mine.filter((p) => levelOf(p, d) === "expired");
-        const problems = mine.filter((p) => levelOf(p, d) !== "ok" && levelOf(p, d) !== "soon");
-        // Přísní píšou hned při prošlém zboží, ostatní až když je problémů hodně.
-        const warnKey = `${l.id}-${d}`;
+        // Píše se jen o tom, co potřebuje tvoje rozhodnutí: co vedoucí zvládne hned sám, na čem už někdo dělá,
+        // co je na cestě nebo už je v jiném otevřeném e-mailu, to se do zprávy nedává.
         const alreadyWarned = mailList.some((m) => m.auto && m.from === l.name && m.time.startsWith(`Den ${d} `));
-        if (!alreadyWarned && ((l.strict && expired.length > 0) || problems.length >= 3)) {
-          const angry = l.strict || problems.length >= 3;
-          mailList = [{
-            ...newMail(warnKey + crypto.randomUUID(), "Zaměstnanec", `${l.name}: problémy na prodejně`, "Kontrola kvality",
-              autoStamp, angry ? "Vysoká" : "Normální", "Nový", l.warn(l.strict ? (expired.length ? expired : problems) : problems)),
-            from: l.name, auto: true, dueAt: t + 4, deadline: dueLabel(t + 4),
-          }, ...mailList];
-          ev("!", "red", `${l.name} upozorňuje`, `${problems.length} problémů na prodejně`, t);
+        if (!alreadyWarned) {
+          const inMails = new Set(mailList.filter((m) => m.issues && m.status !== "Vyřešený").flatMap((m) => (m.issues ?? []).filter((i) => !i.done).map((i) => i.pid)));
+          const onRack = new Set((cur.sale?.items ?? []).filter(saleLive).map((i) => i.productId));
+          const freshOn = duty.some(({ x }) => x.fresh);
+          const need = mine
+            .filter((p) => p.id !== expired[0]?.id && !p.rescue && !inMails.has(p.id) && !onRack.has(p.id))
+            .filter((p) => {
+              const i = makeIssue(p, d, freshOn);
+              if (levelOf(p, d) === "ok" || (i.kind === "low" && p.warehouse > 0)) return false;
+              return !!issueLive(i, p, d, t, tasks).act;
+            })
+            .sort((x, y) => LEVELS[levelOf(y, d)].rank - LEVELS[levelOf(x, d)].rank);
+          const hard = need.filter((p) => levelOf(p, d) !== "soon").length;
+          if ((l.strict && need.some((p) => levelOf(p, d) === "expired")) || hard >= 3) {
+            const list = need.slice(0, 8);
+            const g = femName(l.name) ? "a" : "";
+            const n = list.length;
+            mailList = [{
+              ...newMail(`${l.id}-${d}${crypto.randomUUID()}`, "Zaměstnanec", `${l.name}${ISSUE_SUBJECT}`, "Kontrola kvality", autoStamp, "Vysoká", "Nový",
+                `Ahoj, při obchůzce jsem našl${g} ${n} ${czPlural(n, "věc, která potřebuje", "věci, které potřebují", "věcí, které potřebují")} tvoje rozhodnutí. U každé níž rovnou vyber, co s ní, nebo to nech na mně.${expired[0] ? ` ${expired[0].name} (${expired[0].shelf} ks po datu) vyřazuju sám${g}.` : ""}${l.strict ? " Prošlé na regálu být nesmí, tak to prosím neodkládej." : ""}\n\n${l.name}`),
+              from: l.name, auto: true, dueAt: t + 4, deadline: dueLabel(t + 4), issues: list.map((p) => makeIssue(p, d, freshOn)),
+            }, ...mailList];
+            ev("!", "red", `${l.name} potřebuje rozhodnout`, `${n} ${czPlural(n, "položka", "položky", "položek")} – Zprávy → E-maily`, t);
+          }
         }
         // Jedna věc za hodinu: nejdřív vyřadit prošlé, pak poslat doplnit.
         const p = expired[0];
@@ -27736,8 +28025,28 @@ function Game() {
       });
 
       // Propásnuté termíny e-mailů (u urgentních sankce od centrály).
+      const complaints: Mail[] = [];
       mailList = mailList.map((m) => {
         if (m.sent || m.overdue || m.dueAt == null || m.dueAt > t || m.status === "Vyřešený") return m;
+        if (m.issues) {
+          // Problémy na prodejně: co se mezitím vyřešilo, to se nepočítá. Když něco zbylo, narazí na to zákazník.
+          const left = m.issues.filter((i) => issueLive(i, prods.find((p) => p.id === i.pid), d, t, tasks).act);
+          if (!left.length) return m;
+          const worst = left.find((i) => { const p = prods.find((x) => x.id === i.pid); return !!p && levelOf(p, d) === "expired"; });
+          const it = worst ?? left[0];
+          if (worst || left.some((i) => i.kind !== "soon")) {
+            const pay = worst ? 300 : 100;
+            money_ -= pay;
+            acc = { ...acc, extra: acc.extra + pay };
+            tx(dh, "Výdaj", "Omluva zákazníkovi", pay, `${it.name} – nevyřešeno včas`, `${pad(h)}:00`);
+            complaints.push({
+              ...newMail(crypto.randomUUID(), "Zákazník", worst ? `Stížnost: prošlé zboží (${it.name})` : `Stížnost: prázdný regál (${it.name})`, "Stížnost zákazníka", autoStamp, "Normální", "Nový",
+                worst ? `Dobrý den, v regálu jsem našel/našla „${it.name}“ po datu spotřeby. To se snad nemůže stát.\n\n(Zákazník dostal na omluvu poukázku za ${money(pay)}. Problém ti nahlásil/a ${m.from}, ale do termínu se nevyřešil.)`
+                  : `Dobrý den, přišel/přišla jsem kvůli „${it.name}“ a regál byl zase prázdný.\n\n(Zákazník dostal na omluvu poukázku za ${money(pay)}. Problém ti nahlásil/a ${m.from}, ale do termínu se nevyřešil.)`),
+              from: "Zákazník – stížnost", needsAction: false,
+            });
+          }
+        }
         const fine = m.priority === "Urgentní" ? 2000 : 0;
         if (fine) {
           money_ -= fine;
@@ -27747,6 +28056,7 @@ function Game() {
         ev("!", "red", "Propásnutý termín", `${m.subject}${fine ? ` · sankce ${money(fine)}` : ""}`, t);
         return { ...m, overdue: true, history: [...m.history, `${autoStamp} · Termín propásnut${fine ? `, sankce ${money(fine)}` : ""}`] };
       });
+      if (complaints.length) mailList = [...complaints, ...mailList].slice(0, 300);
 
       // Reporty úseků: denně ve 20:00 (hodinu před zavíračkou) + zadané reporty před termínem.
       {
@@ -28536,6 +28846,10 @@ function Game() {
         sendHelp(m.id, pickIds);
         return lenkaSay(`Vyřídila výpomoc pro ${m.help.store}: poslala ${pickIds.length} z ${m.help.count}`);
       }
+      if (m.issues?.length) {
+        mailIssuesAll(m.id, lenka?.id);
+        return lenkaSay(`Řeší e-mail „${m.subject}“`);
+      }
       setMails((list) => list.map((x) => (x.id === a ? {
         ...x, status: "Vyřešený" as MailStatus, archived: true, read: true,
         note: `${x.note ? `${x.note}\n` : ""}Vyřídila ${lenka?.name ?? "zástupkyně"}.`, history: [...x.history, `${stamp} · Vyřídila ${lenka?.name ?? "zástupkyně"}`],
@@ -29240,8 +29554,8 @@ function Game() {
               ) : activePage === "Plán směn" ? (
                 <>
                   <ShiftViewBar view={shiftView} setView={setShiftView} openFixes={openFixes} />
-                  <div style={{ display: shiftView === "plan" ? "block" : "none" }}>
-                    <PlanPage template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
+                  <div style={{ display: shiftView === "plan" || shiftView === "hours" ? "block" : "none" }}>
+                    <PlanPage only={shiftView === "hours" ? "hours" : undefined} onGoPlan={() => setShiftView("plan")} template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
                       employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att}
                       deputies={deputies} onDelegated={deputyPlanned}
                       onSpecialDay={(items) => {
@@ -29254,7 +29568,7 @@ function Game() {
                         });
                       }} />
                   </div>
-                  {shiftView !== "plan" && (
+                  {(shiftView === "line" || shiftView === "fix") && (
                     <AttendancePage view={shiftView} day={day} nowMin={nowMin} employees={employees} leaves={leaves} loans={loans} planOf={planOfDay}
                       onSetTime={setMemberTime} onSetBreak={setMemberBreak} fixes={attFixes} onResolveFix={resolveAttFix} dateOf={dateOf}
                       onOpenPlan={() => setShiftView("plan")} onOpenMails={() => setActivePage("Komunikace")} />
@@ -29394,7 +29708,8 @@ function Game() {
                   onAddTx={addManualTx} onUpdate={updateEmployee} writeoffs={writeoffs} dateOf={dateOf} />
               ) : activePage === "Komunikace" ? (
                 <MailPage mails={mails} setMails={setMails} employees={employees} stamp={stamp} setNotice={setNotice}
-                  helpEmployees={helpEmployees} planOf={planOfDay} onSendHelp={sendHelp} dateOf={dateOf} onSent={scheduleReply} />
+                  helpEmployees={helpEmployees} planOf={planOfDay} onSendHelp={sendHelp} dateOf={dateOf} onSent={scheduleReply}
+                  issueUi={{ products, tasks: stockTasks, day, abs: absHour, onAct: mailIssueAct, onAll: (id) => mailIssuesAll(id), onPrevent: mailPrevent }} />
               ) : (
                 <div className="panel placeholder-panel">
                   <div className="placeholder-icon">{activeGroup.icon}</div>
