@@ -1735,7 +1735,7 @@ const PLN_CSS = `
 .pln-slot.mini:hover { border-color: #98a2b3; background: #f9fafb; }
 .pln-slot.mini i { width: auto; height: auto; flex: none; background: none; color: #667085; font-size: 15px; line-height: 1; font-weight: 700; }
 .pln-slot.mini select { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; opacity: 0; cursor: pointer; padding: 0; }
-.pe-card { position: relative; background: #fff; border: 1px solid #e4e7ec; border-radius: 8px; padding: 7px 8px; display: grid; gap: 6px; cursor: grab; }
+.pe-card { position: relative; background: #fff; border: 1px solid #e4e7ec; border-radius: 8px; padding: 7px 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; cursor: grab; min-width: 0; max-width: 100%; box-sizing: border-box; }
 /* DPP / DPČ – barevný proužek vlevo, barevné iniciály a štítek. */
 .pe-pill.k-dpp, .pe-card.k-dpp { border-left: 4px solid #7a5af8; background: #faf8ff; }
 .pe-pill.k-dpc, .pe-card.k-dpc { border-left: 4px solid #0e9384; background: #f5fbfa; }
@@ -1761,9 +1761,9 @@ const PLN_CSS = `
 .pe-card-h strong { display: block; font-size: 13px; font-weight: 600; color: #101828; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pe-card-h small { display: block; font-size: 11px; color: #667085; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pe-card-h .pe-act.rm { display: inline-block; }
-.pe-card-a { display: flex; gap: 5px; align-items: center; }
-.pe-card-a select { flex: 1; min-width: 0; border: 1px solid #d0d5dd; border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 12px; background: #fff; }
-.pe-card-a .pln-tgl { border-radius: 6px; font-size: 12px; padding: 3px 7px; }
+.pe-card-a { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-width: 0; }
+.pe-card-a select { flex: 1 1 100px; width: 0; min-width: 0; max-width: 100%; border: 1px solid #d0d5dd; border-radius: 6px; padding: 4px 6px; font: inherit; font-size: 12px; background: #fff; }
+.pe-card-a .pln-tgl { border-radius: 6px; font-size: 12px; padding: 3px 6px; flex: 0 0 auto; }
 .pe-card-n { font-size: 11.5px; line-height: 1.45; }
 `;
 
@@ -4148,7 +4148,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             <button className={`pln-tgl ${x.fresh ? "on" : ""}`} title="Specialista čerstvosti"
               onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>❦</button>
           )}
-          {(planDay == null || pyroSeason(planDay) || x.pyro) && x.position !== "Hlavní pokladní" && (
+          {((planDay != null && pyroSeason(planDay)) || x.pyro) && x.position !== "Hlavní pokladní" && (
             <button className={`pln-tgl ${x.pyro ? "on" : ""}`} title="Jediný na směně, kdo smí doplňovat pyrotechniku" onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, pyro: y.employeeId === x.employeeId ? !x.pyro || undefined : undefined })) })}>🧨</button>
           )}
           {canCash && (
@@ -4239,7 +4239,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           <button className={`pe-act ${x.fresh ? "is-on" : ""}`} title={x.fresh ? "Zrušit specialistu čerstvosti" : "Určit jako specialistu čerstvosti"}
             onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>❦</button>
         )}
-          {(planDay == null || pyroSeason(planDay) || x.pyro) && x.position !== "Hlavní pokladní" && (
+          {((planDay != null && pyroSeason(planDay)) || x.pyro) && x.position !== "Hlavní pokladní" && (
             <button className={`pe-act ${x.pyro ? "is-on" : ""}`} title="Jediný na směně, kdo smí doplňovat pyrotechniku" onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, pyro: y.employeeId === x.employeeId ? !x.pyro || undefined : undefined })) })}>🧨</button>
           )}
         {canCash && (
