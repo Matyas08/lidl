@@ -624,10 +624,7 @@ function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClo
 /* ================================================================== */
 const C = { bg: "#eef1f5", ink: "#0f172a", sub: "#475569", line: "#d5dbe5", blue: "#1d4ed8", green: "#15803d", red: "#b91c1c", amber: "#b45309", card: "#ffffff" };
 const S: Record<string, CSSProperties> = {
-  page: { minHeight: "100vh", background: "#cbd2dc", display: "flex", justifyContent: "center", fontFamily: "Roboto, system-ui, -apple-system, 'Segoe UI', sans-serif", color: C.ink, WebkitTapHighlightColor: "transparent" },
-  device: { width: "100%", maxWidth: 480, minHeight: "100vh", background: C.bg, display: "flex", flexDirection: "column" },
-  head: { background: C.ink, color: "#fff", padding: "10px 12px", position: "sticky", top: 0, zIndex: 10 },
-  body: { flex: 1, padding: 10, display: "flex", flexDirection: "column", gap: 10 },
+  body: { padding: 10, display: "flex", flexDirection: "column", gap: 10 },
   card: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 12 },
   btn: { minHeight: 52, borderRadius: 10, border: "none", background: C.blue, color: "#fff", fontSize: 17, fontWeight: 700, padding: "0 14px", cursor: "pointer", fontFamily: "inherit" },
   btn2: { minHeight: 52, borderRadius: 10, border: `2px solid ${C.line}`, background: "#fff", color: C.ink, fontSize: 16, fontWeight: 700, padding: "0 14px", cursor: "pointer", fontFamily: "inherit" },
@@ -2364,7 +2361,7 @@ function HaccpScreen({ ctx }: { ctx: Ctx }) {
   const hour = new Date(nowMs()).getHours();
   const slot = hour < 14 ? "ráno" : "večer";
   const denik = ctx.snap.haccp[String(ctx.day)] ?? [];
-  const mineToday = ctx.actions.filter((a) => a.type === "check" && a.day === ctx.day && a.ref && a.qty != null && T_UNITS.some((u) => u.ref === a.ref));
+  const mineToday = ownTemps(ctx.actions, ctx.day);
   const recOf = (u: (typeof T_UNITS)[number], sl: string): { value: number; by: string; time: string } | null => {
     const own = mineToday.filter((a) => a.ref === u.ref && (new Date(a.at).getHours() < 14 ? "ráno" : "večer") === sl).slice(-1)[0];
     if (own) return { value: own.qty as number, by: own.byName, time: hm(own.at) };
@@ -2632,28 +2629,91 @@ function Login({ staff, onPick, loaded, state }: { staff: Employee[]; onPick: (e
   const [q, setQ] = useState("");
   const list = staff.filter((e) => e.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
-    <div style={S.page}>
-      <div style={S.device}>
-        <div style={S.head}>
-          <div style={{ fontSize: 13, letterSpacing: "1px", opacity: 0.8 }}>PRACOVNÍ TERMINÁL</div>
-          <div style={{ fontSize: 20, fontWeight: 800 }}>{STORE_LABEL} · Přihlášení</div>
-        </div>
-        <div style={S.body}>
-          <TextIn value={q} onChange={setQ} placeholder="Hledat jméno" />
-          {!loaded && <Empty text="Načítám data prodejny…" />}
-          {loaded && staff.length === 0 && <Empty text={state === "offline" ? "Databáze není dostupná. Zkontroluj připojení Wi-Fi." : "V prodejně zatím nejsou žádní zaměstnanci. Přidej je ve hře."} />}
-          {list.map((e) => (
-            <button key={e.id} onClick={() => onPick(e)} style={{ ...S.btn2, textAlign: "left", padding: 12, minHeight: 64 }}>
-              <div>{e.name}</div>
-              <div style={{ ...S.small, fontWeight: 400 }}>{ROLE_LABEL[roleOf(e)]}{e.position ? ` · ${e.position}` : ""}</div>
-            </button>
-          ))}
-        </div>
+    <div style={{ flex: 1, overflowY: "auto", background: C.bg }}>
+      <div style={{ background: C.ink, color: "#fff", padding: "14px 14px 16px" }}>
+        <div style={{ fontSize: 22, fontWeight: 800 }}>Kdo bere Zebru?</div>
+        <div style={{ fontSize: 13, opacity: 0.8 }}>{STORE_LABEL}</div>
+      </div>
+      <div style={S.body}>
+        <TextIn value={q} onChange={setQ} placeholder="Hledat jméno" />
+        {!loaded && <Empty text="Načítám data prodejny…" />}
+        {loaded && staff.length === 0 && <Empty text={state === "offline" ? "Databáze není dostupná. Zkontroluj připojení Wi-Fi." : "V prodejně zatím nejsou žádní zaměstnanci. Přidej je ve hře."} />}
+        {list.map((e) => (
+          <button key={e.id} onClick={() => onPick(e)} style={{ ...S.btn2, textAlign: "left", padding: 12, minHeight: 64, flexShrink: 0 }}>
+            <div>{e.name}</div>
+            <div style={{ ...S.small, fontWeight: 400 }}>{ROLE_LABEL[roleOf(e)]}{e.position ? ` · ${e.position}` : ""}</div>
+          </button>
+        ))}
       </div>
     </div>
   );
 }
 
+/* ================================================================== */
+/*  Telefon: rám, stavový řádek, zamykací obrazovka, plocha, lišta      */
+/* ================================================================== */
+// Na počítači je vidět celé zařízení (odolný ruční terminál), na skutečné Zebře nebo mobilu jen displej přes celou obrazovku.
+const PHONE_CSS = `
+html, body { margin: 0; background: #20252d; }
+.zp { position: fixed; top: 0; left: 0; right: 0; bottom: 0; font-family: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; color: ${C.ink}; -webkit-tap-highlight-color: transparent; }
+.zp button { -webkit-tap-highlight-color: transparent; }
+.zp-dev, .zp-scr { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
+/* transform = vyskakovací okna (position: fixed) zůstanou uvnitř displeje */
+.zp-scr { overflow: hidden; background: #0b1220; display: flex; flex-direction: column; transform: translateZ(0); }
+.zp-hw { display: none; }
+.zp-scroll::-webkit-scrollbar { width: 6px; } .zp-scroll::-webkit-scrollbar-thumb { background: #b6c0ce; border-radius: 6px; }
+.zp-pages { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; flex: 1; scrollbar-width: none; }
+.zp-pages::-webkit-scrollbar { display: none; }
+.zp-pages > div { flex: 0 0 100%; scroll-snap-align: start; box-sizing: border-box; }
+.zp-app { background: none; border: 0; padding: 0; font: inherit; color: #fff; cursor: pointer; display: flex; flex-direction: column; align-items: center; min-width: 0; position: relative; }
+.zp-app:active .zp-ic { transform: scale(.92); }
+.zp-ic { width: 54px; height: 54px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 800; color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.35); }
+.zp-app small { margin-top: 5px; font-size: 11.5px; line-height: 1.15; text-align: center; text-shadow: 0 1px 3px rgba(0,0,0,.7); max-width: 80px; }
+.zp-bdg { position: absolute; top: -5px; right: 50%; margin-right: -34px; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 10px; background: #dc2626; color: #fff; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+.zp-nav { display: flex; background: #05080f; height: 48px; flex: 0 0 48px; position: relative; z-index: 75; }
+.zp-nav button { flex: 1; background: none; border: 0; color: #e5e7eb; font-size: 19px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+@keyframes zpAlarm { 0%, 100% { background: #b91c1c; } 50% { background: #dc2626; } }
+.zp-alarm { animation: zpAlarm 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .zp-alarm { animation: none; } }
+@media (min-width: 560px) and (min-height: 480px) {
+  .zp { display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 30%, #4b5563, #1f242c 70%); }
+  .zp-dev { position: relative; top: auto; left: auto; right: auto; bottom: auto; width: 436px; height: 850px; max-height: calc(100vh - 24px); flex: 0 0 auto; box-sizing: border-box; background: linear-gradient(90deg, #121417, #2c3036 12%, #1b1e22 50%, #2c3036 88%, #121417); border-radius: 58px 58px 66px 66px; box-shadow: 0 30px 70px rgba(0,0,0,.55), inset 0 0 0 3px #3a3f47; }
+  .zp-scr { top: 62px; left: 28px; right: 28px; bottom: 60px; border-radius: 8px; box-shadow: 0 0 0 3px #000; }
+  .zp-hw { display: block; position: absolute; }
+}
+`;
+const APP_LOOK: Partial<Record<ModuleKey, [string, string]>> = {
+  scan: ["▥", "#1d4ed8"], recall: ["⚠", "#b91c1c"], where: ["📍", "#0f766e"], history: ["↺", "#475569"], price: ["Kč", "#15803d"], labels: ["🏷", "#a16207"],
+  restock: ["▤", "#c2410c"], gaps: ["▦", "#be185d"], pallets: ["📦", "#92400e"], inventory: ["📋", "#4338ca"], expiry: ["◷", "#b45309"], haccp: ["🌡", "#0369a1"],
+  writeoff: ["🗑", "#991b1b"], receive: ["🚚", "#1e40af"], tasks: ["✓", "#047857"], chat: ["💬", "#16a34a"], fault: ["🔧", "#57534e"], bakery: ["🥐", "#9a5b13"],
+  clean: ["🧽", "#0891b2"], inspect: ["🔍", "#6d28d9"], shifts: ["📅", "#1d4ed8"], results: ["📈", "#7c3aed"], activity: ["☰", "#334155"], codes: ["║", "#111827"], games: ["🎮", "#a21caf"],
+};
+const DOCK: ModuleKey[] = ["scan", "restock", "tasks", "chat"];
+const WALL = "radial-gradient(circle at 20% 15%, #2563eb 0%, rgba(37,99,235,0) 45%), radial-gradient(circle at 85% 70%, #0e7490 0%, rgba(14,116,144,0) 50%), linear-gradient(160deg, #0b1a3a, #08101f)";
+const CLOSE_HM = 22;
+
+type Note = { key: string; icon: string; title: string; text: string; tone: "red" | "amber" | "blue"; go: ModuleKey };
+
+function AppIcon({ m, badge, onOpen, label = true }: { m: (typeof MODULES)[number]; badge?: number | string; onOpen: () => void; label?: boolean }) {
+  const look = APP_LOOK[m.key] || [m.icon, "#334155"];
+  return (
+    <button className="zp-app" onClick={onOpen} aria-label={m.label}>
+      <span className="zp-ic" style={{ background: look[1] }}>{look[0]}</span>
+      {badge ? <span className="zp-bdg">{badge}</span> : null}
+      {label && <small>{m.label}</small>}
+    </button>
+  );
+}
+
+// Které teploty teď chybí v deníku. Ráno se hlásí od 8:00, večer od 18:00 – dokud je někdo nezapíše.
+const ownTemps = (actions: TAction[], day: number) => actions.filter((a) => !a.sim && a.type === "check" && a.day === day && a.qty != null && T_UNITS.some((u) => u.ref === a.ref));
+function missingTemps(snap: Snap, actions: TAction[], day: number, hour: number) {
+  if (!((hour >= 8 && hour < 14) || (hour >= 18 && hour < CLOSE_HM))) return { slot: "", units: [] as typeof T_UNITS };
+  const slot = hour < 14 ? "ráno" : "večer";
+  const own = ownTemps(actions, day).filter((a) => (new Date(a.at).getHours() < 14 ? "ráno" : "večer") === slot);
+  const rec = snap.haccp[String(day)] ?? [];
+  return { slot, units: T_UNITS.filter((u) => !own.some((a) => a.ref === u.ref) && !rec.some((r) => r.unit === u.id && r.slot === slot)) };
+}
 
 /* ================================================================== */
 /*  Stažení z prodeje (recall) – šarže z centrály                      */
@@ -2712,6 +2772,16 @@ export default function TerminalPage() {
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "bad" } | null>(null);
   const [scanned, setScanned] = useState<{ code: string; n: number } | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
+  // Telefon: zamčená obrazovka, vysunutá lišta s oznámeními, naposledy otevřené aplikace, odložená výstraha.
+  const [locked, setLocked] = useState(true);
+  const [shade, setShade] = useState(false);
+  const [recents, setRecents] = useState<ModuleKey[] | null>(null);
+  const [used, setUsed] = useState<ModuleKey[]>([]);
+  const [page, setPage] = useState(0);
+  const [snooze, setSnooze] = useState<Record<string, number>>({});
+  const [wantTemps, setWantTemps] = useState(false); // výstraha otevřená ještě před přihlášením
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   // Oznámení o výsledku kontroly aptzasu (vyskočí, jakmile ho hra zpracuje).
   const [checkPop, setCheckPop] = useState<TPalCheck | null>(null);
   const seenCheck = useRef<string | null | undefined>(undefined);
@@ -2772,102 +2842,224 @@ export default function TerminalPage() {
     return [...actions, ...snap.sim.filter((a) => a.at <= cut)].sort((x, y) => x.at - y.at);
   }, [actions, snap.sim, now]);
 
-  if (!user) return <Login staff={staff} loaded={loaded} state={state} onPick={(e) => { try { localStorage.setItem(USER_KEY, e.id); } catch { /* nic */ } setUserId(e.id); setScreen("home"); }} />;
+  const clock = now ?? 0;
+  const hour = now == null ? -1 : new Date(clock).getHours();
+  const ready = loaded && now != null && snap.employees.length > 0;
+  const role: RoleKey = user ? roleOf(user) : "zam";
+  const open = (m: ModuleKey | "home") => {
+    setShade(false); setRecents(null); setScreen(m);
+    if (m !== "home") setUsed((l) => [m, ...l.filter((x) => x !== m)].slice(0, 6));
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  };
+  const temps = ready ? missingTemps(snap, actions, day, hour) : { slot: "", units: [] as typeof T_UNITS };
+  // Porucha chlazení, kterou ještě nikdo neřeší a za poslední hodinu ji nikdo nepřeměřil.
+  const hot = ready ? T_UNITS.filter((u) => {
+    const eq = snap.equipment.find((e) => e.id === u.equip);
+    return !!eq && eq.broken && eq.fixAt == null && !ownTemps(actions, day).some((a) => a.ref === u.ref && clock - a.at < 3600000);
+  }) : [];
+  const alarmKey = hot.length ? `hot-${day}-${hot.map((u) => u.id).join()}` : temps.units.length ? `miss-${day}-${temps.slot}` : "";
+  const alarm = !!alarmKey && screen !== "haccp" && (user ? can(role, "haccp") : locked) && !(clock < (snooze[alarmKey] ?? 0));
+  useEffect(() => { if (alarm) beep(false); }, [alarm]);
+  const toTemps = () => {
+    setLocked(false);
+    if (user) open("haccp"); else setWantTemps(true);
+  };
+  const doneRecall = new Set(actions.filter((a) => a.type === "recall").map((a) => a.ref));
+  const openRecalls = snap.recalls.filter((r) => (r.state === "Nové" || r.state === "Stahuje se") && !doneRecall.has(r.id)).length;
+  const myTasks = user ? records.filter((r) => r.kind === "task" && r.state === "open" && (r.assignee === user.id || r.assignee === "all")).length : 0;
+  const cheap = user && isLead(role) && ready ? products.filter((x) => x.shelfLife <= 30 && x.shelf > 0 && !x.promo && x.id !== "rescue-oz" && daysLeft(x, day) >= 0 && daysLeft(x, day) <= 1 && smartDisc(x, snap.sales, day, hour).pct > discPct(x)).length : 0;
+  const notes: Note[] = [];
+  if (hot.length) notes.push({ key: "hot", icon: "🌡", title: "Teplota mimo normu", text: hot.map((u) => u.name).join(", "), tone: "red", go: "haccp" });
+  if (temps.units.length) notes.push({ key: "temp", icon: "⚠", title: "Chybí zápis teploty", text: `${temps.slot} · ${temps.units.map((u) => u.name).join(", ")}`, tone: "red", go: "haccp" });
+  if (openRecalls) notes.push({ key: "recall", icon: "⚠", title: `Stažení z prodeje (${openRecalls})`, text: "Otevři a stáhni šarži z regálu i skladu", tone: "red", go: "recall" });
+  if (cheap) notes.push({ key: "cheap", icon: "◷", title: `K zlevnění: ${cheap}`, text: "Končí dnes nebo zítra – sleva bez ztráty", tone: "amber", go: "expiry" });
+  if (myTasks) notes.push({ key: "tasks", icon: "✓", title: `Úkoly: ${myTasks}`, text: "Čekají na tebe v Moje úkoly", tone: "blue", go: "tasks" });
+  const seen = user ? notes.filter((n) => can(role, n.go)) : notes.filter((n) => n.tone === "red");
+  const NOTE_C = { red: "#dc2626", amber: "#d97706", blue: "#2563eb" };
+  const noteCards = (dark: boolean) => seen.map((n) => (
+    <button key={n.key} onClick={() => { setLocked(false); setShade(false); if (user) open(n.go); else if (n.go === "haccp") setWantTemps(true); }} style={{ display: "flex", gap: 10, alignItems: "center", width: "100%", textAlign: "left", border: 0, borderRadius: 14, padding: "10px 12px", marginBottom: 8, fontFamily: "inherit", cursor: "pointer", background: dark ? "rgba(255,255,255,.14)" : "#fff", color: dark ? "#fff" : C.ink }}>
+      <span style={{ width: 34, height: 34, borderRadius: 17, background: NOTE_C[n.tone], color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, flexShrink: 0 }}>{n.icon}</span>
+      <span style={{ minWidth: 0 }}><b style={{ display: "block", fontSize: 15 }}>{n.title}</b><span style={{ fontSize: 13, opacity: 0.85 }}>{n.text}</span></span>
+    </button>
+  ));
+  const longDate = now == null ? "" : new Date(clock).toLocaleDateString("cs-CZ", { weekday: "long", day: "numeric", month: "long" });
+  const battery = hour < 0 ? 100 : Math.max(18, 100 - Math.max(0, hour - 6) * 5); // přes noc je v kolébce
+  const syncColor = state === "uloženo" ? "#4ade80" : state === "offline" ? "#f87171" : "#fbbf24";
+  const logout = () => { try { localStorage.removeItem(USER_KEY); } catch { /* nic */ } setUserId(null); setScreen("home"); setShade(false); setUsed([]); };
 
-  const role = roleOf(user);
+  const phone = (inside: ReactNode, opts: { dark?: boolean } = {}) => (
+    <div className="zp">
+      <style>{PHONE_CSS}</style>
+      <div className="zp-dev">
+        <span className="zp-hw" style={{ top: 22, left: 168, width: 100, height: 8, borderRadius: 6, background: "repeating-linear-gradient(90deg, #0a0b0d 0 4px, #33383f 4px 7px)" }} />
+        <span className="zp-hw" style={{ top: 20, right: 112, width: 12, height: 12, borderRadius: 8, background: syncColor, boxShadow: `0 0 8px ${syncColor}` }} title={`Synchronizace: ${state}`} />
+        <span className="zp-hw" style={{ top: 37, left: 0, right: 0, textAlign: "center", color: "#aab2bd", fontSize: 12, fontWeight: 800, letterSpacing: "3px" }}>TERMINÁL</span>
+        {(["left", "right"] as const).map((sd) => (
+          <button key={sd} className="zp-hw" onClick={() => { if (user && !locked) open("scan"); else setLocked(false); }} aria-label="Tlačítko čtečky – otevře skenování" title="Tlačítko čtečky – otevře skenování"
+            style={{ top: 250, [sd]: -7, width: 13, height: 92, border: 0, borderRadius: 6, background: "linear-gradient(#facc15, #ca8a04)", cursor: "pointer", boxShadow: "0 2px 4px rgba(0,0,0,.5)" }} />
+        ))}
+        <button className="zp-hw" onClick={() => { setLocked((v) => !v); setShade(false); setRecents(null); }} aria-label="Zamknout / odemknout" title="Zamknout / odemknout"
+          style={{ top: 14, right: 62, width: 26, height: 26, borderRadius: 13, border: "2px solid #4b525c", background: "#1b1e22", color: "#cbd2dc", fontSize: 13, cursor: "pointer", padding: 0 }}>⏻</button>
+        <span className="zp-hw" style={{ bottom: 22, left: 158, width: 120, height: 14, background: "repeating-linear-gradient(90deg, #0a0b0d 0 5px, #33383f 5px 9px)", borderRadius: 4 }} />
+        <div className="zp-scr">
+          <button onClick={() => { if (user && !locked) setShade((v) => !v); }} aria-label="Stavový řádek – oznámení" style={{ flex: "0 0 28px", height: 28, display: "flex", alignItems: "center", justifyContent: "space-between", border: 0, padding: "0 12px", background: opts.dark ? "rgba(0,0,0,.25)" : C.ink, color: "#fff", fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer", position: "relative", zIndex: 74 }}>
+            <span style={{ display: "flex", alignItems: "center" }}>{now == null ? "" : hm(clock)}{seen.slice(0, 4).map((n) => <span key={n.key} style={{ marginLeft: 7, fontSize: 12, color: n.tone === "red" ? "#fca5a5" : "#fff" }}>{n.icon}</span>)}</span>
+            <span style={{ display: "flex", alignItems: "center" }}>
+              <span style={{ width: 8, height: 8, borderRadius: 8, background: syncColor, marginRight: 6 }} />
+              <svg width="15" height="12" viewBox="0 0 16 12" aria-hidden="true" style={{ marginRight: 7, opacity: state === "offline" ? 0.35 : 1 }}><path d="M8 12L0 3.2A12 12 0 0 1 16 3.2z" fill="#fff" /></svg>
+              {battery} %
+              <span style={{ width: 20, height: 10, border: "1.5px solid #fff", borderRadius: 3, marginLeft: 5, padding: 1, boxSizing: "border-box" }}><span style={{ display: "block", height: "100%", width: `${battery}%`, background: battery < 25 ? "#f87171" : "#fff", borderRadius: 1 }} /></span>
+            </span>
+          </button>
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}>{inside}</div>
+
+          {shade && user && (
+            <div onClick={() => setShade(false)} style={{ position: "absolute", top: 28, left: 0, right: 0, bottom: 48, background: "rgba(2,6,15,.55)", zIndex: 66 }}>
+              <div onClick={(ev) => ev.stopPropagation()} style={{ background: "#111a2c", color: "#fff", padding: 12, borderRadius: "0 0 20px 20px", maxHeight: "86%", overflowY: "auto" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+                  <span><b style={{ display: "block", fontSize: 16 }}>{user.name}</b><span style={{ fontSize: 12.5, opacity: 0.75 }}>{ROLE_LABEL[role]} · {STORE_LABEL}</span></span>
+                  <button onClick={logout} style={{ background: "rgba(255,255,255,.14)", border: 0, color: "#fff", borderRadius: 20, minHeight: 38, padding: "0 14px", fontSize: 13.5, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>Odhlásit</button>
+                </div>
+                {seen.length ? noteCards(true) : <div style={{ fontSize: 14, opacity: 0.7, padding: "8px 2px 14px" }}>Žádná oznámení 👍</div>}
+                <div style={{ fontSize: 12, opacity: 0.6, textAlign: "center" }}>Synchronizace: {state}</div>
+              </div>
+            </div>
+          )}
+          {recents && user && (
+            <div onClick={() => setRecents(null)} style={{ position: "absolute", top: 28, left: 0, right: 0, bottom: 48, background: "rgba(2,6,15,.88)", zIndex: 67, padding: 16, overflowY: "auto", color: "#fff" }}>
+              <div style={{ fontSize: 14, opacity: 0.75, marginBottom: 10 }}>Naposledy otevřené</div>
+              {recents.length ? recents.map((k) => {
+                const m = MODULES.find((x) => x.key === k) as (typeof MODULES)[number], look = APP_LOOK[k] || [m.icon, "#334155"];
+                return (
+                  <button key={k} onClick={(ev) => { ev.stopPropagation(); open(k); }} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", background: "#1c2740", border: 0, borderRadius: 16, padding: 12, marginBottom: 10, color: "#fff", fontFamily: "inherit", fontSize: 17, fontWeight: 700, cursor: "pointer", textAlign: "left" }}>
+                    <span className="zp-ic" style={{ background: look[1], width: 42, height: 42, fontSize: 20, borderRadius: 12 }}>{look[0]}</span>{m.label}
+                  </button>
+                );
+              }) : <div style={{ opacity: 0.7 }}>Zatím nic.</div>}
+            </div>
+          )}
+
+          {alarm && (
+            <div className="zp-alarm" role="alertdialog" aria-label={hot.length ? "Teplota mimo normu" : "Chybí zápis teploty"} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 80, color: "#fff", display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", textAlign: "center", padding: 20, overflowY: "auto" }}>
+              <div style={{ fontSize: 82, lineHeight: 1 }}>⚠️</div>
+              <div style={{ fontSize: 31, fontWeight: 900, lineHeight: 1.12, marginTop: 12 }}>{hot.length ? "TEPLOTA MIMO NORMU" : "CHYBÍ ZÁPIS TEPLOTY"}</div>
+              <div style={{ fontSize: 16, marginTop: 8, opacity: 0.95 }}>{hot.length ? "Chlazení nefunguje – přeměř ho a zapiš, hra pak zavolá servis." : `Zápis „${temps.slot}“ ještě není hotový:`}</div>
+              <div style={{ margin: "16px 0", width: "100%", maxWidth: 340 }}>
+                {(hot.length ? hot : temps.units).map((u) => <div key={u.id} style={{ background: "rgba(0,0,0,.22)", borderRadius: 10, padding: "9px 12px", marginBottom: 6, fontSize: 16, fontWeight: 700 }}>🌡 {u.name}</div>)}
+              </div>
+              <button onClick={toTemps} style={{ ...S.btn, background: "#fff", color: "#991b1b", width: "100%", maxWidth: 340, minHeight: 58, fontSize: 19, fontWeight: 900, flexShrink: 0 }}>Zapsat teploty</button>
+              <button onClick={() => setSnooze((x) => ({ ...x, [alarmKey]: nowMs() + 10 * 60000 }))} style={{ background: "none", border: "2px solid rgba(255,255,255,.6)", color: "#fff", borderRadius: 10, minHeight: 46, width: "100%", maxWidth: 340, marginTop: 10, fontSize: 15, fontWeight: 700, fontFamily: "inherit", cursor: "pointer", flexShrink: 0 }}>Připomenout za 10 minut</button>
+            </div>
+          )}
+
+          <div className="zp-nav">
+            <button aria-label="Zpět" onClick={() => { if (shade) setShade(false); else if (recents) setRecents(null); else if (screen !== "home") open("home"); }}>◁</button>
+            <button aria-label="Domů" onClick={() => { if (locked) { setLocked(false); return; } open("home"); }}>○</button>
+            <button aria-label="Naposledy otevřené aplikace" onClick={() => { if (user && !locked) { setShade(false); setRecents((r) => (r ? null : used.filter((k) => can(role, k)))); } }}>▢</button>
+          </div>
+
+          {toast && (
+            <div style={{ position: "absolute", left: 0, right: 0, bottom: 62, display: "flex", justifyContent: "center", zIndex: 78, pointerEvents: "none", padding: "0 12px" }}>
+              <div style={{ background: toast.tone === "ok" ? C.green : C.red, color: "#fff", fontSize: 16, fontWeight: 800, padding: "12px 18px", borderRadius: 24, textAlign: "center" }}>{toast.text}</div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  if (locked) return phone(
+    <div onClick={() => setLocked(false)} role="button" tabIndex={0} aria-label="Odemknout" onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") setLocked(false); }}
+      style={{ flex: 1, background: WALL, color: "#fff", display: "flex", flexDirection: "column", alignItems: "center", padding: "52px 16px 18px", marginTop: -28, cursor: "pointer", overflow: "hidden" }}>
+      <div style={{ fontSize: 84, fontWeight: 200, letterSpacing: "-2px", lineHeight: 1 }}>{now == null ? "" : hm(clock)}</div>
+      <div style={{ fontSize: 17, marginTop: 8 }}>{longDate}</div>
+      <div style={{ fontSize: 13, opacity: 0.75, marginTop: 4 }}>{STORE_LABEL}{user ? ` · ${user.name}` : ""}</div>
+      <div onClick={(ev) => ev.stopPropagation()} style={{ width: "100%", marginTop: 26, overflowY: "auto" }}>{noteCards(true)}</div>
+      <div style={{ marginTop: "auto", fontSize: 14, opacity: 0.85, paddingTop: 12 }}>Klepni pro odemčení</div>
+    </div>, { dark: true });
+
+  if (!user) return phone(<Login staff={staff} loaded={loaded} state={state} onPick={(e) => {
+    try { localStorage.setItem(USER_KEY, e.id); } catch { /* nic */ }
+    setUserId(e.id);
+    setScreen(wantTemps && can(roleOf(e), "haccp") ? "haccp" : "home");
+    setWantTemps(false);
+  }} />);
+
   const ctx: Ctx = {
     user, role, day, start: snap.start, products, snap, actions: teamActions, records, scanned, save, codes, focus, setFocus,
     act: (type, proof, extra) => post({ id: uid(), at: nowMs(), day, by: user.id, byName: user.name, role, type, proof, ...extra }),
     toast: (text, tone = "ok") => setToast({ text, tone }),
-    go: (m) => { if (m === "home" || can(role, m)) setScreen(m); },
+    go: (m) => { if (m === "home" || can(role, m)) open(m); },
   };
   const mod = MODULES.find((m) => m.key === screen);
   const allowed = MODULES.filter((m) => m.roles.includes(role));
-  const myTasks = records.filter((r) => r.kind === "task" && r.state === "open" && (r.assignee === user.id || r.assignee === "all")).length;
-  const doneRecall = new Set(actions.filter((a) => a.type === "recall").map((a) => a.ref));
-  const openRecalls = snap.recalls.filter((r) => (r.state === "Nové" || r.state === "Stahuje se") && !doneRecall.has(r.id)).length;
-  const clock = now ?? 0; // po přihlášení je čas vždy načtený
-  const hour = new Date(clock).getHours();
-  const syncColor = state === "uloženo" ? "#4ade80" : state === "offline" ? "#f87171" : "#fbbf24";
+  const dock = DOCK.map((k) => allowed.find((m) => m.key === k)).filter((m): m is (typeof MODULES)[number] => !!m);
+  const grid = allowed.filter((m) => !DOCK.includes(m.key));
+  const pages = [grid.slice(0, 8), ...Array.from({ length: Math.ceil(Math.max(0, grid.length - 8) / 16) }, (_, i) => grid.slice(8 + i * 16, 24 + i * 16))];
+  const badgeOf = (k: ModuleKey) => (k === "recall" ? openRecalls : k === "tasks" ? myTasks : k === "expiry" ? cheap : k === "haccp" ? (hot.length + temps.units.length ? "!" : 0) : 0);
 
-  return (
-    <div style={S.page}>
-      <div style={S.device}>
-        <div style={S.head}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-            <div style={{ fontSize: 12, letterSpacing: "1px", opacity: 0.8 }}>PRACOVNÍ TERMINÁL</div>
-            <div style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 9, height: 9, borderRadius: 9, background: syncColor, display: "inline-block" }} />{state} · {hm(clock)}
+  return phone(
+    <>
+        {screen !== "home" && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, background: (APP_LOOK[screen] || ["", C.ink])[1], color: "#fff", padding: "6px 8px", flexShrink: 0 }}>
+            <button onClick={() => open("home")} aria-label="Zpět na plochu" style={{ background: "none", border: "none", color: "#fff", minWidth: 44, minHeight: 44, fontSize: 26, fontFamily: "inherit", cursor: "pointer" }}>‹</button>
+            <div style={{ fontSize: 19, fontWeight: 800 }}>{mod ? mod.label : ""}</div>
+          </div>
+        )}
+        {screen === "home" && (
+          <div style={{ flex: 1, minHeight: 0, background: WALL, display: "flex", flexDirection: "column", marginTop: -28, paddingTop: 28 }}>
+            <div className="zp-pages" ref={pagesRef} onScroll={(ev) => { const el = ev.currentTarget; setPage(Math.round(el.scrollLeft / Math.max(1, el.clientWidth))); }}>
+              {pages.map((list, pi) => (
+                <div key={pi} className="zp-scroll" style={{ padding: "14px 12px 4px", overflowY: "auto" }}>
+                  {pi === 0 && (() => {
+                    const today = arr<Shift>(snap.dayPlans[String(day)] ?? snap.plan);
+                    const mine = today.map((s) => ({ s, m: s.members.find((x) => x.employeeId === user.id) })).filter((x): x is { s: Shift; m: Member } => !!x.m);
+                    const inf = snap.info && snap.info.day === day ? snap.info.people[user.id] : undefined;
+                    const tillNow = !!inf?.till && snap.info?.hour === hour;
+                    const work = teamActions.filter((a) => a.by === user.id && a.day === day && VERIFIABLE.includes(a.type));
+                    const myStock = snap.stockTasks.filter((t) => t.employeeId === user.id);
+                    return (
+                      <>
+                        <div style={{ color: "#fff", padding: "2px 4px 12px", textShadow: "0 1px 4px rgba(0,0,0,.5)" }}>
+                          <div style={{ fontSize: 46, fontWeight: 300, lineHeight: 1 }}>{hm(clock)}</div>
+                          <div style={{ fontSize: 14, marginTop: 4 }}>{longDate}</div>
+                        </div>
+                        <button onClick={() => open("shifts")} style={{ display: "block", width: "100%", textAlign: "left", border: 0, borderRadius: 18, padding: 12, marginBottom: 12, background: "rgba(255,255,255,.93)", color: C.ink, fontFamily: "inherit", cursor: "pointer" }}>
+                          <div style={{ fontSize: 12, fontWeight: 800, color: C.blue }}>MOJE SMĚNA DNES</div>
+                          {mine.length === 0 ? <div style={{ fontSize: 15, marginTop: 3 }}>Dnes nemáš směnu.</div> : mine.map(({ s, m }) => (
+                            <div key={s.id} style={{ marginTop: 3, fontSize: 15 }}>
+                              <strong>{s.name} {m.from || s.start}–{m.to || s.end}</strong> · {m.position}
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 5 }}>
+                                {m.coversCash && m.position !== "Hlavní pokladní" && <Pill text="₭ ODBÍHÁŠ NA POKLADNU" bg="#dbeafe" fg="#1e3a8a" />}
+                                {m.fresh && <Pill text="❦ ČERSTVOST" bg="#dcfce7" fg="#14532d" />}
+                                {inf?.brk && <Pill text={`PAUZA ${inf.brk}`} bg="#e2e8f0" fg={C.ink} />}
+                                {tillNow && <Pill text="TEĎ JSI NA POKLADNĚ" bg="#fee2e2" fg="#7f1d1d" />}
+                              </div>
+                            </div>
+                          ))}
+                          {myStock.length > 0 && <div style={{ fontSize: 13, marginTop: 5, color: C.blue, fontWeight: 700 }}>Právě děláš: {myStock.map((t) => products.find((p) => p.id === t.productId)?.name || "zboží").join(", ")}</div>}
+                          <div style={{ fontSize: 12.5, color: C.sub, marginTop: 5 }}>Dnes {work.length} úkonů · {work.filter((a) => a.proof !== "none").length} doložených</div>
+                        </button>
+                        {seen.filter((n) => n.tone !== "blue").length > 0 && <button onClick={() => setShade(true)} style={{ width: "100%", border: 0, borderRadius: 14, padding: "9px 12px", marginBottom: 12, background: seen.some((n) => n.tone === "red") ? "#dc2626" : "#d97706", color: "#fff", fontFamily: "inherit", fontSize: 14.5, fontWeight: 800, textAlign: "left", cursor: "pointer" }}>{seen[0].icon} {seen[0].title}{seen.length > 1 ? ` a další (${seen.length - 1})` : ""}</button>}
+                      </>
+                    );
+                  })()}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gridRowGap: 16, gridColumnGap: 4, paddingTop: 4 }}>
+                    {list.map((m) => <AppIcon key={m.key} m={m} badge={badgeOf(m.key)} onOpen={() => open(m.key)} />)}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: "flex", justifyContent: "center", height: 26, alignItems: "center" }}>
+              {pages.map((_, i) => <button key={i} aria-label={`Stránka ${i + 1}`} onClick={() => { const el = pagesRef.current; if (el) el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" }); }} style={{ width: 30, height: 26, padding: 0, border: 0, background: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}><span style={{ width: i === page ? 20 : 8, height: 8, borderRadius: 4, background: i === page ? "#fff" : "rgba(255,255,255,.45)" }} /></button>)}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, dock.length)}, 1fr)`, background: "rgba(255,255,255,.14)", margin: "0 10px 10px", borderRadius: 24, padding: "10px 4px" }}>
+              {dock.map((m) => <AppIcon key={m.key} m={m} badge={badgeOf(m.key)} onOpen={() => open(m.key)} label={false} />)}
             </div>
           </div>
-          {screen === "home" ? (
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 8, marginTop: 4 }}>
-              <div>
-                <div style={{ fontSize: 12, opacity: 0.8 }}>Přihlášeno · {user.name}</div>
-                <div style={{ fontSize: 15, fontWeight: 800 }}>{STORE_LABEL} · {ROLE_LABEL[role]}</div>
-              </div>
-              <button onClick={() => { try { localStorage.removeItem(USER_KEY); } catch { /* nic */ } setUserId(null); }} style={{ background: "none", border: "1px solid rgba(255,255,255,.5)", color: "#fff", borderRadius: 8, minHeight: 40, padding: "0 12px", fontSize: 14, fontWeight: 700, fontFamily: "inherit" }}>Odhlásit</button>
-            </div>
-          ) : (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6 }}>
-              <button onClick={() => setScreen("home")} aria-label="Zpět na hlavní obrazovku" style={{ background: "rgba(255,255,255,.14)", border: "none", color: "#fff", borderRadius: 8, minWidth: 48, minHeight: 44, fontSize: 22, fontFamily: "inherit" }}>‹</button>
-              <div style={{ fontSize: 19, fontWeight: 800 }}>{mod ? mod.label : ""}</div>
-            </div>
-          )}
-        </div>
-
-        <div style={S.body}>
-          {screen === "home" && (
-            <>
-              <div style={{ fontSize: 24, fontWeight: 800, padding: "4px 2px" }}>{hour < 10 ? "Dobré ráno!" : hour < 18 ? "Dobrý den!" : "Dobrý večer!"}</div>
-              <div style={{ ...S.small, padding: "0 2px" }}>{dateOfDay(snap.start, day)} · {products.length} položek sortimentu</div>
-              {(() => {
-                const today = arr<Shift>(snap.dayPlans[String(day)] ?? snap.plan);
-                const mine = today.map((s) => ({ s, m: s.members.find((x) => x.employeeId === user.id) })).filter((x): x is { s: Shift; m: Member } => !!x.m);
-                const inf = snap.info && snap.info.day === day ? snap.info.people[user.id] : undefined;
-                const tillNow = !!inf?.till && snap.info?.hour === hour;
-                const work = teamActions.filter((a) => a.by === user.id && a.day === day && VERIFIABLE.includes(a.type));
-                const proven = work.filter((a) => a.proof !== "none").length;
-                const myStock = snap.stockTasks.filter((t) => t.employeeId === user.id);
-                return (
-                  <div style={{ ...S.card, borderColor: mine.length ? C.blue : C.line }}>
-                    <div style={S.h2}>Moje směna dnes</div>
-                    {mine.length === 0 ? <div style={S.small}>Dnes nemáš směnu.</div> : mine.map(({ s, m }) => (
-                      <div key={s.id} style={{ marginTop: 6, fontSize: 15 }}>
-                        <strong>{s.name} {m.from || s.start}–{m.to || s.end}</strong> · {m.position}
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-                          {m.coversCash && m.position !== "Hlavní pokladní" && <Pill text="₭ ODBÍHÁŠ NA POKLADNU" bg="#dbeafe" fg="#1e3a8a" />}
-                          {m.fresh && <Pill text="❦ ČERSTVOST" bg="#dcfce7" fg="#14532d" />}
-                          {inf?.brk && <Pill text={`PAUZA ${inf.brk}`} bg="#e2e8f0" fg={C.ink} />}
-                          {tillNow && <Pill text="TEĎ JSI NA POKLADNĚ" bg="#fee2e2" fg="#7f1d1d" />}
-                        </div>
-                      </div>
-                    ))}
-                    {myStock.length > 0 && <div style={{ ...S.small, marginTop: 8, color: C.blue, fontWeight: 700 }}>Právě děláš: {myStock.map((t) => products.find((p) => p.id === t.productId)?.name || "zboží").join(", ")}</div>}
-                    <div style={{ ...S.small, marginTop: 8 }}>Dnes {work.length} úkonů · {proven} doložených{work.length ? ` (${Math.round((proven / work.length) * 100)} %)` : ""}</div>
-                  </div>
-                );
-              })()}
-              {isLead(role) && (() => {
-                const n = products.filter((x) => x.shelfLife <= 30 && x.shelf > 0 && !x.promo && x.id !== "rescue-oz" && daysLeft(x, day) >= 0 && daysLeft(x, day) <= 1 && smartDisc(x, snap.sales, day, hour).pct > discPct(x)).length;
-                return n > 0 ? <button onClick={() => setScreen("expiry")} style={{ ...S.card, borderColor: C.amber, borderWidth: 2, textAlign: "left", fontFamily: "inherit", color: C.amber, fontWeight: 800, fontSize: 16, cursor: "pointer" }}>◷ K zlevnění ({n}) – končí dnes / zítra, sleva bez ztráty</button> : null;
-              })()}
-              {openRecalls > 0 && can(role, "recall") && (
-                <button onClick={() => setScreen("recall")} style={{ ...S.card, borderColor: C.red, borderWidth: 3, textAlign: "left", fontFamily: "inherit", color: C.red, fontWeight: 800, fontSize: 17, cursor: "pointer" }}>⚠ STAŽENÍ Z PRODEJE ({openRecalls}) – otevři a stáhni šarži</button>
-              )}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                {allowed.map((m) => (
-                  <button key={m.key} onClick={() => setScreen(m.key)} style={{ ...S.card, minHeight: 92, textAlign: "left", cursor: "pointer", fontFamily: "inherit", position: "relative", display: "flex", flexDirection: "column", justifyContent: "space-between", color: C.ink }}>
-                    <span style={{ fontSize: 26, color: C.blue, fontWeight: 800 }}>{m.icon}</span>
-                    <span style={{ fontSize: 16, fontWeight: 800 }}>{m.label}</span>
-                    {m.key === "recall" && openRecalls > 0 && <span style={{ position: "absolute", top: 8, right: 8, background: C.red, color: "#fff", borderRadius: 12, minWidth: 24, height: 24, fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{openRecalls}</span>}
-                    {m.key === "tasks" && myTasks > 0 && <span style={{ position: "absolute", top: 8, right: 8, background: C.red, color: "#fff", borderRadius: 12, minWidth: 24, height: 24, fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{myTasks}</span>}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          {screen !== "home" && !can(role, screen) && <Empty text="Na tuhle část nemáš oprávnění." />}
+        )}
+        {screen !== "home" && <div ref={scrollRef} className="zp-scroll" style={{ flex: 1, minHeight: 0, overflowY: "auto", background: C.bg }}><div style={S.body}>
+          {!can(role, screen) && <Empty text="Na tuhle část nemáš oprávnění." />}
           {screen === "scan" && can(role, "scan") && <ScanScreen ctx={ctx} />}
           {screen === "price" && can(role, "price") && <PriceScreen ctx={ctx} />}
           {screen === "labels" && can(role, "labels") && <LabelsScreen ctx={ctx} />}
@@ -2893,7 +3085,7 @@ export default function TerminalPage() {
           {screen === "pallets" && can(role, "pallets") && <PalletsScreen ctx={ctx} />}
           {screen === "recall" && can(role, "recall") && <RecallScreen ctx={ctx} />}
           {screen === "games" && can(role, "games") && <GamesScreen ctx={ctx} />}
-        </div>
+        </div></div>}
 
         {checkPop && (
           <div onClick={() => setCheckPop(null)} style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(15,23,42,.55)", zIndex: 70, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
@@ -2908,13 +3100,7 @@ export default function TerminalPage() {
             </div>
           </div>
         )}
-        {toast && (
-          <div style={{ position: "fixed", left: 0, right: 0, bottom: 14, display: "flex", justifyContent: "center", zIndex: 60, pointerEvents: "none" }}>
-            <div style={{ background: toast.tone === "ok" ? C.green : C.red, color: "#fff", fontSize: 17, fontWeight: 800, padding: "12px 18px", borderRadius: 12, maxWidth: 440 }}>{toast.text}</div>
-          </div>
-        )}
-      </div>
-    </div>
+    </>
   );
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
 import { STORE, STORES as STORE_PROFILES, keyFor, isGlobalKey, isActiveStoreKey, ACTIVE_STORE_KEY, syncTakenNames, freshName as uniqueName, WOMEN, MEN, SURNAMES } from "./stores";
@@ -17,9 +17,9 @@ import { EMPTY_FUN, isFun, CHALLENGES, FUN_BADGES, challengesFor, gradeOf, FunPa
 import type { FunState, ChallengeId, ShiftTask } from "./fun";
 import { CO_STATE_KEY, CO_SNAP_KEY, CO_ACT_KEY, CO_DEFAULT, isCoAction, CoPanel } from "./cohrac";
 import type { CoState, CoSnap, CoAction, CoMsg, CoHole } from "./cohrac";
-import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing } from "./StoreMap";
+import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, islandAutoBuild, islandScore, islandSalesFactor, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing, haccpSlot, mapScoTick, mapScoOffline, scoSum, scoLateShare, SCO_LIMIT, closeBad, mapCloseClean } from "./StoreMap";
 import type { HaccpRec } from "./StoreMap";
-import type { StoreLayout, MapState, MapWorker } from "./StoreMap";
+import type { StoreLayout, MapState, MapWorker, ScoAgg, CloseKey } from "./StoreMap";
 import { coReadMany, coAppendAction } from "./lucie/sync";
 import { coDiffPlans, coApplyItem, coPatchOf, coPatchApply, coPatchText, CO_SKIP, CO_LABELS } from "./cohrac";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./cohrac";
@@ -1822,6 +1822,19 @@ const PRINT_CSS = `
 .plp-toolbar button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 9px; padding: 7px 14px; border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; cursor: pointer; }
 .plp-toolbar button.go { background: #2563eb; border-color: #2563eb; }
 .plp-sheet { width: 277mm; min-height: 190mm; margin: 18px auto; background: #fff; padding: 9mm 10mm; box-shadow: 0 6px 24px rgba(16,24,40,.12); box-sizing: border-box; }
+.plp-fit { min-height: 0; padding: 0; width: 283mm; height: 196mm; overflow: hidden; position: relative; outline: 7mm solid #fff; margin: 32px auto 46px; }
+.plp-fit.a3 { width: 406mm; height: 283mm; }
+.plp-fit.flow { height: auto; overflow: visible; }
+.plp-fit .plp-head { padding-bottom: 4px; margin-bottom: 6px; }
+.plp-fit .plp-head h1 { font-size: 18px; }
+.plp-fit .sign { margin-top: 7mm; }
+.plp-fit th, .plp-fit td { padding: 2px 4px; }
+.plp-fit td.pos small { display: inline; margin-left: 4px; }
+.plp-fit .nm { line-height: 1.28; }
+.plp-fit .ppl:not(.month) td div { display: inline; margin-left: 3px; }
+.plp-fit .ppl:not(.month) td.sum small { display: inline !important; margin-left: 3px; }
+.plp tr { break-inside: avoid; page-break-inside: avoid; }
+.plp .shiftrow { break-after: avoid; page-break-after: avoid; }
 .plp-sheet + .plp-sheet { page-break-before: always; break-before: page; }
 .plp-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2.5px solid #111827; padding-bottom: 6px; margin-bottom: 8px; }
 .plp-head h1 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
@@ -1871,9 +1884,38 @@ const PRINT_CSS = `
   .plp { position: static; background: #fff; overflow: visible; }
   .plp-toolbar { display: none !important; }
   .plp-sheet { box-shadow: none; margin: 0; width: auto; min-height: 0; padding: 0; }
+  .plp-sheet.plp-fit { width: 283mm; height: 195mm; margin: 0; outline: 0; }
+  .plp-sheet.plp-fit.a3 { width: 406mm; height: 282mm; }
+  .plp-sheet.plp-fit.flow { height: auto; }
   .plp thead th, .plp .shiftrow td, .plp .code, .plp td.today, .plp .group td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 `;
+
+// List, který se sám zmenší tak, aby se celý rozpis vešel na jednu stránku (místo roztržení do dvou).
+// Kdyby měl být text už nečitelně malý, rozdělí se radši mezi řádky a hlavička tabulky se zopakuje.
+function FitSheet({ paper, children }: { paper: "A4" | "A3"; children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [flow, setFlow] = useState(false);
+  useLayoutEffect(() => {
+    const b = box.current, i = inner.current;
+    if (!b || !i) return;
+    const max = ((paper === "A3" ? 282 : 195) * 96) / 25.4 - 2;
+    const min = 0.5;
+    const high = (z: number) => { i.style.setProperty("zoom", String(z)); return i.parentElement!.offsetHeight; };
+    b.style.height = "auto";
+    let lo = min, hi = 1.25;
+    const tooMuch = high(min) > max;
+    if (!tooMuch) {
+      if (high(hi) <= max) lo = hi;
+      else for (let n = 0; n < 8; n++) { const mid = (lo + hi) / 2; if (high(mid) <= max) lo = mid; else hi = mid; }
+    } else lo = 0.7;
+    high(lo);
+    b.style.height = "";
+    if (tooMuch !== flow) setFlow(tooMuch);
+  });
+  return <div ref={box} className={`plp-sheet plp-fit ${paper === "A3" ? "a3" : ""} ${flow ? "flow" : ""}`}><div><div ref={inner}>{children}</div></div></div>;
+}
 
 function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staffOf, allEmployees, dateOf, day, onClose, lastDay, limitOf }: {
   limitOf?: (e: Employee) => ReturnType<typeof brigLimit>; // čerpání limitu DPP / DPČ (odpracováno)
@@ -1890,6 +1932,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
   onClose: () => void;
 }) {
   const [showPeople, setShowPeople] = useState(true);
+  const [paper, setPaper] = useState<"A4" | "A3">("A4");
   // Týden = rozpis po směnách a pozicích; Měsíc = rozpis po lidech na celý měsíc (řádky lidé, sloupce dny).
   const [mode, setMode] = useState<"week" | "month">("week");
   const monthDays = Array.from({ length: Math.max(1, Math.min(31, lastDay - start + 1)) }, (_, i) => start + i);
@@ -1916,7 +1959,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
       out.push(`◎${tr ? ` ${tr.name.split(" ").slice(-1)[0]}` : ""}`);
     }
     if (allEmployees.some((t) => t.onboarding && t.onboarding.doneDay == null && t.onboarding.trainerId === e.id && d >= t.onboarding.startDay && d < t.onboarding.startDay + obDays(t.onboarding))) out.push("T");
-    if (e.guestOf) out.push(`⇄ ${e.guestOf.replace("Prodejna ", "")}`);
+    if (e.external) out.push("EXT"); else if (e.guestOf) out.push(`⇄ ${e.guestOf.replace("Prodejna ", "")}`);
     return out.join(" ");
   };
 
@@ -1954,6 +1997,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
   return createPortal(
     <div className="plp">
       <style>{PRINT_CSS}</style>
+      {paper === "A3" && <style>{"@media print { @page { size: A3 landscape; margin: 7mm; } }"}</style>}
       <div className="plp-toolbar">
         <strong>🖨 Tisk plánu směn <small style={{ fontWeight: 400, color: "#12b76a" }} title="Změny z této i jiných otevřených karet se propisují hned">● živě</small></strong>
         <label>Od dne
@@ -1965,6 +2009,12 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           <select value={mode} onChange={(e) => setMode(e.target.value as "week" | "month")}>
             <option value="week">Týden (7 dní)</option>
             <option value="month">Měsíc ({monthDays.length} dní)</option>
+          </select>
+        </label>
+        <label>Papír
+          <select value={paper} onChange={(e) => setPaper(e.target.value as "A4" | "A3")}>
+            <option value="A4">A4 na šířku</option>
+            <option value="A3">A3 na šířku (větší písmo na nástěnku)</option>
           </select>
         </label>
         {mode === "week" && <label><input type="checkbox" checked={showPeople} onChange={(e) => setShowPeople(e.target.checked)} /> 2. strana: přehled po lidech</label>}
@@ -1989,7 +2039,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
         const shiftNames: string[] = [];
         monthDays.forEach((d) => planOf(d).forEach((s) => { if (!shiftNames.includes(s.name)) shiftNames.push(s.name); }));
         return (
-          <div className="plp-sheet">
+          <FitSheet paper={paper}>
             <Head title="Plán směn – měsíční rozpis" />
             <table className="ppl month">
               <thead>
@@ -2048,13 +2098,13 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
               <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>MP</b> manažer prodejny · <b>ZMP</b> zástupce manažera · <b>VS</b> vedoucí směny · <b>ZVS</b> zástupce vedoucího</span><span><b>z …</b> u hodin = fond podle úvazku (úvazek × týdny v měsíci), červeně = nad úvazek</span>
             </div>
             <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
-          </div>
+          </FitSheet>
         );
       })()}
       {mode === "week" && (
         <>
       {/* Strana 1: rozpis po směnách a pozicích */}
-      <div className="plp-sheet">
+      <FitSheet paper={paper}>
         <Head title="Plán směn – rozpis pozic" />
         <table>
           <thead>
@@ -2101,7 +2151,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                               </span>
                             );
                           })}
-                          {Array.from({ length: Math.max(0, need - present) }, (_, i) => <span key={`g${i}`} className="gap">chybí</span>)}
+                          {need > present && <span className="gap">chybí{need - present > 1 ? ` ${need - present}×` : ""}</span>}
                         </td>
                       );
                     })}
@@ -2118,15 +2168,16 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           <span><b>T</b> trenér – ten den zaučuje</span>
           <span><b>(B)</b> brigádník</span>
           <span><b>⇄</b> půjčený z jiné prodejny</span>
+          <span><b>EXT</b> externista</span>
           <span><b>☐ chybí</b> neobsazené místo</span>
           <span><s>přeškrtnuté</s> nepřítomen (dovolená, nemoc…)</span>
         </div>
         <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
-      </div>
+      </FitSheet>
 
       {/* Strana 2: kdo kdy jde */}
       {showPeople && (
-        <div className="plp-sheet">
+        <FitSheet paper={paper}>
           <Head title="Plán směn – přehled po zaměstnancích" />
           <table className="ppl">
             <thead>
@@ -2176,7 +2227,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span>
           </div>
           <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
-        </div>
+        </FitSheet>
       )}
         </>
       )}
@@ -16732,7 +16783,8 @@ const runInspection = (kind: InspKind, c: InspCtx): { insp: Inspection; disc?: {
 };
 
 /* ---------- Předávka směny ---------- */
-type Handover = { id: string; day: number; at: string; from: string; to: string; toDay: number; author: string; auto: string[]; note?: string; ackBy?: string; ackAt?: string };
+type ReadyItem = { label: string; ok: boolean; note?: string }; // kontrola prodejny před ranní (odpolední → ranní)
+type Handover = { ready?: ReadyItem[]; id: string; day: number; at: string; from: string; to: string; toDay: number; author: string; auto: string[]; note?: string; ackBy?: string; ackAt?: string };
 
 /* ---------- Uzávěrka měsíce (podklady pro mzdy) ---------- */
 type MonthClose = { month: number; day: number; time: string; rows: PayRow[]; total: number; late?: boolean };
@@ -16763,7 +16815,7 @@ const keepDays = <T,>(rec: Record<string, T> | undefined, fromDay: number): Reco
   Object.fromEntries(Object.entries(rec ?? {}).filter(([k]) => Number(k) >= fromDay));
 
 /* ---------- Obrazovky: stránka Provoz ---------- */
-const OPS_TABS = ["Pokladny a fronty", "Předávka směny", "Kontroly", "Uzávěrka měsíce"] as const;
+const OPS_TABS = ["Pokladny a fronty", "Doběh na SCO", "Předávka směny", "Kontroly", "Uzávěrka měsíce"] as const;
 type OpsTab = (typeof OPS_TABS)[number];
 const opsHead = { display: "grid", gap: 10, padding: "8px 10px", background: "#f8fafc", fontSize: 11, fontWeight: 700, letterSpacing: ".4px", color: "#5b6676" } as const;
 const opsLine = { display: "grid", gap: 10, alignItems: "center", padding: "8px 10px", borderTop: "1px solid #edf0f4", fontSize: 13 } as const;
@@ -16839,6 +16891,88 @@ function MonthPrint({ mc, dateOf, onClose }: { mc: { month: number; rows: PayRow
       </div>
     </div>,
     document.body
+  );
+}
+
+/* ---------- Doběh na SCO: statistika samoobslužných pokladen ---------- */
+function ScoPage({ map, day, dateOf, nameOf, nowMs, onOpenMap }: { map: MapState; day: number; dateOf: (d: number) => string; nameOf: (id: string) => string; nowMs: number; onOpenMap: () => void }) {
+  const [span, setSpan] = useState<1 | 7 | 30>(7);
+  const days = map.scoDays ?? {};
+  const keys = Object.keys(days).map(Number).filter((d) => d > day - span && d <= day);
+  const all = scoSum(keys.flatMap((d) => Object.values(days[String(d)])));
+  const today = scoSum(Object.values(days[String(day)] ?? {}));
+  const pct = (a: ScoAgg) => (a.n ? Math.round((a.ok / a.n) * 100) : 0);
+  const col = (n: number) => (n >= 85 ? "#16743a" : n >= 70 ? "#a15c07" : "#b42318");
+  const people = new Map<string, ScoAgg[]>();
+  keys.forEach((d) => Object.entries(days[String(d)]).forEach(([id, a]) => people.set(id, [...(people.get(id) ?? []), a])));
+  const rows = [...people.entries()].map(([id, l]) => ({ id, a: scoSum(l) })).sort((x, y) => Number(!x.id) - Number(!y.id) || y.a.n - x.a.n);
+  const last = Array.from({ length: 14 }, (_, i) => day - 13 + i).filter((d) => d > 0).map((d) => ({ d, a: scoSum(Object.values(days[String(d)] ?? {})) }));
+  const box = (label: string, value: string, sub: string, color = "#101828") => (
+    <div style={{ flex: "1 1 170px", border: "1px solid #e5e9ef", borderRadius: 10, padding: "10px 14px", background: "#fff" }}>
+      <span style={{ fontSize: 12, color: "#5b6676", fontWeight: 700 }}>{label}</span>
+      <strong style={{ display: "block", fontSize: 26, color }}>{value}</strong>
+      <span style={{ fontSize: 12, color: "#5b6676" }}>{sub}</span>
+    </div>
+  );
+  const cols = "minmax(0, 2fr) 70px minmax(120px, 1.4fr) 80px 90px 90px";
+  return (
+    <>
+      <div className="panel subpage-panel">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+          {box("DNES DO 30 S", today.n ? `${pct(today)} %` : "—", today.n ? `${today.ok} z ${today.n} problémů` : "zatím nic nepípalo", today.n ? col(pct(today)) : undefined)}
+          {box("PRŮMĚRNÝ DOBĚH DNES", today.n ? `${Math.round(today.sum / today.n)} s` : "—", `limit ${SCO_LIMIT} s od pípnutí`, today.n ? (today.sum / today.n <= SCO_LIMIT ? "#16743a" : "#b42318") : undefined)}
+          {box("NEJHORŠÍ DNES", today.n ? `${today.worst} s` : "—", "nejdéle čekající zákazník")}
+          {box("ČEKÁ TEĎ", String(map.sco.length), map.sco.length ? map.sco.map((x) => `${x.text} (${Math.max(0, Math.round((nowMs - x.since) / 1000))} s)`).join(" · ") : "nic nepípá", map.sco.some((x) => nowMs - x.since > SCO_LIMIT * 1000) ? "#b42318" : undefined)}
+        </div>
+        {map.sco.length > 0 && <button className="skip-button" style={{ marginTop: 10 }} onClick={onOpenMap}>Otevřít mapu a někoho poslat</button>}
+      </div>
+      <div className="panel subpage-panel">
+        <div className="panel-heading">
+          <div><h2>Kdo jak dobíhá</h2><p>Na samoobsluhu dobíhá Attendant, i když zrovna doplňuje. Když má pauzu nebo na směně není, jde někdo jiný (ve sloupci Náhradník). Nestíhání prodlužuje fronty a zvyšuje riziko krádeže.</p></div>
+          <select value={span} onChange={(ev) => setSpan(Number(ev.target.value) as 1 | 7 | 30)} aria-label="Období" style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 8, padding: "6px 8px", background: "#fff" }}>
+            <option value={1}>Dnes</option><option value={7}>7 dní</option><option value={30}>30 dní</option>
+          </select>
+        </div>
+        {!rows.length ? <div className="empty-employees">V tomhle období ještě nic nepípalo. Statistika se plní během otevírací doby.</div> : (
+          <div style={{ overflowX: "auto" }}><div style={{ minWidth: 640 }}>
+            <div style={{ ...opsHead, gridTemplateColumns: cols }}><span>ZAMĚSTNANEC</span><span>DOBĚHŮ</span><span>DO 30 S</span><span>PRŮMĚR</span><span>NEJHORŠÍ</span><span>NÁHRADNÍK</span></div>
+            {rows.map(({ id, a }) => (
+              <div key={id || "nikdo"} style={{ ...opsLine, gridTemplateColumns: cols, background: id ? undefined : "#fff5f4" }}>
+                <strong>{id ? nameOf(id) : "Nikdo nepřišel – zákazník odešel"}</strong><span>{a.n}</span>
+                {id ? <span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ flex: 1, height: 7, borderRadius: 4, background: "#eef0f3", overflow: "hidden" }}><span style={{ display: "block", width: `${pct(a)}%`, height: 7, background: col(pct(a)) }} /></span><b style={{ color: col(pct(a)), width: 44, textAlign: "right" }}>{pct(a)} %</b></span> : <span>—</span>}
+                <span>{id ? `${Math.round(a.sum / a.n)} s` : "—"}</span><span>{id ? `${a.worst} s` : "—"}</span><span>{a.sub ? `${a.sub}×` : "—"}</span>
+              </div>
+            ))}
+            <div style={{ ...opsLine, gridTemplateColumns: cols, fontWeight: 700, background: "#f8fafc" }}><span>Celkem</span><span>{all.n}</span><span style={{ color: col(pct(all)), textAlign: "right" }}>{pct(all)} %</span><span>{Math.round(all.sum / Math.max(1, all.n))} s</span><span>{all.worst} s</span><span>{all.sub ? `${all.sub}×` : "—"}</span></div>
+          </div></div>
+        )}
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
+        <div className="panel subpage-panel" style={{ flex: "1 1 360px" }}>
+          <div className="panel-heading"><div><h2>Posledních 14 dní</h2><p>Podíl problémů vyřešených do 30 s. Cíl je 85 %.</p></div></div>
+          <div style={{ position: "relative", display: "flex", alignItems: "flex-end", gap: 5, height: 130 }}>
+            <span aria-hidden="true" style={{ position: "absolute", left: 0, right: 0, bottom: 18 + 0.85 * 94, borderTop: "1px dashed #98a2b3" }} />
+            {last.map(({ d, a }) => (
+              <div key={d} title={a.n ? `${dateOf(d)}: ${pct(a)} % z ${a.n}` : `${dateOf(d)}: bez dat`} style={{ flex: 1, textAlign: "center", fontSize: 10, color: "#5b6676" }}>
+                <div style={{ fontWeight: 700, color: a.n ? col(pct(a)) : "#98a2b3" }}>{a.n ? pct(a) : ""}</div>
+                <div style={{ height: a.n ? Math.max(3, (pct(a) / 100) * 94) : 3, borderRadius: "4px 4px 0 0", background: a.n ? col(pct(a)) : "#e4e7ec" }} />
+                <div style={{ height: 18, lineHeight: "18px" }}>{dateOf(d).split(".")[0]}.</div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="panel subpage-panel" style={{ flex: "1 1 360px" }}>
+          <div className="panel-heading"><div><h2>Poslední doběhy</h2></div></div>
+          {!(map.scoLog ?? []).length && <div className="empty-employees">Zatím nic.</div>}
+          {(map.scoLog ?? []).slice(0, 12).map((x) => (
+            <div key={x.id} style={{ display: "flex", gap: 10, justifyContent: "space-between", fontSize: 13, padding: "6px 0", borderTop: "1px solid #edf0f4" }}>
+              <span>{x.text}<span style={{ display: "block", fontSize: 12, color: "#5b6676" }}>{new Date(x.at).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })} · {x.by ? nameOf(x.by) : "nikdo nepřišel"}{x.sub ? " (náhradník)" : ""}</span></span>
+              <strong style={{ color: x.by && x.sec <= SCO_LIMIT ? "#16743a" : "#b42318", whiteSpace: "nowrap" }}>{x.by ? `${x.sec} s` : "odešel"}</strong>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -17004,6 +17138,17 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
                   ? <span style={{ fontSize: 13, color: "#16743a", fontWeight: 700 }}>✓ Převzal(a) {x.ackBy}{x.ackAt ? ` · ${x.ackAt}` : ""}</span>
                   : <button className="start-button" onClick={() => onAck(x.id)}>Potvrdit převzetí</button>}
               </div>
+              {x.ready && (() => {
+                const okN = x.ready.filter((r) => r.ok).length, full = okN === x.ready.length;
+                return (
+                  <div style={{ padding: "10px 12px 4px" }}>
+                    <strong style={{ fontSize: 13, color: full ? "#16743a" : "#b42318" }}>{full ? "✓ Prodejna uklizená a připravená na ranní" : `Připraveno na ranní: ${okN} z ${x.ready.length}`}</strong>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                      {x.ready.map((r) => <span key={r.label} title={r.note} style={{ fontSize: 12, fontWeight: 600, padding: "3px 9px", borderRadius: 20, background: r.ok ? "#e8f7ed" : "#feeceb", color: r.ok ? "#16743a" : "#b42318" }}>{r.ok ? "✓" : "✕"} {r.label}</span>)}
+                    </div>
+                  </div>
+                );
+              })()}
               <ul style={{ margin: 0, padding: "10px 12px 4px 32px", fontSize: 13, color: "#344054" }}>
                 {x.auto.length ? x.auto.map((t) => <li key={t} style={{ marginBottom: 4 }}>{t}</li>) : <li>Bez problémů, nic nezůstává.</li>}
               </ul>
@@ -19064,7 +19209,7 @@ const mgTab = (t: MgmtTab, label: string = t): NavTab => ({ label, page: "Říze
 const ofTab = (t: OfficeTab, label: string = t): NavTab => ({ label, page: "Kancelář", office: t });
 const NAV_GROUPS: NavGroup[] = [
   { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Případy", page: "Případy" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }] },
-  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
+  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Doběh na SCO", page: "Provoz", ops: "Doběh na SCO" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, { label: "Slevy", page: "Slevy" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
@@ -19111,7 +19256,8 @@ const TAB_DESC: Record<string, string> = {
   "Porada vedoucích": "Porada s vedoucími – úkoly, které opravdu udělají.",
   "Přecenění": "Přecenění od centrály a výměna cenovek.",
   "Pokladny a fronty": "Otevřené pokladny, fronty a uzávěrka pokladen.",
-  "Předávka směny": "Předávka mezi ranní a odpolední směnou.",
+  "Doběh na SCO": "Jak rychle Attendant (nebo náhradník) vyřeší problém na samoobslužné pokladně. Limit je 30 sekund od pípnutí.",
+  "Předávka směny": "Předávka mezi ranní a odpolední směnou. Odpolední předává ráno prodejnu uklizenou a připravenou.",
   "Kontroly": "Kontroly zvenku – audit, ČOI, hygiena, kontrolní nákupy.",
 };
 const SETTINGS_GROUP: NavGroup = { icon: "⚙", label: "Nastavení", tabs: [{ label: "Nastavení", page: "Nastavení" }] };
@@ -19686,6 +19832,8 @@ function Game() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tillKey, day, hour]);
+  // Teploty: od 8:00 (ráno) a od 18:00 (večer) Zebra hlásí chybějící zápis, dokud ho někdo neudělá.
+  const tempMiss = (hour >= 8 && hour < 14 || hour >= 18 && hour < 22) && HACCP_UNITS.some((u) => !(mapState.haccp?.[String(day)] ?? []).some((r) => r.unit === u.id && r.slot === haccpSlot(hour)));
   const handOpen = (ops.hand ?? []).filter((x) => !x.ackBy && x.day >= day - 1).length;
   const curMonth = monthOf(day);
   const monthCloseDue = !(ops.months ?? []).some((x) => x.month === curMonth) && day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM;
@@ -22578,7 +22726,7 @@ function Game() {
     {
       const nowT = Date.now() + devOffset();
       const stale = mapState.dirt.filter((x) => nowT - x.since > 45 * 60000 && !mapState.jobs.some((j) => j.target === x.id));
-      const scoWait = mapState.sco.filter((x) => nowT - x.since > 30 * 60000 && !mapState.jobs.some((j) => j.target === x.id));
+      const scoWait = mapState.sco.filter((x) => nowT - x.since > 3 * 60000 && !mapState.jobs.some((j) => j.target === x.id));
       const fullBag = mapState.bottles >= 100 && !mapState.jobs.some((j) => j.kind === "bottles");
       const who = depOn ?? LEADERS.map((l) => l.id).find((id) => chatOnDuty(id)) ?? null;
       if (who && stale.length + scoWait.length + (fullBag ? 1 : 0) >= 2) {
@@ -23836,7 +23984,8 @@ function Game() {
   const visitGo = (kind: VisitKind) => {
     if (kind === "korektury") { setActivePage("Plán směn"); setShiftView("fix"); }
     else if (kind === "fronta") { setOpsTab("Pokladny a fronty"); setActivePage("Provoz"); }
-    else if (kind === "zavada" || kind === "haccp") setActivePage("Obchod");
+    else if (kind === "haccp") { setNotice("Teploty se zapisují v Zebře → Teploty HACCP."); window.open("/terminal", "_blank"); }
+    else if (kind === "zavada") setActivePage("Obchod");
     else setActivePage("Zásoby a zboží");
   };
 
@@ -26075,9 +26224,18 @@ function Game() {
   mapEventRef.current = (icon, title, text) => addEvent(icon, "green", title, text);
   // Pro automatiku mapy: kdo je na směně, kdo už něco dělá a jestli je automatika zapnutá (plní se níž, po výpočtu mapWorkers).
   const mapAutoRef = useRef<{ on: boolean; workers: MapWorker[]; busy: string[]; nowMin: number }>({ on: false, workers: [], busy: [], nowMin: 0 });
+  const mapScoRef = useRef({ layout: storeLayout, day, traffic: 0, intensity: 2 as 1 | 2 | 3 });
+  mapScoRef.current = { layout: storeLayout, day, traffic: mapTraffic(day, hour), intensity: ({ ...DEFAULT_AUTO, ...autoSettings }).intensity };
   useEffect(() => {
     if (!mapStateReady) return;
     const id = window.setInterval(() => {
+      // Samoobsluha pípne každých pár minut (i když mapa není otevřená).
+      const sp = mapScoRef.current;
+      const beeped = mapScoTick(mapLive.current, sp.layout, sp.day, Date.now() + devOffset(), sp.traffic, sp.intensity);
+      if (beeped !== mapLive.current) {
+        mapLive.current = beeped;
+        setMapState((x) => ({ ...x, sco: beeped.sco, scoNext: beeped.scoNext, scoDays: beeped.scoDays, scoLog: beeped.scoLog }));
+      }
       // Automatika: volní lidé si sami vezmou problémy z mapy.
       const a = mapAutoRef.current;
       if (a.on && a.workers.length) {
@@ -26092,13 +26250,15 @@ function Game() {
       const due = mapJobsDue(s, Date.now() + devOffset());
       if (!due.length) return;
       due.forEach((j) => {
+        if (j.kind === "sco") return; // doběhy na SCO mají vlastní statistiku (Obchod → Doběh na SCO), do událostí nechodí
         const t = mapJobText(j, s);
         if (j.employeeId) mapLogRef.current(j.employeeId, `${t.title} – ${t.text}`);
         mapEventRef.current(t.icon, t.title, j.employeeId ? `${nameOfRef.current(j.employeeId)} · ${t.text}` : t.text);
       });
       const ids = due.map((j) => j.id);
-      mapLive.current = mapFinishJobs(s, ids);
-      setMapState((x) => mapFinishJobs(x, ids));
+      const dn = mapScoRef.current.day;
+      mapLive.current = mapFinishJobs(s, ids, dn);
+      setMapState((x) => mapFinishJobs(x, ids, dn));
     }, 2000);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -27430,6 +27590,9 @@ function Game() {
     const news: GameEvent[] = [];
     const woNew: WriteOffRec[] = [];
     let promoSeen = cur.promoSent;
+    const closeDone: CloseKey[] = []; // co odpolední uklidila před předávkou (smaže se z mapy)
+    const closeXp: { pts: number; text: string }[] = [];
+    const scoOff: { day: number; traffic: number; att: string | null; others: string[] }[] = []; // samoobsluha v hodinách, kdy hra nebyla otevřená
     const haccpNew: { day: number; recs: HaccpRec[] }[] = []; // zápisy do deníku teplot ze simulace
     const salesNew: ProdSales = {}; // prodané kusy po dnech (pro historii položky v terminálu)
     let labelsNext: Labels = cur.labels; // cenovky (mění lidé ze směny)
@@ -27627,7 +27790,8 @@ function Game() {
           const emp = { ...td.emp };
           tillNow.ids.forEach((id) => { emp[id] = (emp[id] ?? 0) + 1; });
           const lost = queueCap < 1 ? (storeRevenue * (1 - queueCap)) / queueCap : 0;
-          const rec: TillHour = { h, need: tillNow.need, open: tillNow.open, queue: tillNow.queue, wait: tillNow.wait, names: tillNow.names, ids: tillNow.ids, ...(tillNow.brk ? { brk: tillNow.brk } : {}) };
+          const scoQ = Math.round(scoLateShare(mapLive.current, dh) * 4); // kdo nechce čekat na samoobsluze, jde na pokladnu
+          const rec: TillHour = { h, need: tillNow.need, open: tillNow.open, queue: tillNow.queue + scoQ, wait: tillNow.wait + scoQ, names: tillNow.names, ids: tillNow.ids, ...(tillNow.brk ? { brk: tillNow.brk } : {}) };
           O = { ...O, tills: { ...keepDays(O.tills, dh - 6), [key]: { hours: [...td.hours.filter((x) => x.h !== h), rec], emp, lost: Math.round(td.lost + lost) } }, till: { ...rec, day: dh } };
           const prevH = td.hours.find((x) => x.h === h - 1);
           if (tillNow.open < tillNow.need && (!prevH || prevH.open >= prevH.need)) {
@@ -27646,9 +27810,14 @@ function Game() {
       }
       // Cenovky: přepisují se samy podle aktuální ceny (není potřeba je měnit ručně).
       prods.forEach((p) => { if (tagOf(labelsNext, p) !== "ok") { const v = effPrice(p); labelsNext = { ...labelsNext, [p.id]: v }; labelFix[p.id] = v; } });
+      if (away && duty.length && isOpenHour(h - 1) && !seasonOf(dh)?.closed) {
+        const onFloor = duty.filter(({ x }) => x.position !== "Hlavní pokladní" && !isLeadPos(x.position));
+        scoOff.push({ day: dh, traffic: TILL_TRAFFIC[h - 1] ?? 0.8, att: duty.find(({ x }) => x.position === "Attendant")?.x.employeeId ?? null, others: onFloor.filter(({ x }) => x.position !== "Attendant").map(({ x }) => x.employeeId) });
+      }
+      const scoLate = scoLateShare(mapLive.current, dh); // pomalý doběh na SCO = delší fronty a víc krádeží
       // Krádeže: občas někdo něco ukradne (hlavně alkohol, drogerie, sladkosti a dražší akční zboží).
       // Většinu nikdo nevidí – ukáže se až jako manko při inventuře. Attendant na ploše zloděje chytí častěji.
-      if (isOpenHour(h - 1) && !seasonOf(dh)?.closed && chance(0.045 * k * (TILL_TRAFFIC[h - 1] ?? 0.8))) {
+      if (isOpenHour(h - 1) && !seasonOf(dh)?.closed && chance(0.045 * k * (1 + scoLate) * (TILL_TRAFFIC[h - 1] ?? 0.8))) {
         const hot = prods.filter((p) => p.shelf > 0 && !p.rescue && (/piv|vín|víno|sekt|rum|vodk|alko/i.test(p.name) || p.category === "Drogerie" || p.category === "Sladké a slané" || (p.promo && p.price >= 150)));
         if (hot.length) {
           const p = pick(hot);
@@ -28133,7 +28302,9 @@ function Game() {
           const outNo = prods.filter((p) => !p.rescue && !p.promo && p.shelf === 0 && p.warehouse === 0);
           const outYes = prods.filter((p) => !p.rescue && p.shelf === 0 && p.warehouse > 0);
           if (expired.length) lines.push(`Prošlé na regálu – vyřadit: ${nm(expired)}`);
-          if (outYes.length) lines.push(`Prázdné regály, zboží je ve skladu – doplnit: ${nm(outYes)}`);
+          // Večer je pekárna prázdná schválně (peče se až ráno), do „nedoplněno“ se přes noc nepočítá.
+          const outFill = sameDay ? outYes : outYes.filter((p) => !isPecivo(p));
+          if (outFill.length) lines.push(`Prázdné regály, zboží je ve skladu – doplnit: ${nm(outFill)}`);
           if (outNo.length) lines.push(`Došlo a není ve skladu – objednat: ${nm(outNo)}`);
           const sick = team.filter((e) => e.status === "Nemoc" && planFor(dh).some((x) => x.members.some((m) => m.employeeId === e.id)));
           if (sick.length) lines.push(`Nemocní dnes: ${sick.map((e) => e.name).join(", ")}`);
@@ -28141,7 +28312,7 @@ function Game() {
           const missH = td ? td.hours.filter((x) => x.open < x.need).length : 0;
           if (missH) lines.push(`Fronty u pokladen: ${missH} h chyběla otevřená pokladna${td && td.lost ? ` (odešli zákazníci za ${money(td.lost)})` : ""} – na další směně víc lidí s ₭`);
           const bdNow = O.bake?.[String(dh)];
-          if (bdNow) {
+          if (bdNow && sameDay) {
             const behind = prods.filter((p) => isBake(p) && bdNow.trays[p.id] != null && bakeTargetBy(bdNow.trays[p.id], trayOf(p), h) - (bdNow.done[p.id] ?? 0) >= trayOf(p));
             if (behind.length) lines.push(`Pečení za plánem: ${nm(behind)}`);
           }
@@ -28150,7 +28321,43 @@ function Game() {
           if (rs && rs.bags > rs.sold) lines.push(`Tašky s ovocem a zeleninou: zbývá ${rs.bags - rs.sold} z ${rs.bags}`);
           const openMails = mailList.filter((m) => !m.sent && !m.archived && m.status !== "Vyřešený" && m.needsAction).length;
           if (openMails) lines.push(`Nevyřízené e-maily: ${openMails}`);
-          const ho: Handover = { id: crypto.randomUUID(), day: dh, at: s.end, from: s.name, to: next.name, toDay: sameDay ? dh : dh + 1, author, auto: lines };
+          // Odpolední → ranní: prodejna musí být perfektně uklizená a všechno připravené. Co směna nestihne, jde do předávky i se jménem.
+          let ready: ReadyItem[] | undefined;
+          if (!sameDay) {
+            const crew = s.members.filter((x) => isPresent(byId.get(x.employeeId)));
+            const baker = crew.some((x) => x.position === "Pekař");
+            const pDo = S.mapAuto === false ? 0 : Math.min(0.97, 0.35 + crew.length * 0.07 + (baker ? 0.08 : 0)); // víc lidí = víc se stihne
+            const M0 = mapLive.current;
+            const did: CloseKey[] = [];
+            const clean = (key: CloseKey, label: string, note: string): ReadyItem => {
+              if (!closeBad(M0, key)) return { label, ok: true };
+              if (crew.length && chance(pDo)) { did.push(key); return { label, ok: true }; }
+              return { label, ok: false, note };
+            };
+            const palNow = O.pal?.pallets ?? [];
+            const nextPromo = isPromoDay(dh + 1);
+            const hc = [...(M0.haccp?.[String(dh)] ?? []), ...haccpNew.filter((x) => x.day === dh).flatMap((x) => x.recs)];
+            ready = [
+              clean("podlaha", "Podlaha vytřená", "na prodejně zůstala špína na zemi"),
+              clean("lahve", "Výkup lahví a pás", "lahve nejsou seskládané do přepravek"),
+              clean("vestibul", "Vestibul, koše a vozíky", "koše a vestibul neuklizené"),
+              clean("pucka", "Pucka vylitá a nabitá", "pucka má špinavou vodu nebo vybitou baterii"),
+              { label: "Pekárna uklizená", ok: !(O.bakeMess ?? []).length, note: "v pekárně zůstal nepořádek" },
+              { label: "Rozmraz na ráno", ok: crew.length > 0 && chance(baker ? 0.96 : 0.75), note: "není nachystaný rozmraz a chleby na ranní pečení" },
+              { label: "Regály doplněné", ok: outFill.length <= 3, note: `prázdná místa, i když je zboží vzadu (${outFill.length})` },
+              { label: "Palety a aptzas", ok: !palNow.some((x) => x.stage === "nová" || x.stage === "aptzas"), note: "ve skladu zůstaly nezpracované palety nebo aptzas" },
+              { label: "Teploty zapsané", ok: !Object.keys(M0.haccp ?? {}).length || HACCP_UNITS.every((u) => hc.some((r) => r.unit === u.id && r.slot === "večer")), note: "chybí večerní zápis teplot" },
+              ...(nextPromo ? [{ label: "Místo na akční zboží", ok: crew.length > 0 && chance(pDo), note: "zítra je akční den a ostrov není připravený" }] : []),
+            ];
+            const bad = ready.filter((r) => !r.ok);
+            bad.forEach((r) => lines.push(`Nepřipraveno na ranní – ${r.note ?? r.label}`));
+            if (did.length) closeDone.push(...did);
+            const pts = bad.length === 0 ? 4 : bad.length >= 4 ? -3 : 0;
+            if (pts) closeXp.push({ pts, text: pts > 0 ? "Prodejna předaná ranní v perfektním stavu" : `Ranní přišla do neuklizené prodejny (${bad.length} věcí)` });
+            ev(bad.length ? "🧹" : "✨", bad.length >= 3 ? "red" : bad.length ? "gold" : "green", bad.length ? `Na ranní není připraveno: ${bad.length} ${czPlural(bad.length, "věc", "věci", "věcí")}` : "Uklizeno a připraveno na ranní",
+              `${author === "—" ? s.name : `${s.name} · ${author}`}${bad.length ? ` · ${bad.map((r) => r.label.toLowerCase()).join(", ")}` : ""}`, t);
+          }
+          const ho: Handover = { id: crypto.randomUUID(), day: dh, at: s.end, from: s.name, to: next.name, toDay: sameDay ? dh : dh + 1, author, auto: lines, ...(ready ? { ready } : {}) };
           O = { ...O, hand: [ho, ...(O.hand ?? [])].slice(0, 60) };
           if (authorM) simNew.push(simAct(byId.get(authorM.employeeId), dh, end - 5, "handover", "none", { note: `${s.name} → ${next.name}: ${lines.length ? lines.slice(0, 3).join(" · ") : "bez problémů"}` }));
           ev("✎", "gold", `Předávka směny: ${s.name} → ${next.name}`, `${author === "—" ? "Na směně nebyl vedoucí – předvyplnil systém" : `Zapsal(a) ${author}`} · ${lines.length ? `${lines.length} ${czPlural(lines.length, "bod", "body", "bodů")}` : "bez problémů"} – Provoz → Předávka`, t);
@@ -29088,6 +29295,9 @@ function Game() {
     if (woNew.length) setWriteoffs((list) => [...woNew.reverse(), ...list].slice(0, 3000));
     if (promoSeen !== cur.promoSent) setPromoSent(promoSeen.slice(-600));
     if (Object.keys(labelFix).length) setLabels((l) => ({ ...l, ...labelFix }));
+    if (closeDone.length) setMapState((x) => mapCloseClean(x, closeDone));
+    if (closeXp.length) setMgmt((o) => closeXp.reduce((a, x) => mgmtXp(a, x.pts, x.text), o));
+    if (scoOff.length) setMapState((x) => scoOff.reduce((a, q) => mapScoOffline(a, q.day, q.traffic, q.att, q.others), x));
     if (haccpNew.length) setMapState((x) => haccpNew.reduce((acc2, n) => haccpAdd(acc2, n.day, n.recs), x));
     if (Object.keys(salesNew).length) setProdSales((cur0) => {
       const next: ProdSales = { ...cur0 };
@@ -29729,6 +29939,7 @@ function Game() {
             <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně">
               <span className="nav-icon"><NavIcon name="Terminál" /></span>
               <span>Zebra ↗</span>
+              {tempMiss && <span className="nav-badge" title="Chybí zápis teploty – Zebra hlásí červenou obrazovkou">⚠</span>}
             </a>
             <button className={`nav-item ${activePage === "Nastavení" ? "active" : ""}`} onClick={() => setActivePage("Nastavení")} style={{ whiteSpace: "nowrap", flex: "0 0 auto", width: "auto" }} title="Nastavení" aria-label="Nastavení">
               <span className="nav-icon"><NavIcon name="Nastavení" /></span>
@@ -30340,6 +30551,8 @@ function Game() {
                   weekStats={weekStats} onSendSheets={sendSheets} onResolveDispute={resolveDispute} onSubmitReport={submitReport}
                   onSaveMeeting={saveMeeting} onTaskAgain={taskAgain} onTaskPenalty={taskPenalty} onTransfer={askTransfer}
                   onRepriceLabels={repriceLabels} onRepriceConfirm={repriceConfirm} />
+              ) : activePage === "Provoz" && opsTab === "Doběh na SCO" ? (
+                <ScoPage map={mapState} day={day} dateOf={dateOf} nameOf={nameOf} nowMs={(nowMs ?? Date.now())} onOpenMap={() => setActivePage("Obchod")} />
               ) : activePage === "Provoz" ? (
                 <OpsPage ops={ops} day={day} hour={hour} dateOf={dateOf} rowsFor={monthRows} openFixesIn={fixesInMonth}
                   onNote={handNote} onAck={handAck} onCloseMonth={closeMonth}
@@ -30366,7 +30579,7 @@ function Game() {
                   products={products} equipment={equipment} tasks={stockTasks} workers={mapWorkers}
                   day={day} hour={hour} nowMin={nowMin} nameOf={nameOf}
                   onRestock={(id) => stockActions.restock(id)} onRestockMany={restockMany} onWriteOff={(id) => stockActions.writeOff(id)}
-                  onService={callService} onMartin={sendMartin} onOpenPage={(pg) => setActivePage(pg)} setNotice={setNotice}
+                  onService={callService} onMartin={sendMartin} onOpenPage={(pg) => { if (pg === "Doběh na SCO") { setOpsTab("Doběh na SCO"); setActivePage("Provoz"); } else setActivePage(pg); }} setNotice={setNotice}
                   auto={({ ...DEFAULT_AUTO, ...autoSettings }).mapAuto !== false} promoDay={isPromoDay(day)}
                   traffic={mapTraffic(day, hour)}
                   tags={Object.fromEntries(products.filter((p) => p.shelf > 0 && tagOf(labels, p) !== "ok").map((p) => [p.id, TAG_TEXT[tagOf(labels, p) as Exclude<TagState, "ok">]]))}
