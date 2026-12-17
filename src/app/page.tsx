@@ -10396,7 +10396,18 @@ function BakeryPanel({ products, day, hour, woList, stats, plan, onApplyPlan, fr
   );
 }
 
-const STOCK_COLS = "minmax(160px, 1.6fr) minmax(110px, 1fr) minmax(130px, 1.1fr) minmax(100px, .9fr) minmax(100px, .8fr) minmax(130px, 1fr) minmax(190px, 1.6fr)";
+const STOCK_CSS = `
+.stk-tab .table-header, .stk-tab .employee-row { gap: 10px; }
+.stk-tab .employee-row button { padding: 6px 10px; min-height: 34px; font-size: 12.5px; white-space: nowrap; }
+@media (max-width: 760px) {
+  .stk-tab .table-header { display: none; }
+  .stk-tab .employee-row { grid-template-columns: 1fr 1fr !important; align-items: start; gap: 10px 12px; }
+  .stk-tab .employee-row > .employee-name, .stk-tab .employee-row > .stk-fill, .stk-tab .employee-row > :last-child { grid-column: 1 / -1; }
+  .stk-tab .employee-row > .performance { flex-wrap: wrap; }
+  .stk-tab [data-l]::before { content: attr(data-l); display: block; flex: 0 0 100%; color: #667085; font-size: 11px; font-weight: 600; }
+  .stk-tab .employee-row button { min-height: 40px; }
+}`;
+const STOCK_COLS = "minmax(150px, 1.5fr) minmax(105px, 1fr) minmax(105px, 1fr) minmax(80px, .7fr) minmax(112px, .9fr) minmax(112px, .9fr) minmax(214px, 1.6fr)";
 
 function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS = OVEN_PER, ovens = [] }: {
   slots?: number; // kolik druhů se vejde do všech funkčních pecí najednou
@@ -10722,7 +10733,8 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
             onClick={() => setFilter(filter === "Expirace" ? "Problémy" : "Expirace")}>⏳ Expiruje nejdřív</button>
         </div>
 
-        <div className="employee-table roster">
+        <style>{STOCK_CSS}</style>
+        <div className="employee-table roster stk-tab">
           <div className="table-header" style={{ gridTemplateColumns: STOCK_COLS }}>
             <span>ZBOŽÍ</span><span>KS NA PRODEJNĚ</span><span>KS NA SKLADĚ (APTZAS)</span><span>TRVANLIVOST</span><span>STAV</span><span>DOPLNIT Z APTZASU</span><span>AKCE</span>
           </div>
@@ -10740,12 +10752,12 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
                 <div className="employee-name">
                   <div><strong>{p.name}</strong><span>{p.category} · {money(p.price)}</span></div>
                 </div>
-                <div className="performance">
+                <div className="performance" data-l="Na prodejně">
                   <div className="performance-track"><span style={{ width: `${Math.min(100, Math.round((p.shelf / p.max) * 100))}%` }} /></div>
                   <small>{p.shelf} / {p.max} ks</small>
                 </div>
-                <div className="employee-pay"><strong>{isBake(p) ? trayText(p, p.warehouse) : `${p.warehouse} ks`}</strong><span>{p.ordered ? `+ ${isBake(p) ? trayText(p, p.ordered) : `${p.ordered} ks`} na cestě` : isBake(p) ? `plech ${trayOf(p)} ks · peče se na prodejně` : `min. na prodejně ${p.min}`}</span>{(aptz.get(p.id) ?? 0) > 0 && <span style={{ color: "#1a3a8a", fontWeight: 600 }}>▣ aptzas {aptz.get(p.id)} ks</span>}</div>
-                <div className="employee-role">
+                <div className="employee-pay" data-l="Na skladě (aptzas)"><strong>{isBake(p) ? trayText(p, p.warehouse) : `${p.warehouse} ks`}</strong><span>{p.ordered ? `+ ${isBake(p) ? trayText(p, p.ordered) : `${p.ordered} ks`} na cestě` : isBake(p) ? `plech ${trayOf(p)} ks · peče se na prodejně` : `min. na prodejně ${p.min}`}</span>{(aptz.get(p.id) ?? 0) > 0 && <span style={{ color: "#1a3a8a", fontWeight: 600 }}>▣ aptzas {aptz.get(p.id)} ks</span>}</div>
+                <div className="employee-role" data-l="Trvanlivost">
                   {filter === "Expirace" && p.shelf > 0 ? (
                     // V režimu „Expiruje nejdřív“ ukáže přesný počet dní a datum i u trvanlivého zboží.
                     <span style={{ color: left <= 1 ? "#b42318" : left <= 3 ? "#b54708" : "#344054", fontWeight: left <= 3 ? 700 : 500 }}>
@@ -10754,11 +10766,11 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
                     </span>
                   ) : p.shelf === 0 ? "—" : p.shelfLife > 60 ? "Trvanlivé" : left < 0 ? `Prošlo před ${-left} d` : left === 0 ? "Končí dnes" : `Ještě ${left} d`}
                 </div>
-                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                <div data-l="Stav" style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                   <LevelBadge level={level} />
                   {p.discount && <Chip label="Vysoká" text={`−${discPct(p)} %`} />}
                 </div>
-                <div style={{ fontSize: 12.5 }}>{(() => {
+                <div className="stk-fill" style={{ fontSize: 12.5 }}>{(() => {
                   const t = tasks.find((x) => x.productId === p.id), need = Math.min(p.max - p.shelf, p.warehouse);
                   if (t) return <span style={{ color: "#1a3a8a", fontWeight: 600 }}>↻ {employees.find((x) => x.id === t.employeeId)?.name ?? "někdo"} {isBake(p) ? "peče" : "doplňuje"}</span>;
                   if (p.shelf >= p.max) return <span style={{ color: "#667085" }}>regál je plný</span>;
@@ -13505,7 +13517,7 @@ function SkillRadar({ progress, focus }: { progress: Record<keyof Skills, number
   const short: Record<keyof Skills, string> = { pokladna: "Pokladna", cerstvost: "Čerstvé", sklad: "Sklad", pekarna: "Pekárna", spolehlivost: "Spolehl." };
   const poly = keys.map((k, i) => pt(i, progress[k]).join(",")).join(" ");
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Posun v dovednostech">
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ overflow: "visible" }} role="img" aria-label="Posun v dovednostech">
       {[25, 50, 75, 100].map((ring) => (
         <polygon key={ring} points={keys.map((_, i) => pt(i, ring).join(",")).join(" ")} fill="none" stroke="#e7ebf2" strokeWidth="1" />
       ))}
