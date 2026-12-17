@@ -213,7 +213,7 @@ const normEmpPos = (p: string): Position => {
   return n === "Bez pozice" ? "Krabicování / doplňování" : n;
 };
 
-type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean; from?: string; to?: string; brk?: string }; // from/to = vlastní čas ve směně (Docházka), brk = začátek 30min pauzy
+type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean; pyro?: boolean; from?: string; to?: string; brk?: string }; // from/to = vlastní čas ve směně (Docházka), brk = začátek 30min pauzy
 // custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
 type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory; promo?: string; adj?: ShiftAdj };
 // Zvláštní den (Štědrý den, Silvestr, stavění akce…): směna má jen pro tento den jiný čas, nebo je zrušená.
@@ -1965,6 +1965,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     const out: string[] = [];
     if (m.fresh) out.push("❦");
     if (m.coversCash) out.push("₭");
+    if (m.pyro) out.push("🧨");
     const ob = e.onboarding;
     if (ob && ob.doneDay == null && d >= ob.startDay && d < ob.startDay + obDays(ob)) {
       const tr = ob.trainerId ? byIdAll.get(ob.trainerId) : undefined;
@@ -2185,6 +2186,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           <span><b>T</b> trenér – ten den zaučuje</span>
           <span><b>(B)</b> brigádník</span>
           <span><b>⇄</b> půjčený z jiné prodejny</span>
+          <span>🧨 smí doplňovat pyrotechniku</span>
           <span><b>EXT</b> externista</span>
           <span><b>☐ chybí</b> neobsazené místo</span>
           <span><s>přeškrtnuté</s> nepřítomen (dovolená, nemoc…)</span>
@@ -4146,6 +4148,9 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             <button className={`pln-tgl ${x.fresh ? "on" : ""}`} title="Specialista čerstvosti"
               onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>❦</button>
           )}
+          {(planDay == null || pyroSeason(planDay) || x.pyro) && x.position !== "Hlavní pokladní" && (
+            <button className={`pln-tgl ${x.pyro ? "on" : ""}`} title="Jediný na směně, kdo smí doplňovat pyrotechniku" onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, pyro: y.employeeId === x.employeeId ? !x.pyro || undefined : undefined })) })}>🧨</button>
+          )}
           {canCash && (
             <button className={`pln-tgl cash ${x.coversCash ? "on" : ""}`} title="Odbíhá na pokladnu č. 2, 3, 4" onClick={() => update(s, x.employeeId, { coversCash: !x.coversCash })}>₭ 2–4</button>
           )}
@@ -4234,6 +4239,9 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           <button className={`pe-act ${x.fresh ? "is-on" : ""}`} title={x.fresh ? "Zrušit specialistu čerstvosti" : "Určit jako specialistu čerstvosti"}
             onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, fresh: y.employeeId === x.employeeId ? !x.fresh || undefined : undefined })) })}>❦</button>
         )}
+          {(planDay == null || pyroSeason(planDay) || x.pyro) && x.position !== "Hlavní pokladní" && (
+            <button className={`pe-act ${x.pyro ? "is-on" : ""}`} title="Jediný na směně, kdo smí doplňovat pyrotechniku" onClick={() => patch(s.id, { members: s.members.map((y) => ({ ...y, pyro: y.employeeId === x.employeeId ? !x.pyro || undefined : undefined })) })}>🧨</button>
+          )}
         {canCash && (
           <button className={`pe-act ${x.coversCash ? "is-on" : ""}`} title={x.coversCash ? "Neodbíhá na pokladny" : "Odbíhá na pokladny 2–4"}
             onClick={() => update(s, x.employeeId, { coversCash: !x.coversCash })}>₭</button>
@@ -5589,6 +5597,60 @@ function UvazekPanel({ employees, att, day, onUpdate }: {
  * Vytvoříš kategorii (název, % slevy, barva cedulky, do kdy platí). Zboží do ní dáš ručně ze seznamu
  * nebo přes Zebru. Někdo ze směny ho odnese z běžného regálu do slevového regálu (na mapě Obchod),
  * dostane slevu a cedulku v barvě kategorie. Končí vyprodáním, datem, nebo ručně. */
+/* ---------- Množstevní sleva: čeho je moc a nestihne se prodat, jde levněji od X kusů ---------- */
+type MultiOffer = { min: number; pct: number; from: number };
+type MultiTip = { p: Product; stock: number; expect: number; left: number; pct: number; min: number };
+// Hra navrhne zboží, kterého je víc, než se do konce trvanlivosti prodá. Sleva nikdy pod nákupní cenu.
+const multiTips = (products: Product[], day: number): MultiTip[] => products
+  .filter((p) => !p.rescue && !p.promo && !p.multi && !p.discount && p.category !== "Pečivo" && p.shelfLife <= 60 && p.expires >= day && p.shelf > 0)
+  .map((p) => {
+    const days = Math.max(1, p.expires - day + 1), stock = p.shelf + p.warehouse;
+    const expect = Math.round(p.perHour * 0.6 * 14 * days), over = stock - expect;
+    const min = p.price < 25 ? 4 : p.price < 60 ? 3 : 2;
+    return { p, stock, expect, left: over, min, pct: over > stock * 0.5 ? 20 : over > stock * 0.25 ? 15 : 10 };
+  }).filter((x) => x.left >= Math.max(4, x.stock * 0.1)).sort((a, b) => b.left * b.p.price - a.left * a.p.price).slice(0, 8);
+function MultiPanel({ products, day, dateOf, onSet }: { products: Product[]; day: number; dateOf: (d: number) => string; onSet: (id: string, m: { min: number; pct: number } | null) => void }) {
+  const [ed, setEd] = useState<Record<string, { min: number; pct: number }>>({});
+  const [own, setOwn] = useState("");
+  const live = products.filter((p) => p.multi);
+  const tips = multiTips(products, day);
+  const mine = products.find((p) => p.id === own);
+  const rows: MultiTip[] = mine && !mine.multi && !tips.some((x) => x.p.id === own) ? [{ p: mine, stock: mine.shelf + mine.warehouse, expect: -1, left: 0, min: 2, pct: 10 }, ...tips] : tips;
+  const inp = { padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit", fontSize: 13, background: "#fff" };
+  return (
+    <div className="panel subpage-panel">
+      <div className="panel-heading">
+        <div><h2>Množstevní sleva</h2><p>Čeho je moc a nestihlo by se do konce trvanlivosti prodat. Hra slevu navrhne, ty ji upravíš a potvrdíš. Zboží zůstane na svém místě, jen se prodává rychleji.</p></div>
+        <select value={own} onChange={(ev) => setOwn(ev.target.value)} aria-label="Přidat vlastní zboží" style={inp}>
+          <option value="">+ Vybrat vlastní zboží…</option>
+          {products.filter((p) => !p.rescue && !p.multi && !p.discount && p.shelf > 0).sort((a, b) => a.name.localeCompare(b.name, "cs")).map((p) => <option key={p.id} value={p.id}>{p.name} ({p.shelf + p.warehouse} ks)</option>)}
+        </select>
+      </div>
+      {live.map((p) => (
+        <div key={p.id} style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", border: "1px solid #b7e4c7", background: "#f0fdf4", borderRadius: 10, padding: "8px 12px", marginBottom: 6, fontSize: 13 }}>
+          <strong style={{ flex: "1 1 180px" }}>{p.name}</strong>
+          <span style={{ background: "#16743a", color: "#fff", fontWeight: 800, borderRadius: 6, padding: "2px 8px" }}>{p.multi!.min}+ ks −{p.multi!.pct} %</span>
+          <span>{kc(p.price * (1 - p.multi!.pct / 100))} místo {kc(p.price)}</span><span>zbývá {p.shelf + p.warehouse} ks · do {dateOf(p.expires)}</span>
+          <button className="skip-button" onClick={() => onSet(p.id, null)}>Ukončit</button>
+        </div>
+      ))}
+      {!rows.length && <div className="empty-employees">Teď není nic, čeho by bylo moc. Vlastní zboží můžeš vybrat vpravo nahoře.</div>}
+      {rows.map(({ p, stock, expect, left, min, pct }) => {
+        const v = ed[p.id] ?? { min, pct };
+        const set = (x: Partial<typeof v>) => setEd((m) => ({ ...m, [p.id]: { ...v, ...x } }));
+        return (
+          <div key={p.id} style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", borderTop: "1px solid #edf0f4", padding: "8px 2px", fontSize: 13 }}>
+            <span style={{ flex: "1 1 240px" }}><strong>{p.name}</strong><span style={{ display: "block", fontSize: 12, color: "#5b6676" }}>{expect >= 0 ? <>máme {stock} ks, do {dateOf(p.expires)} se prodá asi {expect} · <b style={{ color: "#b42318" }}>zbude {left} ks</b></> : `máme ${stock} ks · vybral jsi sám`}</span></span>
+            <label>od <select value={v.min} onChange={(ev) => set({ min: Number(ev.target.value) })} style={inp}>{[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n} ks</option>)}</select></label>
+            <label>sleva <select value={v.pct} onChange={(ev) => set({ pct: Number(ev.target.value) })} style={inp}>{[5, 10, 15, 20, 25].map((n) => <option key={n} value={n}>−{n} %</option>)}</select></label>
+            <span style={{ minWidth: 70 }}>{kc(p.price * (1 - v.pct / 100))}/ks</span>
+            <button className="start-button" onClick={() => { onSet(p.id, v); if (own === p.id) setOwn(""); }}>✓ Potvrdit</button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 type SaleColor = "žlutá" | "oranžová" | "červená" | "zelená" | "modrá" | "růžová";
 const SALE_COLORS: Record<SaleColor, { bg: string; fg: string }> = {
   "žlutá": { bg: "#fde047", fg: "#713f12" }, "oranžová": { bg: "#fdba74", fg: "#7c2d12" }, "červená": { bg: "#fca5a5", fg: "#7f1d1d" },
@@ -7806,6 +7868,7 @@ type Product = {
   inbound?: Inbound[]; // jednotlivé objednávky na cestě
   discount: boolean; // je zlevněno
   discountPct?: number; // o kolik % (když chybí, platí původních 30 %)
+  multi?: MultiOffer; // množstevní sleva (od X kusů)
   promo?: { key: string; name: string; from: number; until: number }; // akční zboží: ke které akci patří a od kdy do kdy se prodává
   rescue?: boolean; // tašky s ovocem a zeleninou (food waste) – vznikají při ranní kontrole, neobjednávají se
   novinka?: number; // nové zboží po přestavbě: herní den, kdy se dostalo do regálu (14 dní se ukazuje jako novinka)
@@ -7955,6 +8018,9 @@ const CAMPAIGNS: Campaign[] = [
   { key: "silvestr", name: "Silvestr", icon: "🎆", lead: 4, span: (y) => [dOf(y, 12, 27), dOf(y, 12, 31)], items: [
     ["Sekt polosuchý 0,75 l", 109, 3.0, 48], ["Dětské šampaňské", 59, 1.6, 30], ["Slané party mixy XXL", 79, 2.2, 36],
     ["Party konfety a čepičky", 69, 1.4, 24], ["Novoroční čočka dárková", 39, 1.0, 24] ] },
+  { key: "pyro", name: "Pyrotechnika", icon: "🧨", lead: 3, span: (y) => [dOf(y, 12, 27), dOf(y, 12, 31)], items: [
+    ["Rakety – sada 8 ks", 249, 2.2, 30], ["Kompakt ohňostroj 25 ran", 399, 1.4, 16], ["Kompakt ohňostroj 49 ran", 699, 0.8, 10],
+    ["Petardy – balení 20 ks", 79, 3.0, 40], ["Římské svíce 4 ks", 129, 2.0, 30], ["Prskavky XXL 10 ks", 59, 3.4, 48] ] },
   { key: "valentyn", name: "Valentýn", icon: "💝", lead: 5, span: (y) => [dOf(y, 2, 8), dOf(y, 2, 14)], items: [
     ["Bonboniéra srdce", 129, 1.6, 24], ["Růže v květináči", 99, 1.2, 20], ["Sekt rosé", 139, 1.2, 24], ["Plyšový medvídek", 149, 0.8, 16] ] },
   { key: "velikonoce", name: "Velikonoce", icon: "🐣", lead: 7, span: (y) => [shiftDate(easterSunday(y), -14), shiftDate(easterSunday(y), -1)], items: [
@@ -8030,6 +8096,9 @@ const promoId = (run: CampaignRun, i: number) => `akce-${run.c.key}-${run.year}-
 // Kdy která položka dorazí: závozy jsou rozložené do týdne před začátkem akce.
 const promoArrive = (run: CampaignRun, i: number) => run.from - run.c.lead + Math.floor((i * run.c.lead) / run.c.items.length);
 // Zájem o akční zboží: před akcí slabší, po akci už jen doprodej.
+// Pyrotechniku smí doplňovat jen člověk zakliknutý 🧨 ve směně (jeden na směnu) a ve skladu musí mít kolem sebe metr volno.
+const isPyro = (p: { promo?: { key: string } } | undefined | null) => p?.promo?.key === "pyro";
+const pyroSeason = (d: number) => { const dt = gameDate(d); return !!dt && dt.getMonth() === 11 && dt.getDate() >= 20; };
 const promoFactor = (p: Product, d: number) => (!p.promo ? 1 : d < p.promo.from ? 0.45 : d <= p.promo.until ? 1 : 0.3);
 const dm = (d: number) => { const dt = gameDate(d); return dt ? `${dt.getDate()}. ${dt.getMonth() + 1}.` : `den ${d}`; };
 
@@ -9287,111 +9356,44 @@ const REP_CSS = `
 `;
 
 function ReportDoc({ r, dateOf }: { r: ReportRec; dateOf: (d: number) => string }) {
-  const no = `RPT/${String(r.day).padStart(4, "0")}/${r.leaderId.split("-")[1]?.slice(0, 4).toUpperCase() ?? "X"}-${r.time.slice(0, 2)}`;
+  const no = `RPT${String(r.day).padStart(4, "0")}/${r.time.slice(0, 2)}-${r.kind === "Denní" ? "D" : "V"}`;
+  const p: React.CSSProperties = { margin: "0 0 3.2mm", lineHeight: 1.5 };
+  const it = r.items.slice(0, 14);
   return (
-    <div className="rpd">
-      <div className="rpd-top">
-        <div className="rpd-brand">
-          <div className="rpd-logo">SM</div>
-          <div><b>Prodejna {MY_STORE}</b><small>Report prodejny · interní dokument</small></div>
-        </div>
-        <div className="rpd-doc">
-          <h1>Report prodejny – {r.resort}</h1>
-          <div>Číslo <b>{no}</b> · {r.kind === "Denní" ? "Denní report před uzávěrkou" : "Report na vyžádání"}</div>
-          <div>Odesláno <b>{dateOf(r.day)} v {r.time}</b></div>
+    <div className="rpd" style={{ fontSize: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "20mm 1fr 20mm", alignItems: "center" }}>
+        <div className="rpd-logo" style={{ width: "16mm", height: "16mm", borderRadius: "50%" }}>SM</div>
+        <div style={{ textAlign: "center", lineHeight: 1.45 }}>
+          <div style={{ fontSize: 15, fontWeight: 800, letterSpacing: ".04em" }}>PRODEJNA {MY_STORE.replace(/^Prodejna\s*/i, "").toUpperCase()}</div>
+          <div style={{ fontWeight: 700 }}>REGION JIH</div>
+          <div>{STORE.city} · vedení prodejny</div>
         </div>
       </div>
-      <div className="rpd-meta">
-        <div><span>Zpracoval(a)</span><b>{r.author}</b></div>
-        <div><span>Funkce</span><b>{r.onBehalf ? `Zástupce manažera (za ${r.onBehalf})` : r.role}</b></div>
-        <div><span>Úsek</span><b>{r.resort}</b></div>
-        <div><span>Pro</span><b>Matyáš Tibitanzl</b></div>
+      <div style={{ height: "2mm", margin: "4mm 6mm 6mm", background: "repeating-linear-gradient(115deg, #2563eb 0 14mm, #1e3a8a 14mm 22mm, #93c5fd 22mm 25mm)", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }} />
+      <div style={{ display: "flex", justifyContent: "space-between", lineHeight: 1.6 }}>
+        <div>Č.j. <b>{no}</b><br />Druh: <b>{r.kind === "Denní" ? "denní report" : "report na vyžádání"}</b></div>
+        <div style={{ textAlign: "right" }}>{STORE.city}, {dateOf(r.day)}<br />v {r.time}</div>
       </div>
-      {r.note && <div style={{ marginTop: "2mm" }} className="muted">Zadání od vedoucího prodejny: „{r.note}“</div>}
-
-      <div className="rpd-kpis">
-        <div className="rpd-kpi score" style={{ background: ratingTone(r.score) }}><span>{r.categories.length ? "Hodnocení čerstvosti" : "Stav provozu"}</span><b>{r.score} % · {r.rating}</b></div>
-        {r.categories.length ? (
-          <>
-            <div className="rpd-kpi"><span>Položek</span><b>{r.total}</b></div>
-            <div className="rpd-kpi"><span>V pořádku</span><b style={{ color: "#067647" }}>{r.ok}</b></div>
-            <div className="rpd-kpi"><span>Dochází / došlo</span><b style={{ color: "#b54708" }}>{r.low} / {r.out}</b></div>
-            <div className="rpd-kpi"><span>Prošlé</span><b style={{ color: r.expired ? "#b42318" : undefined }}>{r.expired}</b></div>
-            <div className="rpd-kpi"><span>Odpisy dnes</span><b>{czk2(r.woToday.value)}</b></div>
-          </>
-        ) : (
-          <>
-            <div className="rpd-kpi" style={{ gridColumn: "span 5" }}><span>Shrnutí</span><b style={{ fontSize: 11 }}>{r.tech?.[0]}</b></div>
-          </>
-        )}
+      <div style={{ textAlign: "center", margin: "8mm 0 6mm" }}>
+        <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: ".05em" }}>DENNÍ REPORT</div>
+        <div>o stavu prodejny</div>
       </div>
-
-      {r.categories.length > 0 && (
-        <>
-          <h2>Zboží vyžadující pozornost</h2>
-          {r.items.length === 0 ? <div className="muted">Všechny položky jsou v pořádku.</div> : (
-            <table>
-              <thead><tr><th>Zboží</th><th>Stav</th><th className="r">Regál</th><th className="r">Sklad</th><th className="r">Trvanlivost</th><th>Opatření</th></tr></thead>
-              <tbody>
-                {r.items.map((it, i) => (
-                  <tr key={i}>
-                    <td><b>{it.name}</b>{r.categories.length > 1 && <div className="muted">{it.category}</div>}</td>
-                    <td><span className="st" style={{ color: LEVELS[it.level].fg }}>{LEVELS[it.level].label}</span></td>
-                    <td className="r">{it.shelf}/{it.max}</td>
-                    <td className="r">{it.warehouse}</td>
-                    <td className="r">{it.left === null ? "–" : it.left < 0 ? `prošlo (${-it.left} d)` : it.left === 0 ? "dnes" : `${it.left} d`}</td>
-                    <td>{it.action}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </>
-      )}
-
-      {r.tech && (
-        <>
-          <h2>Provoz a technika</h2>
-          <ul>{r.tech.map((x, i) => <li key={i}>{x}</li>)}</ul>
-        </>
-      )}
-
-      <div className="cols">
-        <div>
-          <h2>Co je dobře</h2>
-          {r.good.length ? <ul>{r.good.map((x, i) => <li key={i}>{x}</li>)}</ul> : <div className="muted">—</div>}
-        </div>
-        <div>
-          <h2>Co je špatně</h2>
-          {r.bad.length ? <ul>{r.bad.map((x, i) => <li key={i}>{x}</li>)}</ul> : <div className="muted">Bez nedostatků.</div>}
-        </div>
-      </div>
-
-      {r.categories.length > 0 && (
-        <>
-          <h2>Odpisy prodejny – posledních 7 dní</h2>
-          {r.woWeek.count === 0 ? <div className="muted">Bez odpisů.</div> : (
-            <table>
-              <thead><tr><th>Důvod</th><th className="r">Hodnota</th></tr></thead>
-              <tbody>
-                {r.woWeek.reasons.map((x) => <tr key={x.r}><td>{x.r}</td><td className="r">{czk2(x.v)}</td></tr>)}
-                <tr><td><b>Celkem ({r.woWeek.count} záznamů, {r.woWeek.qty} ks)</b></td><td className="r"><b>{czk2(r.woWeek.value)}</b></td></tr>
-              </tbody>
-            </table>
-          )}
-        </>
-      )}
-
-      <h2>Úkoly a doporučení</h2>
-      {r.tasks.length ? <ol style={{ margin: 0, paddingLeft: "4.5mm" }}>{r.tasks.map((x, i) => <li key={i} style={{ marginBottom: "1.2mm" }}>{x}</li>)}</ol> : <div className="muted">—</div>}
-
-      <div className="quote">„{r.comment}“ — {r.author}</div>
-
-      <div className="sign">
-        <div><b>Zpracoval(a): {r.author}</b>{r.onBehalf ? `za úsek ${r.resort}` : r.role}</div>
-        <div><b>Převzal: Matyáš Tibitanzl</b>vedoucí prodejny · datum, podpis</div>
-      </div>
-      <div className="foot"><span>{no} · {MY_STORE}</span><span>Hodnota zásob prodejny (prodejní ceny): {money(r.stockValue)}</span></div>
+      {r.note && <p style={p}>Zadání: {r.note}</p>}
+      <p style={p}>Stav prodejny: <b>{r.score} % – {r.rating}</b></p>
+      <p style={p}>Zboží: {r.total} položek · v pořádku {r.ok} · dochází {r.low} · došlo {r.out} · prošlé {r.expired}</p>
+      <p style={p}>Odpisy dnes: {czk2(r.woToday.value)} ({r.woToday.qty} ks) · za 7 dní: {czk2(r.woWeek.value)}</p>
+      <p style={p}>Hodnota zásob: {money(r.stockValue)}</p>
+      <p style={p}>Zapsal(a): {r.author}{r.onBehalf ? ` (za ${r.onBehalf})` : `, ${r.role.toLowerCase()}`}</p>
+      {r.tech?.length ? <p style={{ ...p, textAlign: "justify" }}><b>Provoz a technika:</b> {r.tech.join(" ")}</p> : null}
+      <p style={{ ...p, textAlign: "justify" }}><b>Co je dobře:</b> {r.good.length ? r.good.join(" · ") : "nic zvláštního k zápisu"}</p>
+      <p style={{ ...p, textAlign: "justify" }}><b>Co je špatně:</b> {r.bad.length ? r.bad.join(" · ") : "bez nedostatků"}</p>
+      {it.length > 0 && <><p style={{ ...p, marginBottom: "1.5mm" }}><b>Zboží k řešení:</b></p>
+        <table><thead><tr><th>Zboží</th><th>Stav</th><th className="r">Regál</th><th className="r">Sklad</th><th>Opatření</th></tr></thead>
+          <tbody>{it.map((x, i) => <tr key={i}><td><b>{x.name}</b></td><td style={{ color: LEVELS[x.level].fg, fontWeight: 700 }}>{LEVELS[x.level].label}</td><td className="r">{x.shelf}/{x.max}</td><td className="r">{x.warehouse}</td><td>{x.action}</td></tr>)}</tbody></table>
+        {r.items.length > it.length && <div className="muted">a dalších {r.items.length - it.length} položek</div>}</>}
+      {r.tasks.length > 0 && <><p style={{ ...p, margin: "4mm 0 1.5mm" }}><b>Co je potřeba udělat:</b></p><ol style={{ margin: 0, paddingLeft: "5mm" }}>{r.tasks.map((x, i) => <li key={i}>{x}</li>)}</ol></>}
+      {r.comment && <p style={{ ...p, marginTop: "4mm", textAlign: "justify" }}>{r.comment}</p>}
+      <div style={{ marginTop: "12mm", display: "flex", justifyContent: "flex-end" }}><div style={{ textAlign: "center", minWidth: "60mm" }}><b>{r.author}</b><br />{r.role.toLowerCase()}</div></div>
     </div>
   );
 }
@@ -9412,7 +9414,7 @@ function ReportsPrint({ list, dateOf, onClose }: { list: ReportRec[]; dateOf: (d
   );
 }
 
-function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, onCancelReq, onNow }: {
+function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, onCancelReq, onNow, onDelete }: {
   reports: ReportRec[];
   reqs: ReportReq[];
   staff: Employee[];
@@ -9421,178 +9423,54 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
   dateOf: (d: number) => string;
   onRequest: (leaderIds: string[], dueAbs: number, note: string) => void;
   onCancelReq: (id: string) => void;
+  onDelete: (id: string) => void;
   onNow: (leaderIds: string[]) => void;
 }) {
-  const [tab, setTab] = useState<"in" | "new">("in");
+  const leaders = LEADERS.filter((l) => staff.some((e) => e.id === l.id && e.terminatedDay == null));
+  const [mode, setMode] = useState<"" | "now" | "req" | "list">("");
   const [open, setOpen] = useState<string | null>(null);
-  const [printList, setPrintList] = useState<ReportRec[] | null>(null);
-  const [who, setWho] = useState<string>("Vše");
-  // Výchozí: jen dnešní reporty – starší jsou schované (dají se najít ve filtru dne).
-  const [dayF, setDayF] = useState<number | "all">(day);
-  // Nový den = staré reporty zmizí, ukáže se aktuální den.
-  useEffect(() => setDayF((f) => (f === "all" ? f : day)), [day]);
-  const [pick, setPick] = useState<string[]>([]);
+  const [print, setPrint] = useState<ReportRec | null>(null);
+  const [who, setWho] = useState(leaders[0]?.id ?? "");
   const [dueDay, setDueDay] = useState(day);
   const [dueHour, setDueHour] = useState(Math.min(21, (absHour % 24) + 2));
   const [note, setNote] = useState("");
-  const leaders = LEADERS.filter((l) => staff.some((e) => e.id === l.id && e.terminatedDay == null));
-  const list = reports.filter((r) => (who === "Vše" || r.leaderId === who) && (dayF === "all" || r.day === dayF)).sort((a, b) => b.abs - a.abs || a.resort.localeCompare(b.resort));
-  const sel = reports.find((r) => r.id === open);
-  const latest = (id: string) => reports.filter((r) => r.leaderId === id && r.day === day).sort((a, b) => b.abs - a.abs)[0];
-  const daysWith = [...new Set(reports.map((r) => r.day))].sort((a, b) => b - a);
+  const sorted = [...reports].sort((a, b) => b.abs - a.abs || 0);
+  const cur = reports.find((r) => r.id === open) ?? sorted.find((r) => r.day === day);
+  const waiting = reqs.filter((q) => q.done.length < q.leaderIds.length);
   const dueAbs = (dueDay - 1) * 24 + dueHour;
-  const statusOf = (e?: Employee) => (e && e.status !== "Aktivní" ? e.status.toLowerCase() : "");
-
+  const pickWho = <select value={who} onChange={(ev) => setWho(ev.target.value)} aria-label="Od koho">{leaders.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>;
   return (
     <div className="rep">
       <style>{REP_CSS}</style>
-      <div className="rep-tabs">
-        <button className={`speed-button ${tab === "in" ? "selected" : ""}`} onClick={() => setTab("in")}>▤ Dnešní reporty ({reports.filter((r) => r.day === day).length})</button>
-        <button className={`speed-button ${tab === "new" ? "selected" : ""}`} onClick={() => setTab("new")}>✎ Zadat report{reqs.some((q) => q.done.length < q.leaderIds.length) ? ` · čeká ${reqs.filter((q) => q.done.length < q.leaderIds.length).length}` : ""}</button>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <button className={`rep-btn ${mode === "now" ? "" : "light"}`} onClick={() => setMode(mode === "now" ? "" : "now")}>Vyžádat</button>
+        <button className={`rep-btn ${mode === "req" ? "" : "light"}`} onClick={() => setMode(mode === "req" ? "" : "req")}>Zadat{waiting.length ? ` · čeká ${waiting.length}` : ""}</button>
+        <button className={`rep-btn ${mode === "list" ? "" : "light"}`} onClick={() => setMode(mode === "list" ? "" : "list")}>Seznam reportů ({reports.length})</button>
+        {cur && mode !== "list" && <>
+          <span className="rep-kind d">{cur.kind === "Denní" ? "DENNÍ REPORT" : "NA VYŽÁDÁNÍ"}</span>
+          <span style={{ fontSize: 12.5, color: "#667085", fontWeight: 600 }}>{cur.author} · {dateOf(cur.day)} {cur.time}</span>
+          <button className="rep-btn" onClick={() => setPrint(cur)}>Tisknout dokument</button>
+          <button className="rep-btn light" style={{ color: "#b42318", borderColor: "#fda29b" }} onClick={() => { if (window.confirm("Smazat tenhle report?")) { onDelete(cur.id); setOpen(null); } }}>Smazat</button>
+        </>}
       </div>
-
-      {tab === "in" && !sel && (
-        <>
-          <div className="rep-card">
-            <div className="trn-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
-              <div>
-                <h3 style={{ margin: 0, fontSize: 18 }}>Úseky prodejny</h3>
-                <p style={{ margin: "4px 0 0", fontSize: 13, color: "#667085" }}>Každý den ve {REPORT_HOUR}:00 přijde jeden společný report za celou prodejnu – napíše ho vedoucí, který je na směně (když nikdo, tak {D1.first}). Každý vedoucí je u všeho, úseky se už nedělí.</p>
-              </div>
-            </div>
-            <div className="rep-grid">
-              {leaders.map((l) => {
-                const r = latest(l.id);
-                const e = staff.find((x) => x.id === l.id);
-                return (
-                  <div key={l.id} className="rep-lead" style={r && r.score < REPORT_RED ? { borderColor: "#fda29b", background: "#fff6f5" } : undefined}>
-                    <div className="top">
-                      {e && <Avatar e={e} />}
-                      <div style={{ minWidth: 0 }}>
-                        <strong>{l.name}</strong>
-                        <small>{l.role} · {"Celá prodejna"}{statusOf(e) ? ` · ${statusOf(e)}` : ""}</small>
-                      </div>
-                      {r && <span className="rep-score" style={{ background: ratingTone(r.score) }}>{r.score}</span>}
-                    </div>
-                    <small style={r && r.score < REPORT_RED ? { color: "#b42318", fontWeight: 700 } : undefined}>{r ? `Dnešní report: ${r.time} · ${r.rating}${r.bad.length ? ` · ${r.bad.length} nedostatků` : ""}${r.score < REPORT_RED ? " · pod 85 %" : ""}` : `Dnešní report ještě nepřišel (chodí ve ${REPORT_HOUR}:00).`}</small>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      {r && <button className="rep-btn light" onClick={() => setOpen(r.id)}>Otevřít</button>}
-                      <button className="rep-btn light" onClick={() => onNow([l.id])}>Vyžádat hned</button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="rep-card">
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-              <h3 style={{ margin: 0, fontSize: 18, marginRight: "auto" }}>Doručené reporty</h3>
-              <select value={who} onChange={(e) => setWho(e.target.value)} style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 10, padding: "7px 10px" }}>
-                <option value="Vše">Všichni vedoucí</option>
-                {leaders.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-              </select>
-              <select value={String(dayF)} onChange={(e) => setDayF(e.target.value === "all" ? "all" : Number(e.target.value))} style={{ font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 10, padding: "7px 10px" }}>
-                {!daysWith.includes(day) && <option value={day}>{dateOf(day)} (dnes)</option>}
-                {daysWith.map((d) => <option key={d} value={d}>{dateOf(d)}{d === day ? " (dnes)" : " – starší"}</option>)}
-                <option value="all">Všechny dny (archiv)</option>
-              </select>
-              <button className="rep-btn" disabled={!list.length} onClick={() => setPrintList([...list].reverse())}>🖨 Tisk / PDF ({list.length})</button>
-            </div>
-            {list.length === 0 ? <div className="empty-employees">{dayF === day ? `Dnešní reporty ještě nepřišly – chodí ve ${REPORT_HOUR}:00. Můžeš si je vyžádat hned. Starší najdeš ve výběru dne.` : "Pro tento výběr nejsou žádné reporty."}</div> : (
-              <table className="rep-list">
-                <thead><tr><th>Odesláno</th><th>Od</th><th>Úsek</th><th>Typ</th><th>Hodnocení</th><th>Nedostatky</th></tr></thead>
-                <tbody>
-                  {list.map((r) => (
-                    <tr key={r.id} onClick={() => setOpen(r.id)} style={r.score < REPORT_RED ? { background: "#fff6f5" } : undefined}>
-                      <td style={{ whiteSpace: "nowrap" }}>{dateOf(r.day)} · {r.time}</td>
-                      <td><strong>{r.author}</strong>{r.onBehalf && <div style={{ fontSize: 11, color: "#667085" }}>za {r.onBehalf}</div>}</td>
-                      <td>{r.resort}</td>
-                      <td><span className={`rep-kind ${r.kind === "Denní" ? "d" : "v"}`}>{r.kind}</span></td>
-                      <td><span style={{ fontWeight: 800, color: ratingTone(r.score) }}>{r.score < REPORT_RED ? "⚠ " : ""}{r.score} % · {r.rating}</span></td>
-                      <td>{r.bad.length ? `${r.bad.length}×` : "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </>
-      )}
-
-      {tab === "in" && sel && (
-        <div style={{ display: "grid", gap: 12 }}>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="rep-btn light" onClick={() => setOpen(null)}>← Zpět na seznam</button>
-            <span style={{ marginRight: "auto" }} />
-            <button className="rep-btn" onClick={() => setPrintList([sel])}>🖨 Tisk / uložit PDF</button>
-          </div>
-          <div className="rep-paper"><ReportDoc r={sel} dateOf={dateOf} /></div>
+      {mode === "now" && <div className="rep-card rep-form" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>Chci report hned od {pickWho}
+        <button className="rep-btn" disabled={!who} onClick={() => { onNow([who]); setOpen(null); setMode(""); }}>Vyžádat hned</button></div>}
+      {mode === "req" && <div className="rep-card rep-form">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>Report od {pickWho} do
+          <select value={dueDay} onChange={(ev) => setDueDay(Number(ev.target.value))}>{Array.from({ length: 8 }, (_, i) => day + i).map((d) => <option key={d} value={d}>{d === day ? "dnes" : d === day + 1 ? "zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}</option>)}</select>
+          <select value={dueHour} onChange={(ev) => setDueHour(Number(ev.target.value))}>{Array.from({ length: 15 }, (_, i) => i + 7).map((x) => <option key={x} value={x}>{pad(x)}:00</option>)}</select>
         </div>
-      )}
-
-      {tab === "new" && (
-        <>
-          <div className="rep-card rep-form">
-            <h3 style={{ margin: 0, fontSize: 18 }}>Zadat report</h3>
-            <div>
-              <label className="l">Od koho chceš report</label>
-              <div className="rep-pick">
-                {leaders.map((l) => {
-                  const on = pick.includes(l.id);
-                  return (
-                    <button key={l.id} className={on ? "on" : ""} onClick={() => setPick((p) => (on ? p.filter((x) => x !== l.id) : [...p, l.id]))}>
-                      {on ? "✓ " : ""}{l.name}<small>{"Celá prodejna"}</small>
-                    </button>
-                  );
-                })}
-                <button onClick={() => setPick(pick.length === leaders.length ? [] : leaders.map((l) => l.id))}>{pick.length === leaders.length ? "Zrušit výběr" : "Vybrat všechny"}<small>všechny úseky</small></button>
-              </div>
-            </div>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-              <div>
-                <label className="l">Do kdy</label>
-                <select value={dueDay} onChange={(e) => setDueDay(Number(e.target.value))}>
-                  {Array.from({ length: 8 }, (_, i) => day + i).map((d) => <option key={d} value={d}>{d === day ? "dnes" : d === day + 1 ? "zítra" : DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}</option>)}
-                </select>
-                <select value={dueHour} onChange={(e) => setDueHour(Number(e.target.value))} style={{ marginLeft: 6 }}>
-                  {Array.from({ length: 15 }, (_, i) => i + 7).map((h) => <option key={h} value={h}>{pad(h)}:00</option>)}
-                </select>
-              </div>
-            </div>
-            <div>
-              <label className="l">Na co se mají zaměřit (nepovinné)</label>
-              <textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="např. čerstvost ovoce po ranní dodávce, stav pekárny odpoledne, prošlé zboží v chlaďácích…" />
-            </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button className="rep-btn" disabled={!pick.length || dueAbs <= absHour} onClick={() => { onRequest(pick, dueAbs, note.trim()); setPick([]); setNote(""); }}>Odeslat zadání</button>
-              <button className="rep-btn light" disabled={!pick.length} onClick={() => { onNow(pick); setPick([]); setTab("in"); }}>Chci to hned</button>
-              {dueAbs <= absHour && <span style={{ color: "#b42318", fontSize: 13, fontWeight: 700, alignSelf: "center" }}>Termín musí být v budoucnu.</span>}
-            </div>
-          </div>
-          <div className="rep-card">
-            <h3 style={{ margin: "0 0 10px", fontSize: 18 }}>Zadané reporty</h3>
-            {reqs.length === 0 ? <div className="empty-employees">Zatím jsi nic nezadal(a).</div> : (
-              <table className="rep-list">
-                <thead><tr><th>Termín</th><th>Od koho</th><th>Zadání</th><th>Stav</th><th /></tr></thead>
-                <tbody>
-                  {[...reqs].sort((a, b) => b.createdAbs - a.createdAbs).map((q) => (
-                    <tr key={q.id} style={{ cursor: "default" }}>
-                      <td style={{ whiteSpace: "nowrap" }}>{dateOf(Math.floor(q.dueAbs / 24) + 1)} do {pad(q.dueAbs % 24)}:00</td>
-                      <td>{q.leaderIds.map((id) => LEADERS.find((l) => l.id === id)?.name ?? id).join(", ")}</td>
-                      <td style={{ color: "#667085" }}>{q.note || "—"}</td>
-                      <td><span style={{ fontWeight: 800, color: q.done.length >= q.leaderIds.length ? "#067647" : q.dueAbs < absHour ? "#b42318" : "#b54708" }}>
-                        {q.done.length >= q.leaderIds.length ? "✓ Doručeno" : `${q.done.length}/${q.leaderIds.length} doručeno`}</span></td>
-                      <td>{q.done.length < q.leaderIds.length && <button className="rep-btn light" onClick={() => onCancelReq(q.id)}>Zrušit</button>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </>
-      )}
-      {printList && <ReportsPrint list={printList} dateOf={dateOf} onClose={() => setPrintList(null)} />}
+        <textarea value={note} onChange={(ev) => setNote(ev.target.value)} placeholder="Na co se má zaměřit (nepovinné)" />
+        <div><button className="rep-btn" disabled={!who || dueAbs <= absHour} onClick={() => { onRequest([who], dueAbs, note.trim()); setNote(""); setMode(""); }}>Zadat report</button>{dueAbs <= absHour && <span style={{ marginLeft: 8, color: "#b42318", fontSize: 13 }}>Termín musí být v budoucnu.</span>}</div>
+        {waiting.map((q) => <div key={q.id} style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13 }}><span>{q.leaderIds.map((id) => LEADERS.find((l) => l.id === id)?.name ?? id).join(", ")} · do {dateOf(Math.floor(q.dueAbs / 24) + 1)} {pad(q.dueAbs % 24)}:00{q.note ? ` · ${q.note}` : ""}</span><button className="rep-btn light" onClick={() => onCancelReq(q.id)}>Zrušit</button></div>)}
+      </div>}
+      {mode === "list" ? <div className="rep-card">
+        {!sorted.length ? <div className="empty-employees">Zatím žádné reporty.</div> : <table className="rep-list"><thead><tr><th>Kdy</th><th>Od</th><th>Typ</th><th>Stav prodejny</th></tr></thead>
+          <tbody>{sorted.slice(0, 80).map((r) => <tr key={r.id} onClick={() => { setOpen(r.id); setMode(""); }}><td>{dateOf(r.day)} · {r.time}</td><td><strong>{r.author}</strong></td><td>{r.kind}</td><td style={{ fontWeight: 800, color: ratingTone(r.score) }}>{r.score} % · {r.rating}</td></tr>)}</tbody></table>}
+      </div>
+        : cur ? <div style={{ background: "#eceff3", borderRadius: 14, padding: "22px 12px" }}><div className="rep-paper"><ReportDoc r={cur} dateOf={dateOf} /></div></div>
+        : !mode && <div style={{ minHeight: 260, border: "2px dashed #d0d5dd", borderRadius: 14, display: "grid", placeItems: "center", color: "#98a2b3", fontSize: 14, textAlign: "center", padding: 20 }}>Dnes zatím žádný report. Denní přijde ve {REPORT_HOUR}:00, nebo si ho vyžádej.</div>}
+      {print && <ReportsPrint list={[print]} dateOf={dateOf} onClose={() => setPrint(null)} />}
     </div>
   );
 }
@@ -16742,6 +16620,7 @@ type InspCtx = {
   tagLow?: { p: Product; label: number }[]; // zboží, kde je na cenovce nižší cena než na pokladně
   dirt?: number; // špína na podlaze, kterou nikdo neuklízí (z mapy Obchodu)
   bakeMess?: number; // nepořádek v pekárně starší než hodina
+  pyroBlock?: string | null; // co stojí u pyrotechniky ve skladu (undefined = žádnou nemáme)
   bakeTongs?: boolean; // kleště na zemi / v pečivu
 };
 const roundK = (n: number) => Math.round(n / 1000) * 1000;
@@ -16804,6 +16683,7 @@ const runInspection = (kind: InspKind, c: InspCtx): { insp: Inspection; disc?: {
       { label: "Chladicí a mrazicí zařízení", ok: coldBroken.length === 0, note: coldBroken.length ? `nefunguje: ${coldBroken.map((e) => e.name).join(", ")}` : "teploty v normě" },
       { label: "Maso a mléčné výrobky v datu", ok: meat.length === 0, note: meat.length ? `po datu: ${names(meat)}` : "v pořádku" },
       { label: "Čistota prodejny a zázemí", ok: !dirty, note: dirty ? ((c.bakeMess ?? 0) >= 2 ? "drobky a rozsypané pečivo na podlaze u pekárny" : "znečištěné chladicí vitríny a podlaha u pečiva") : "v pořádku" },
+      ...(c.pyroBlock !== undefined ? [{ label: "Pyrotechnika ve skladu – metr volno", ok: !c.pyroBlock, note: c.pyroBlock ? `stojí u ní ${c.pyroBlock}` : "kolem je volno" }] : []),
     ];
     const bad = items.filter((it) => !it.ok).length;
     const fine = bad ? roundK(8000 + bad * 8000 + Math.random() * 10000) : 0;
@@ -16870,6 +16750,8 @@ type OpsState = {
   rescue?: Record<string, RescueDay>;
   pecBags?: Record<string, PecBagDay>; // tašky s pečivem ze včera – klíč = den, kdy se zabalily
   bakeMess?: BakeMess[]; // nepořádek v pekárně, který ještě nikdo neuklidil
+  pyroBlock?: { day: number; by: string } | null; // ve skladu někdo zastavěl metr kolem pyrotechniky
+  bakeMine?: Record<string, Record<string, number>>; // vlastní počty plechů manažera po dnech
   pal?: PalState; // palety ze závozu, aptzasy, regál aptzasu a paleťáky
   incid?: IncidSeed[]; // chycení zloději → záznam o incidentu v Dokumentech
 };
@@ -17318,27 +17200,40 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
 }
 
 /* ---------- Pekárna: denní plán pečení po vlnách ---------- */
-function BakeDayPanel({ bd, preview, products, hour, lead, bakers }: {
+function BakeDayPanel({ bd: bdToday, previewOf, mineOf, onSet, day, dateOf, products, hour: hourNow, lead, bakers }: {
   bd: BakeDay | null;
-  preview: BakeDay;
+  previewOf: (d: number) => BakeDay; // co doporučuje systém
+  mineOf: (d: number) => Record<string, number> | undefined; // co jsi nastavil ty
+  onSet: (d: number, trays: Record<string, number> | null) => void;
+  day: number; dateOf: (d: number) => string;
   products: Product[];
   hour: number;
   lead: string | null;
   bakers: string[];
 }) {
-  const plan = bd ?? preview;
+  const [d, setD] = useState(day);
+  useEffect(() => setD(day), [day]);
+  const today = d === day, bd = today ? bdToday : null, hour = today ? hourNow : 0;
+  const preview = useMemo(() => previewOf(d), [d, day, products.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mine = mineOf(d);
+  const plan: BakeDay = { ...(bd ?? preview), trays: { ...(bd ?? preview).trays, ...(mine ?? {}) } };
+  const setTrays = (id: string, n: number) => onSet(d, { ...(mine ?? {}), [id]: Math.max(0, Math.min(60, Math.round(n) || 0)) });
   const bake = products.filter((p) => isBake(p) && plan.trays[p.id] != null).sort((a, b) => (plan.trays[b.id] ?? 0) - (plan.trays[a.id] ?? 0) || a.name.localeCompare(b.name, "cs"));
   const totalTrays = bake.reduce((n, p) => n + (plan.trays[p.id] ?? 0), 0);
-  const cols = `minmax(170px, 2fr) repeat(${BAKE_WAVES.length}, minmax(70px, 1fr)) 90px minmax(150px, 1.4fr)`;
+  const cols = `minmax(170px, 2fr) repeat(${BAKE_WAVES.length}, minmax(60px, 1fr)) 150px 110px minmax(140px, 1.3fr)`;
   return (
     <div className="panel subpage-panel">
       <div className="panel-heading">
         <div>
-          <h2>Dnešní plán pečení · {totalTrays} plechů</h2>
+          <h2>Plán pečení {today ? "na dnes" : "na zítra"} · {totalTrays} plechů{mine && Object.keys(mine).length ? " · upravený tebou" : ""}</h2>
           <p>
             {bd ? (bd.auto ? `Plán vytvořil systém v 5:00 podle týdenního plánu${lead ? "" : " – na prodejně není vedoucí pekárny"}.` : `Plán připravil(a) ${bd.by} (vedoucí pekárny) v 5:00.`) : "Náhled – plán se připraví v 5:00 ráno."}
             {" "}Peče se ve vlnách: každá vlna má svůj počet plechů. Pekař na směně je peče sám a mezi vlnami dopeče jen to, co z regálu zmizí (nejvýš 1 plech navíc, po {BAKE_LAST_H}:00 už nic).
           </p>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {[day, day + 1].map((x) => <button key={x} className={`speed-button ${d === x ? "selected" : ""}`} onClick={() => setD(x)}>{x === day ? "Dnes" : "Zítra"} {dateOf(x)}</button>)}
+          <button className="skip-button" disabled={!mine || !Object.keys(mine).length} onClick={() => onSet(d, null)}>Použít doporučení</button>
         </div>
         <div style={{ fontSize: 13, color: bakers.length ? "#344054" : "#b42318", fontWeight: bakers.length ? 400 : 700, textAlign: "right" }}>
           {bakers.length ? <>Peče teď: <strong>{bakers.join(", ")}</strong></> : "Teď není na směně nikdo se zaměřením Pekárna"}
@@ -17351,7 +17246,7 @@ function BakeDayPanel({ bd, preview, products, hour, lead, bakers }: {
             <div style={{ ...opsHead, gridTemplateColumns: cols }}>
               <span>DRUH</span>
               {BAKE_WAVES.map((w) => <span key={w.h} title={w.note} style={{ color: hour >= w.h ? "#1a3a8a" : undefined }}>{w.label}{hour >= w.h && hour < (BAKE_WAVES.find((x) => x.h > w.h)?.h ?? 24) ? " ◀" : ""}</span>)}
-              <span>CELKEM</span><span>UPEČENO</span>
+              <span>KOLIK UPÉCT (TY)</span><span>DOPORUČENO</span><span>UPEČENO</span>
             </div>
             {bake.map((p) => {
               const t = trayOf(p);
@@ -17369,7 +17264,12 @@ function BakeDayPanel({ bd, preview, products, hour, lead, bakers }: {
                     const ok = !!bd && done >= cum - t * 0.25;
                     return <span key={i} style={{ fontWeight: x ? 700 : 400, color: !x ? "#98a2b3" : past ? (ok ? "#16743a" : "#b42318") : "#344054" }}>{x ? `${x} pl.${past ? (ok ? " ✓" : " !") : ""}` : "—"}</span>;
                   })}
-                  <span>{n} pl. <small style={{ color: "#5b6676" }}>({n * t} ks)</small></span>
+                  <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <button className="skip-button" aria-label="Ubrat plech" style={{ minWidth: 30, padding: "4px 0" }} onClick={() => setTrays(p.id, n - 1)}>−</button>
+                    <input type="number" min={0} max={60} value={n} aria-label={`Plechů – ${p.name}`} onChange={(ev) => setTrays(p.id, Number(ev.target.value))} style={{ width: 46, textAlign: "center", padding: "5px 2px", borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit", fontWeight: 700 }} />
+                    <button className="skip-button" aria-label="Přidat plech" style={{ minWidth: 30, padding: "4px 0" }} onClick={() => setTrays(p.id, n + 1)}>+</button>
+                  </span>
+                  <span>{(() => { const rec = preview.trays[p.id] ?? 0; return <><b style={{ color: rec === n ? "#16743a" : "#b54708" }}>{rec} pl.</b><small style={{ display: "block", color: "#5b6676" }}>{rec * t} ks{rec !== n ? ` · máš ${n > rec ? "+" : "−"}${Math.abs(n - rec)}` : ""}</small></>; })()}</span>
                   <div>
                     <div aria-hidden="true" style={{ height: 6, borderRadius: 4, background: "#edf0f4", overflow: "hidden" }}><div style={{ width: `${Math.min(100, Math.round((done / Math.max(1, n * t)) * 100))}%`, height: "100%", background: behind ? "#c2410c" : "#16803d" }} /></div>
                     <span style={{ fontSize: 12, color: behind ? "#b42318" : "#475467", fontWeight: behind ? 700 : 400 }}>{done} / {n * t} ks{behind ? ` · za plánem ${target - done} ks` : done >= n * t ? " · hotovo" : ""}</span>
@@ -17425,13 +17325,14 @@ function RescuePanel({ rescue, day, dateOf, freshName }: { rescue: Record<string
 type Timesheet = { id: string; month: number; empId: string; name: string; hours: number; days: number; state: "Čeká na podpis" | "Podepsáno" | "Rozporováno"; dispute?: { hours: number; day: number; text: string }; sentDay: number; signedDay?: number; note?: string };
 type WeekStats = { revenue: number; writeOffs: number; woPct: number; staff: number; fines: number; insp: number; fixes: number };
 type WeekReport = { id: string; week: number; day: number; time: string; late: boolean; stats: WeekStats; problems: string; plan: string; quality: number; by?: string }; // by = napsala zástupkyně
-type MeetTask = { id: string; meetingId: string; leaderId: string; leaderName: string; text: string; due: number; state: "Zadáno" | "Hotovo" | "Nesplněno"; result?: string; doneDay?: number; doneTime?: string };
-type Meeting = { id: string; day: number; time: string; note?: string };
+type MeetTask = { group?: string[]; id: string; meetingId: string; leaderId: string; leaderName: string; text: string; due: number; state: "Zadáno" | "Hotovo" | "Nesplněno"; result?: string; doneDay?: number; doneTime?: string };
+type Meeting = { mode?: "online" | "na krámě"; id: string; day: number; time: string; note?: string };
 type Transfer = { id: string; day: number; time: string; store: string; productId: string; name: string; qty: number; state: "Čeká na odpověď" | "Na cestě" | "Přijato" | "Zamítnuto"; askAbs: number; answerAbs: number; arriveAbs?: number; reason?: string; askQty?: number; chat?: { me: boolean; text: string }[] }; // chat = rozhovor s prodejnou (domluva proběhne hned)
 type RepriceItem = { productId: string; name: string; old: number; now: number };
 type Reprice = { id: string; day: number; from: number; items: RepriceItem[]; applied: boolean; state: "Nové" | "Provedeno" | "Pozdě"; doneDay?: number };
 type OfficeState = { start?: number; sheets?: Timesheet[]; reports?: WeekReport[]; meetings?: Meeting[]; tasks?: MeetTask[]; transfers?: Transfer[]; reprices?: Reprice[]; nagged?: number[] };
 const EMPTY_OFFICE: OfficeState = {};
+type MeetRow = { leaderId: string; ids: string[]; label: string; text: string; due: number }; // ids = komu úkol patří (jeden, víc lidí, celá směna)
 const OFFICE_TABS = ["Výkazy k podpisu", "Report pro Tomáše", "Porada vedoucích", "Převody zboží", "Přecenění"] as const;
 type OfficeTab = (typeof OFFICE_TABS)[number];
 // Kvalita reportu 0–10: včas, konkrétní problémy, konkrétní plán, čísla v komentáři.
@@ -17442,14 +17343,16 @@ const mondayOf = (d: number) => d - weekdayIndex(d);
 // Nová cena po přecenění: zaokrouhlení na ,90.
 const priceNinety = (v: number) => Math.max(4.9, Math.round(v) - 0.1);
 
-function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekStats, onSendSheets, onResolveDispute, onSubmitReport, onSaveMeeting, onTaskAgain, onTaskPenalty, onTransfer, onRepriceLabels, onRepriceConfirm }: {
+function OfficePage({ people, crewOf, tab, office, day, dateOf, products, leaders, tagBad, weekStats, onSendSheets, onResolveDispute, onSubmitReport, onSaveMeeting, onTaskAgain, onTaskPenalty, onTransfer, onRepriceLabels, onRepriceConfirm }: {
   tab: OfficeTab; office: OfficeState; day: number; dateOf: (d: number) => string; products: Product[]; tagBad: (productId: string) => boolean;
   leaders: { id: string; name: string; onDuty: boolean }[];
+  people: { id: string; name: string }[]; // všichni zaměstnanci
+  crewOf: (d: number) => { name: string; ids: string[] }[]; // směny daného dne
   weekStats: (from: number, to: number) => WeekStats;
   onSendSheets: (month: number) => void;
   onResolveDispute: (id: string, accept: boolean) => void;
   onSubmitReport: (week: number, problems: string, plan: string) => void;
-  onSaveMeeting: (note: string, rows: { leaderId: string; text: string; due: number }[]) => void;
+  onSaveMeeting: (note: string, rows: MeetRow[], mode: "online" | "na krámě") => void;
   onTaskAgain: (id: string) => void;
   onTaskPenalty: (id: string) => void;
   onTransfer: (store: string, productId: string, qty: number) => void;
@@ -17464,7 +17367,8 @@ function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekS
   const [plan, setPlan] = useState("");
   // --- Porada ---
   const [mNote, setMNote] = useState("");
-  const [rows, setRows] = useState<{ leaderId: string; text: string; due: number }[]>([{ leaderId: leaders[0]?.id ?? "", text: "", due: day + 1 }]);
+  const [rows, setRows] = useState<{ to: string[]; text: string; due: number }[]>([{ to: leaders[0] ? [leaders[0].id] : [], text: "", due: day + 1 }]);
+  const [mMode, setMMode] = useState<"online" | "na krámě">("na krámě");
   // --- Převody ---
   const [tStore, setTStore] = useState(Object.keys(STORE_KM)[0]);
   const [tQ, setTQ] = useState("");
@@ -17564,20 +17468,39 @@ function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekS
   if (tab === "Porada vedoucích") {
     const tasks = office.tasks ?? [];
     const open = tasks.filter((t) => t.state === "Zadáno");
-    const dues = [day, day + 1, day + 2, day + 3, day + 6];
-    const setRow = (i: number, patch: Partial<{ leaderId: string; text: string; due: number }>) => setRows((l) => l.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    const friday = day + ((4 - weekdayIndex(day) + 7) % 7);
+    const held = (office.meetings ?? []).some((m) => m.day === friday);
+    const dues = [...new Set([day, day + 1, day + 2, day + 3, friday > day ? friday : day + 7, day + 7])].sort((a, b) => a - b);
+    const setRow = (i: number, patch: Partial<{ to: string[]; text: string; due: number }>) => setRows((l) => l.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    const nm = (id: string) => leaders.find((l) => l.id === id)?.name ?? people.find((x) => x.id === id)?.name ?? "?";
+    const toRow = (r: { to: string[]; text: string; due: number }): MeetRow => {
+      const parts = r.to.map((x) => { if (!x.startsWith("sm:")) return { ids: [x], label: nm(x) }; const c = crewOf(r.due).find((y) => y.name === x.slice(3)); return { ids: c?.ids ?? [], label: `celá směna ${x.slice(3)}` }; });
+      const ids = [...new Set(parts.flatMap((x) => x.ids))];
+      return { ids, label: parts.map((x) => x.label).join(", "), leaderId: ids.find((id) => leaders.some((l) => l.id === id)) ?? ids[0] ?? "", text: r.text.trim(), due: r.due };
+    };
+    const ready = rows.map(toRow).filter((r) => r.ids.length && r.text.length >= 3);
     return (
       <>
         <div className="panel subpage-panel">
-          <div className="panel-heading"><div><h2>Nová porada – zápis a úkoly</h2><p>Napiš vedoucím, co mají udělat. Až budou na směně, opravdu to udělají – doplnění, zlevnění, vyhození prošlého, objednávky, servis, přesuny lidí a další, co umí i přes WhatsApp. Ostatní úkoly splní podle sebe a dají vědět na WhatsApp.</p></div></div>
+          <div className="panel-heading"><div><h2>Páteční porada – úkoly na týden</h2><p>Napiš vedoucím, co mají udělat. Až budou na směně, opravdu to udělají – doplnění, zlevnění, vyhození prošlého, objednávky, servis, přesuny lidí a další, co umí i přes WhatsApp. Ostatní úkoly splní podle sebe a dají vědět na WhatsApp.</p></div></div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginBottom: 12, padding: "10px 12px", borderRadius: 10, fontSize: 13, background: held ? "#f0fdf4" : friday === day ? "#fff7ed" : "#f1f6ff" }}>
+            <strong style={{ flex: "1 1 260px" }}>{held ? "✓ Tento týden už porada byla" : friday === day ? "Porada je dnes v 9:00 – rozdej úkoly na týden (po 10:00 ji povede zástupkyně)" : `Nejbližší porada: pátek ${dateOf(friday)} v 9:00`}</strong>
+            <label>Kde <select value={mMode} onChange={(ev) => setMMode(ev.target.value as "online" | "na krámě")} style={{ padding: 6, borderRadius: 8, border: "1px solid #d0d5dd" }}><option value="na krámě">na krámě</option><option value="online">online</option></select></label>
+          </div>
           <label style={{ display: "block", fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Témata porady (nepovinné)
             <input value={mNote} onChange={(ev) => setMNote(ev.target.value)} placeholder="např. příprava na Black Friday, odpisy MOPRO" style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit" }} />
           </label>
           {rows.map((r, i) => (
             <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(140px, 1fr) minmax(0, 3fr) 150px 32px", gap: 8, marginBottom: 6 }}>
-              <select value={r.leaderId} onChange={(ev) => setRow(i, { leaderId: ev.target.value })} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
-                {leaders.map((l) => <option key={l.id} value={l.id}>{l.name}{l.onDuty ? " (na směně)" : ""}</option>)}
-              </select>
+              <div style={{ display: "grid", gap: 4, alignContent: "start" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{r.to.map((x) => <span key={x} style={{ background: "#eef4ff", color: "#1a3a8a", borderRadius: 12, fontSize: 12, padding: "2px 4px 2px 9px" }}>{x.startsWith("sm:") ? `👥 celá ${x.slice(3)}` : nm(x)}<button aria-label="Odebrat" onClick={() => setRow(i, { to: r.to.filter((y) => y !== x) })} style={{ border: 0, background: "transparent", cursor: "pointer", color: "#1a3a8a" }}>×</button></span>)}</div>
+                <select value="" aria-label="Komu úkol dát" onChange={(ev) => { const v = ev.target.value; if (v && !r.to.includes(v)) setRow(i, { to: [...r.to, v] }); }} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", width: "100%" }}>
+                  <option value="">+ komu…</option>
+                  <optgroup label="Celá směna">{crewOf(r.due).map((c) => <option key={c.name} value={`sm:${c.name}`}>👥 {c.name} ({c.ids.length} lidí)</option>)}</optgroup>
+                  <optgroup label="Vedoucí">{leaders.map((l) => <option key={l.id} value={l.id}>{l.name}{l.onDuty ? " (na směně)" : ""}</option>)}</optgroup>
+                  <optgroup label="Ostatní">{people.filter((x) => !leaders.some((l) => l.id === x.id)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</optgroup>
+                </select>
+              </div>
               <input value={r.text} onChange={(ev) => setRow(i, { text: ev.target.value })} placeholder="např. doplň MOPRO a zlevni pečivo o 30 %" style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", font: "inherit" }} />
               <select value={r.due} onChange={(ev) => setRow(i, { due: Number(ev.target.value) })} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
                 {dues.map((d) => <option key={d} value={d}>{d === day ? "dnes" : d === day + 1 ? "zítra" : `do ${weekdayOf(d).toLowerCase()} ${dateOf(d)}`}</option>)}
@@ -17586,10 +17509,10 @@ function OfficePage({ tab, office, day, dateOf, products, leaders, tagBad, weekS
             </div>
           ))}
           <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-            <button className="skip-button" onClick={() => setRows((l) => [...l, { leaderId: leaders[0]?.id ?? "", text: "", due: day + 1 }])}>＋ Další úkol</button>
-            <button className="start-button" disabled={!rows.some((r) => r.leaderId && r.text.trim().length >= 3)} onClick={() => {
-              onSaveMeeting(mNote, rows.filter((r) => r.leaderId && r.text.trim().length >= 3));
-              setMNote(""); setRows([{ leaderId: leaders[0]?.id ?? "", text: "", due: day + 1 }]);
+            <button className="skip-button" onClick={() => setRows((l) => [...l, { to: [], text: "", due: day + 1 }])}>＋ Další úkol</button>
+            <button className="start-button" disabled={!ready.length} onClick={() => {
+              onSaveMeeting(mNote, ready, mMode);
+              setMNote(""); setRows([{ to: leaders[0] ? [leaders[0].id] : [], text: "", due: day + 1 }]);
             }}>Uložit zápis a rozdat úkoly</button>
           </div>
         </div>
@@ -19915,7 +19838,7 @@ function Game() {
     switch (t.office ?? t.ops ?? t.page) {
       case "Výkazy k podpisu": return (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length + (day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth) ? 1 : 0);
       case "Report pro Tomáše": return weekdayIndex(day) <= 1 && mondayOf(day) > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === mondayOf(day)) ? 1 : 0;
-      case "Porada vedoucích": return (office.tasks ?? []).filter((x) => x.state === "Nesplněno" && x.result !== "zadáno znovu").length;
+      case "Porada vedoucích": return (office.tasks ?? []).filter((x) => x.state === "Nesplněno" && x.result !== "zadáno znovu").length + (weekdayIndex(day) === 4 && hour >= 8 && hour < 17 && !(office.meetings ?? []).some((m) => m.day === day) ? 1 : 0);
       case "Převody zboží": return 0;
       case "Přestavba": { const r = remodels.find((x) => x.state !== "Hotovo"); return r ? Array.from({ length: r.nights }, (_, i) => r.start + i).filter((d) => r.nightsDone[String(d)] == null && (r.crews[String(d)] ?? []).length < REMODEL_CREW).length + (r.state === "Probíhá" && day > remodelEnd(r) ? r.reqs.filter((q) => !reqOk(storeLayout, q)).length : 0) : 0; }
       case "Rozhovory": return pplBadgeRef.current;
@@ -22397,16 +22320,16 @@ function Game() {
       }
     }
 
-    // 9) Porada vedoucích: rozdá úkoly vedoucím (tobě ne), nejvýš jednou za 3 dny.
+    // 9) Porada vedoucích: každý pátek v 9:00. Když ji do 10:00 neuděláš ty, povede ji zástupkyně a rozdá úkoly na týden.
     {
       const lastMeet = Math.max(-99, ...(office.meetings ?? []).map((m) => m.day));
-      if (hour >= 10 && hour <= 16 && day - lastMeet >= 3 && !has(`mt-${day}`)) {
+      if (weekdayIndex(day) === 4 && hour >= 10 && hour <= 16 && lastMeet !== day && !has(`mt-${day}`)) {
         mark(`mt-${day}`);
         const who = dep();
         const leaders = chatContacts(staff).filter((c) => c.kind === "lead" && c.id !== who.id && c.id !== MANAGER_ID);
         const tasks: MeetTask[] = [];
         const mid = crypto.randomUUID();
-        const due = day + 1;
+        const due = day + 7;
         leaders.sort(() => Math.random() - 0.5).slice(0, 4).forEach((c) => {
           const mine = products.filter((p) => c.areas.includes(p.category));
           const out = mine.filter((p) => !p.rescue && p.shelf === 0);
@@ -22422,8 +22345,8 @@ function Game() {
           setOffice((o) => ({ ...o, meetings: [...(o.meetings ?? []), { id: mid, day, time: clock, note: `Poradu vedla ${who.name}` }].slice(-40), tasks: [...(o.tasks ?? []), ...tasks].slice(-150) }));
           addEvent("☰", "gold", `Porada vedoucích (${first(who)}): ${tasks.length} úkolů`, tasks.map((t) => `${t.leaderName.split(" ")[0]} – ${t.text}`).join(" · ").slice(0, 160));
           did(who, "porada", `Porada vedoucích – rozdala ${tasks.length} úkolů`, 6);
-          posts.push({ who: who.id, grp: LEAD_GROUP, text: `${pick(["Do zítřka prosím:", "Úkoly na zítra:", "Lidi, do zítra prosím:", "Rozdělím úkoly na zítra:", "Tak úkoly do zítřka:"])}\n${tasks.map((t) => `– ${t.leaderName.split(" ")[0]}: ${t.text}`).join("\n")}`,
-            prompt: `Rozdáváš vedoucím úkoly do zítřka. Napiš je do skupiny neformálně, jako kamarádka z práce: krátký úvod (např. „Úkoly na zítra:“, „Lidi, do zítra prosím:“) a pak každý úkol na nový řádek ve stylu „Jméno, …“ s různými obraty (${CASUAL_ASK.join(", ")}) (oslov křestním jménem, klidně zdrobněle), nic nevynechej a nic nepřidávej, klidně emoji, na konci „Díky!“. Úkoly: ${tasks.map((t) => `${t.leaderName.split(" ")[0]}: ${t.text}`).join("; ")}.` });
+          posts.push({ who: who.id, grp: LEAD_GROUP, text: `${pick(["Z porady na tenhle týden:", "Úkoly na týden:", "Lidi, do pátku prosím:", "Rozdělím úkoly na týden:"])}\n${tasks.map((t) => `– ${t.leaderName.split(" ")[0]}: ${t.text}`).join("\n")}`,
+            prompt: `Rozdáváš vedoucím úkoly na týden (do příštího pátku). Napiš je do skupiny neformálně, jako kamarádka z práce: krátký úvod (např. „Úkoly na týden:“, „Lidi, do pátku prosím:“) a pak každý úkol na nový řádek ve stylu „Jméno, …“ s různými obraty (${CASUAL_ASK.join(", ")}) (oslov křestním jménem, klidně zdrobněle), nic nevynechej a nic nepřidávej, klidně emoji, na konci „Díky!“. Úkoly: ${tasks.map((t) => `${t.leaderName.split(" ")[0]}: ${t.text}`).join("; ")}.` });
         }
       }
     }
@@ -23017,7 +22940,7 @@ function Game() {
     setProducts((list) => list.map((p) => (p.id === id ? { ...p, ...change } : p)));
   const FRESH = new Set(CATEGORIES.filter((c) => c.fresh).map((c) => c.name));
   // Automatický výběr (Lenka): nikdy hlavní pokladník, nikdo, kdo už doplňuje nebo je na školení.
-  const pickWorker = (category: Category, extraBusy: Set<string> = new Set(), ovenExtra = 0) => {
+  const pickWorker = (category: Category, extraBusy: Set<string> = new Set(), ovenExtra = 0, pyro = false) => {
     const isB = (t: StockTask) => isBake(productOf(t.productId) ?? { category: "MOPRO" });
     // Pekař, který už peče, může přidat další druh, dokud je v peci místo.
     const busy = new Set([
@@ -23039,6 +22962,7 @@ function Game() {
       .flatMap((s) => s.members)
       .filter((x) => dutyIds.has(x.employeeId) && !busy.has(x.employeeId) && x.position !== "Hlavní pokladní")
       .filter((x) => category !== "Pečivo" || hasFocus(employees.find((e) => e.id === x.employeeId), "Pekárna"))
+      .filter((x) => !pyro || !!x.pyro)
       .sort((a, b) => rank(a) - rank(b))[0];
   };
   // Seznam pro ruční výběr: všichni na směně, seřazení podle rychlosti; pokladník a zaneprázdnění zamčení.
@@ -23059,6 +22983,7 @@ function Game() {
         const reason = bake && !hasFocus(e, "Pekárna") ? "nemá zaměření pekárna"
           : m.position === "Hlavní pokladní" ? "je na hlavní pokladně"
           : bake && ovenFull ? `pec je plná (${ovenSlots(equipment)}/${ovenSlots(equipment)})`
+          : isPyro(productOf(productId)) && !m.pyro ? "není určený na pyrotechniku (🧨)"
           : restocking.has(m.employeeId) ? "už doplňuje" : training.has(m.employeeId) ? "je na školení" : undefined;
         return {
           id: m.employeeId,
@@ -23157,7 +23082,7 @@ function Game() {
     list.forEach((p) => {
       const bake = isBake(p);
       if (bake && ovenBroken(equipment)) { left.push(p.name); return; }
-      const w = pickWorker(p.category, taken, oven);
+      const w = pickWorker(p.category, taken, oven, isPyro(p));
       if (!w) { left.push(p.name); return; }
       if (bake) oven++;
       else taken.add(w.employeeId);
@@ -23244,7 +23169,8 @@ function Game() {
       const chosen = workerId ? workShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId) : undefined;
       if (chosen?.position === "Hlavní pokladní") return setNotice("Hlavního pokladníka od pokladny posílat nejde – vyber někoho jiného.");
       if (chosen && isBake(p) && !hasFocus(employees.find((e) => e.id === chosen.employeeId), "Pekárna")) return setNotice("Péct smí jen lidé se zaměřením Pekárna (Training → Zaměření).");
-      const worker = chosen ?? pickWorker(p.category);
+      if (isPyro(p) && (chosen ? !chosen.pyro : !workShifts.some((s) => s.members.some((m) => m.pyro && dutyIds.has(m.employeeId))))) return setNotice(chosen ? "Pyrotechniku smí doplňovat jen člověk zakliknutý 🧨 ve směně." : `${p.name}: na směně není nikdo zakliknutý 🧨 – určíš ho v Docházce u člověka ve směně.`);
+      const worker = chosen ?? pickWorker(p.category, undefined, 0, isPyro(p));
       if (!worker) return setNotice(isBake(p) ? "Na směně není nikdo volný se zaměřením Pekárna, kdo by mohl péct." : "Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
       const bake = isBake(p);
       const secs = restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake);
@@ -23340,7 +23266,7 @@ function Game() {
     if (act === "odepsat") stockActions.writeOff(pid);
     else if (act === "doplnit") {
       stockActions.restock(pid);
-      if (!pickWorker(p.category)) return; // nikdo volný – nic se nestalo, položka zůstává otevřená
+      if (!pickWorker(p.category, undefined, 0, isPyro(p))) return; // nikdo volný – nic se nestalo, položka zůstává otevřená
     } else if (act === "nechat") closeIssue("Necháno za plnou cenu");
     else if (act === "zlevnit") {
       const pct = issuePct(p, day, absHour % 24);
@@ -23630,24 +23556,25 @@ function Game() {
     addEvent("✎", quality >= 7 ? "green" : "gold", `Týdenní report odeslán Tomášovi${by ? ` (napsala ${by.name.split(" ")[0]})` : ""}`, `pečlivost ${quality}/10${late ? " · pozdě" : ""}`);
     if (!by) setNotice(`Report odeslán Tomášovi${late ? " (pozdě)" : ""}. Odpověď najdeš ve WhatsAppu.`);
   };
-  const saveMeeting = (note: string, rows: { leaderId: string; text: string; due: number }[]) => {
+  const saveMeeting = (note: string, rows: MeetRow[], mode: "online" | "na krámě" = "na krámě") => {
     const mid = crypto.randomUUID();
-    const tasks: MeetTask[] = rows.map((r) => ({ id: crypto.randomUUID(), meetingId: mid, leaderId: r.leaderId, leaderName: nameOf(r.leaderId), text: r.text.trim(), due: r.due, state: "Zadáno" }));
-    setOffice((o) => ({ ...o, meetings: [...(o.meetings ?? []), { id: mid, day, time: clock, note: note.trim() || undefined }].slice(-40), tasks: [...(o.tasks ?? []), ...tasks].slice(-150) }));
-    tasks.forEach((t) => meChat(t.leaderId, `Z porady pro tebe: ${t.text} (termín ${t.due === day ? "dnes" : t.due === day + 1 ? "zítra" : dateOf(t.due)})`));
-    addEvent("☰", "gold", `Porada vedoucích: ${tasks.length} úkolů`, tasks.map((t) => `${t.leaderName.split(" ")[0]} – ${t.text}`).join(" · ").slice(0, 160));
-    setNotice(`Zápis uložen, ${tasks.length} ${czPlural(tasks.length, "úkol rozdán", "úkoly rozdány", "úkolů rozdáno")}. Vedoucí je udělají, až budou na směně.`);
+    const tasks: MeetTask[] = rows.map((r) => ({ id: crypto.randomUUID(), meetingId: mid, leaderId: r.leaderId, leaderName: r.label, text: r.text.trim(), due: r.due, state: "Zadáno", ...(r.ids.length > 1 ? { group: r.ids } : {}) }));
+    setOffice((o) => ({ ...o, meetings: [...(o.meetings ?? []), { id: mid, day, time: clock, note: note.trim() || undefined, mode }].slice(-40), tasks: [...(o.tasks ?? []), ...tasks].slice(-150) }));
+    const canChat = new Set(chatContacts(staff).map((c) => c.id));
+    tasks.forEach((t) => (t.group ?? [t.leaderId]).filter((id) => canChat.has(id)).forEach((id) => meChat(id, `Z porady pro ${t.group ? "vás" : "tebe"}: ${t.text} (termín ${t.due === day ? "dnes" : t.due === day + 1 ? "zítra" : dateOf(t.due)})`)));
+    addEvent("☰", "gold", `Porada (${mode}): ${tasks.length} úkolů`, tasks.map((t) => `${t.leaderName.split(" ")[0]} – ${t.text}`).join(" · ").slice(0, 160));
+    setNotice(`Zápis uložen, ${tasks.length} ${czPlural(tasks.length, "úkol rozdán", "úkoly rozdány", "úkolů rozdáno")}. Udělají je, až budou na směně.`);
   };
   const taskAgain = (id: string) => {
     const t = (office.tasks ?? []).find((x) => x.id === id);
     if (!t) return;
     setOffice((o) => ({ ...o, tasks: (o.tasks ?? []).map((x) => (x.id === id ? { ...x, state: "Zadáno" as const, due: day + 1, result: "zadáno znovu" } : x)) }));
-    meChat(t.leaderId, `Úkol z porady ještě není hotový: ${t.text}. Prosím do zítřka.`);
+    if (chatContacts(staff).some((c) => c.id === t.leaderId)) meChat(t.leaderId, `Úkol z porady ještě není hotový: ${t.text}. Prosím do zítřka.`);
   };
   const taskPenalty = (id: string) => {
     const t = (office.tasks ?? []).find((x) => x.id === id);
     if (!t) return;
-    giveDiscipline(t.leaderId, "Napomenutí", `nesplněný úkol z porady: ${t.text}`);
+    (t.group ?? [t.leaderId]).forEach((id) => giveDiscipline(id, "Napomenutí", `nesplněný úkol z porady: ${t.text}`));
     setOffice((o) => ({ ...o, tasks: (o.tasks ?? []).map((x) => (x.id === id ? { ...x, result: "uděleno napomenutí", state: "Hotovo" as const, doneDay: day, doneTime: clock } : x)) }));
   };
   const askTransfer = (store: string, productId: string, qty: number) => {
@@ -23734,37 +23661,40 @@ function Game() {
       }) };
     }
     // 2) Úkoly z porad: vedoucí na směně je opravdu udělají.
+    const talk = new Set(chatContacts(staff).map((c) => c.id));
     const done2: { t: MeetTask; result: string }[] = [];
     o = { ...o, tasks: (o.tasks ?? []).map((t) => {
       if (t.state !== "Zadáno") return t;
-      const onDuty = dutyIds.has(t.leaderId);
+      // Úkol pro víc lidí nebo celou směnu udělá, kdo z nich je zrovna na směně (víc lidí = dřív hotovo).
+      const here = [t.leaderId, ...(t.group ?? [])].filter((id, i2, l) => dutyIds.has(id) && l.indexOf(id) === i2);
+      const onDuty = here.length > 0, exec = here[0];
       if (onDuty) {
         const it = parseChat(t.text, products);
         const known = it.restock || it.discount || it.writeoff || it.order || it.fix;
         const tnn = normCz(t.text);
         const assign = /pokladn|cerstvost|pekar|krabic|attendant|vytk|napomen|pochval|bonus|srazk/.test(tnn);
         if (known || assign) {
-          const res = runChatOrder(t.leaderId, t.text);
+          const res = runChatOrder(exec, t.text);
           const result = res.done.length ? res.done.join("; ") : res.notes.join("; ") || "hotovo";
           done2.push({ t, result });
           return { ...t, state: "Hotovo" as const, result, doneDay: day, doneTime: clock };
         }
-        const e = staff.find((x) => x.id === t.leaderId);
-        if (chance(pHours(0.3 + (e?.performance ?? 70) / 400))) {
+        const e = staff.find((x) => x.id === exec);
+        if (chance(pHours(0.3 + (e?.performance ?? 70) / 400 + Math.min(0.25, (here.length - 1) * 0.06)))) {
           done2.push({ t, result: "splněno" });
           return { ...t, state: "Hotovo" as const, result: "splněno", doneDay: day, doneTime: clock };
         }
       }
       if (day > t.due) {
         addEvent("☰", "red", `Nesplněný úkol z porady: ${t.leaderName}`, t.text);
-        leaderChat(t.leaderId, pick([`Promiň, úkol z porady (${t.text}) jsem nestihl(a). Nebyl jsem na to na směně čas.`, `Ten úkol z porady (${t.text}) nemám hotový, omlouvám se.`]));
+        if (talk.has(t.leaderId)) leaderChat(t.leaderId, pick([`Promiň, úkol z porady (${t.text}) jsem nestihl(a). Nebyl jsem na to na směně čas.`, `Ten úkol z porady (${t.text}) nemám hotový, omlouvám se.`]));
         return { ...t, state: "Nesplněno" as const };
       }
       return t;
     }) };
     done2.forEach(({ t, result }) => {
-      leaderChat(t.leaderId, result === "splněno" ? pick([`Hotovo ✅ ${t.text}`, `Z porady máš splněno: ${t.text} 👍`, `${t.text} – hotovo.`]) : `Z porady hotovo ✅ ${result}`);
-      logFor(t.leaderId, { tasks: 1 }, `Úkol z porady: ${t.text}`);
+      if (talk.has(t.leaderId)) leaderChat(t.leaderId, result === "splněno" ? pick([`Hotovo ✅ ${t.text}`, `Z porady máš splněno: ${t.text} 👍`, `${t.text} – hotovo.`]) : `Z porady hotovo ✅ ${result}`);
+      (t.group ?? [t.leaderId]).forEach((id) => logFor(id, { tasks: 1 }, `Úkol z porady: ${t.text}`));
       addEvent("☰", "green", `Úkol z porady splněn: ${t.leaderName}`, `${t.text}${result !== "splněno" ? ` → ${result}` : ""}`.slice(0, 160));
     });
     // 3) Převody zboží: odpověď prodejny a příjezd.
@@ -26812,7 +26742,9 @@ function Game() {
       } else if (a.type === "msg") {
         mail(`Zpráva z terminálu – ${a.byName}`, `${a.note ?? ""}\n\nOdpovědět můžeš v terminálu v části Komunikace.`, "Normální");
       }
-      if (p && TERM_STOCK.includes(a.type)) {
+      if (p && isPyro(p) && a.type === "restock" && !workShifts.some((s) => s.members.some((m) => m.pyro && m.employeeId === a.by))) {
+        addEvent("🧨", "red", `Pyrotechnika se nedoplnila: ${p.name}`, `${a.byName} není zakliknutý 🧨 ve směně`);
+      } else if (p && TERM_STOCK.includes(a.type)) {
         work = work.map((x) => (x.id === p.id ? applyTerminalStock(x, a, day) : x));
         stockActs.push(a);
       }
@@ -27821,8 +27753,10 @@ function Game() {
         prods.forEach((p) => { if (tagOf(labelsNext, p) !== "ok") { const v = effPrice(p); labelsNext = { ...labelsNext, [p.id]: v }; labelFix[p.id] = v; } });
         prods = prods.map((p) => {
           if (p.shelf === 0 || p.expires < d) return p;
-          const pct = discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * discBoost(pct) * factor * remodelF * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * extDemand(dh, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p)) * ideaFactor(cur.ideas, dh, h, p);
+          // Množstevní sleva: slevu využije asi 70 % kusů, ale kupuje se po víc kusech.
+          const multi = !p.discount && p.multi ? p.multi : undefined;
+          const pct = multi ? Math.round(multi.pct * 0.7) : discPct(p);
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * (multi ? discBoost(multi.pct) * 1.15 : discBoost(pct)) * factor * remodelF * equipCatFactor(eqList, p.category) * (CATEGORIES.find((c) => c.name === p.category)?.fresh ? tb.fresh : 1) * seasonCat(sea, p.category) * extDemand(dh, p.category) * Math.min(rushCap, queueCap)) * promoFactor(p, dh) * (p.promo ? islandSalesFactor(isl, dh) : 1) * tagSale(tagOf(labelsNext, p)) * ideaFactor(cur.ideas, dh, h, p);
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -27835,7 +27769,7 @@ function Game() {
           hourCost += n * p.price * PURCHASE_RATIO; // nákupní cena se platí z plné ceny – velká sleva může jít pod náklady
           const left = p.shelf - n;
           if (left === 0 && !p.rescue) ev("!", "red", `Došlo: ${p.name}`, "Regál je prázdný", t);
-          return { ...p, shelf: left, discount: left === 0 ? false : p.discount, ...(left === 0 && p.fifo ? { fifo: undefined } : {}) };
+          return { ...p, shelf: left, ...(p.multi && left + p.warehouse === 0 ? { multi: undefined } : {}), discount: left === 0 ? false : p.discount, ...(left === 0 && p.fifo ? { fifo: undefined } : {}) };
         });
         const storeRevenue = hourRevenue * SORTIMENT_FACTOR;
         const cogs = hourCost * SORTIMENT_FACTOR;
@@ -28091,6 +28025,18 @@ function Game() {
         }
         O = { ...O, pal: ps };
       }
+      // Pyrotechnika: ve skladu kolem ní musí být metr volno a doplňuje ji jen člověk zakliknutý 🧨.
+      if (prods.some((p) => isPyro(p) && p.shelf + p.warehouse > 0)) {
+        const pyroP = duty.find(({ x }) => x.pyro);
+        if (O.pyroBlock && pyroP) {
+          O = { ...O, pyroBlock: null };
+          ev("🧨", "green", "Metr kolem pyrotechniky je zase volný", `Uklidil(a) ${byId.get(pyroP.x.employeeId)?.name ?? "směna"}`, t);
+        } else if (!O.pyroBlock && h >= 6 && h <= 20 && prods.some((p) => isPyro(p) && p.warehouse > 0) && chance(0.1)) {
+          O = { ...O, pyroBlock: { day: dh, by: pick(["paleta s vodami", "vozík s kartony", "prázdné přepravky", "paleta s trosem"]) } };
+          ev("🧨", "red", "Pyrotechnika ve skladu nemá metr volno", `Stojí u ní ${O.pyroBlock?.by} – hasiči i hygiena by dali pokutu (Zboží → Akce z letáku)`, t);
+        }
+        if ((h === 7 || h === 14) && duty.length && !pyroP) ev("🧨", "red", "Na směně nikdo nesmí doplňovat pyrotechniku", "Zaklikni 🧨 u jednoho člověka v Docházce, jinak regál zůstane prázdný", t);
+      }
 
       // Hotové doplnění regálů se řeší v reálném čase (viz efekt „Doplňování v reálném čase“).
 
@@ -28117,8 +28063,10 @@ function Game() {
             return;
           }
           if (usedFill >= fillers.length * AWAY_PER_WORKER) return;
-          const worker: Member = fillers[Math.floor(usedFill / AWAY_PER_WORKER)];
-          usedFill++;
+          const pyroW = isPyro(p) ? duty.find(({ x }) => x.pyro)?.x : undefined;
+          if (isPyro(p) && !pyroW) return; // bez zakliknutého člověka se pyrotechnika nedoplní
+          const worker: Member = pyroW ?? fillers[Math.floor(usedFill / AWAY_PER_WORKER)];
+          if (!pyroW) usedFill++;
           const expired = p.shelf > 0 && p.expires < d;
           const base = expired ? 0 : p.shelf;
           const qty = Math.min(p.warehouse, p.max - base);
@@ -28208,7 +28156,8 @@ function Game() {
       // Denní plán pečení: v 5:00 ho připraví vedoucí pekárny (Eva Novotná), bez ní systém podle týdenního plánu.
       if (h >= 5 && !O.bake?.[String(dh)]) {
         const lead = bakeryLeadOf(emps);
-        const bd = buildBakeDay(prods, bakeSt, bakePl, dh, lead?.name ?? "systém", !lead);
+        const bd0 = buildBakeDay(prods, bakeSt, bakePl, dh, lead?.name ?? "systém", !lead);
+        const bd: BakeDay = { ...bd0, trays: { ...bd0.trays, ...(O.bakeMine?.[String(dh)] ?? {}) } }; // co si manažer nastavil sám, má přednost
         O = { ...O, bake: { ...keepDays(O.bake, dh - 13), [String(dh)]: bd } };
         const trays = Object.values(bd.trays).reduce((a, b) => a + b, 0);
         if (trays) ev("◐", "gold", "Plán pečení na dnes", `${lead ? `${lead.name} připravil(a)` : "Systém připravil"} ${trays} plechů ve ${BAKE_WAVES.length} vlnách (${BAKE_WAVES.map((w) => w.label).join(", ")}) – Zásoby → Pekárna`, t);
@@ -28325,6 +28274,7 @@ function Game() {
             rescue: O.rescue?.[String(dh)], hand: O.hand ?? [], factor: staffFactor(shiftsNow, team),
             haccpMiss: haccpMissing(mapLive.current, dh, h),
             tagLow: prods.filter((p) => p.shelf > 0 && tagOf(labelsNext, p) === "low").map((p) => ({ p, label: labelsNext[p.id] ?? 0 })), dirt: mapLive.current.dirt.filter((x) => !mapLive.current.jobs.some((j) => j.target === x.id)).length,
+            pyroBlock: prods.some((p) => isPyro(p) && p.warehouse > 0) ? O.pyroBlock?.by ?? null : undefined,
             bakeMess: bakeMessStale(O.bakeMess, t), bakeTongs: (O.bakeMess ?? []).some((x) => x.kind === "kleště" && t - x.since >= 1),
           });
           O = { ...O, insp: [r.insp, ...list].slice(0, 120) };
@@ -28745,7 +28695,7 @@ function Game() {
             if (d < promoArrive(run, i) || d > run.until - 2 || promoSeen.includes(id)) return;
             const sellDays = run.until - Math.max(d, run.from) + 1;
             const plF = PROMO_PLAN[id] ?? 1; // Řízení → Akce z letáku: manažer může množství upravit
-            const qty = Math.max(Math.ceil(shelfCap * Math.min(1, plF)), Math.ceil(perHour * 0.6 * OPEN_HOURS * sellDays * 1.05 * plF));
+            const qty = Math.max(Math.ceil(shelfCap * Math.min(1, plF)), Math.ceil(perHour * 0.6 * OPEN_HOURS * sellDays * 1.3 * plF));
             if (S.mails && !promoSeen.some((x) => x.startsWith(prefix))) {
               mailList = [{
                 ...newMail(crypto.randomUUID(), "Centrála", `Akční zboží: ${run.c.name} – rozpis závozů`, "Provozní problém", autoStamp, "Normální", "Nový",
@@ -30558,9 +30508,17 @@ function Game() {
                   day={day} dateOf={dateOf} onDecide={decideLeave} setNotice={setNotice} onPlanned={notifyLeave}
                   onUpdate={(id, patch) => setStaff((list) => list.map((x) => (x.id === id ? { ...x, ...patch } : x)))} />
               ) : activePage === "Slevy" ? (
+                <>
+                <MultiPanel products={products} day={day} dateOf={dateOf} onSet={(id, m) => {
+                  const p = products.find((x) => x.id === id);
+                  patchProduct(id, { multi: m ? { ...m, from: day } : undefined });
+                  if (p && m) addEvent("%", "green", `Množstevní sleva: ${p.name}`, `od ${m.min} ks −${m.pct} %`);
+                  setNotice(m ? `${p?.name}: množstevní sleva od ${m.min} ks −${m.pct} % platí.` : `${p?.name}: množstevní sleva skončila.`);
+                }} />
                 <SalesPage sale={sale} products={products} day={day} dateOf={dateOf} rackOk={saleRackOk} workers={saleWorkers()}
                   onAddCat={addSaleCat} onUpdateCat={updateSaleCat} onEndCat={endSaleCat} onAdd={addToSale} onEndItem={(id) => endSaleItem(id)}
                   onBuildRack={buildSaleRack} onOpenMap={() => setActivePage("Obchod")} />
+                </>
               ) : activePage === "Zásoby a zboží" ? (
                 <StockPage ovenSlotsN={ovenSlots(equipment)} ovenList={equipment.filter((e) => e.kind === "pec")} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
                   onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, stock: stockActions, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
@@ -30568,7 +30526,14 @@ function Game() {
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}
                   eveningOn={autoSettings.eveningDiscount !== false} onEvening={(on) => setAutoSettings((x) => ({ ...x, eveningDiscount: on }))}
-                  bakeDay={<BakeDayPanel bd={ops.bake?.[String(day)] ?? null} preview={buildBakeDay(products, bakeStats, bakePlan, day, "náhled", true)} products={products} hour={hour}
+                  bakeDay={<BakeDayPanel bd={ops.bake?.[String(day)] ?? null} previewOf={(d) => buildBakeDay(products, bakeStats, bakePlan, d, "náhled", true)} day={day} dateOf={dateOf} mineOf={(d) => ops.bakeMine?.[String(d)]}
+                    onSet={(d, trays) => setOps((o) => {
+                      const key = String(d), bd = o.bake?.[key], keep = keepDays(o.bakeMine, day);
+                      if (trays) return { ...o, bakeMine: { ...keep, [key]: trays }, ...(bd ? { bake: { ...o.bake, [key]: { ...bd, trays: { ...bd.trays, ...trays } } } } : {}) };
+                      const { [key]: _old, ...rest } = keep; void _old;
+                      const rec = buildBakeDay(products, bakeStats, bakePlan, d, "náhled", true).trays;
+                      return { ...o, bakeMine: rest, ...(bd ? { bake: { ...o.bake, [key]: { ...bd, trays: { ...bd.trays, ...rec } } } } : {}) };
+                    })} products={products} hour={hour}
                     lead={bakeryLeadOf(employees)?.name ?? null}
                     bakers={activeShifts.flatMap((s) => s.members).filter((m) => dutyIds.has(m.employeeId) && hasFocus(employees.find((e) => e.id === m.employeeId), "Pekárna")).map((m) => nameOf(m.employeeId))} />}
                   rescue={<RescuePanel rescue={ops.rescue} day={day} dateOf={dateOf} freshName={freshName} />} />
@@ -30600,6 +30565,26 @@ function Game() {
               ) : activePage === "Přestavba" ? (
                 <RemodelPage list={remodels} layout={storeLayout} day={day} dateOf={dateOf} staff={staff} staffOn={(d) => (d === day ? staff : expectedForDay(staff, leaves, d, loans))} onCrew={setRemodelCrew} onEnd={endRemodel} onOpenMap={() => setActivePage("Obchod")} />
               ) : activePage === "Řízení" ? (
+                <>
+                {mgmtTab === "Akce z letáku" && (pyroSeason(day) || products.some(isPyro)) && (() => {
+                  const list = products.filter(isPyro), who = safePlan.filter((s) => s.members.length && !s.inventory);
+                  return (
+                    <div className="panel subpage-panel" style={{ borderColor: ops.pyroBlock ? "#fda29b" : "#fedf89", background: ops.pyroBlock ? "#fff5f4" : "#fffcf5" }}>
+                      <div className="panel-heading"><div><h2>🧨 Pyrotechnika</h2><p>Závoz před Silvestrem. V regálu může být nejvýš plný regál, zbytek leží ve skladu a metr kolem něj musí být volno. Doplňovat ji smí jen jeden zakliknutý člověk na směně.</p></div></div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10, fontSize: 13 }}>
+                        {who.map((s) => { const m = s.members.find((x) => x.pyro); return <span key={s.id} style={{ padding: "4px 10px", borderRadius: 20, fontWeight: 600, background: m ? "#e8f7ed" : "#feeceb", color: m ? "#16743a" : "#b42318" }}>{s.name}: {m ? `🧨 ${nameOf(m.employeeId)}` : "nikdo nezakliknutý"}</span>; })}
+                        <button className="skip-button" onClick={() => { setActivePage("Plán směn"); setShiftView("plan"); }}>Zakliknout v Docházce</button>
+                      </div>
+                      {ops.pyroBlock
+                        ? <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", fontSize: 13, color: "#b42318", fontWeight: 700 }}>⚠ Není metr volno – stojí tam {ops.pyroBlock.by}.<button className="start-button" onClick={() => { setOps((o) => ({ ...o, pyroBlock: null })); setNotice("Metr kolem pyrotechniky je volný."); }}>Uvolnit metr</button></div>
+                        : <div style={{ fontSize: 13, color: "#16743a", fontWeight: 700 }}>✓ Ve skladu je kolem pyrotechniky metr volno</div>}
+                      {!list.length ? <div className="empty-employees">Ještě nepřijela – závozy chodí od 24. 12.</div> : list.map((p) => (
+                        <div key={p.id} style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", borderTop: "1px solid #edf0f4", padding: "7px 0", fontSize: 13 }}>
+                          <strong style={{ flex: "1 1 200px" }}>{p.name}</strong><span>regál {p.shelf}/{p.max}</span><span>sklad {p.warehouse} ks</span>
+                          <button className="skip-button" disabled={p.shelf >= p.max || !p.warehouse} onClick={() => stockActions.restock(p.id)}>Doplnit</button>
+                        </div>))}
+                    </div>);
+                })()}
                 <MgmtPage tab={mgmtTab} mgmt={mgmt} day={day} hour={hour} dateOf={dateOf} myWeek={myWeek}
                   fcRows={fcRows} fcPast={fcPast} fcReady={fcBase.n >= 5} catHints={catHints}
                   promoRuns={promoRuns} moves={mgmt.moves ?? []} tillAgg={tillAgg}
@@ -30609,8 +30594,10 @@ function Game() {
                   onProbe={mgProbe} onProbeAction={mgProbeAction} onReviewed={mgReviewed}
                   onNominate={mgNominate} onTalk={mgTalk} onCourse={mgCourse} onTomas={mgTomas} onPromote={mgPromote} onCancel={mgCancel}
                   visitFixed={visitFixed} visitElapsed={visitElapsed} onVisitGo={visitGo} />
+                </>
               ) : activePage === "Kancelář" ? (
-                <OfficePage tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
+                <OfficePage people={employees.filter((e) => !e.guestOf && e.terminatedDay == null && e.id !== MANAGER_ID).map((e) => ({ id: e.id, name: e.name })).sort((a, b) => a.name.localeCompare(b.name, "cs"))}
+                  crewOf={(d) => planOfDay(d).filter((s) => !s.inventory && s.members.length).map((s) => ({ name: s.name, ids: s.members.map((m) => m.employeeId).filter((id) => id !== MANAGER_ID) }))} tab={officeTab} office={office} day={day} dateOf={dateOf} products={products} leaders={officeLeaders}
                   tagBad={(id) => { const p = products.find((x) => x.id === id); return !!p && p.shelf > 0 && tagOf(labels, p) !== "ok"; }}
                   weekStats={weekStats} onSendSheets={sendSheets} onResolveDispute={resolveDispute} onSubmitReport={submitReport}
                   onSaveMeeting={saveMeeting} onTaskAgain={taskAgain} onTaskPenalty={taskPenalty} onTransfer={askTransfer}
@@ -30658,11 +30645,7 @@ function Game() {
               ) : activePage === "Reporty" ? (
                 <>
                   <ReportsPage reports={reports} reqs={reportReqs} staff={staff} day={day} absHour={absHour} dateOf={dateOf}
-                    onRequest={requestReport} onCancelReq={(id) => setReportReqs((l) => l.filter((q) => q.id !== id))} onNow={reportNow} />
-                  <div className="panel subpage-panel">
-                    <div className="panel-heading"><div><h2>Kontroly prodejny</h2><p>Audity od Tomáše a úřední kontroly. Všechno najdeš i v Provoz směny → Kontroly.</p></div></div>
-                    <InspectionList list={ops.insp ?? []} dateOf={dateOf} limit={8} />
-                  </div>
+                    onRequest={requestReport} onCancelReq={(id) => setReportReqs((l) => l.filter((q) => q.id !== id))} onNow={reportNow} onDelete={(id) => setReports((l) => l.filter((x) => x.id !== id))} />
                 </>
               ) : activePage === "Asistentka" ? (
                 <AssistantPage jobs={asJobs} day={day} hour={hour} nowMs={nowMs ?? Date.now()} dateOf={dateOf} aiNote={aiStatus} onAssign={asAssign}
