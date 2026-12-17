@@ -361,6 +361,11 @@ const defaultPlan = (): Shift[] => [
 const initialPlan = (): Shift[] =>
   DEMO_DATA ? defaultPlan() : defaultPlan().map((s) => ({ ...s, members: [] }));
 
+// Poslední pracovní den lidí, kteří končí (dohoda se neprodlužuje, výpověď) – nastavuje Home při každé změně lidí.
+// Po tomto dni se člověk v plánu konkrétního dne neobjeví, ani když je v šabloně týdne (ta pro něj platí jen do konce).
+let STAFF_END = new Map<string, number>();
+const goneOn = (id: string, d: number) => { const last = STAFF_END.get(id); return last != null && d > last; };
+
 // Odstraní duplicitní směny, duplicitní lidi a lidi, kteří už neexistují.
 // d = konkrétní den plánu (šablona = bez dne): v akční den dostane večerní směna vyšší potřebu lidí.
 const cleanPlan = (list: Shift[], validIds: Set<string>, d?: number | null): Shift[] => {
@@ -386,6 +391,7 @@ const cleanPlan = (list: Shift[], validIds: Set<string>, d?: number | null): Shi
       promo: promoOf.get(s.id),
       members: s.members.filter((x) => {
         if (!validIds.has(x.employeeId) || people.has(x.employeeId)) return false;
+        if (d != null && goneOn(x.employeeId, d)) return false; // ten den už u nás nepracuje
         people.add(x.employeeId);
         return true;
       }).map((x) => {
@@ -1789,6 +1795,7 @@ const filledTotal = (cov: Coverage) =>
 function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number, loans: Loan[] = []): Employee[] {
   return employees.map((e) => {
     if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return { ...e, status: "Volno" as Status }; // ještě nenastoupil(a)
+    { const last = lastWorkDayOf(e); if (last != null && d > last) return { ...e, status: "Volno" as Status }; } // už tu nepracuje (konec dohody, výpověď)
     if (loans.some((l) => l.employeeId === e.id && l.day === d)) return { ...e, status: "Výpomoc" as Status };
     if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return { ...e, status: "Dovolená" as Status };
     if (e.status === "Nemoc" && (e.sickUntil == null || e.sickUntil >= d)) return e;
@@ -2357,11 +2364,11 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
     const out: Verdict = { why: null, rest: null, late: null, warn: [] };
     const e = stOf(d, e0.id) ?? e0;
     const last = leavesWork(e0);
-    const cEnd = contractEndOf(e0);
+    const cEnd = lastWorkDayOf(e0);
     if ((e0.hiredDay ?? 1) > d) out.why = "ještě nenastoupil(a)";
-    else if (!isPresent(e)) out.why = `ten den nemůže (${e.status.toLowerCase()})`;
     else if (last != null && d > last) out.why = "už tu nebude pracovat (výpověď)";
-    else if (cEnd != null && d > cEnd && renewalOf(e0)?.decision === "Neprodlužuji") out.why = "to už skončí dohoda";
+    else if (cEnd != null && d > cEnd) out.why = "to už skončí dohoda";
+    else if (!isPresent(e)) out.why = `ten den nemůže (${e.status.toLowerCase()})`;
     if (out.why) return out;
     const other = inPlan(d, e0.id);
     if (other) { out.why = other.s.id === s.id ? "na téhle směně už je" : `ten den už má ${other.s.name.toLowerCase()}`; return out; }
@@ -2376,7 +2383,8 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
     return out;
   };
 
-  const people = employees.filter((e) => !e.guestOf && !e.external && e.terminatedDay == null);
+  // Kdo v celém zobrazeném období už nepracuje (skončila dohoda / výpověď), v seznamu není.
+  const people = employees.filter((e) => !e.guestOf && !e.external && e.terminatedDay == null && !goneOn(e.id, period === "week" ? weekStart : monthDays[0]));
   const rows = people.map((e) => {
     const w = agg(e, weekDays), mo = agg(e, monthDays);
     const brig = isBrigadnik(e) ? brigLeft(e) : null;
@@ -2418,6 +2426,7 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
     else if (e.sickFrom != null && (e.sickUntil ?? e.sickFrom) >= day) out.push({ t: `🤒 nemoc ${range(e.sickFrom, e.sickUntil ?? e.sickFrom)}`, k: "info" });
     const last = leavesWork(e);
     if (last != null) out.push({ t: `výpověď – poslední den ${dateOf(last)}`, k: "" });
+    else { const cEnd = lastWorkDayOf(e); if (cEnd != null) out.push({ t: `dohoda končí – poslední den ${dateOf(cEnd)}`, k: "" }); }
     if (isBrigadnik(e)) out.push({ t: `chodí ${daysText(workDaysOf(e))}`, k: "info" });
     return out;
   };
@@ -2904,7 +2913,7 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
     if (!st) { st = expectedForDay(employees, leaves, d, loans); staffCache.set(d, st); }
     return st;
   };
-  const off = (d: number) => staffOf(d).filter((e) => e.status !== "Aktivní").length;
+  const off = (d: number) => staffOf(d).filter((e) => e.status !== "Aktivní" && !goneOn(e.id, d)).length;
   // Kdo je v plánu směny, ale ten den nemůže (dovolená, nemoc, výpomoc jinde…) – ukáže se červeně hned, ne až v ten den.
   const absentIn = (d: number, sh: Shift) => {
     const m = new Map(staffOf(d).map((e) => [e.id, e]));
@@ -6682,18 +6691,20 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
         const end = contractEndOf(employee);
         if (end == null) return null;
         const rn = renewalOf(employee);
-        const next = yearEndDay(end + 1);
-        const left = end - day;
+        const ending = endsContract(rn);
+        const next = yearEndDay((ending ? lastWorkDayOf(employee) ?? end : end) + 1);
+        const until = lastWorkDayOf(employee) ?? end; // kdo končí, končí nejbližší 31. 12., i když má v dohodě pozdější datum
+        const left = until - day;
         const ans = !rn?.answer ? "Zatím nevíš" : rn.answer === "ano" ? "Chce pokračovat ✓" : rn.answer === "hpp" ? "Chce pokračovat, do budoucna HPP" : "Nechce pokračovat";
         const no = rn?.decision === "Neprodlužuji";
         return (
           <div className="panel subpage-panel">
-            <div className="panel-heading"><div><h2>Prodloužení dohody</h2><p>{employee.contract} platí do {fullDate(end)}{left >= 0 ? ` · zbývá ${left} ${czPlural(left, "den", "dny", "dní")}` : ""}</p></div></div>
+            <div className="panel-heading"><div><h2>Prodloužení dohody</h2><p>{employee.contract} platí do {fullDate(until)}{left >= 0 ? ` · zbývá ${left} ${czPlural(left, "den", "dny", "dní")}` : ""}</p></div></div>
             <div className="coverage">
               <div className={`coverage-item ${rn?.answer === "ne" ? "low" : ""}`}><span>Odpověď na WhatsAppu{rn?.askedDay ? ` · ${dateOf(rn.askedDay)}` : ""}</span><strong>{ans}</strong>
                 <span>{rn?.reason ? `„${rn.reason}“` : !rn?.answer ? "Napiš mu/jí, jestli chce pokračovat na brigádě" : ""}</span></div>
               <div className={`coverage-item ${no ? "low" : ""}`}><span>Tvoje rozhodnutí</span><strong>{no ? "Smlouvu neprodlužuji" : "Neprodlužovat zatím nepotvrzeno"}</strong>
-                <span>{no ? `Poslední den ${fullDate(end)}${rn?.decidedDay ? ` · potvrzeno ${dateOf(rn.decidedDay)}` : ""}` : `Bez potvrzení se dohoda po ${fullDate(end)} sama prodlouží`}</span></div>
+                <span>{no ? `Poslední den ${fullDate(until)}${rn?.decidedDay ? ` · potvrzeno ${dateOf(rn.decidedDay)}` : ""}` : ending ? `Sám/sama nechce pokračovat – poslední den ${fullDate(until)}, pak už do směn nejde dát` : `Bez potvrzení se dohoda po ${fullDate(end)} sama prodlouží`}</span></div>
             </div>
             <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
               {no ? (
@@ -6701,7 +6712,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
               ) : (
                 <>
                   {next != null && <button className="start-button" onClick={() => onUpdate({ contractUntil: next, renewal: undefined }, `Změna: dohoda prodloužena do ${fullDate(next)}`)}>✓ Prodloužit do {fullDate(next)}</button>}
-                  <button className="dismiss-button" onClick={() => onUpdate({ renewal: { ...(rn ?? { forEnd: end }), forEnd: end, decision: "Neprodlužuji", decidedDay: day } }, `Smlouvu neprodlužuji – dohoda skončí ${fullDate(end)}`)}>✕ Potvrdit: smlouvu neprodlužuji</button>
+                  <button className="dismiss-button" onClick={() => onUpdate({ renewal: { ...(rn ?? { forEnd: end }), forEnd: end, decision: "Neprodlužuji", decidedDay: day } }, `Smlouvu neprodlužuji – dohoda skončí ${fullDate(Math.min(end, yearEndDay(day) ?? end))}`)}>✕ Potvrdit: smlouvu neprodlužuji</button>
                 </>
               )}
             </div>
@@ -7861,6 +7872,19 @@ const deputyFreeFrom = () => dayOfDate(new Date(2026, 11, 8, 12));
 const yearEndDay = (fromDay: number) => { const x = gameDate(fromDay); return x ? dayOfDate(new Date(x.getFullYear(), 11, 31, 12)) : null; };
 const contractEndOf = (e: Employee) => (!isBrigadnik(e) || e.external || e.guestOf ? null : e.contractUntil ?? yearEndDay(e.hiredDay ?? 1));
 const renewalOf = (e: Employee) => { const end = contractEndOf(e); return end != null && e.renewal?.forEnd === end ? e.renewal : undefined; };
+// Končí brigádník? Buď jsi potvrdil „neprodlužuji“, nebo sám/sama nechce pokračovat.
+const endsContract = (rn?: Renewal) => rn?.decision === "Neprodlužuji" || rn?.answer === "ne";
+// Poslední pracovní den člověka, který končí (null = pokračuje). Dohoda končí nejbližší 31. 12. po rozhodnutí, i když byla
+// dřív prodloužená na delší dobu. U výpovědi je to poslední den výpovědní lhůty.
+const lastWorkDayOf = (e: Employee): number | null => {
+  if (e.terminatedDay != null) return e.terminatedDay;
+  const resign = e.resign?.state === "Podaná" ? e.resign.lastDay : null;
+  const end = contractEndOf(e), rn = renewalOf(e);
+  if (end == null || !endsContract(rn)) return resign;
+  const said = rn?.decidedDay ?? rn?.askedDay;
+  const last = Math.min(end, (said != null ? yearEndDay(said) : null) ?? end);
+  return resign != null ? Math.min(resign, last) : last;
+};
 const RENEW_NO = ["od ledna mi začíná praxe ve škole a nebudu na to mít čas", "po Novém roce se stěhuju kvůli škole", "našel/našla jsem si brigádu blíž k domovu", "potřebuju se teď víc soustředit na maturitu", "chci si od práce na chvíli dát pauzu"];
 const RENEW_HPP = ["do budoucna bych chtěl(a) přejít na HPP, kdyby se uvolnilo místo", "po škole bych tu rád(a) zůstal(a) na plný úvazek (HPP)", "potřeboval(a) bych víc hodin – šlo by časem HPP?"];
 // Odpověď je pro daného člověka a konec dohody pevná (nemění se, když se zeptáš znovu).
@@ -14302,10 +14326,10 @@ type DocRow = { e: Employee; end: number; group: "pokracuje" | "hpp" | "konci" |
 const renewalRows = (employees: Employee[]): DocRow[] => employees
   .filter((e) => e.terminatedDay == null && isBrigadnik(e) && !e.external && !e.guestOf && contractEndOf(e) != null)
   .map((e) => {
-    const end = contractEndOf(e)!;
+    const end = lastWorkDayOf(e) ?? contractEndOf(e)!;
     const rn = renewalOf(e);
     const answer = !rn?.answer ? "Zatím neodpověděl(a)" : rn.answer === "ano" ? "Chce pokračovat" : rn.answer === "hpp" ? "Chce pokračovat, do budoucna HPP" : "Nechce pokračovat";
-    const group: DocRow["group"] = rn?.decision === "Neprodlužuji" || rn?.answer === "ne" ? "konci" : rn?.answer === "hpp" ? "hpp" : rn?.answer === "ano" ? "pokracuje" : "nevi";
+    const group: DocRow["group"] = endsContract(rn) ? "konci" : rn?.answer === "hpp" ? "hpp" : rn?.answer === "ano" ? "pokracuje" : "nevi";
     const why = rn?.decision === "Neprodlužuji" ? `Smlouvu neprodlužuješ (potvrzeno${rn.decidedDay ? ` ${fullDate(rn.decidedDay)}` : ""})${rn.reason ? ` · sám/sama: „${rn.reason}“` : ""}`
       : rn?.reason ? `„${rn.reason}“` : group === "nevi" ? "Dohoda se sama prodlouží, pokud nepotvrdíš „neprodlužuji“" : "";
     return { e, end, group, answer, why };
@@ -14314,7 +14338,7 @@ const renewalRows = (employees: Employee[]): DocRow[] => employees
 const DOC_GROUPS: { key: DocRow["group"]; title: string; color: string; note: string }[] = [
   { key: "pokracuje", title: "Pokračují po Novém roce", color: "#067647", note: "Odpověděli, že chtějí pokračovat – dohoda se prodlouží do dalšího 31. 12." },
   { key: "hpp", title: "Pokračují – do budoucna chtějí HPP", color: "#1d4ed8", note: "Chtějí pokračovat a zajímá je hlavní pracovní poměr." },
-  { key: "konci", title: "Končí", color: "#b42318", note: "Sami nechtějí pokračovat, nebo jsi potvrdil „smlouvu neprodlužuji“." },
+  { key: "konci", title: "Končí", color: "#b42318", note: "Sami nechtějí pokračovat, nebo jsi potvrdil „smlouvu neprodlužuji“. Po konci dohody už je nejde dát do směny." },
   { key: "nevi", title: "Zatím bez odpovědi", color: "#b54708", note: "Ještě neodpověděli – zeptej se jich na WhatsAppu." },
 ];
 /* --- Papírování prodejny (Dokumenty): recall, darování, palety, odpad, nástupy, výstupy, manka, přesčasy, klíče, incidenty, rozpisy --- */
@@ -19332,6 +19356,8 @@ function Game() {
     return new Date(y, m - 1, dd).getTime();
   }, [startDate]);
   GAME_START_MS = startMs;
+  // Kdo končí a kdy má poslední den (musí být hned za GAME_START_MS – počítá se z data 31. 12.).
+  STAFF_END = useMemo(() => new Map(staff.flatMap((e) => { const last = lastWorkDayOf(e); return last == null ? [] : [[e.id, last] as [string, number]]; })), [staff, startMs]); // eslint-disable-line react-hooks/exhaustive-deps
   const viewReady = anchored && nowMs !== null && startMs !== null;
   const clockReady = viewReady && !CO_MODE; // u zástupkyně simulace neběží (počítá ji hra manažera)
   const nowDate = viewReady ? new Date(nowMs as number) : null;
@@ -19360,7 +19386,7 @@ function Game() {
     const ids = new Map<string, { d: number; name: string }>();
     const valid = new Set(employees.map((e) => e.id));
     for (let d = day; d <= day + 7; d++) {
-      cleanPlan(dayPlans[String(d)] ?? plan, valid).forEach((s) => s.members.forEach((m) => { if (!ids.has(m.employeeId)) ids.set(m.employeeId, { d, name: s.name }); }));
+      cleanPlan(dayPlans[String(d)] ?? plan, valid).forEach((s) => s.members.forEach((m) => { if (!ids.has(m.employeeId) && !goneOn(m.employeeId, d)) ids.set(m.employeeId, { d, name: s.name }); }));
     }
     return ids;
   }, [plan, dayPlans, day, employees]);
@@ -20298,8 +20324,10 @@ function Game() {
   // Kdo má na daný den dovolenou, nemoc nebo výpomoc na jiné prodejně, sám vypadne ze směn toho dne – hned dopředu
   // na všechny dny (i z nočních part přestavby), ne až v ten den. Směny, které už začaly nebo skončily, se nemění.
   useEffect(() => {
-    if (!clockReady || !planReady || !staffReady || !dayPlansReady || !leavesReady || !loansReady || !remodelsReady) return;
+    if (!clockReady || !planReady || !staffReady || !dayPlansReady || !leavesReady || !loansReady || !remodelsReady || !migReady) return;
+    const GONE = "už tu nepracuje";
     const absentOn = (e: Employee, d: number): string | null => {
+      if (goneOn(e.id, d)) return GONE;
       if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return "ještě nenastoupil(a)";
       if (loans.some((l) => l.employeeId === e.id && l.day === d)) return "výpomoc jinde";
       if (leaves.some((l) => l.employeeId === e.id && l.state === "Schváleno" && d >= l.from && d <= l.to)) return "dovolená";
@@ -20322,6 +20350,10 @@ function Game() {
     const byIdA = new Map(employees.map((e) => [e.id, e]));
     const removed: { d: number; id: string; why: string; shift: string }[] = [];
     const changes: Record<string, Set<string>> = {};
+    // Kdo končí (dohoda / výpověď): ze šablony se po posledním dni nepropisuje sám, z vlastních plánů dnů se smaže tady.
+    // Upozornění na uvolněná místa přijde za každého jen jednou (klíč v migDone).
+    const goneKey = (e: Employee) => `konec-${e.id}-${STAFF_END.get(e.id)}-${e.renewal?.decidedDay ?? e.renewal?.askedDay ?? 0}`;
+    const goneNew = new Map<string, { name: string; where: string[] }>();
     for (let d = day; d < day + PLAN_HORIZON; d++) {
       const base = dayPlans[String(d)] ?? plan;
       base.forEach((sh) => {
@@ -20330,6 +20362,15 @@ function Game() {
           const e = byIdA.get(x.employeeId);
           const why = e ? absentOn(e, d) : null;
           if (!why) return;
+          if (e && why === GONE) {
+            if (dayPlans[String(d)]) (changes[String(d)] = changes[String(d)] ?? new Set()).add(e.id);
+            if (!migDone.includes(goneKey(e))) {
+              const g = goneNew.get(goneKey(e)) ?? { name: e.name, where: [] };
+              g.where.push(`${DAY_SHORT[weekdayIndex(d)].toLowerCase()} ${dateOf(d)} ${sh.name.toLowerCase()}`);
+              goneNew.set(goneKey(e), g);
+            }
+            return;
+          }
           (changes[String(d)] = changes[String(d)] ?? new Set()).add(x.employeeId);
           removed.push({ d, id: x.employeeId, why, shift: sh.name });
         });
@@ -20349,8 +20390,16 @@ function Game() {
         });
       });
     });
-    if (!removed.length && !crewOut.length) return;
-    if (removed.length) setDayPlans((dp) => {
+    if (goneNew.size) {
+      const list = [...goneNew.values()];
+      const n = list.reduce((a, g) => a + g.where.length, 0);
+      const text = `${list.map((g) => `${g.name} – ${g.where.slice(0, 3).join(", ")}${g.where.length > 3 ? ` a další ${g.where.length - 3}` : ""}`).join(" · ")}. Místa po nich jsou volná – obsaď je v Docházce.`;
+      setMigDone((l) => [...l, ...[...goneNew.keys()].filter((k) => !l.includes(k))]);
+      addEvent("✕", "gold", `Končící vyřazeni ze směn po posledním dni (${n} ${czPlural(n, "směna", "směny", "směn")})`, text);
+      setNotice(`Končící už nejsou ve směnách po svém posledním dni: ${text}`);
+    }
+    if (!Object.keys(changes).length && !crewOut.length) return;
+    if (Object.keys(changes).length) setDayPlans((dp) => {
       const next = { ...dp };
       Object.entries(changes).forEach(([k, ids]) => {
         const d = Number(k);
@@ -20374,11 +20423,12 @@ function Game() {
       byPerson.set(r.id, cur);
     });
     const lines = Array.from(byPerson.entries()).map(([id, v]) => `${byIdA.get(id)?.name ?? "?"} (${v.why}) – ${v.where.slice(0, 4).join(", ")}${v.where.length > 4 ? ` a další ${v.where.length - 4}` : ""}`);
+    if (!all.length) return; // zmizeli jen končící – o nich je zpráva výš
     const soon = all.some((r) => r.d <= day + 1);
     addEvent("✕", soon ? "red" : "gold", "Nepřítomní vyřazeni ze směn dopředu", `${lines.join(" · ")}. Místa po nich jsou volná – obsaď je v Docházce.`);
     setNotice(`Vyřazeno ze směn dopředu: ${lines.join("; ")}. Doplň volná místa v Docházce.`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [day, hour, plan, dayPlans, staff, leaves, loans, remodels, clockReady, planReady, staffReady, dayPlansReady, leavesReady, loansReady, remodelsReady]);
+  }, [day, hour, plan, dayPlans, staff, leaves, loans, remodels, clockReady, planReady, staffReady, dayPlansReady, leavesReady, loansReady, remodelsReady, migReady]);
   const sendHelp = (mailId: string, ids: string[], by?: string) => {
     const m = mails.find((x) => x.id === mailId);
     if (!m?.help) return;
@@ -21012,6 +21062,7 @@ function Game() {
   const offerDayLabel = (d: number) => `${d === day ? "dnes" : d === day + 1 ? "zítra" : weekdayOf(d).toLowerCase()} ${dateOf(d)}`;
   // Proč si brigádník směnu v den d vzít nemůže (null = může): nepřítomnost, jiná směna, odpočinek 11 h, limit DPP / DPČ.
   const offerIssue = (e: Employee, d: number, sh: Shift): string | null => {
+    if (goneOn(e.id, d)) return e.resign?.state === "Podaná" ? "to už tu nebudu pracovat" : "to už mi skončí dohoda";
     // Dnes se bere skutečný stav (např. Školení), ale schválená dovolená / nemoc / výpomoc zapsaná v datech platí vždy –
     // i když se stav člověka ještě nepřepnul (jinak ho zástupkyně zapsala, hlídání nepřítomných ho vyřadilo a dokola).
     const byData = expectedForDay([e], leaves, d, loans)[0]?.status ?? "Aktivní";
@@ -21019,7 +21070,6 @@ function Game() {
     if (status !== "Aktivní") return status === "Dovolená" ? "mám ten den dovolenou" : status === "Nemoc" ? "jsem nemocný/á" : status === "Výpomoc" ? "jsem ten den na výpomoci jinde" : status === "Školení" ? "mám ten den školení" : "ten den nemůžu";
     if (e.resign?.state === "Podaná" && e.resign.lastDay < d) return "to už tu nebudu pracovat";
     if ((e.hiredDay ?? 1) > d) return "to ještě nenastupuju";
-    { const cEnd = contractEndOf(e); if (cEnd != null && d > cEnd && renewalOf(e)?.decision === "Neprodlužuji") return "to už mi skončí dohoda"; }
     const other = planOfDay(d).find((s) => s.members.some((m) => m.employeeId === e.id));
     if (other) return other.id === sh.id ? "na té směně už napsaný/á jsem" : `ten den už mám ${other.name.toLowerCase()}`;
     const withMe: Shift = { ...sh, members: [...sh.members, { employeeId: e.id, position: "Brigádník", coversCash: false }] };
@@ -28316,13 +28366,14 @@ function Game() {
           ev("×", "red", `Odešel(a): ${e.name}`, `Skončila výpovědní lhůta · ${e.resign.reason}`, t);
           return { ...e, terminatedDay: e.resign.lastDay, history: [...(e.history ?? []), { day: d, text: `Odchod po výpovědi (${e.resign.reason})` }] };
         });
-        // Dohody brigádníků: po konci dohody buď odchází (potvrzeno „neprodlužuji“), nebo se dohoda prodlouží do dalšího 31. 12.
+        // Dohody brigádníků: po konci dohody buď odchází (potvrzeno „neprodlužuji“ nebo sám/sama nechce), nebo se dohoda prodlouží do dalšího 31. 12.
         emps = emps.map((e) => {
-          const end = e.terminatedDay == null ? contractEndOf(e) : null;
-          if (end == null || d <= end) return e;
           const rn = renewalOf(e);
-          if (rn?.decision === "Neprodlužuji") {
-            ev("×", "red", `Skončila dohoda: ${e.name}`, `${e.contract} neprodloužena${rn.reason ? ` · ${rn.reason}` : ""}`, t);
+          const ending = endsContract(rn);
+          const end = e.terminatedDay != null ? null : ending ? lastWorkDayOf(e) : contractEndOf(e);
+          if (end == null || d <= end) return e;
+          if (ending) {
+            ev("×", "red", `Skončila dohoda: ${e.name}`, `${e.contract} neprodloužena${rn?.reason ? ` · ${rn.reason}` : ""}`, t);
             return { ...e, terminatedDay: end, history: [...(e.history ?? []), { day: d, text: `Skončila dohoda (${e.contract}) – neprodloužena` }] };
           }
           const next = yearEndDay(end + 1);
