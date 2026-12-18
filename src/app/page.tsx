@@ -108,7 +108,7 @@ const UVAZKY = [40, 30, 20] as const;
 const FULL_WEEK = 40;
 const uvazekOf = (e: { contract: Contract; hoursWeek?: number }) => (e.contract === "HPP" ? e.hoursWeek ?? FULL_WEEK : 0);
 const DPC_WEEK_LIMIT = 20;
-const GAME_YEAR = 360; // herní rok = 12 měsíců po 30 dnech
+const GAME_YEAR = 360; // jen náhrada, dokud hra nezná skutečné datum – jinak platí kalendářní rok
 const DAY_SHORT = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"];
 // Skutečné datum herního dne 1 (nastavuje Home po načtení) – podle něj se počítají dny v týdnu.
 let GAME_START_MS: number | null = null;
@@ -2364,9 +2364,10 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
   const [form, setForm] = useState<{ d: number; sid: string; pos: Position | "" }>({ d: 0, sid: "", pos: "" });
 
   const weekDays = Array.from({ length: 7 }, (_, i) => weekStart + i);
-  // Měsíc = stejný měsíc jako v Uzávěrce měsíce a ve mzdách (30 dní) – ten, do kterého patří většina zobrazeného týdne.
-  const month = monthOf(Math.max(1, weekStart + 3));
-  const monthDays = Array.from({ length: MONTH_DAYS }, (_, i) => firstDayOf(month) + i);
+  // Měsíc = stejný měsíc jako v Uzávěrce měsíce a ve mzdách – u týdne, který právě běží, podle dneška, jinak podle většiny zobrazeného týdne.
+  const refDay = day >= weekStart && day <= weekStart + 6 ? day : Math.max(1, weekStart + 3);
+  const month = monthOf(refDay);
+  const monthDays = Array.from({ length: monthLen(month) }, (_, i) => firstDayOf(month) + i);
   const planDays = weekDays.filter((d) => d >= day && d <= lastDay); // dny, na které jde zapisovat
 
   // Stav lidí v den d (dovolená, nemoc, výpomoc…).
@@ -2452,13 +2453,13 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
   const brigLeft = (e: Employee) => {
     let used = 0;
     if (e.contract === "DPP") {
-      const ys = Math.floor((Math.max(1, weekStart + 3) - 1) / GAME_YEAR) * GAME_YEAR + 1;
-      for (let d = ys; d <= Math.min(lastDay, ys + GAME_YEAR - 1); d++) used += cellOf(e, d).h;
+      for (let d = yearStartOf(refDay); d <= Math.min(lastDay, yearLastOf(refDay)); d++) used += cellOf(e, d).h;
       return { used: hl1(used), max: DPP_YEAR_LIMIT, left: hl1(DPP_YEAR_LIMIT - used), text: `DPP ${hlN(used)}/${DPP_YEAR_LIMIT} h za rok` };
     }
-    const from = Math.max(e.hiredDay ?? 1, weekStart + 6 - 27);
-    for (let d = from; d <= weekStart + 6; d++) used += cellOf(e, d).h;
-    const max = Math.round(DPC_WEEK_LIMIT * Math.max(1, (weekStart + 7 - from) / 7));
+    const from = Math.max(e.hiredDay ?? 1, weekStart + 6 - 27, yearStartOf(refDay)); // od 1. 1. se počítá znovu
+    const to = Math.min(weekStart + 6, yearLastOf(refDay));
+    for (let d = from; d <= to; d++) used += cellOf(e, d).h;
+    const max = Math.round(DPC_WEEK_LIMIT * Math.max(1, (to + 1 - from) / 7));
     return { used: hl1(used), max, left: hl1(max - used), text: `DPČ ${hlN(used)}/${max} h za 4 týdny` };
   };
 
@@ -2522,7 +2523,7 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
       if (issue) out.push({ t: `${DAY_SHORT[weekdayIndex(d)]} ${dateOf(d)}: ${issue}`, k: "bad" });
     });
     const range = (from: number, to: number) => (from === to ? dateOf(from) : `${dateOf(from)} – ${dateOf(to)}`);
-    const a = Math.min(weekStart, monthDays[0]), b = Math.max(weekStart + 6, monthDays[MONTH_DAYS - 1]);
+    const a = Math.min(weekStart, monthDays[0]), b = Math.max(weekStart + 6, monthDays[monthDays.length - 1]);
     leaves.filter((l) => l.employeeId === e.id && l.to >= Math.max(day, a) && l.from <= b && (l.state === "Schváleno" || l.state === "Čeká"))
       .sort((x, y) => x.from - y.from)
       .forEach((l) => out.push({ t: l.state === "Čeká" ? `⏳ žádá volno ${range(l.from, l.to)}` : `${l.school ? "🎓 školení" : "🏖 dovolená"} ${range(l.from, l.to)}`, k: l.state === "Čeká" ? "" : "info" }));
@@ -2623,7 +2624,7 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
   const holes = sugOpen ? planDays.flatMap((d) => shiftsOn(d).map((s) => ({ d, s, miss: missOf(d, s) })).filter((x) => x.miss.length)) : [];
 
   const weekLabel = `${dateOf(weekStart)} – ${dateOf(weekStart + 6)}`;
-  const monthLabel = `${dateOf(Math.max(1, monthDays[0]))} – ${dateOf(monthDays[MONTH_DAYS - 1])}`;
+  const monthLabel = `${dateOf(Math.max(1, monthDays[0]))} – ${dateOf(monthDays[monthDays.length - 1])}`;
   const strip = (e: Employee) => (
     <div className="hl-strip">
       {weekDays.map((d) => {
@@ -6135,7 +6136,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
             <span>
               {e.role ? e.role : e.position ?? (isBrigadnik(e) ? "Brigádník" : "Zaměstnanec")}
               {!e.role && isTrainer(e) ? " · trenér" : ""}
-              {` · ${(stats[e.id] ?? EMPTY_STATS).hours} h`}
+              {` · letos ${hText(yearHours(att, e.id, day))} h`}
               {isBrigadnik(e) ? ` · chodí ${daysText(workDaysOf(e))}` : ""}
             </span>
             {levels.length > 0 && (
@@ -6963,7 +6964,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
         )}
 
         <div className="stats-grid">
-          <div className="stat-card"><div className="stat-top"><span>Odpracováno</span><span className="stat-icon blue">◷</span></div><div className="stat-value">{stats.hours} h</div><div className="stat-foot muted">Hodiny na směnách v simulaci</div></div>
+          <div className="stat-card"><div className="stat-top"><span>Odpracováno</span><span className="stat-icon blue">◷</span></div><div className="stat-value">{hText(yearHours(att, employee.id, day))} h</div><div className="stat-foot muted">Letos na směnách · od nástupu {hText(stats.hours)} h</div></div>
           <div className="stat-card"><div className="stat-top"><span>Výkon</span><span className="stat-icon green">↗</span></div><div className="stat-value">{employee.performance} %</div><div className="stat-foot muted">Roste s dokončenými školeními</div></div>
           <div className="stat-card"><div className="stat-top"><span>Školení</span><span className="stat-icon gold">✎</span></div><div className="stat-value">{t.done}<small> / {t.total}</small></div><div className="stat-foot muted">{t.avg !== null ? `Průměrný výsledek ${t.avg} %` : "Zatím nic nedokončil(a)"}</div></div>
           <div className="stat-card"><div className="stat-top"><span>Přesuny a úkoly</span><span className="stat-icon orange">⇄</span></div><div className="stat-value">{stats.moves}<small> / {stats.tasks}</small></div><div className="stat-foot muted">Přesunů během směn / splněných úkolů</div></div>
@@ -7040,7 +7041,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
       })()}
 
       <div className="panel subpage-panel">
-        <div className="panel-heading"><div><h2>Mzda a docházka – {monthOf(day)}. měsíc</h2><p>Počítá se automaticky ze skutečně odpracovaných směn</p></div></div>
+        <div className="panel-heading"><div><h2>Mzda a docházka – {monthName(monthOf(day))}</h2><p>Počítá se automaticky ze skutečně odpracovaných směn</p></div></div>
         <div className="coverage">
           <div className="coverage-item"><span>Typ úvazku</span><strong>{typeLabel(employee)}</strong><span>{isBrigadnik(employee) ? "Chodí jen v domluvené dny" : "Stálé směny podle plánu"}</span></div>
           {isBrigadnik(employee) && (() => {
@@ -10912,9 +10913,63 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
 
 /* ---------- Finance, mzdy a docházka ---------- */
 
-const MONTH_DAYS = 30; // herní měsíc = 30 dní
-const monthOf = (day: number) => Math.ceil(day / MONTH_DAYS);
-const firstDayOf = (month: number) => (month - 1) * MONTH_DAYS + 1;
+// Pracovní měsíc: do konce roku 2026 běžely měsíce po 30 dnech od začátku hry. Ten poslední se protáhne do 31. 12. 2026
+// a od 1. 1. 2027 je pracovní měsíc skutečný kalendářní měsíc (od prvního do posledního dne).
+const MONTH_DAYS = 30; // délka starých měsíců a průměr pro odhady
+const CAL_FROM = { y: 2027, m: 0 }; // od kdy platí kalendářní měsíce (leden 2027)
+const MONTH_NAMES = ["leden", "únor", "březen", "duben", "květen", "červen", "červenec", "srpen", "září", "říjen", "listopad", "prosinec"];
+let calCache: { key: number; from: number; last: number; y: number; m: number } | null = null;
+// from = první den kalendářních měsíců, last = číslo posledního měsíce po staru (0 = žádný), y + m = měsíc, kterým kalendář začíná.
+const calInfo = () => {
+  if (GAME_START_MS == null) return null;
+  if (calCache?.key === GAME_START_MS) return calCache;
+  const cut = dayOfDate(new Date(CAL_FROM.y, CAL_FROM.m, 1, 12));
+  if (cut <= 1) { // hra začala až v roce 2027 – kalendář platí od prvního dne
+    const st = gameDate(1) as Date;
+    calCache = { key: GAME_START_MS, from: 1, last: 0, y: st.getFullYear(), m: st.getMonth() };
+  } else {
+    let last = Math.ceil((cut - 1) / MONTH_DAYS);
+    if (last > 1 && cut - 1 - (last - 1) * MONTH_DAYS < 15) last--; // krátký zbytek do 31. 12. se připojí k předchozímu měsíci
+    calCache = { key: GAME_START_MS, from: cut, last, y: CAL_FROM.y, m: CAL_FROM.m };
+  }
+  return calCache;
+};
+const monthOf = (day: number) => {
+  const c = calInfo();
+  if (!c) return Math.ceil(day / MONTH_DAYS);
+  if (day < c.from) return Math.min(c.last, Math.ceil(day / MONTH_DAYS));
+  const d = gameDate(day) as Date;
+  return c.last + 1 + (d.getFullYear() - c.y) * 12 + d.getMonth() - c.m;
+};
+const firstDayOf = (month: number) => {
+  const c = calInfo();
+  if (!c || month <= c.last) return (month - 1) * MONTH_DAYS + 1;
+  return Math.max(c.from, dayOfDate(new Date(c.y, c.m + month - c.last - 1, 1, 12)));
+};
+const lastDayOf = (month: number) => { const c = calInfo(); return !c || month < c.last ? month * MONTH_DAYS : firstDayOf(month + 1) - 1; };
+const monthLen = (month: number) => lastDayOf(month) - firstDayOf(month) + 1;
+// Na kolik dní se dělí měsíční mzda a náklady: staré měsíce 30 (i ten protažený – dny navíc se doplatí), kalendářní podle skutečné délky.
+const monthBase = (month: number) => {
+  const c = calInfo();
+  return !c || month <= c.last ? MONTH_DAYS : new Date(c.y, c.m + month - c.last, 0, 12).getDate();
+};
+// „leden 2027“; měsíce po staru „1. měsíc“, poslední z nich „prosinec 2026“.
+const monthName = (month: number) => {
+  const c = calInfo();
+  if (!c || month < c.last) return `${month}. měsíc`;
+  const d = new Date(c.y, c.m + month - c.last - 1, 1, 12);
+  return `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+};
+// Kalendářní rok (dovolená, limit DPP): od 1. 1. se počítá znovu od nuly.
+const yearOfDay = (d: number) => gameDate(d)?.getFullYear() ?? Math.floor((d - 1) / GAME_YEAR) + 1;
+const yearStartOf = (d: number) => (GAME_START_MS == null ? Math.floor((d - 1) / GAME_YEAR) * GAME_YEAR + 1 : Math.max(1, dayOfDate(new Date(yearOfDay(d), 0, 1, 12))));
+const yearLastOf = (d: number) => (GAME_START_MS == null ? yearStartOf(d) + GAME_YEAR - 1 : dayOfDate(new Date(yearOfDay(d), 11, 31, 12)));
+// Odpracované hodiny člověka od 1. 1. (v roce 2026 od začátku hry).
+const yearHours = (att: AttMap, id: string, day: number) => {
+  let n = 0;
+  for (let d = yearStartOf(day); d <= day; d++) n += att[d]?.[id]?.h ?? 0;
+  return Math.round(n * 10) / 10;
+};
 const WEEKDAYS = ["Pondělí", "Úterý", "Středa", "Čtvrtek", "Pátek", "Sobota", "Neděle"];
 const weekdayOf = (day: number) => WEEKDAYS[weekdayIndex(day)];
 
@@ -10959,6 +11014,13 @@ const DEFAULT_COSTS: CostItem[] = [
 
 const rateOf = (e: Employee) => (e.contract === "HPP" ? e.salary / (HPP_MONTH_HOURS * uvazekOf(e) / FULL_WEEK) : e.rate ?? DEFAULT_RATE);
 const wageLabel = (e: Employee) => (e.contract === "HPP" ? `${money(e.salary)} / měs. · úvazek ${uvazekOf(e)} h` : `${money(rateOf(e))} / hod.`);
+// Proč člověk v den d nebyl v práci (do docházky). Řídí se daty žádosti a nemoci – stav člověka platí jen pro dnešek, ne pro dny, kdy hra neběžela.
+const absenceOn = (e: Employee, d: number, leaves: LeaveRequest[]): "Nemoc" | "Dovolená" | null => {
+  if (e.sickFrom != null ? d >= e.sickFrom && d <= (e.sickUntil ?? e.sickFrom) : e.status === "Nemoc" && (e.sickUntil == null || d <= e.sickUntil)) return "Nemoc";
+  const mine = leaves.filter((l) => l.employeeId === e.id && l.state === "Schváleno");
+  if (mine.some((l) => !l.school && d >= l.from && d <= l.to)) return workDaysOf(e).includes(weekdayIndex(d)) ? "Dovolená" : null;
+  return e.status === "Dovolená" && !mine.length ? "Dovolená" : null; // ručně nastavená dovolená bez žádosti
+};
 const employedOn = (e: Employee, day: number) => (e.hiredDay ?? 1) <= day && (e.terminatedDay == null || day <= e.terminatedDay);
 const shiftHours = (s: Shift) => ((toMin(s.end) - toMin(s.start) + 1440) % 1440) / 60;
 const isTx = (x: unknown) => Array.isArray(x) && x.every((t) => t && typeof t.id === "string" && typeof t.amount === "number");
@@ -10966,7 +11028,7 @@ const isTx = (x: unknown) => Array.isArray(x) && x.every((t) => t && typeof t.id
 // Mzda za měsíc (nebo jeho dosavadní část) podle skutečné docházky.
 function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRow {
   const first = firstDayOf(month);
-  const last = Math.min(month * MONTH_DAYS, upToDay);
+  const last = Math.min(lastDayOf(month), upToDay);
   let hours = 0, overtime = 0, sick = 0, vacation = 0, employed = 0, workDays = 0;
   for (let d = first; d <= last; d++) {
     if (!employedOn(e, d)) continue;
@@ -10984,7 +11046,7 @@ function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRo
   let gross: number;
   if (e.contract === "HPP" && !e.guestOf) {
     // Fixní měsíční mzda (poměrně za dny v pracovním poměru), nemoc s náhradou, přesčasy navíc.
-    const daily = e.salary / MONTH_DAYS;
+    const daily = e.salary / monthBase(month);
     gross = daily * (employed - sick) + daily * SICK_RATE * sick + overtime * rate * (1 + OVERTIME_BONUS);
   } else {
     // DPP a DPČ: jen odpracované hodiny + příplatek za přesčas.
@@ -11003,15 +11065,15 @@ function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRo
   };
 }
 
-// Čerpání zákonného limitu brigádníka (DPP: hodiny za herní rok, DPČ: průměr hodin týdně za 4 týdny).
+// Čerpání zákonného limitu brigádníka (DPP: hodiny od 1. 1., DPČ: průměr hodin týdně za 4 týdny).
 function brigLimit(e: Employee, att: AttMap, day: number) {
   if (e.contract === "DPP") {
-    const yearStart = Math.floor((day - 1) / GAME_YEAR) * GAME_YEAR + 1;
+    const yearStart = yearStartOf(day);
     let used = 0;
     for (let d = yearStart; d <= day; d++) used += att[d]?.[e.id]?.h ?? 0;
     return { kind: "DPP" as const, used, limit: DPP_YEAR_LIMIT, pct: Math.round((used / DPP_YEAR_LIMIT) * 100), text: `${used} / ${DPP_YEAR_LIMIT} h za rok` };
   }
-  const from = Math.max(e.hiredDay ?? 1, day - 27);
+  const from = Math.max(e.hiredDay ?? 1, day - 27, yearStartOf(day)); // od 1. 1. se průměr počítá znovu
   let hours = 0;
   for (let d = from; d <= day; d++) hours += att[d]?.[e.id]?.h ?? 0;
   const weeks = Math.max(1, (day - from + 1) / 7);
@@ -11062,7 +11124,7 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
         ? { issue: `DPČ – v šabloně by měl ${perWeek} h týdně (${workDaysOf(e).length} dny × ${r1(addH)} h), max. ${DPC_WEEK_LIMIT} h`, note: "" }
         : { issue: null, note: `DPČ ${perWeek}/${DPC_WEEK_LIMIT} h týdně`, pct: Math.round((perWeek / DPC_WEEK_LIMIT) * 100) };
     }
-    const yearStart = Math.floor((today - 1) / GAME_YEAR) * GAME_YEAR + 1;
+    const yearStart = yearStartOf(today);
     let used = 0;
     for (let d = yearStart; d < today; d++) used += worked(d);
     const left = r1(DPP_YEAR_LIMIT - used);
@@ -11074,8 +11136,8 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
   const hoursAt = (d: number) => (d < today ? worked(d) : d === targetDay ? addH : hoursOn(d));
   const end = Math.max(targetDay, horizon);
   if (e.contract === "DPP") {
-    const yearStart = Math.floor((targetDay - 1) / GAME_YEAR) * GAME_YEAR + 1;
-    const yearEnd = yearStart + GAME_YEAR - 1;
+    const yearStart = yearStartOf(targetDay);
+    const yearEnd = yearLastOf(targetDay);
     let total = 0;
     for (let d = yearStart; d <= Math.min(end, yearEnd); d++) total += hoursAt(d);
     total = r1(total);
@@ -11087,7 +11149,7 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
   // DPČ: průměr za 4 týdny nesmí přesáhnout 20 h – kontroluje se každé 4týdenní okno, do kterého den spadá.
   let worst = 0;
   for (let w = targetDay; w <= Math.max(targetDay, horizon); w++) {
-    const from = Math.max(e.hiredDay ?? 1, w - 27);
+    const from = Math.max(e.hiredDay ?? 1, w - 27, yearStartOf(w));
     let h = 0;
     for (let d = from; d <= w; d++) h += hoursAt(d);
     const avg = h / Math.max(1, (w - from + 1) / 7);
@@ -11102,7 +11164,7 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
 const payrollOf = (staff: Employee[], month: number, att: AttMap, upToDay: number) =>
   staff
     .filter((e) => {
-      for (let d = firstDayOf(month); d <= Math.min(month * MONTH_DAYS, upToDay); d++) if (employedOn(e, d)) return true;
+      for (let d = firstDayOf(month); d <= Math.min(lastDayOf(month), upToDay); d++) if (employedOn(e, d)) return true;
       return false;
     })
     .map((e) => payRow(e, month, att, upToDay));
@@ -11125,7 +11187,7 @@ const staffFactor = (shifts: Shift[], employees: Employee[]) => {
   return Math.max(0.1, f);
 };
 
-const dailyCosts = (costs: CostItem[]) => costs.reduce((n, c) => n + c.monthly, 0) / MONTH_DAYS;
+const dailyCosts = (costs: CostItem[], day: number) => costs.reduce((n, c) => n + c.monthly, 0) / monthBase(monthOf(day));
 const expensesOf = (r: DayRecord) => r.costs + r.wages + r.purchases + r.extra + r.writeOffs;
 const resultOf = (r: DayRecord) => r.revenue + r.income - expensesOf(r);
 const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 100) : 0);
@@ -11416,7 +11478,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
   // Dnešní den průběžně (ještě není uzavřený).
   const todayHours = Object.values(att[day] ?? {}).reduce((n, a) => n + a.h, 0);
   const todayRec: DayRecord = {
-    day, revenue: today.revenue, customers: today.customers, income: today.income, costs: dailyCosts(costs),
+    day, revenue: today.revenue, customers: today.customers, income: today.income, costs: dailyCosts(costs, day),
     wages: dayWages(staff, day, att), purchases: today.purchases, extra: today.extra, writeOffs: today.writeOffs,
     hours: todayHours, staffFactor: today.factorHours ? today.factorSum / today.factorHours : staffFactor(activeShifts, employees),
   };
@@ -11434,7 +11496,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
   const payrollNow = payrollOf(staff, month, att, day);
   const payrollTotal = payrollNow.reduce((n, r) => n + r.total, 0);
   const elapsed = day - firstDayOf(month) + 1;
-  const payrollForecast = Math.round((payrollTotal / elapsed) * MONTH_DAYS);
+  const payrollForecast = Math.round((payrollTotal / elapsed) * monthLen(month));
   const hppFixed = employees.filter((e) => e.contract === "HPP").reduce((n, e) => n + e.salary, 0);
 
   const coverItem = (label: string, r: DayRecord) => {
@@ -11508,7 +11570,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
 
         {tab === "Přehled" && (
           <>
-            <div className="panel-heading"><div><h2>Pokrývají tržby náklady a mzdy?</h2><p>Den {day} ({weekdayOf(day)}) · {month}. měsíc, {elapsed}. den</p></div></div>
+            <div className="panel-heading"><div><h2>Pokrývají tržby náklady a mzdy?</h2><p>Den {day} ({weekdayOf(day)}) · {monthName(month)}, {elapsed}. den měsíce</p></div></div>
             <div className="coverage">
               {coverItem("Dnes (průběžně)", todayRec)}
               {yesterday && coverItem(`Včera (den ${yesterday.day})`, yesterday)}
@@ -11565,14 +11627,14 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
               })}
             </div>
 
-            <div className="panel-heading" style={{ marginTop: 18 }}><div><h2>Tržby po měsících</h2><p>Měsíc = 30 herních dní</p></div></div>
+            <div className="panel-heading" style={{ marginTop: 18 }}><div><h2>Tržby po měsících</h2><p>Od 1. 1. 2027 podle kalendáře (od prvního do posledního dne v měsíci)</p></div></div>
             <div className="employee-table roster">
               <div className="table-header"><span>MĚSÍC</span><span>TRŽBY</span><span>PROVOZ A ZBOŽÍ</span><span>MZDY</span><span>VÝSLEDEK</span><span>ZMĚNA TRŽEB</span></div>
               {[...months].reverse().map(({ month: m, rec, count }) => {
                 const prev = months.find((x) => x.month === m - 1);
                 return (
                   <div className="employee-row" key={m}>
-                    <div className="employee-name"><div><strong>{m}. měsíc{m === month ? " (běží)" : ""}</strong><span>{count} dní · {rec.customers} zákazníků</span></div></div>
+                    <div className="employee-name"><div><strong>{monthName(m)}{m === month ? " (běží)" : ""}</strong><span>{count} dní · {rec.customers} zákazníků</span></div></div>
                     <div className="employee-pay"><strong>{money(rec.revenue)}</strong><span>⌀ {money(rec.revenue / count)} / den</span></div>
                     <div className="employee-pay"><strong>{money(rec.costs + rec.purchases + rec.extra + rec.writeOffs)}</strong><span>odpisy {money(rec.writeOffs)}</span></div>
                     <div className="employee-pay"><strong>{money(rec.wages)}</strong><span>{rec.hours} h</span></div>
@@ -11597,7 +11659,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                     <input className="assign-select" type="number" min="0" value={c.monthly}
                       onChange={(e) => setCosts((list) => list.map((x) => (x.id === c.id ? { ...x, monthly: Math.max(0, Math.round(Number(e.target.value) || 0)) } : x)))} />
                   </div>
-                  <div className="employee-role">{money(c.monthly / MONTH_DAYS)}</div>
+                  <div className="employee-role">{money(c.monthly / monthBase(month))}</div>
                   <div className="employee-role">{pct(c.monthly, costs.reduce((n, x) => n + x.monthly, 0))} %</div>
                   <button className="dismiss-button" onClick={() => setCosts((list) => list.filter((x) => x.id !== c.id))}>Odebrat</button>
                 </div>
@@ -11648,11 +11710,11 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
             <div className="coverage">
               <div className="coverage-item"><span>Tým</span><strong>{employees.length} lidí</strong><span>HPP {employees.filter((e) => e.contract === "HPP").length} · DPČ {employees.filter((e) => e.contract === "DPČ").length} · DPP {employees.filter((e) => e.contract === "DPP").length}</span></div>
               <div className="coverage-item"><span>Fixní mzdy HPP</span><strong>{money(hppFixed)}</strong><span>Měsíčně bez odvodů</span></div>
-              <div className="coverage-item"><span>Mzdy {month}. měsíce zatím</span><strong>{money(payrollTotal)}</strong><span>{elapsed} z {MONTH_DAYS} dní · vč. odvodů</span></div>
-              <div className="coverage-item"><span>Odhad celého měsíce</span><strong>{money(payrollForecast)}</strong><span>Výplata {month * MONTH_DAYS}. den o půlnoci</span></div>
+              <div className="coverage-item"><span>Mzdy za {monthName(month)} zatím</span><strong>{money(payrollTotal)}</strong><span>{elapsed} z {monthLen(month)} dní · vč. odvodů</span></div>
+              <div className="coverage-item"><span>Odhad celého měsíce</span><strong>{money(payrollForecast)}</strong><span>Výplata {dateOf(lastDayOf(month))} o půlnoci</span></div>
             </div>
 
-            <div className="panel-heading" style={{ marginTop: 18 }}><div><h2>Mzdy zaměstnanců – {month}. měsíc</h2><p>Mzdu nebo sazbu přepiš přímo v tabulce. HPP = měsíční mzda, DPP a DPČ = hodinová sazba.</p></div></div>
+            <div className="panel-heading" style={{ marginTop: 18 }}><div><h2>Mzdy zaměstnanců – {monthName(month)}</h2><p>Mzdu nebo sazbu přepiš přímo v tabulce. HPP = měsíční mzda, DPP a DPČ = hodinová sazba.</p></div></div>
             <div className="employee-table roster">
               <div className="table-header"><span>ZAMĚSTNANEC</span><span>MZDA / SAZBA</span><span>ODPRACOVÁNO</span><span>ABSENCE</span><span>HRUBÁ MZDA</span><span>NÁKLAD CELKEM</span></div>
               {payrollNow.map((r) => {
@@ -11688,7 +11750,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                 const other = p.rows.filter((r) => r.contract !== "HPP");
                 return (
                   <div className="employee-row" key={`${p.month}-${p.paidDay}`}>
-                    <div className="employee-name"><div><strong>{p.month}. měsíc</strong><span>{p.paidDay ? `vyplaceno den ${p.paidDay}` : "běží – průběžně"} · {p.rows.length} lidí</span></div></div>
+                    <div className="employee-name"><div><strong>{monthName(p.month)}</strong><span>{p.paidDay ? `vyplaceno ${dateOf(p.paidDay)}` : "běží – průběžně"} · {p.rows.length} lidí</span></div></div>
                     <div className="employee-pay"><strong>{money(hpp.reduce((n, r) => n + r.gross, 0))}</strong><span>{hpp.length} lidí</span></div>
                     <div className="employee-pay"><strong>{money(other.reduce((n, r) => n + r.gross, 0))}</strong><span>{other.reduce((n, r) => n + r.hours, 0)} h</span></div>
                     <div className="employee-role">{p.rows.reduce((n, r) => n + r.overtime, 0)} h</div>
@@ -12085,7 +12147,6 @@ type LeaveRules = {
 const DEFAULT_LEAVE_RULES: LeaveRules = { yearDays: 20, brigDays: 0, maxOff: 2, maxPerPos: 1, minNotice: 0, auto: false };
 const isLeaveRules = (x: unknown) => !!x && typeof x === "object" && typeof (x as LeaveRules).yearDays === "number" && typeof (x as LeaveRules).maxOff === "number";
 
-const yearOfDay = (d: number) => Math.floor((d - 1) / GAME_YEAR);
 // Kolik dní dovolené rozsah „stojí“: jen dny, kdy by člověk normálně chodil do práce (případně jen v daném roce).
 const leaveDaysOf = (e: Employee, from: number, to: number, year?: number) => {
   const wd = workDaysOf(e);
@@ -12128,7 +12189,7 @@ const leaveCheck = (l: { id?: string; employeeId: string; from: number; to: numb
     for (let y = yearOfDay(l.from); y <= yearOfDay(l.to); y++) {
       const need = leaveDaysOf(e, l.from, l.to, y);
       const b = leaveBalance(e, leaves, r, y, today, l.id);
-      if (need > b.left) issues.push({ kind: "nárok", text: `Nemá nárok: chce ${dnyText(need)}, zbývá mu ${Math.max(0, b.left)} z ${b.ent}${yearOfDay(l.from) !== yearOfDay(l.to) ? ` (rok ${y + 1})` : ""}.` });
+      if (need > b.left) issues.push({ kind: "nárok", text: `Nemá nárok: chce ${dnyText(need)}, zbývá mu ${Math.max(0, b.left)} z ${b.ent}${yearOfDay(l.from) !== yearOfDay(l.to) ? ` (rok ${y})` : ""}.` });
     }
   }
   // Lhůta „předem“ platí jen pro žádosti zaměstnanců, ne když dovolenou zapisuje manažer.
@@ -12673,7 +12734,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
         <div className="panel-heading">
           <div>
             <h2>Pravidla dovolených</h2>
-            <p>Nárok se počítá na herní rok (360 dní). Dovolená „stojí“ jen dny, kdy by člověk normálně chodil do práce. Kmenoví (HPP) mají v plánu směn každý den.</p>
+            <p>Nárok se počítá na kalendářní rok – od 1. 1. mají všichni nový. Dovolená „stojí“ jen dny, kdy by člověk normálně chodil do práce. Kmenoví (HPP) mají v plánu směn každý den.</p>
           </div>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "flex-end" }}>
@@ -17031,7 +17092,7 @@ function InspectionList({ list, dateOf, limit = 30 }: { list: Inspection[]; date
 function MonthPrint({ mc, dateOf, onClose }: { mc: { month: number; rows: PayRow[]; total: number; closed?: MonthClose }; dateOf: (d: number) => string; onClose: () => void }) {
   if (typeof document === "undefined") return null;
   const first = firstDayOf(mc.month);
-  const last = mc.month * MONTH_DAYS;
+  const last = lastDayOf(mc.month);
   return createPortal(
     <div className="plp">
       <style>{PRINT_CSS}</style>
@@ -17044,7 +17105,7 @@ function MonthPrint({ mc, dateOf, onClose }: { mc: { month: number; rows: PayRow
         <div className="plp-head">
           <div>
             <h1>Uzávěrka měsíce – podklady pro mzdy</h1>
-            <div className="sub">Prodejna {MY_STORE} · {mc.month}. měsíc ({dateOf(first)} – {dateOf(last)}){mc.closed ? ` · uzavřeno ${dateOf(mc.closed.day)} v ${mc.closed.time}${mc.closed.late ? " (po termínu)" : ""}` : " · NEUZAVŘENO"}</div>
+            <div className="sub">Prodejna {MY_STORE} · {monthName(mc.month)} ({dateOf(first)} – {dateOf(last)}){mc.closed ? ` · uzavřeno ${dateOf(mc.closed.day)} v ${mc.closed.time}${mc.closed.late ? " (po termínu)" : ""}` : " · NEUZAVŘENO"}</div>
           </div>
           <div className="right"><b>{money(mc.total)}</b>mzdy vč. odvodů</div>
         </div>
@@ -17178,7 +17239,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
   const audits = month30.filter((x) => x.kind === "Audit" && x.score != null);
   const fines = month30.reduce((n, x) => n + (x.fine ?? 0), 0);
   const closedM = (m: number) => (ops.months ?? []).find((x) => x.month === m);
-  const monthNeedsClose = !closedM(curMonth) && day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM;
+  const monthNeedsClose = !closedM(curMonth) && day > lastDayOf(curMonth) - MONTH_CLOSE_FROM;
   const btn = (on: boolean, firstBtn = false) => ({
     display: "inline-flex", alignItems: "center", gap: 8, minHeight: 40, padding: "0 16px", border: 0, borderLeft: firstBtn ? 0 : "1px solid #d5dce5", cursor: "pointer", font: "inherit",
     background: on ? "#e8efff" : "#fff", color: on ? "#1a3a8a" : "#344054", fontWeight: on ? 700 : 600,
@@ -17352,22 +17413,22 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
         const total = closed?.total ?? rows.reduce((n, r) => n + r.total, 0);
         const fixes = openFixesIn(m);
         const sheetsWhy = sheetBlock ? sheetBlock(m) : null;
-        const lastDay = m * MONTH_DAYS;
+        const lastDay = lastDayOf(m);
         const tooEarly = day <= lastDay - MONTH_CLOSE_FROM;
         return (
           <div className="panel subpage-panel">
             <div className="panel-heading">
               <div>
-                <h2>Uzávěrka {m}. měsíce <span style={{ fontWeight: 400, color: "#5b6676", fontSize: 14 }}>({dateOf(firstDayOf(m))} – {dateOf(lastDay)})</span></h2>
+                <h2>Uzávěrka – {monthName(m)} <span style={{ fontWeight: 400, color: "#5b6676", fontSize: 14 }}>({dateOf(firstDayOf(m))} – {dateOf(lastDay)})</span></h2>
                 <p>Před výplatou musíš potvrdit docházku za celý měsíc: hodiny, přesčasy, nemoci, dovolené a bonusy. Nejde to, dokud jsou otevřené korektury docházky. Mzdy se vyplácí o půlnoci po posledním dni měsíce – neuzavřený měsíc HR řeší jako nedodané podklady.</p>
               </div>
               <select value={m} onChange={(ev) => setMonth(Number(ev.target.value))} aria-label="Měsíc" style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #d0d5dd", fontSize: 13 }}>
-                {months.map((x) => <option key={x} value={x}>{x}. měsíc{(ops.months ?? []).some((y) => y.month === x) ? " ✓" : ""}</option>)}
+                {months.map((x) => <option key={x} value={x}>{monthName(x)}{(ops.months ?? []).some((y) => y.month === x) ? " ✓" : ""}</option>)}
               </select>
             </div>
             {(() => {
               const ev2 = (ops.evals ?? []).find((x) => x.month === m);
-              if (!ev2) return <p style={{ margin: "0 0 14px", fontSize: 13, color: "#667085" }}>★ Hodnocení prodejny od Tomáše za {m}. měsíc přijde první den dalšího měsíce v 9:00 (tržby, odpisy, kontroly, obsazení směn, deník teplot, korektury).</p>;
+              if (!ev2) return <p style={{ margin: "0 0 14px", fontSize: 13, color: "#667085" }}>★ Hodnocení prodejny od Tomáše za {monthName(m)} přijde první den dalšího měsíce v 9:00 (tržby, odpisy, kontroly, obsazení směn, deník teplot, korektury).</p>;
               const tone = ev2.score >= 75 ? ["#ecfdf3", "#067647"] : ev2.score >= 60 ? ["#fffaeb", "#b54708"] : ["#fef3f2", "#b42318"];
               return (
                 <div style={{ border: "1px solid #eaecf0", borderRadius: 12, padding: 14, margin: "0 0 16px", background: tone[0] }}>
@@ -17607,13 +17668,13 @@ function OfficePage({ people, crewOf, tab, office, day, dateOf, products, leader
         <div className="panel-heading"><div><h2>Docházkové listy k podpisu</h2><p>Na konci měsíce rozešli každému výkaz hodin. Lidé ho během dne podepíšou, kdo nesouhlasí, napíše proč. Dokud nejsou všechny výkazy podepsané, nejde uzavřít měsíc – a bez uzávěrky se zdrží výplaty.</p></div></div>
         {months.map((mm) => {
           const list = (office.sheets ?? []).filter((s) => s.month === mm);
-          const last = mm * MONTH_DAYS;
+          const last = lastDayOf(mm);
           const canSend = day > last - MONTH_CLOSE_FROM;
           const signed = list.filter((s) => s.state === "Podepsáno").length;
           return (
             <div key={mm} style={box}>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between" }}>
-                <strong>{mm}. měsíc ({dateOf(firstDayOf(mm))} – {dateOf(last)})</strong>
+                <strong>{monthName(mm)} ({dateOf(firstDayOf(mm))} – {dateOf(last)})</strong>
                 {list.length ? pill(`${signed}/${list.length} podepsáno`, signed === list.length ? "#e8f7ed" : "#fff4e5", signed === list.length ? "#16743a" : "#b54708")
                   : <button className="start-button" disabled={!canSend} onClick={() => onSendSheets(mm)}>{canSend ? "Rozeslat výkazy k podpisu" : `Rozeslat půjde od ${dateOf(last - MONTH_CLOSE_FROM + 1)}`}</button>}
               </div>
@@ -19764,13 +19825,13 @@ function Game() {
   const [payrolls, setPayrolls] = usePersisted<Payroll[]>("sms-payrolls-v1", [], Array.isArray);
   const [txs, setTxs] = usePersisted<Tx[]>("sms-transactions-v1", [], isTx);
   const [costs, setCosts] = usePersisted<CostItem[]>("sms-costs-v1", DEFAULT_COSTS, Array.isArray);
-  const [att, setAtt] = usePersisted<AttMap>("sms-attendance-v1", {}, isRecord);
+  const [att, setAtt, attReady] = usePersisted<AttMap>("sms-attendance-v1", {}, isRecord);
   const [attFixes, setAttFixes] = usePersisted<AttFix[]>("sms-att-fixes-v1", [], isAttFixes);
   // Pekárna: denní statistika pečení a plán pečení (plechy na každý den v týdnu).
   const [bakeStats, setBakeStats] = usePersisted<BakeStats>("sms-bake-stats-v1", {}, isRecord);
   const [bakePlan, setBakePlan] = usePersisted<BakePlan>("sms-bake-plan-v1", {}, isRecord);
   // Provoz: pokladny a fronty, uzávěrky pokladen, předávky, kontroly, uzávěrka měsíce, denní plán pečení, tašky s ovocem a zeleninou.
-  const [ops, setOps] = usePersisted<OpsState>("sms-ops-v1", EMPTY_OPS, isRecord);
+  const [ops, setOps, opsReady] = usePersisted<OpsState>("sms-ops-v1", EMPTY_OPS, isRecord);
   const [opsTab, setOpsTab] = useState<OpsTab>("Pokladny a fronty");
   const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
   const [mgmt, setMgmt, mgmtReady] = usePersisted<MgmtState>("sms-mgmt-v1", EMPTY_MGMT, isRecord);
@@ -20048,8 +20109,32 @@ function Game() {
   const tempMiss = (hour >= 8 && hour < 14 || hour >= 18 && hour < 22) && HACCP_UNITS.some((u) => !(mapState.haccp?.[String(day)] ?? []).some((r) => r.unit === u.id && r.slot === haccpSlot(hour)));
   const handOpen = (ops.hand ?? []).filter((x) => !x.ackBy && x.day >= day - 1).length;
   const curMonth = monthOf(day);
-  const monthCloseDue = !(ops.months ?? []).some((x) => x.month === curMonth) && day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM;
+  const monthCloseDue = !(ops.months ?? []).some((x) => x.month === curMonth) && day > lastDayOf(curMonth) - MONTH_CLOSE_FROM;
   // Neuzavřený minulý měsíc se připomíná jen první týden nového měsíce.
+  // Měsíc se protáhl do 31. 12.: uzávěrka nebo výkazy udělané už ke staré hranici (23. 12.) se zruší, ať jdou udělat na konci znovu za celý měsíc.
+  useEffect(() => {
+    if (!clockReady || !opsReady || !officeReady || GAME_START_MS == null) return;
+    const lim = lastDayOf(curMonth) - MONTH_CLOSE_FROM;
+    const oldClose = (ops.months ?? []).some((x) => x.month === curMonth && x.day <= lim), oldSheets = (office.sheets ?? []).some((x) => x.month === curMonth && x.sentDay <= lim);
+    if (oldClose) setOps((o) => ({ ...o, months: (o.months ?? []).filter((x) => x.month !== curMonth || x.day > lim) }));
+    if (oldSheets) setOffice((o) => ({ ...o, sheets: (o.sheets ?? []).filter((x) => x.month !== curMonth || x.sentDay > lim) }));
+    if (oldClose || oldSheets) setNotice(`${monthName(curMonth)} teď běží až do ${dateOf(lastDayOf(curMonth))} – uzávěrku a výkazy uděláš na konci za celý měsíc.`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, clockReady, opsReady, officeReady]);
+  // Oprava starších dnů běžícího měsíce: schválená dovolená zapsaná jako „mimo plán“ (když hra neběžela) se v docházce opraví.
+  useEffect(() => {
+    if (!clockReady || !attReady || !leavesReady || !staffReady || GAME_START_MS == null) return;
+    const fix: [string, string][] = [];
+    leaves.filter((l) => l.state === "Schváleno" && !l.school).forEach((l) => {
+      const e = staff.find((x) => x.id === l.employeeId);
+      for (let d = Math.max(l.from, firstDayOf(curMonth)); e && d <= Math.min(l.to, day - 1); d++) {
+        const a = att[String(d)]?.[e.id];
+        if (a && a.h === 0 && a.s === "Mimo plán" && workDaysOf(e).includes(weekdayIndex(d))) fix.push([String(d), e.id]);
+      }
+    });
+    if (fix.length) setAtt((m) => { const n = { ...m }; fix.forEach(([d, id]) => { n[d] = { ...n[d], [id]: { h: 0, s: "Dovolená" } }; }); return n; });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, lastSim, clockReady, attReady, leavesReady, staffReady]);
   const prevMonthOpen = curMonth > 1 && day <= firstDayOf(curMonth) + 6 && !(ops.months ?? []).some((x) => x.month === curMonth - 1) && payrolls.some((x) => x.month === curMonth - 1);
   // Menu: aktivní skupina a záložka, odznaky po záložkách.
   const tabMatch = (t: NavTab) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab) && (!t.mg || t.mg === mgmtTab);
@@ -20062,7 +20147,7 @@ function Game() {
   const navBadge = (t: NavTab): number => {
     if (t.mg) return mgmtBadge(t.mg);
     switch (t.office ?? t.ops ?? t.page) {
-      case "Výkazy k podpisu": return (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length + (day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth) ? 1 : 0);
+      case "Výkazy k podpisu": return (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length + (day > lastDayOf(curMonth) - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth) ? 1 : 0);
       case "Report pro Tomáše": return weekdayIndex(day) <= 1 && mondayOf(day) > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === mondayOf(day)) ? 1 : 0;
       case "Porada vedoucích": return (office.tasks ?? []).filter((x) => x.state === "Nesplněno" && x.result !== "zadáno znovu").length + (weekdayIndex(day) === 4 && hour >= 8 && hour < 17 && !(office.meetings ?? []).some((m) => m.day === day) ? 1 : 0);
       case "Převody zboží": return 0;
@@ -21018,22 +21103,22 @@ function Game() {
     setNotice("Předávka směny potvrzena.");
   };
   const monthRows = (m: number): PayRow[] => {
-    const paid = payrolls.find((x) => x.month === m);
-    return paid ? paid.rows : payrollOf(staff.filter((e) => !e.external), m, att, Math.min(day, m * MONTH_DAYS));
+    const paid = payrolls.find((x) => x.month === m && x.paidDay >= lastDayOf(m));
+    return paid ? paid.rows : payrollOf(staff.filter((e) => !e.external), m, att, Math.min(day, lastDayOf(m)));
   };
   const fixesInMonth = (m: number) => attFixes.filter((f) => f.state === "Čeká" && monthOf(f.day) === m).length;
   const closeMonth = (m: number) => {
     const fx = fixesInMonth(m);
     if (fx) { setNotice(`Měsíc nejde uzavřít – nejdřív oprav ${fx} ${czPlural(fx, "korekturu", "korektury", "korektur")} docházky.`); return; }
-    if (day <= m * MONTH_DAYS - MONTH_CLOSE_FROM) { setNotice(`Uzavřít ${m}. měsíc půjde až poslední ${MONTH_CLOSE_FROM} dny.`); return; }
+    if (day <= lastDayOf(m) - MONTH_CLOSE_FROM) { setNotice(`Uzavřít ${monthName(m)} půjde až poslední ${MONTH_CLOSE_FROM} dny (od ${dateOf(lastDayOf(m) - MONTH_CLOSE_FROM + 1)}).`); return; }
     const sb = sheetBlock(m);
     if (sb) { setNotice(`Měsíc nejde uzavřít – ${sb} (Kancelář → Výkazy k podpisu).`); return; }
     const rows = monthRows(m);
     const total = rows.reduce((n, r) => n + r.total, 0);
     setOps((o) => ((o.months ?? []).some((x) => x.month === m) ? o
-      : { ...o, months: [{ month: m, day, time: clock, rows, total, ...(day > m * MONTH_DAYS ? { late: true } : {}) }, ...(o.months ?? [])].slice(0, 24) }));
-    addEvent("✓", "green", `Uzavřen ${m}. měsíc`, `${rows.length} lidí · ${money(total)} vč. odvodů – podklady odešly do HR`);
-    setNotice(`${m}. měsíc uzavřen – podklady pro mzdy odešly do HR.`);
+      : { ...o, months: [{ month: m, day, time: clock, rows, total, ...(day > lastDayOf(m) ? { late: true } : {}) }, ...(o.months ?? [])].slice(0, 24) }));
+    addEvent("✓", "green", `Uzavřeno: ${monthName(m)}`, `${rows.length} lidí · ${money(total)} vč. odvodů – podklady odešly do HR`);
+    setNotice(`Uzavřeno: ${monthName(m)} – podklady pro mzdy odešly do HR.`);
   };
   // Poslat na pokladnu nejlepšího volného člověka ze směny (zaškrtne mu ₭).
   const cashHelper = () => {
@@ -21452,7 +21537,7 @@ function Game() {
   const capFirst = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
   const offerDayLabel = (d: number) => `${d === day ? "dnes" : d === day + 1 ? "zítra" : weekdayOf(d).toLowerCase()} ${dateOf(d)}`;
   // Proč si brigádník směnu v den d vzít nemůže (null = může): nepřítomnost, jiná směna, odpočinek 11 h, limit DPP / DPČ.
-  const offerIssue = (e: Employee, d: number, sh: Shift): string | null => {
+  const offerIssue = (e: Employee, d: number, sh: Shift, extraH?: (dd: number) => number): string | null => { // extraH = směny, které mu právě přidávají a ještě nejsou v plánu
     if (goneOn(e.id, d)) return e.resign?.state === "Podaná" ? "to už tu nebudu pracovat" : "to už mi skončí dohoda";
     // Dnes se bere skutečný stav (např. Školení), ale schválená dovolená / nemoc / výpomoc zapsaná v datech platí vždy –
     // i když se stav člověka ještě nepřepnul (jinak ho zástupkyně zapsala, hlídání nepřítomných ho vyřadilo a dokola).
@@ -21466,6 +21551,8 @@ function Game() {
     const withMe: Shift = { ...sh, members: [...sh.members, { employeeId: e.id, position: "Brigádník", coversCash: false }] };
     if (restIssueFor(e.id, d, withMe, planOfDay, dateOf)) return `neměl(a) bych mezi směnami ${MIN_REST_H} hodin odpočinku`;
     const hoursOn = (dd: number) => {
+      const more = extraH?.(dd) ?? 0;
+      if (more) return more;
       // Ze šablony chodí brigádník jen ve své dny.
       if (!dayPlans[String(dd)] && !workDaysOf(e).includes(weekdayIndex(dd))) return 0;
       const s2 = planOfDay(dd).find((x) => x.members.some((m) => m.employeeId === e.id));
@@ -22282,6 +22369,7 @@ function Game() {
   const hhmm = (m: number) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
   useEffect(() => {
     if (!clockReady || !deputyReady || !staffReady || !planReady || !dayPlansReady || !officeReady || !productsReady || !leavesReady || !loansReady || !leadGrp.init) return;
+    if (lastSim !== absHour) return; // nejdřív se dopočítá docházka za dobu, kdy hra neběžela – jinak by nesedělo, kolik hodin kdo má
     if ({ ...DEFAULT_AUTO, ...autoSettings }.deputyAuto === false) return;
     const deps = depOnDuty();
     // Docházku (díry ve směnách) řeší i z domu – když nejsou na směně, mají volno nebo dovolenou.
@@ -22309,9 +22397,15 @@ function Game() {
       const patches: { d: number; shiftId: string; m: Member }[] = [];
       const extra = new Map<number, Map<string, Member[]>>(); // přidaní během tohoto kola
       const inDay = (d: number, id: string) => planOfDay(d).some((s) => s.members.some((m) => m.employeeId === id)) || Array.from(extra.get(d)?.values() ?? []).some((l) => l.some((m) => m.employeeId === id));
+      const extraHrs = (id: string) => (dd: number) => { // hodiny přidané v tomhle kole – ať brigádník za víc dní najednou nepřeleze limit
+        for (const [sid, l] of extra.get(dd) ?? []) { const m = l.find((x) => x.employeeId === id), s2 = planOfDay(dd).find((x) => x.id === sid); if (m && s2) return memberHours(s2, m); }
+        return 0;
+      };
       const weekHrs = (e: Employee, d: number) => {
         let h = 0;
         for (let k = mondayOf(d); k < mondayOf(d) + 7; k++) {
+          const ex = extraHrs(e.id)(k);
+          if (ex) { h += ex; continue; }
           if (!dayPlans[String(k)] && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(k))) continue;
           const s2 = planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
           const me = s2?.members.find((m) => m.employeeId === e.id);
@@ -22353,7 +22447,7 @@ function Game() {
           const pickFor = (pos: Position, alt?: Position) => st
             .filter((e) => isPresent(e) && e.terminatedDay == null && e.id !== MANAGER_ID && !isDeputy(e.id) && !e.guestOf && !e.external && (e.hiredDay ?? 1) <= d)
             .filter((e) => (pos === "Vedení směny" ? canLead(e) : !e.role && !isManagement(e.id)))
-            .filter((e) => !inDay(d, e.id) && !offerIssue(e, d, cur()))
+            .filter((e) => !inDay(d, e.id) && !offerIssue(e, d, cur(), extraHrs(e.id)))
             .filter((e) => !has(`fill-${d}-${s0.id}-${e.id}`)) // stejného člověka do stejné směny znovu nezapisovat (pojistka proti smyčce)
             .map((e) => {
               const ok = positionsFor(e, undefined, s0).map((p) => p.name);
@@ -22398,7 +22492,7 @@ function Game() {
           const key = `ask-${d}-${s0.id}`;
           if (brigN > 0 && !has(key) && brigs.length) { mark(key); asks.push({ d, s: s0, n: brigN }); }
           if (leadN > 0 && !has(`askl-${d}-${s0.id}`)) { mark(`askl-${d}-${s0.id}`); leadAsks.push({ d, s: s0, n: leadN, cands: st
-            .filter((e) => canLead(e) && !isDeputy(e.id) && e.id !== MANAGER_ID && isPresent(e) && e.terminatedDay == null && !e.guestOf && !e.external && !inDay(d, e.id) && !offerIssue(e, d, cur()))
+            .filter((e) => canLead(e) && !isDeputy(e.id) && e.id !== MANAGER_ID && isPresent(e) && e.terminatedDay == null && !e.guestOf && !e.external && !inDay(d, e.id) && !offerIssue(e, d, cur(), extraHrs(e.id)))
             .sort((a, b) => weekHrs(a, d) - weekHrs(b, d)) }); }
           if (noneN.length && !has(`askn-${d}-${s0.id}`)) { mark(`askn-${d}-${s0.id}`); noneAsks.push({ d, s: s0, what: noneN }); }
         });
@@ -22657,7 +22751,7 @@ function Game() {
     const changedKeys = Object.keys(keys).length !== Object.keys(deputy.keys ?? {}).length || Object.keys(keys).some((k) => (deputy.keys ?? {})[k] !== keys[k]);
     if (changedKeys) setDeputy((d) => ({ ...d, keys: Object.fromEntries(Object.entries({ ...(d.keys ?? {}), ...keys }).filter(([, v]) => absHour - v < 24 * 14)) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [absHour, Math.floor(minute / 10), clockReady, deputyReady, staffReady, planReady, dayPlansReady, officeReady, productsReady, leavesReady, loansReady, leadGrp.init]);
+  }, [absHour, Math.floor(minute / 10), clockReady, deputyReady, staffReady, planReady, dayPlansReady, officeReady, productsReady, leavesReady, loansReady, leadGrp.init, lastSim]);
   const mgrInfo = (): LeadGroupInfo => {
     const next = [...leadPending].filter((x) => x.grp === MGR_GROUP && x.dueMs - (nowMs ?? 0) < 60000).sort((a, b) => a.dueMs - b.dueMs)[0];
     return { members: mgrMembers().map((c) => ({ id: c.id, name: c.name, role: c.role })), typing: next ? nameOf(next.who).split(" ")[0] : null };
@@ -23825,8 +23919,8 @@ function Game() {
     const rows = monthRows(m).filter((r) => r.workDays > 0 || r.hours > 0);
     const list: Timesheet[] = rows.map((r) => ({ id: crypto.randomUUID(), month: m, empId: r.id, name: r.name, hours: r.hours, days: r.workDays, state: "Čeká na podpis", sentDay: day }));
     setOffice((o) => ({ ...o, sheets: [...(o.sheets ?? []).filter((s) => s.month >= m - 3), ...list] }));
-    addEvent("✎", "gold", `Výkazy za ${m}. měsíc rozeslány`, `${list.length} lidí – podepisují během dne`);
-    setNotice(`Výkazy za ${m}. měsíc rozeslány k podpisu (${list.length}). Lidé je podepíšou během dne, kdo nesouhlasí, ozve se.`);
+    addEvent("✎", "gold", `Výkazy za ${monthName(m)} rozeslány`, `${list.length} lidí – podepisují během dne`);
+    setNotice(`Výkazy za ${monthName(m)} rozeslány k podpisu (${list.length}). Lidé je podepíšou během dne, kdo nesouhlasí, ozve se.`);
   };
   const resolveDispute = (id: string, accept: boolean) => {
     const s = (office.sheets ?? []).find((x) => x.id === id);
@@ -23839,7 +23933,7 @@ function Game() {
         return { ...a, [dk]: { ...(a[dk] ?? {}), [s.empId]: cur ? { ...cur, h: cur.h + dsp.hours } : { h: dsp.hours, s: "Práce" as const } } };
       });
     } else {
-      setStaff((list) => list.map((x) => (x.id === s.empId ? { ...x, performance: Math.max(0, x.performance - 2), history: [...(x.history ?? []), { day, text: `Výkaz za ${s.month}. měsíc podepsal(a) s výhradou (nesouhlasil(a) s hodinami)` }] } : x)));
+      setStaff((list) => list.map((x) => (x.id === s.empId ? { ...x, performance: Math.max(0, x.performance - 2), history: [...(x.history ?? []), { day, text: `Výkaz za ${monthName(s.month)} podepsal(a) s výhradou (nesouhlasil(a) s hodinami)` }] } : x)));
     }
     setOffice((o) => ({ ...o, sheets: (o.sheets ?? []).map((x) => (x.id === id ? { ...x, state: "Podepsáno" as const, signedDay: day, hours: accept ? x.hours + dsp.hours : x.hours, note: accept ? `uznáno +${dsp.hours} h` : "podepsáno s výhradou" } : x)) }));
     if (chatContacts(staff).some((c) => c.id === s.empId)) meChat(s.empId, accept ? `Ahoj, máš pravdu – ${dsp.hours} h jsem ti do výkazu doplnil. Díky za podpis.` : "Ahoj, podle čipování to sedí tak, jak je ve výkazu. Prosím podepiš to.");
@@ -24702,9 +24796,9 @@ function Game() {
     const started = c.start ?? day;
     // Hodnocení od Tomáše, kontroly a audity (jen to, co přišlo po zapnutí kariéry).
     (ops.evals ?? []).filter((x) => x.day >= started).forEach((x) => {
-      add(`ev-${x.month}`, Math.max(-40, (x.score - 60) * 3), `Hodnocení za ${x.month}. měsíc ${x.score}/100`);
+      add(`ev-${x.month}`, Math.max(-40, (x.score - 60) * 3), `Hodnocení za ${monthName(x.month)} ${x.score}/100`);
       if (x.score >= 85) badge("hodnoceni-85");
-      const from = firstDayOf(x.month), to = x.month * MONTH_DAYS;
+      const from = firstDayOf(x.month), to = lastDayOf(x.month);
       if (x.day >= started && !(ops.insp ?? []).some((q) => q.day >= from && q.day <= to && (q.fine ?? 0) > 0) && to - started >= 20) badge("bez-pokuty");
     });
     (ops.insp ?? []).filter((x) => x.day >= started).forEach((x) => {
@@ -27348,7 +27442,7 @@ function Game() {
           return { ...r, state: "Odjel bez vratek" as const, outPal: 0, outCrate: 0 };
         });
       }
-      if (h === 8 && d > 1 && (d - 1) % MONTH_DAYS === 0) {
+      if (h === 8 && d > 1 && d === firstDayOf(monthOf(d))) {
         const s = P.saldo ?? { pal: 0, crate: 0 };
         const fee = Math.max(0, s.pal - PAL_LIMIT) * PAL_PRICE + Math.max(0, s.crate - 40) * CRATE_PRICE;
         if (fee > 0) { money_.push(["Výdaj", "Nevrácené obaly", fee, `${s.pal} palet, ${s.crate} přepravek`]); evs.push(["🚚", "red", "Doplatek za nevrácené obaly", `${money(fee)} – vracej prázdné palety a přepravky řidiči`]); }
@@ -28136,11 +28230,11 @@ function Game() {
         }
       }
       // Měsíční hodnocení od Tomáše: první den nového měsíce v 9:00.
-      if (h === 9 && dh > 1 && (dh - 1) % MONTH_DAYS === 0 && !(O.evals ?? []).some((x) => x.month === monthOf(dh) - 1)) {
+      if (h === 9 && dh > 1 && dh === firstDayOf(monthOf(dh)) && !(O.evals ?? []).some((x) => x.month === monthOf(dh) - 1)) {
         const m = monthOf(dh) - 1;
-        const from = firstDayOf(m), to = m * MONTH_DAYS;
+        const from = firstDayOf(m), to = lastDayOf(m);
         const recs = dayList.filter((r) => r.day >= from && r.day <= to);
-        const prev = dayList.filter((r) => r.day >= from - MONTH_DAYS && r.day < from);
+        const prev = dayList.filter((r) => m > 1 && r.day >= firstDayOf(m - 1) && r.day < from);
         const avg = (l: DayRecord[], f: (r: DayRecord) => number) => (l.length ? l.reduce((n, r) => n + f(r), 0) / l.length : 0);
         const rev = avg(recs, (r) => r.revenue), revPrev = avg(prev, (r) => r.revenue);
         const growth = revPrev > 0 ? rev / revPrev : 1;
@@ -28190,16 +28284,16 @@ function Game() {
         const reward = Math.round((score >= 85 ? 15000 : score >= 75 ? 5000 : 0) * (rankOf(cur.career ?? EMPTY_CAREER) >= 3 ? 1.2 : 1));
         const weak = [...items].sort((a, b) => a.pts / a.max - b.pts / b.max).slice(0, 2).filter((it) => it.pts / it.max < 0.7);
         const text = score >= 85
-          ? `Hodnocení za ${m}. měsíc: ${score}/100 👏 Výborná práce celé prodejny. Posílám bonus ${money(reward)} pro tým – rozděl ho, jak uznáš za vhodné.`
+          ? `Hodnocení za ${monthName(m)}: ${score}/100 👏 Výborná práce celé prodejny. Posílám bonus ${money(reward)} pro tým – rozděl ho, jak uznáš za vhodné.`
           : score >= 75
-            ? `Hodnocení za ${m}. měsíc: ${score}/100. Dobré, posílám malý bonus ${money(reward)}.${weak.length ? ` Ještě je kam růst: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}.` : ""}`
+            ? `Hodnocení za ${monthName(m)}: ${score}/100. Dobré, posílám malý bonus ${money(reward)}.${weak.length ? ` Ještě je kam růst: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}.` : ""}`
             : score >= 60
-              ? `Hodnocení za ${m}. měsíc: ${score}/100. Solidní základ, tentokrát bez bonusu. Zaměřil bych se hlavně na: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ") || "drobnosti všude"}. Věřím, že příště to bude lepší 💪`
-              : `Hodnocení za ${m}. měsíc: ${score}/100. Tenhle měsíc se moc nepovedl, musím ti k tomu bohužel dát písemnou výtku. Nejvíc to táhlo dolů: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}. Sedneme si k tomu spolu a dáme to dohromady – rád pomůžu.`;
+              ? `Hodnocení za ${monthName(m)}: ${score}/100. Solidní základ, tentokrát bez bonusu. Zaměřil bych se hlavně na: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ") || "drobnosti všude"}. Věřím, že příště to bude lepší 💪`
+              : `Hodnocení za ${monthName(m)}: ${score}/100. Tenhle měsíc se moc nepovedl, musím ti k tomu bohužel dát písemnou výtku. Nejvíc to táhlo dolů: ${weak.map((it) => `${it.label.toLowerCase()} (${it.note})`).join(", ")}. Sedneme si k tomu spolu a dáme to dohromady – rád pomůžu.`;
         O = { ...O, evals: [...(O.evals ?? []).slice(-11), { month: m, day: dh, score, items, reward, text }] };
-        if (reward) { money_ += reward; tx(dh, "Příjem", "Bonus od regionu", reward, `Hodnocení ${m}. měsíce: ${score}/100`, `${pad(h)}:00`); }
+        if (reward) { money_ += reward; tx(dh, "Příjem", "Bonus od regionu", reward, `Hodnocení za ${monthName(m)}: ${score}/100`, `${pad(h)}:00`); }
         bossNew.push({ id: crypto.randomUUID(), from: "boss", text, stamp: tStamp, ms: Date.now() + bossNew.length, topic: "Hodnocení" });
-        ev("★", score >= 75 ? "green" : score >= 60 ? "gold" : "red", `Hodnocení za ${m}. měsíc: ${score}/100`, reward ? `Bonus od regionu ${money(reward)}` : score < 60 ? "Písemná výtka od Tomáše" : "Bez bonusu", t);
+        ev("★", score >= 75 ? "green" : score >= 60 ? "gold" : "red", `Hodnocení za ${monthName(m)}: ${score}/100`, reward ? `Bonus od regionu ${money(reward)}` : score < 60 ? "Písemná výtka od Tomáše" : "Bez bonusu", t);
       }
       // Stížnost zákazníka: na cenovce byla nižší cena, než kolik zaplatil.
       if (isOpenHour(h)) {
@@ -29464,7 +29558,7 @@ function Game() {
           if (!dayAtt[e.id]) {
             dayAtt[e.id] = e.status === "Výpomoc"
               ? { h: SHIFT_NORM, s: "Práce", shift: "Výpomoc na jiné prodejně" }
-              : { h: 0, s: e.status === "Nemoc" ? "Nemoc" : e.status === "Dovolená" ? "Dovolená" : "Mimo plán" };
+              : { h: 0, s: absenceOn(e, D, leaveList) ?? "Mimo plán" };
           }
         });
         attendance = { ...attendance, [D]: dayAtt };
@@ -29537,7 +29631,7 @@ function Game() {
           ev("!", over ? "red" : "gold", `Limit ${lim.kind}: ${e.name}`, lim.text, t);
         });
 
-        const opCosts = dailyCosts(cur.costs);
+        const opCosts = dailyCosts(cur.costs, D);
         const wages = dayWages(emps, D, attendance);
         const rec: DayRecord = {
           day: D, revenue: Math.round(acc.revenue), customers: acc.customers, income: acc.income,
@@ -29547,33 +29641,39 @@ function Game() {
         };
         dayList = [...dayList.filter((r) => r.day !== D), rec].sort((a, b) => a.day - b.day).slice(-400);
         tx(D, "Příjem", "Tržby", rec.revenue, `Tržby za den ${D} (${rec.customers} zákazníků)`);
-        cur.costs.forEach((c) => tx(D, "Výdaj", "Provozní náklady", c.monthly / MONTH_DAYS, `${c.name} (denní podíl)`));
+        cur.costs.forEach((c) => tx(D, "Výdaj", "Provozní náklady", c.monthly / monthBase(monthOf(D)), `${c.name} (denní podíl)`));
         money_ -= opCosts;
         const result = resultOf(rec);
         ev("Kč", result >= 0 ? "green" : "red", `Uzávěrka dne ${D}`, `Tržby ${money(rec.revenue)} · výsledek ${signed(result)}`, t);
         } // konec uzávěrky běžného dne
 
-        if (D % MONTH_DAYS === 0) {
+        if (D === lastDayOf(monthOf(D))) {
           const m = monthOf(D);
           const rows = payrollOf(emps, m, attendance, D);
           const total = rows.reduce((n, r) => n + r.total, 0);
           pays = [...pays.filter((x) => x.month !== m), { month: m, rows, total, paidDay: D }];
-          money_ -= total;
-          tx(D, "Výdaj", "Mzdy", total, `Výplata mezd za ${m}. měsíc – ${rows.length} lidí vč. odvodů`);
-          ev("Kč", "gold", `Výplata mezd za ${m}. měsíc`, `${rows.length} lidí · ${money(total)} vč. odvodů`, t);
+          const paidBefore = cur.payrolls.filter((x) => x.month === m).reduce((n, x) => n + x.total, 0); // kdyby část měsíce už odešla (měsíc protažený do 31. 12.)
+          money_ -= total - paidBefore;
+          tx(D, "Výdaj", "Mzdy", Math.max(0, total - paidBefore), `Výplata mezd za ${monthName(m)} – ${rows.length} lidí vč. odvodů`);
+          ev("Kč", "gold", `Výplata mezd za ${monthName(m)}`, `${rows.length} lidí · ${money(total)} vč. odvodů`, t);
           if (!(O.months ?? []).some((x) => x.month === m)) {
             mailList = [{
-              ...newMail(crypto.randomUUID(), "Centrála", `Nedodané podklady pro mzdy – ${m}. měsíc`, "Personální požadavek", autoStamp, "Vysoká", "Nový",
-                `Dobrý den,\n\nza ${m}. měsíc jsme od vás nedostali uzavřenou docházku. Mzdy jsme spočítali z neověřených dat – případné chyby se budou opravovat až v další výplatě. Uzavřete prosím měsíc v Provoz směny → Uzávěrka měsíce co nejdřív.\n\nHR oddělení`),
+              ...newMail(crypto.randomUUID(), "Centrála", `Nedodané podklady pro mzdy – ${monthName(m)}`, "Personální požadavek", autoStamp, "Vysoká", "Nový",
+                `Dobrý den,\n\nza ${monthName(m)} jsme od vás nedostali uzavřenou docházku. Mzdy jsme spočítali z neověřených dat – případné chyby se budou opravovat až v další výplatě. Uzavřete prosím měsíc v Provoz směny → Uzávěrka měsíce co nejdřív.\n\nHR oddělení`),
               from: "HR oddělení", auto: true,
             }, ...mailList];
-            ev("!", "red", `Neuzavřený ${m}. měsíc`, "Mzdy odešly z neověřené docházky – uzavři měsíc v Provozu směny", t);
+            ev("!", "red", `Neuzavřený měsíc: ${monthName(m)}`, "Mzdy odešly z neověřené docházky – uzavři měsíc v Provozu směny", t);
           }
         }
 
-        // Starou docházku (víc než 120 dní) už nedržíme.
+        // Starou docházku (víc než 120 dní) už nedržíme – z letoška zůstanou jen odpracované hodiny (limit 300 h na DPP, hodiny za rok).
         const keep: AttMap = {};
-        Object.keys(attendance).forEach((k) => { if (Number(k) > D - 120) keep[k] = attendance[k]; });
+        Object.keys(attendance).forEach((k) => { 
+          if (Number(k) > D - 120) { keep[k] = attendance[k]; return; }
+          if (yearOfDay(Number(k)) !== yearOfDay(D)) return;
+          const only = Object.fromEntries(Object.entries(attendance[k]).filter(([, a]) => a.h > 0).map(([id, a]) => [id, { h: a.h, s: a.s }]));
+          if (Object.keys(only).length) keep[k] = only;
+        });
         attendance = keep;
         acc = emptyAcc(d);
       }
@@ -29928,9 +30028,9 @@ function Game() {
       open: () => { setActivePage("Provoz"); setOpsTab("Předávka směny"); }, acts: [] as PrioAct[],
     },
     {
-      key: "monthclose", count: (monthCloseDue ? 1 : 0) + (prevMonthOpen ? 1 : 0), dot: prevMonthOpen || day === curMonth * MONTH_DAYS ? "urgent" : "warning",
-      title: prevMonthOpen ? `Neuzavřený ${curMonth - 1}. měsíc` : `Uzávěrka ${curMonth}. měsíce`,
-      sub: `Mzdy · ${prevMonthOpen ? "mzdy už odešly z neověřené docházky – uzavři ho" : `potvrď docházku do ${dateOf(curMonth * MONTH_DAYS)}`}${openFixes ? ` · nejdřív ${openFixes} korektur` : ""}`,
+      key: "monthclose", count: (monthCloseDue ? 1 : 0) + (prevMonthOpen ? 1 : 0), dot: prevMonthOpen || day === lastDayOf(curMonth) ? "urgent" : "warning",
+      title: prevMonthOpen ? `Neuzavřený měsíc: ${monthName(curMonth - 1)}` : `Uzávěrka měsíce – ${monthName(curMonth)}`,
+      sub: `Mzdy · ${prevMonthOpen ? "mzdy už odešly z neověřené docházky – uzavři ho" : `potvrď docházku do ${dateOf(lastDayOf(curMonth))}`}${openFixes ? ` · nejdřív ${openFixes} korektur` : ""}`,
       open: () => setActivePage("Uzávěrka měsíce"), acts: [] as PrioAct[],
     },
   ];
@@ -30000,8 +30100,8 @@ function Game() {
     if (weekdayIndex(day) <= 1 && wk > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === wk)) paper.push({ text: weekdayIndex(day) === 0 ? "Dnes poslat týdenní report Tomášovi" : "Týdenní report je po termínu", tone: weekdayIndex(day) === 0 ? "gold" : "red", go: goOffice("Report pro Tomáše"), goLabel: "Napsat" });
     const sheetsBad = (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length;
     if (sheetsBad) paper.push({ text: `${sheetsBad} ${czPlural(sheetsBad, "výkaz rozporován", "výkazy rozporovány", "výkazů rozporováno")}`, tone: "red", go: goOffice("Výkazy k podpisu"), goLabel: "Výkazy" });
-    if (day > curMonth * MONTH_DAYS - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth)) paper.push({ text: "Konec měsíce – rozešli výkazy k podpisu", tone: "gold", go: goOffice("Výkazy k podpisu"), goLabel: "Rozeslat" });
-    if (monthCloseDue || prevMonthOpen) paper.push({ text: prevMonthOpen ? `Neuzavřený ${curMonth - 1}. měsíc` : `Uzávěrka ${curMonth}. měsíce do ${dateOf(curMonth * MONTH_DAYS)}`, tone: prevMonthOpen ? "red" : "gold", go: go("Uzávěrka měsíce"), goLabel: "Uzávěrka" });
+    if (day > lastDayOf(curMonth) - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth)) paper.push({ text: "Konec měsíce – rozešli výkazy k podpisu", tone: "gold", go: goOffice("Výkazy k podpisu"), goLabel: "Rozeslat" });
+    if (monthCloseDue || prevMonthOpen) paper.push({ text: prevMonthOpen ? `Neuzavřený měsíc: ${monthName(curMonth - 1)}` : `Uzávěrka měsíce (${monthName(curMonth)}) do ${dateOf(lastDayOf(curMonth))}`, tone: prevMonthOpen ? "red" : "gold", go: go("Uzávěrka měsíce"), goLabel: "Uzávěrka" });
     const rep = (office.reprices ?? []).filter((r) => r.state === "Nové");
     rep.forEach((r) => paper.push({ text: day >= r.from ? `Přecenění od ${dateOf(r.from)} – vyměň cenovky a potvrď` : `Přecenění přijde ${dateOf(r.from)} (${r.items.length} položek)`, tone: day >= r.from ? "red" : "gray", go: goOffice("Přecenění"), goLabel: "Přecenění" }));
     const failed = (office.tasks ?? []).filter((t) => t.state === "Nesplněno" && t.result !== "zadáno znovu").length;
