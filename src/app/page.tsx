@@ -15456,7 +15456,9 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   const byId = new Map(contacts.map((c) => [c.id, c]));
   // Vedení (Lenka + vedoucí) je v seznamu napevno, zaměstnance a brigádníky si přidáváš přes +.
   const leads = contacts.filter((c) => c.kind === "lead");
-  const shown = list.filter((id) => byId.get(id)?.kind === "emp");
+  // Kdo napsal a ještě to není přečtené, je v seznamu vždycky – i když sis ho z rychlého výběru odebral.
+  const shown = [...list, ...Object.keys(chats).filter((id) => !list.includes(id) && (id === open || (chats[id] ?? []).some((m) => m.from === "them" && m.ms > (seen[id] ?? 0))))]
+    .filter((id) => byId.get(id)?.kind === "emp");
   const emps = contacts.filter((c) => c.kind === "emp" && normCz(c.name).includes(normCz(q.trim())));
   const msgsOf = (id: string) => chats[id] ?? [];
   const last = (id: string) => { const m = msgsOf(id); return m[m.length - 1]; };
@@ -20165,7 +20167,9 @@ function Game() {
   const freshName = freshMember ? employees.find((e) => e.id === freshMember.employeeId)?.name ?? null : null;
   const unread = mails.filter((x) => !x.sent && !x.archived && !x.read && !x.help).length;
   const bossUnread = bossMsgs.filter((m) => m.from === "boss" && m.ms > bossSeen).length;
-  const chatUnread = Object.entries(chats).reduce((n, [id, list]) => n + list.filter((m) => m.from === "them" && m.ms > (chatSeen[id] ?? 0)).length, 0);
+  // Nepřečtené se počítají jen z chatů, které jdou otevřít: skupiny a lidé, kteří tu pracují. Kdo odešel (výpověď, vyhazov), odznak nedrží.
+  const chatReach = new Set([BRIG_GROUP, LEAD_GROUP, MGR_GROUP, ...chatContacts(staff).map((c) => c.id)]);
+  const chatUnread = Object.entries(chats).filter(([id]) => chatReach.has(id)).reduce((n, [id, list]) => n + list.filter((m) => m.from === "them" && m.ms > (chatSeen[id] ?? 0)).length, 0);
   // Chat bubliny (Messenger): kdo napsal a nemáš to přečtené, ukáže se kolečko; × ho schová do další zprávy.
   const [headsKeep, setHeadsKeep] = useState<string[]>([]);
   const [headsHidden, setHeadsHidden] = useState<Record<string, number>>({});
@@ -20173,11 +20177,11 @@ function Game() {
   const headLastMs = (id: string) => id === BOSS_CHAT ? Math.max(0, ...bossMsgs.map((m) => m.ms)) : Math.max(0, ...(chats[id] ?? []).map((m) => m.ms));
   const headUnread = (id: string) => id === BOSS_CHAT ? bossUnread : (chats[id] ?? []).filter((m) => m.from === "them" && !m.sys && m.ms > (chatSeen[id] ?? 0)).length;
   const headIds = (() => {
-    const ids = [BOSS_CHAT, ...Object.keys(chats)].filter((id) => headUnread(id) > 0 || headsKeep.includes(id));
+    const ids = [BOSS_CHAT, ...Object.keys(chats).filter((id) => chatReach.has(id) || employees.some((e) => e.id === id))].filter((id) => headUnread(id) > 0 || headsKeep.includes(id));
     return Array.from(new Set(ids)).filter((id) => headLastMs(id) > (headsHidden[id] ?? 0)).sort((a, b) => headLastMs(b) - headLastMs(a));
   })();
   const openHelp = mails.filter((x) => x.help && !x.help.sent && x.status !== "Vyřešený").length;
-  const trainingAlerts = staff.filter((e) => inOnboarding(e) && !e.onboarding?.trainerId).length + trainerApps.filter((a) => a.state === "Čeká").length
+  const trainingAlerts = staff.filter((e) => inOnboarding(e) && !e.onboarding?.trainerId).length + trainerApps.filter((a) => a.state === "Čeká" && employees.some((e) => e.id === a.employeeId)).length
     + extTrains.filter((r) => r.state === "Nová" || r.state === "Protinávrh").length;
   const stamp = `Den ${day} · ${clock}`;
   const absHour = (day - 1) * 24 + hour;
