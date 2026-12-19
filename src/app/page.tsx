@@ -47,7 +47,7 @@ async function coRefresh() {
 }
 if (CO_MODE) window.setInterval(() => { void coRefresh(); }, 15000);
 
-type Status = "Aktivní" | "Dovolená" | "Nemoc" | "Volno" | "Výpomoc" | "Školení"; // Volno = brigádník nemá svůj den, Výpomoc = pracuje na jiné prodejně
+type Status = "Aktivní" | "Dovolená" | "Nemoc" | "Volno" | "Výpomoc" | "Školení"; // Volno = brigádník nemá svůj den, Výpomoc = pracuje na jiné prodejně, Školení = celý den mimo prodejnu (na LC); kdo se školí v zázemí, zůstává „Aktivní“ na směně
 type Contract = "HPP" | "DPP" | "DPČ";
 
 type Employee = {
@@ -484,7 +484,7 @@ const spillsOf = (plan: Shift[], byId: Map<string, Employee>): Map<string, PlanS
   const out = new Map<string, PlanSpill[]>();
   plan.forEach((home) => home.members.forEach((x) => {
     const e = byId.get(x.employeeId);
-    if (!e || !hasOwnTime(x) || !(isPresent(e) || e.status === "Školení")) return;
+    if (!e || !hasOwnTime(x) || !isPresent(e)) return;
     const t = memberTimes(home, x);
     const hs = toMin(home.start), he = spillEnd(home.start, home.end);
     let from = toMin(t.start);
@@ -1393,7 +1393,7 @@ function pairingInfo(e: Employee, shift: Shift, plan: Shift[], byId: Map<string,
     const dayTxt = d == null ? "" : ` ${d - ob.startDay + 1}/${obDays(ob)}`;
     const sub = learnLinks(shift, e.id).teacher;
     const subE = sub && sub !== ob.trainerId ? byId.get(sub) : undefined;
-    if (subE && (subE.status === "Aktivní" || subE.status === "Školení")) return { text: `◎ V zaučení${dayTxt} · na této směně zaučuje ${subE.name} ✓`, ok: true, sub: true };
+    if (subE && isPresent(subE)) return { text: `◎ V zaučení${dayTxt} · na této směně zaučuje ${subE.name} ✓`, ok: true, sub: true };
     if (!ob.trainerId) return { text: `◎ V zaučení${dayTxt} · nemá trenéra`, ok: false };
     const tr = byId.get(ob.trainerId);
     const trShift = shiftOf(ob.trainerId);
@@ -3953,7 +3953,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
   const add = (s: Shift, employeeId: string, pos: Position | null, late?: string) => {
     const e = byId.get(employeeId);
     if (!e) return;
-    if (planDay !== null && !isPresent(e) && e.status !== "Školení") return setNotice(`${e.name} ten den nemůže (${e.status.toLowerCase()}) – do směny ho/ji nejde zapsat.`);
+    if (planDay !== null && !isPresent(e)) return setNotice(`${e.name} ten den nemůže (${e.status.toLowerCase()}) – do směny ho/ji nejde zapsat.`);
     const limit = brigCheck?.(e, s).issue ?? null;
     if (limit) return setNotice(`${e.name} na tuto směnu nemůže: ${limit}.`);
     const rest = late ? null : restIssue?.(e.id, s) ?? null;
@@ -4131,7 +4131,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const linked = new Set([e.id, ...(l.teacher ? [l.teacher] : []), ...l.pupils]);
     const meSpan = workSpan(s, x);
     const mates = s.members.filter((m) => !linked.has(m.employeeId)).map((m) => ({ m, p: byId.get(m.employeeId), sp: workSpan(s, m) }))
-      .filter((y): y is { m: Member; p: Employee; sp: { a: number; b: number } } => !!y.p && (isPresent(y.p) || y.p.status === "Školení"))
+      .filter((y): y is { m: Member; p: Employee; sp: { a: number; b: number } } => !!y.p && isPresent(y.p))
       .map((y) => ({ ...y, meet: Math.max(0, Math.min(y.sp.b, meSpan.b) - Math.max(y.sp.a, meSpan.a)) }))
       .sort((a, b) => Number(b.meet > 0) - Number(a.meet > 0) || Number(isTrainer(b.p)) - Number(isTrainer(a.p)) || a.p.name.localeCompare(b.p.name, "cs"));
     const chip = (key: string, text: string, pupil: string, bad = false) => (
@@ -4217,7 +4217,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "6px 0 2px" }}>Tato směna</div>
           {row("Směna", `${s.name} · ${t.start}–${t.end}${hasOwnTime(x) ? " (vlastní čas)" : ""}`)}
           {row("Pozice", `${x.position}${x.fresh ? " · ❦ čerstvost" : ""}${x.coversCash ? " · ₭ odbíhá na pokladny" : ""}`)}
-          {row("Stav", isPresent(e) ? "na směně" : e.status)}
+          {row("Stav", isPresent(e) ? (schools.get(s.id)?.get(e.id)?.some((z) => z.state === "běží") ? "na směně · v zázemí na školení" : "na směně") : e.status)}
           {wk?.note ? row(e.contract === "HPP" ? "Hodiny v týdnu" : "Limit brigádníka", <span style={{ color: (wk.pct ?? 0) > 100 ? "#b42318" : undefined }}>{wk.note}{wk.pct != null ? ` (${wk.pct} %)` : ""}</span>) : null}
           {learnBox(s, x, e)}
           <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "10px 0 2px" }}>O člověku</div>
@@ -6614,9 +6614,9 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
                 <select value={tid} onChange={(ev) => setSendPick((m) => ({ ...m, [e.id]: ev.target.value }))} aria-label={`Školení pro ${e.name}`} style={sel({ flex: 1, minWidth: 0 })}>
                   {list.map((t) => <option key={t.id} value={t.id}>{t.name} · {trainingMinutes(t)} min{t.mandatory ? " · povinné" : ""}</option>)}
                 </select>
-                <button className="start-button" style={{ whiteSpace: "nowrap" }} disabled={!here} title={here ? "Odejde do zázemí, na úseku bude chybět" : "Teď není na směně"} onClick={() => onSend(e.id, tid)}>🎓 Poslat</button>
+                <button className="start-button" style={{ whiteSpace: "nowrap" }} disabled={!here} title={here ? "Jde do zázemí k počítači, na směně se dál počítá" : "Teď není na směně"} onClick={() => onSend(e.id, tid)}>🎓 Poslat</button>
               </div>
-              {!here && <div style={{ fontSize: 11.5, color: "#98a2b3", marginTop: 3 }}>{e.status === "Školení" ? "právě je na školení" : "teď není na směně"}</div>}
+              {!here && <div style={{ fontSize: 11.5, color: "#98a2b3", marginTop: 3 }}>{e.status === "Školení" ? "dnes je na školení na LC" : "teď není na směně"}</div>}
             </div>
           );
         })}
@@ -15817,7 +15817,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
   const spills: Record<string, Spill[]> = {};
   shifts.forEach((home) => home.members.forEach((x) => {
     const e = byId.get(x.employeeId);
-    if (!e || !(isPresent(e) || e.status === "Školení")) return;
+    if (!e || !isPresent(e)) return;
     const live = drag && drag.key === `${home.id}|${x.employeeId}` ? drag : null;
     if (!hasOwnTime(x) && !live) return;
     const t = memberTimes(home, x);
@@ -15932,7 +15932,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                       const from = live ? live.from : toMin(t.start);
                       const to = live ? live.to : endMin(t.start, t.end);
                       const own = hasOwnTime(x) || !!live;
-                      const here = isPresent(e) || e.status === "Školení";
+                      const here = isPresent(e);
                       const rest = here ? restIssueFor(x.employeeId, selDay, s, planOf, dateOf) : null;
                       const late = rest ? lateStartFor(x.employeeId, selDay, s, planOf) : null;
                       const on = picked === key;
@@ -16312,7 +16312,8 @@ const schoolCost = (s: Shift, x: Member, m: number) => {
 // now = minuta, od které se plánuje (null = celá směna). Počítá celou směnu najednou, aby neodešli všichni naráz.
 const schoolPlan = (s: Shift, d: number | null, now: number | null, results: Results = TRAIN_REG.results, trainings: Training[] = TRAIN_REG.trainings, sessions: TrainingSession[] = TRAIN_REG.sessions): Map<string, SchoolSlot[]> => {
   const out = new Map<string, SchoolSlot[]>();
-  if (d == null || !s.members.some((m) => m.school?.some((i) => i.d === d))) return out;
+  const studying = (m: Member) => (now == null ? undefined : sessions.find((q) => q.employeeId === m.employeeId));
+  if (d == null || !s.members.some((m) => m.school?.some((i) => i.d === d) || studying(m))) return out;
   const taken: { id: string; pos: Position; from: number; to: number }[] = [];
   const brk = new Map(s.members.map((m) => [m.employeeId, breakStart(s, m)]));
   if (now != null) sessions.forEach((q) => {
@@ -16350,6 +16351,9 @@ const schoolPlan = (s: Shift, d: number | null, now: number | null, results: Res
       if (best) taken.push({ id: x.employeeId, pos: x.position, from: best.m, to: best.m + len });
       slots.push({ it, tr, at: best ? best.m : null, state: best ? "čeká" : "nestihne" });
     });
+    // Na školení ho poslal manažer ručně (profil / stránka Školení) – symbol 🎓 se ukáže taky.
+    const run = studying(x), runTr = run && !slots.some((z) => z.tr.id === run.trainingId) ? trainings.find((t) => t.id === run.trainingId) : undefined;
+    if (runTr) slots.push({ it: { t: runTr.id, d, p: 0 }, tr: runTr, at: null, state: "běží" });
     if (slots.length) out.set(x.employeeId, slots);
   });
   return out;
@@ -20945,10 +20949,9 @@ function Game() {
     if (sessions.some((x) => x.employeeId === employeeId)) return setNotice(`${e.name} už je na jiném školení.`);
     const min = trainingMinutes(tr);
     setSessions((list) => [...list, { employeeId, trainingId, startMs: Date.now() + devOffset(), durationMs: min * 60000 }]);
-    setStaff((list) => list.map((x) => (x.id === employeeId ? { ...x, status: "Školení" as Status } : x)));
-    addEvent("✎", "gold", `${e.name} jde do zázemí`, `Školení „${tr.name}“ · ${min} min · na úseku teď chybí`);
+    addEvent("✎", "gold", `${e.name} jde do zázemí`, `Školení „${tr.name}“ · ${min} min · na směně se dál počítá`);
     logFor(employeeId, {}, `Poslán(a) na školení „${tr.name}“ (${min} min)`);
-    setNotice(`${e.name} jde do zázemí na školení „${tr.name}“ na ${min} min. Na svém úseku teď chybí.`);
+    setNotice(`${e.name} jde do zázemí na školení „${tr.name}“ na ${min} min. Na směně se dál počítá.`);
   };
 
   // Den a minuta, podle kterých se ve směně hledá chvíle na školení (noční od včerejška počítá přes půlnoc).
@@ -20970,9 +20973,7 @@ function Game() {
       });
     });
     if (!go.length) return;
-    const ids = new Set(go.map((q) => q.e.id));
     setSessions((list) => [...list, ...go.map(({ e, tr }) => ({ employeeId: e.id, trainingId: tr.id, startMs: nowMs, durationMs: trainingMinutes(tr) * 60000 }))]);
-    setStaff((list) => list.map((x) => (ids.has(x.id) ? { ...x, status: "Školení" as Status } : x)));
     go.forEach(({ e, tr }) => {
       addEvent("🎓", "gold", `${e.name} jde do zázemí`, `Školení „${tr.name}“ · ${trainingMinutes(tr)} min · zadané ve směně`);
       logFor(e.id, {}, `Odešel(a) na zadané školení „${tr.name}“ (${trainingMinutes(tr)} min)`);
@@ -21213,7 +21214,7 @@ function Game() {
         const e = byIdL.get(m.employeeId);
         if (!e) return;
         const tags = [isBrigadnik(e) ? e.contract : "", m.fresh ? "specialista čerstvosti" : "", m.coversCash && m.position !== "Hlavní pokladní" ? "odbíhá na pokladny 2–4" : "",
-          !isPresent(e) ? `NENÍ TU – ${e.status.toLowerCase()}` : "", stockTasks.some((t) => t.employeeId === e.id) ? `teď doplňuje ${products.find((p) => p.id === stockTasks.find((t) => t.employeeId === e.id)?.productId)?.name ?? ""}` : ""]
+          !isPresent(e) ? `NENÍ TU – ${e.status.toLowerCase()}` : "", sessions.some((t) => t.employeeId === e.id) ? "teď je v zázemí u počítače na školení (na směně se počítá)" : "", stockTasks.some((t) => t.employeeId === e.id) ? `teď doplňuje ${products.find((p) => p.id === stockTasks.find((t) => t.employeeId === e.id)?.productId)?.name ?? ""}` : ""]
           .filter(Boolean).join(", ");
         byPos.set(m.position, [...(byPos.get(m.position) ?? []), `${e.name}${tags ? ` (${tags})` : ""}`]);
       });
@@ -21842,7 +21843,7 @@ function Game() {
     setNotice("Slevový regál stojí na prodejně (mezi akčním ostrovem a pokladnami). Posunout ho můžeš v Obchodě → Stavěcí režim.");
   };
   const saleWorkers = () => employees.filter((e) => dutyIds.has(e.id) && !e.external).map((e) => ({ id: e.id, name: e.name }));
-  const freeSaleWorker = (busy: Set<string>) => saleWorkers().find((w) => !busy.has(w.id) && !stockTasks.some((t) => t.employeeId === w.id));
+  const freeSaleWorker = (busy: Set<string>) => saleWorkers().find((w) => !busy.has(w.id) && !stockTasks.some((t) => t.employeeId === w.id) && !sessions.some((t) => t.employeeId === w.id));
   const setDiscountOf = (productId: string, pct: number | null) => {
     setProducts((list) => list.map((x) => (x.id === productId ? (pct ? { ...x, discount: true, discountPct: pct } : { ...x, discount: false, discountPct: undefined }) : x)));
     const p = productOf(productId);
@@ -22435,7 +22436,7 @@ function Game() {
           const covStaff: Employee[] = st.map((e) => {
             if (!inShift.has(e.id) || e.status === "Aktivní") return e;
             if (!late) return { ...e, status: "Aktivní" as Status };
-            if (e.status === "Školení" || (e.status === "Nemoc" && e.sickUntil != null && e.sickUntil < d)) return { ...e, status: "Aktivní" as Status };
+            if (e.status === "Nemoc" && e.sickUntil != null && e.sickUntil < d) return { ...e, status: "Aktivní" as Status };
             // „Volno“ = jen nemá svůj den (brigádník) nebo host z jiné prodejny nemá dnešek v dnech výpomoci. Když ho ale
             // do směny zapsal manažer (např. zaučovaná Magda z Vimperku), do směny patří – dovolená, nemoc a výpomoc jinde to nejsou.
             if (e.status === "Volno" && (e.hiredDay ?? 1) <= d && expectedForDay([{ ...e, status: "Aktivní" as Status, guestOf: undefined }], leaves, d, loans)[0]?.status === "Aktivní") return { ...e, status: "Aktivní" as Status };
@@ -22908,7 +22909,7 @@ function Game() {
   /* --- Palety a aptzas --- */
   const palState = palOf(ops);
   const palPeople = workShifts.flatMap((sh) => sh.members).filter((m, i, a) => dutyIds.has(m.employeeId) && a.findIndex((x) => x.employeeId === m.employeeId) === i)
-    .map((m) => ({ id: m.employeeId, name: nameOf(m.employeeId), position: m.position, busy: palState.jobs.some((j) => j.employeeId === m.employeeId) || stockTasks.some((t) => t.employeeId === m.employeeId) }));
+    .map((m) => ({ id: m.employeeId, name: nameOf(m.employeeId), position: m.position, busy: palState.jobs.some((j) => j.employeeId === m.employeeId) || stockTasks.some((t) => t.employeeId === m.employeeId) || sessions.some((t) => t.employeeId === m.employeeId) }));
   // Poslat někoho rozvézt paletu. Bez paleťáku vybere hra nejlepší volný.
   const startPallet = (palletId: string, empId: string, truckId?: string, quiet = false): boolean => {
     const ps = palOf(ops);
@@ -23513,6 +23514,7 @@ function Game() {
       const e = employees.find((x) => x.id === workerId);
       if (!member || !e || !dutyIds.has(workerId)) return setNotice("Vybraný pekař teď není na směně.");
       if (!hasFocus(e, "Pekárna")) return setNotice("Péct smí jen lidé se zaměřením Pekárna (Training → Zaměření).");
+      if (sessions.some((t) => t.employeeId === workerId)) return setNotice(`${e.name} je teď v zázemí na školení.`);
       if (stockTasks.some((t) => t.employeeId === workerId && !isB(t))) return setNotice(`${e.name} teď doplňuje jiné zboží.`);
       const list = ids.map((id) => productOf(id)).filter((p): p is Product => !!p && isBake(p) && p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id)).slice(0, free);
       if (!list.length) return setNotice("Nic z vybraného nejde péct – chybí polotovar, nebo se to už peče.");
@@ -28036,7 +28038,7 @@ function Game() {
         ...(dh > 1 ? planFor(dh - 1).filter((s) => isOvernight(s) && midMin < toMin(s.end)) : []),
       ];
       const duty = shiftsNow.flatMap((s) =>
-        s.members.filter((x) => isPresent(byId.get(x.employeeId)) || byId.get(x.employeeId)?.status === "Školení").map((x) => ({ x, shift: s.name }))
+        s.members.filter((x) => isPresent(byId.get(x.employeeId))).map((x) => ({ x, shift: s.name }))
       );
       if (duty.length) {
         const dayAtt = { ...(attendance[dh] ?? {}) };
@@ -28370,7 +28372,7 @@ function Game() {
         // c) lidé si sami berou palety: ráno nové (5–10 h, nejdřív chlazené), odpoledne aptzasy (13–17 h)
         const morning = h >= 5 && h <= 10, afternoon = h >= 13 && h <= 17;
         if ((morning || afternoon) && S.mapAuto !== false && !sea?.closed) {
-          const busyIds = new Set([...tasks.map((x) => x.employeeId), ...ps.jobs.map((j) => j.employeeId), ...mapLive.current.jobs.map((j) => j.employeeId)]);
+          const busyIds = new Set([...tasks.map((x) => x.employeeId), ...ps.jobs.map((j) => j.employeeId), ...mapLive.current.jobs.map((j) => j.employeeId), ...sessList.map((q) => q.employeeId)]);
           const free = duty.map(({ x }) => x).filter((x) => PAL_WORKERS.includes(x.position) && !busyIds.has(x.employeeId) && !atTill.has(x.employeeId));
           const rank = (pl: Pallet) => (pl.kind === "MOPRO" || pl.kind === "MASO" ? 0 : pl.kind === "OZ" ? 1 : pl.kind === "TROSO" ? 2 : 3);
           const todo = ps.pallets
@@ -28523,7 +28525,7 @@ function Game() {
         const w0 = midMin - 30 + (night ? 1440 : 0);
         schoolPlan(s, night ? dh - 1 : dh, w0, res, cur.trainings, []).forEach((slots, id) => slots.forEach((z) => {
           const e = byId.get(id), x = s.members.find((m) => m.employeeId === id);
-          if (!e || !x || z.state !== "čeká" || z.at == null || z.at >= w0 + 60 || !(isPresent(e) || e.status === "Školení")) return;
+          if (!e || !x || z.state !== "čeká" || z.at == null || z.at >= w0 + 60 || !isPresent(e)) return;
           if (t === absHour && workSpan(s, x).b > w0 + 60 + SCHOOL_BEFORE) return; // směna ještě běží – odejde v reálném čase
           if (sessList.some((q) => q.employeeId === id && q.trainingId === z.tr.id)) return;
           const { pass, again, score, result } = takeExam(e.performance, res[id]?.[z.tr.id], tStamp);
@@ -29790,9 +29792,10 @@ function Game() {
   // Dokončení školení v zázemí (reálný čas) – vyhodnocení a návrat na úsek.
   useEffect(() => {
     if (!clockReady || nowMs === null) return;
-    // Kdo má stav „Školení“, ale žádné školení neběží, vrátí se do práce.
-    if (staffReady && staff.some((e) => e.status === "Školení" && !sessions.some((x) => x.employeeId === e.id))) {
-      setStaff((list) => list.map((e) => (e.status === "Školení" && !sessions.some((x) => x.employeeId === e.id) ? { ...e, status: "Aktivní" as Status } : e)));
+    // Stav „Školení“ má jen ten, kdo je dnes na školení na LC (schválené v Dovolených). Školení v zázemí člověka ze směny nevyřazuje.
+    const onLC = (id: string) => leaves.some((l) => l.employeeId === id && l.state === "Schváleno" && !!l.school && day >= l.from && day <= l.to);
+    if (staffReady && leavesReady && staff.some((e) => e.status === "Školení" && !onLC(e.id))) {
+      setStaff((list) => list.map((e) => (e.status === "Školení" && !onLC(e.id) ? { ...e, status: "Aktivní" as Status } : e)));
     }
     const due = sessions.filter((x) => x.startMs + x.durationMs <= nowMs);
     if (due.length === 0) return;
@@ -29810,7 +29813,7 @@ function Game() {
         },
       }));
       setStaff((list) => list.map((x) => (x.id === e.id ? {
-        ...x, status: x.status === "Školení" ? ("Aktivní" as Status) : x.status,
+        ...x,
         performance: pass && !again ? Math.min(100, x.performance + 2) : x.performance,
       } : x)));
       addEvent("✎", pass ? "green" : "red", pass ? "Školení dokončeno" : "Školení neprošlo", `${e.name} · ${tr.name} · ${score} % · zpátky na úseku`);
