@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
 import { STORE, STORES as STORE_PROFILES, keyFor, isGlobalKey, isActiveStoreKey, ACTIVE_STORE_KEY, syncTakenNames, freshName as uniqueName, WOMEN, MEN, SURNAMES } from "./stores";
@@ -1856,30 +1856,6 @@ const PRINT_CSS = `
 .plp-toolbar button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 9px; padding: 7px 14px; border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; cursor: pointer; }
 .plp-toolbar button.go { background: #2563eb; border-color: #2563eb; }
 .plp-sheet { width: 277mm; min-height: 190mm; margin: 18px auto; background: #fff; padding: 9mm 10mm; box-shadow: 0 6px 24px rgba(16,24,40,.12); box-sizing: border-box; }
-.plp-fit { min-height: 0; padding: 0; width: 283mm; height: 196mm; overflow: hidden; position: relative; outline: 7mm solid #fff; margin: 32px auto 46px; }
-.plp-fit.a3 { width: 406mm; height: 283mm; }
-.plp-fit.flow { height: auto; overflow: visible; }
-.plp-fit .plp-head { padding-bottom: 4px; margin-bottom: 6px; }
-.plp-fit .plp-head h1 { font-size: 18px; }
-.plp-fit .sign { margin-top: 7mm; }
-.plp-fit th, .plp-fit td { padding: 2px 4px; }
-.plp-fit td.pos small { display: inline; margin-left: 4px; }
-.plp-fit .nm { line-height: 1.28; }
-.plp-fit .month { font-size: 10.5px; }
-.plp-fit .month th { font-size: 10px; padding: 2px 0; }
-.plp-fit .month th small { font-size: 8.5px; }
-.plp-fit .month td { height: auto; padding: 1px 0; line-height: 1.3; vertical-align: middle; }
-.plp-fit .month td.who { padding: 1px 4px; }
-.plp-fit .month td.who small, .plp-fit .month td.who small small { display: inline !important; margin-left: 4px !important; font-size: 8px !important; }
-.plp-fit .month td.off { font-size: 10px; }
-.plp-fit .month .code { font-size: 10.5px; padding: 0 3px; white-space: nowrap; }
-.plp-fit .month .code sup { font-size: 7px; line-height: 0; margin-left: 1px; }
-.plp-fit .month tr.alt td { background: #f3f6fa; }
-.plp-fit .month .group td { font-size: 10px; padding: 1px 4px; }
-.plp-fit .ppl:not(.month) td div { display: inline; margin-left: 3px; }
-.plp-fit .ppl:not(.month) td.sum small { display: inline !important; margin-left: 3px; }
-.plp tr { break-inside: avoid; page-break-inside: avoid; }
-.plp .shiftrow { break-after: avoid; page-break-after: avoid; }
 .plp-sheet + .plp-sheet { page-break-before: always; break-before: page; }
 .plp-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2.5px solid #111827; padding-bottom: 6px; margin-bottom: 8px; }
 .plp-head h1 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
@@ -1922,45 +1898,60 @@ const PRINT_CSS = `
 .plp .month td.who small { display: block; margin-left: 0; font-size: 7.5px; }
 .plp .month td.wkd { background: #f9fafb; }
 .plp .month .code { min-width: 0; padding: 0 2px; font-size: 8px; }
+.plp tr { break-inside: avoid; page-break-inside: avoid; }
+.plp-tight .ppl td { padding: 1px 3px; line-height: 1.3; height: auto; vertical-align: middle; }
+.plp-tight .ppl td div { display: inline !important; margin-left: 4px; }
+.plp-tight .ppl td.sum small { display: inline !important; margin-left: 3px; font-size: 8px !important; }
+.plp-tight .ppl td.sum { white-space: nowrap; }
+.plp-tight .ppl th:last-child { width: 19mm !important; }
+.plp-tight .ppl td.who { white-space: normal; }
+.plp-tight .ppl td.who small { display: inline !important; margin-left: 4px !important; font-size: 8px !important; }
+.plp-tight .ppl.month { font-size: 10px; }
+.plp-tight .ppl.month th { font-size: 10px; }
+.plp-tight .ppl.month th:first-child { width: 50mm !important; }
+.plp-tight .ppl.month th:last-child { width: 15mm !important; }
+.plp-tight .ppl.month td { padding: 1px 0; }
+.plp-tight .ppl.month td.who { padding: 1px 4px; }
+.plp-tight .ppl.month .code { font-size: 10px; padding: 0 3px; }
+.plp-tight .sign { margin-top: 7mm; }
+.plp .shiftrow { break-after: avoid; page-break-after: avoid; }
 @media print {
   @page { size: A4 landscape; margin: 7mm; }
+  .plp-in { zoom: var(--plp-zoom, 1); }
   body > *:not(.plp) { display: none !important; }
   html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
   .plp { position: static; background: #fff; overflow: visible; }
   .plp-toolbar { display: none !important; }
   .plp-sheet { box-shadow: none; margin: 0; width: auto; min-height: 0; padding: 0; }
-  .plp-sheet.plp-fit { width: 283mm; height: 195mm; margin: 0; outline: 0; }
-  .plp-sheet.plp-fit.a3 { width: 406mm; height: 282mm; }
-  .plp-sheet.plp-fit.flow { height: auto; }
   .plp thead th, .plp .shiftrow td, .plp .code, .plp td.today, .plp .group td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 `;
 
-// List, který se sám zmenší tak, aby se celý rozpis vešel na jednu stránku (místo roztržení do dvou).
-// Kdyby měl být text už nečitelně malý, rozdělí se radši mezi řádky a hlavička tabulky se zopakuje.
-function FitSheet({ paper, children }: { paper: "A4" | "A3"; children: React.ReactNode }) {
-  const box = useRef<HTMLDivElement>(null);
-  const inner = useRef<HTMLDivElement>(null);
-  const [flow, setFlow] = useState(false);
-  useLayoutEffect(() => {
-    const b = box.current, i = inner.current;
-    if (!b || !i) return;
-    const max = ((paper === "A3" ? 282 : 195) * 96) / 25.4 - 2;
-    const min = 0.5;
-    const high = (z: number) => { i.style.setProperty("zoom", String(z)); return i.parentElement!.offsetHeight; };
-    b.style.height = "auto";
-    let lo = min, hi = 1.25;
-    const tooMuch = high(min) > max;
-    if (!tooMuch) {
-      if (high(hi) <= max) lo = hi;
-      else for (let n = 0; n < 8; n++) { const mid = (lo + hi) / 2; if (high(mid) <= max) lo = mid; else hi = mid; }
-    } else lo = 0.7;
-    high(lo);
-    b.style.height = "";
-    if (tooMuch !== flow) setFlow(tooMuch);
+// Zmenšení listu na jednu stránku A4. Počítá se jednou, těsně před tiskem, na skryté kopii –
+// náhled na obrazovce se přitom vůbec nehýbe (dřív se přepočítával každou vteřinu a skákal).
+const PRINT_W = 283, PRINT_H = 194; // plocha A4 na šířku bez okrajů (mm), na výšku s malou rezervou
+const fitSheetsForPrint = (root: HTMLElement) => {
+  const max = (PRINT_H * 96) / 25.4;
+  root.querySelectorAll<HTMLElement>(".plp-sheet").forEach((sheet) => {
+    sheet.classList.remove("plp-tight"); // opakovaný tisk začíná vždycky od původního vzhledu
+    const copy = sheet.cloneNode(true) as HTMLElement;
+    copy.style.cssText = `position:absolute;left:0;top:0;visibility:hidden;width:${PRINT_W}mm;min-height:0;height:auto;margin:0;padding:0;overflow:hidden`;
+    root.appendChild(copy);
+    const inner = copy.firstElementChild as HTMLElement | null;
+    const fits = (z: number) => { inner?.style.setProperty("zoom", String(z)); return copy.offsetHeight <= max; };
+    let z = 1;
+    // Hodně lidí: údaje v řádku se dají vedle sebe místo pod sebe, ať písmo zůstane co největší.
+    if (inner && !fits(0.85)) { copy.classList.add("plp-tight"); sheet.classList.add("plp-tight"); }
+    if (inner && !fits(1)) {
+      let lo = 0.45, hi = 1;
+      if (!fits(lo)) lo = 0.7; // tolik lidí se na stránku čitelně nevejde – pokračuje na další, mezi řádky
+      else for (let n = 0; n < 8; n++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
+      z = lo;
+    }
+    copy.remove();
+    sheet.style.setProperty("--plp-zoom", String(z));
   });
-  return <div ref={box} className={`plp-sheet plp-fit ${paper === "A3" ? "a3" : ""} ${flow ? "flow" : ""}`}><div><div ref={inner}>{children}</div></div></div>;
-}
+};
 
 function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staffOf, allEmployees, dateOf, day, onClose, lastDay, limitOf }: {
   limitOf?: (e: Employee) => ReturnType<typeof brigLimit>; // čerpání limitu DPP / DPČ (odpracováno)
@@ -1977,8 +1968,14 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
   onClose: () => void;
 }) {
   const [showPeople, setShowPeople] = useState(true);
-  const [paper, setPaper] = useState<"A4" | "A3">("A4");
-  const [split, setSplit] = useState(true); // měsíc: vedení + HPP na 1. stranu, brigádníci a obsazení na 2. stranu (větší písmo)
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const fit = () => { if (rootRef.current) fitSheetsForPrint(rootRef.current); };
+    const back = () => rootRef.current?.querySelectorAll(".plp-tight").forEach((x) => x.classList.remove("plp-tight")); // náhled zůstává beze změny
+    window.addEventListener("beforeprint", fit);
+    window.addEventListener("afterprint", back);
+    return () => { window.removeEventListener("beforeprint", fit); window.removeEventListener("afterprint", back); };
+  }, []);
   // Týden = rozpis po směnách a pozicích; Měsíc = rozpis po lidech na celý měsíc (řádky lidé, sloupce dny).
   const [mode, setMode] = useState<"week" | "month">("week");
   const monthDays = Array.from({ length: Math.max(1, Math.min(31, lastDay - start + 1)) }, (_, i) => start + i);
@@ -2042,9 +2039,8 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
 
   if (typeof document === "undefined") return null;
   return createPortal(
-    <div className="plp">
+    <div className="plp" ref={rootRef}>
       <style>{PRINT_CSS}</style>
-      {paper === "A3" && <style>{"@media print { @page { size: A3 landscape; margin: 7mm; } }"}</style>}
       <div className="plp-toolbar">
         <strong>🖨 Tisk plánu směn <small style={{ fontWeight: 400, color: "#12b76a" }} title="Změny z této i jiných otevřených karet se propisují hned">● živě</small></strong>
         <label>Od dne
@@ -2058,13 +2054,6 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <option value="month">Měsíc ({monthDays.length} dní)</option>
           </select>
         </label>
-        <label>Papír
-          <select value={paper} onChange={(e) => setPaper(e.target.value as "A4" | "A3")}>
-            <option value="A4">A4 na šířku</option>
-            <option value="A3">A3 na šířku (větší písmo na nástěnku)</option>
-          </select>
-        </label>
-        {mode === "month" && <label><input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} /> Na 2 strany (větší písmo)</label>}
         {mode === "week" && <label><input type="checkbox" checked={showPeople} onChange={(e) => setShowPeople(e.target.checked)} /> 2. strana: přehled po lidech</label>}
         <button className="go" onClick={() => window.print()}>Tisknout</button>
         <button onClick={onClose}>Zavřít</button>
@@ -2083,30 +2072,27 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           if (!sh || !m) return { t: "", cls: "", h: 0 };
           if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
           const c = code(sh.name);
-          return { t: c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c, mk: `${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: memberHours(sh, m), own: hasOwnTime(m) ? `${memberTimes(sh, m).start}–${memberTimes(sh, m).end}` : "" };
+          return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: memberHours(sh, m), own: hasOwnTime(m) ? `${memberTimes(sh, m).start}–${memberTimes(sh, m).end}` : "" };
         };
         const shiftNames: string[] = [];
         monthDays.forEach((d) => planOf(d).forEach((s) => { if (!shiftNames.includes(s.name)) shiftNames.push(s.name); }));
-        const first = groups.filter((g) => g.label === "Vedení" || g.label.startsWith("Kmenoví"));
-        const rest = groups.filter((g) => !first.includes(g));
-        const parts = split && first.length && rest.length ? [first, rest] : [groups];
-        return parts.map((part, pi) => (
-          <FitSheet key={pi} paper={paper}>
-            <Head title={`Plán směn – měsíční rozpis${parts.length > 1 ? ` (${pi + 1}/${parts.length}) · ${pi ? "brigádníci a obsazení" : "vedení a kmenoví"}` : ""}`} />
+        return (
+          <div className="plp-sheet"><div className="plp-in">
+            <Head title="Plán směn – měsíční rozpis" />
             <table className="ppl month">
               <thead>
                 <tr>
-                  <th style={{ width: "46mm" }}>Zaměstnanec</th>
+                  <th style={{ width: "34mm" }}>Zaměstnanec</th>
                   {monthDays.map((d) => <th key={d} className={isWeekend(d) ? "we" : ""}>{dateOf(d).split(".")[0]}<small>{DAY_SHORT[weekdayIndex(d)]}</small></th>)}
-                  <th style={{ width: "10mm" }}>Směn</th>
-                  <th style={{ width: "15mm" }}>Hodin</th>
+                  <th style={{ width: "9mm" }}>Směn</th>
+                  <th style={{ width: "10mm" }}>Hodin</th>
                 </tr>
               </thead>
               <tbody>
-                {part.map((g) => (
+                {groups.map((g) => (
                   <Fragment key={g.label}>
                     <tr className="group"><td colSpan={monthDays.length + 3}>{g.label}</td></tr>
-                    {g.list.map((e, ei) => {
+                    {g.list.map((e) => {
                       const cells = monthDays.map((d) => cell(e, d));
                       // Brigádníci: odpracováno + naplánováno v tomto rozpisu → kolik to bude vůči zákonnému limitu.
                       const lim = isBrigadnik(e) && !e.guestOf && limitOf ? limitOf(e) : null;
@@ -2115,20 +2101,20 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const proj = lim ? (lim.kind === "DPP" ? { v: lim.used + planned, max: lim.limit, txt: `${lim.used}+${planned} = ${lim.used + planned}/${lim.limit} h` } : { v: Math.round((cells.reduce((n, c) => n + c.h, 0) / weeksM) * 10) / 10, max: lim.limit, txt: `⌀ ${Math.round((cells.reduce((n, c) => n + c.h, 0) / weeksM) * 10) / 10}/${lim.limit} h týdně` }) : null;
                       const projPct = proj ? Math.round((proj.v / proj.max) * 100) : 0;
                       return (
-                        <tr key={e.id} className={ei % 2 ? "alt" : ""}>
-                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? roleAbbr(e) : "HPP"}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role && !roleAbbr(e) ? "" : " · "}${uvazekOf(e)} h` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
-                            {proj && <small style={{ fontWeight: projPct >= LIMIT_WARN ? 700 : 400, color: projPct > 100 ? "#b42318" : projPct >= LIMIT_WARN ? "#b54708" : "#667085" }}>{projPct > 100 ? "⛔ " : projPct >= LIMIT_WARN ? "⚠ " : ""}{lim?.kind === "DPP" ? `${proj.v}/${proj.max} h` : proj.txt}</small>}
+                        <tr key={e.id}>
+                          <td className="who">{short(e.name)}<small>{isBrigadnik(e) ? e.contract : e.role ? roleAbbr(e) : "HPP"}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role && !roleAbbr(e) ? "" : " · "}${uvazekOf(e)} h/týd.` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
+                            {proj && <small style={{ display: "block", fontWeight: projPct >= LIMIT_WARN ? 700 : 400, color: projPct > 100 ? "#b42318" : projPct >= LIMIT_WARN ? "#b54708" : "#667085" }}>{projPct > 100 ? "⛔ " : projPct >= LIMIT_WARN ? "⚠ " : ""}{proj.txt}</small>}
                           </td>
-                          {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{(("mk" in c && c.mk) || ("own" in c && c.own)) ? <sup>{"mk" in c ? c.mk : ""}{"own" in c && c.own ? "*" : ""}</sup> : null}</span> : c.t}</td>)}
+                          {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{"own" in c && c.own ? "*" : ""}</span> : c.t}</td>)}
                           <td className="sum">{cells.filter((c) => c.h > 0).length}</td>
-                          <td className="sum">{Math.round(cells.reduce((n, c) => n + c.h, 0))}{e.contract === "HPP" && !e.external && !e.guestOf && (() => { const fond = Math.round(uvazekOf(e) * monthDays.length / 7); const tot = cells.reduce((n, c) => n + c.h, 0); return <small style={{ marginLeft: 3, fontSize: 8, color: tot > fond ? "#b42318" : "#6b7280", fontWeight: tot > fond ? 700 : 400 }}>z {fond}</small>; })()}</td>
+                          <td className="sum">{Math.round(cells.reduce((n, c) => n + c.h, 0))}{e.contract === "HPP" && !e.external && !e.guestOf && (() => { const fond = Math.round(uvazekOf(e) * monthDays.length / 7); const tot = cells.reduce((n, c) => n + c.h, 0); return <small style={{ display: "block", fontSize: 7, color: tot > fond ? "#b42318" : "#6b7280", fontWeight: tot > fond ? 700 : 400 }}>z {fond}</small>; })()}</td>
                         </tr>
                       );
                     })}
                   </Fragment>
                 ))}
-                {pi === parts.length - 1 && <tr className="group"><td colSpan={monthDays.length + 3}>Obsazení směn (přítomno / potřeba)</td></tr>}
-                {pi === parts.length - 1 && shiftNames.map((name) => (
+                <tr className="group"><td colSpan={monthDays.length + 3}>Obsazení směn (přítomno / potřeba)</td></tr>
+                {shiftNames.map((name) => (
                   <tr key={name}>
                     <td className="who">{name}<small>{shiftTime(name)}</small></td>
                     {monthDays.map((d) => {
@@ -2137,7 +2123,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                       const cov = coverageOf(sh.members, staffOf(d), needsOf(sh));
                       const need = needTotal(cov);
                       const ok = !cov.missing.length;
-                      return <td key={d} style={{ fontSize: 9, fontWeight: 700, color: ok ? "#374151" : "#b91c1c" }}>{filledTotal(cov)}/{need}</td>;
+                      return <td key={d} style={{ fontSize: 8, fontWeight: 700, color: ok ? "#374151" : "#b91c1c" }}>{filledTotal(cov)}/{need}</td>;
                     })}
                     <td colSpan={2} />
                   </tr>
@@ -2146,17 +2132,17 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             </table>
             <div className="legend">
               {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
-              <span><b>D</b> dovolená</span><span><b>Š</b> školení</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
-              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>*</b> vlastní čas</span><span>u brigádníků = hodiny po tomhle rozpisu / zákonný limit</span><span><b>MP</b> manažer prodejny · <b>ZMP</b> zástupce manažera · <b>VS</b> vedoucí směny · <b>ZVS</b> zástupce vedoucího</span><span><b>z …</b> u hodin = fond podle úvazku (úvazek × týdny v měsíci), červeně = nad úvazek</span>
+              <span><b>D</b> dovolená</span><span><b>Š</b> školení na LC</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
+              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>*</b> vlastní čas</span><span><b>MP</b> manažer prodejny · <b>ZMP</b> zástupce manažera · <b>VS</b> vedoucí směny · <b>ZVS</b> zástupce vedoucího</span><span><b>z …</b> u hodin = fond podle úvazku (úvazek × týdny v měsíci), červeně = nad úvazek</span>
             </div>
             <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
-          </FitSheet>
-        ));
+          </div></div>
+        );
       })()}
       {mode === "week" && (
         <>
       {/* Strana 1: rozpis po směnách a pozicích */}
-      <FitSheet paper={paper}>
+      <div className="plp-sheet"><div className="plp-in">
         <Head title="Plán směn – rozpis pozic" />
         <table>
           <thead>
@@ -2203,7 +2189,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                               </span>
                             );
                           })}
-                          {need > present && <span className="gap">chybí{need - present > 1 ? ` ${need - present}×` : ""}</span>}
+                          {Array.from({ length: Math.max(0, need - present) }, (_, i) => <span key={`g${i}`} className="gap">chybí</span>)}
                         </td>
                       );
                     })}
@@ -2226,11 +2212,11 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           <span><s>přeškrtnuté</s> nepřítomen (dovolená, nemoc…)</span>
         </div>
         <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
-      </FitSheet>
+      </div></div>
 
       {/* Strana 2: kdo kdy jde */}
       {showPeople && (
-        <FitSheet paper={paper}>
+        <div className="plp-sheet"><div className="plp-in">
           <Head title="Plán směn – přehled po zaměstnancích" />
           <table className="ppl">
             <thead>
@@ -2280,7 +2266,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span>
           </div>
           <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
-        </FitSheet>
+        </div></div>
       )}
         </>
       )}
