@@ -273,6 +273,18 @@ const needsOf = (s: Shift): Needs => {
 // „Volná“ směna: jen počet lidí, pozici každému vybereš (mezisměna nebo vlastní směna bez rozpisu pozic).
 const hasPosNeeds = (n: Needs) => Object.values(n.pos).some((x) => (x ?? 0) > 0);
 const isFlexShift = (s: Shift) => (s.needs ? !hasPosNeeds(s.needs) : isMidShift(s));
+// Krabicování / doplňování a Attendant automaticky odbíhají na pokladny 2–4 (jde pak ručně vypnout). Na mezisměně a inventuře ne.
+const AUTO_CASH_POS: Position[] = ["Krabicování / doplňování", "Attendant"];
+const autoCash = (pos: Position, s?: { name: string; needs?: Needs; inventory?: unknown }) => AUTO_CASH_POS.includes(pos) && !(s && (isMidShift(s) || s.inventory));
+// Při změně pozice: na Krabicování / Attendanta se ₭ zapne, na hlavní pokladnu vypne, jinak zůstane.
+const withAutoCash = (m: Member, change: Partial<Member>, s?: { name: string; needs?: Needs; inventory?: unknown }): Member => {
+  const next = { ...m, ...change };
+  if (change.position && change.position !== m.position && change.coversCash === undefined) {
+    if (next.position === "Hlavní pokladní") next.coversCash = false;
+    else if (autoCash(next.position, s)) next.coversCash = true;
+  }
+  return next;
+};
 // Směna přes půlnoc (např. noční 22:00–06:00).
 const isOvernight = (s: { start: string; end: string }) => toMin(s.end) <= toMin(s.start);
 // Přípona id u noční směny, která po půlnoci ještě běží ze včerejšího plánu.
@@ -1422,7 +1434,7 @@ function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTra
   const byId = new Map(employees.map((e) => [e.id, e]));
   const cov = coverageOf(shift.members, employees, needsOf(shift));
   const update = (id: string, patch: Partial<Member>) =>
-    onChange(shift.members.map((x) => (x.employeeId === id ? { ...x, ...patch } : x)));
+    onChange(shift.members.map((x) => (x.employeeId === id ? withAutoCash(x, patch, shift) : x)));
   // Řazení podle úseku, ať jsou stejné pozice pohromadě.
   const sorted = [...shift.members].sort((a, b) => positionOrder(a.position) - positionOrder(b.position));
 
@@ -2866,7 +2878,7 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
   const hoursAdd = (d: number, shiftId: string, employeeId: string, position: Position, late?: string) =>
     editDay(d, (list) => (!list.some((s) => s.id === shiftId) ? list : list.map((s) => {
       const rest = s.members.filter((m) => m.employeeId !== employeeId);
-      return s.id === shiftId ? { ...s, members: [...rest, { employeeId, position, coversCash: false, ...(late ? { from: late, to: s.end } : {}) }] } : { ...s, members: rest };
+      return s.id === shiftId ? { ...s, members: [...rest, { employeeId, position, coversCash: autoCash(position, s), ...(late ? { from: late, to: s.end } : {}) }] } : { ...s, members: rest };
     })));
   const hoursRemove = (d: number, shiftId: string, employeeId: string) =>
     editDay(d, (list) => list.map((s) => (s.id === shiftId ? { ...s, members: s.members.filter((m) => m.employeeId !== employeeId) } : s)));
@@ -3947,7 +3959,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const from = shiftOfMember(employeeId);
     const keep = schoolOf(employeeId);
     setPlan((list) => list.map((x) => {
-      if (x.id === s.id) return { ...x, members: [...x.members.filter((m) => m.employeeId !== employeeId), { employeeId, position, coversCash: false, ...(late ? { from: late, to: s.end } : {}), ...keep }] };
+      if (x.id === s.id) return { ...x, members: [...x.members.filter((m) => m.employeeId !== employeeId), { employeeId, position, coversCash: autoCash(position, s), ...(late ? { from: late, to: s.end } : {}), ...keep }] };
       if (x.id === from?.id) return { ...x, members: x.members.filter((m) => m.employeeId !== employeeId) };
       return x;
     }));
@@ -3956,7 +3968,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     if (from && from.id !== s.id) setNotice(`${e.name} přesunut(a) ze směny ${from.name} na ${s.name} (${position}).`);
   };
   const update = (s: Shift, id: string, change: Partial<Member>) =>
-    patch(s.id, { members: s.members.map((x) => (x.employeeId === id ? { ...x, ...change } : x)) });
+    patch(s.id, { members: s.members.map((x) => (x.employeeId === id ? withAutoCash(x, change, s) : x)) });
   const remove = (s: Shift, id: string) => patch(s.id, { members: s.members.filter((x) => x.employeeId !== id) });
 
   // Čas člověka na směně: předvyplněný základní čas směny, jde přepsat (od – do).
@@ -4331,7 +4343,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     if (!positionsFor(e, cur?.position, s).some((p) => p.name === target)) return setNotice(`${e.name} nemůže být na pozici ${target}.`);
     if (cur) {
       if (cur.position === target) return;
-      update(s, employeeId, { position: target, coversCash: target === "Hlavní pokladní" ? false : cur.coversCash });
+      update(s, employeeId, { position: target });
       return setNotice(`${e.name} → ${target}.`);
     }
     add(s, employeeId, target);
@@ -21368,7 +21380,7 @@ function Game() {
           if (!positionsFor(e, m.position, sh).some((p) => p.name === posWanted)) {
             notes.push(posWanted === "Pekař" ? `${first} nemůže na pekárnu – nemá zaměření pekárna` : posWanted === "Vedení směny" ? `${first} nemůže vést směnu – nemá vedoucí roli` : `${first} nemůže být na pozici ${posWanted}`);
           } else {
-            editShift(sh.id, (x) => ({ ...x, members: x.members.map((y) => (y.employeeId === e.id ? { ...y, position: posWanted, coversCash: posWanted === "Hlavní pokladní" ? false : y.coversCash } : y)) }));
+            editShift(sh.id, (x) => ({ ...x, members: x.members.map((y) => (y.employeeId === e.id ? { ...y, position: posWanted, coversCash: posWanted === "Hlavní pokladní" ? false : autoCash(posWanted, sh) || y.coversCash } : y)) }));
             logFor(e.id, { moves: 1 }, `Přesun přes WhatsApp: ${m.position} → ${posWanted}`);
             done.push(`${first} jde na ${posWanted === "Krabicování / doplňování" ? "krabicování" : posWanted.toLowerCase()}`);
           }
@@ -22448,7 +22460,7 @@ function Game() {
             .filter((x): x is { e: Employee; as: Position; wk: number } => !!x.as && (isBrigadnik(x.e) || x.wk + len <= uvazekOf(x.e))) // HPP: hodiny v pořádku (podle úvazku – 40 / 30 / 20 h týdně)
             .sort((a, b) => Number(isBrigadnik(a.e)) - Number(isBrigadnik(b.e)) || a.wk - b.wk || b.e.performance - a.e.performance)[0];
           const put = (x: { e: Employee; as: Position }) => {
-            const m: Member = { employeeId: x.e.id, position: x.as, coversCash: false, ...(late ? { from: late, to: s0.end } : {}) };
+            const m: Member = { employeeId: x.e.id, position: x.as, coversCash: autoCash(x.as, s0), ...(late ? { from: late, to: s0.end } : {}) };
             const dm = extra.get(d) ?? new Map<string, Member[]>();
             dm.set(s0.id, [...(dm.get(s0.id) ?? []), m]);
             extra.set(d, dm);
@@ -26847,7 +26859,7 @@ function Game() {
           if (toMin(s0.end) - fromMin < 120) return fail("směna už skoro končí");
           late = `${pad(Math.floor(fromMin / 60) % 24)}:${pad(fromMin % 60)}`;
         }
-        const m: Member = { employeeId: e.id, position: pos, coversCash: false, ...(late ? { from: late, to: s0.end } : {}) };
+        const m: Member = { employeeId: e.id, position: pos, coversCash: autoCash(pos, s0), ...(late ? { from: late, to: s0.end } : {}) };
         const items: CoPlanItem[] = [{ d: a.d, shiftId: s0.id, remove: [], upsert: [m as unknown as CoPlanItem["upsert"][number]] }];
         addProp(a.id, "app", items);
         return;
@@ -30241,7 +30253,7 @@ function Game() {
       const free = employees.find((e) => isPresent(e) && !taken.has(e.id) && !isManagement(e.id) && !e.guestOf && (pos !== "Vedení směny" || canLead(e)) && (pos !== "Pekař" || hasFocus(e, "Pekárna")));
       const target = activeShifts.find((s) => needOf(needsOf(s), pos) > 0) ?? activeShifts[0];
       if (free && target) {
-        editShift(target.id, (s) => ({ ...s, members: [...s.members, { employeeId: free.id, position: pos, coversCash: false }] }));
+        editShift(target.id, (s) => ({ ...s, members: [...s.members, { employeeId: free.id, position: pos, coversCash: autoCash(pos, s) }] }));
         return lenkaSay(`Povolala ${free.name} na ${pos} (${target.name} směna)`);
       }
       return lenkaSay(`Na úsek ${pos} nemá koho poslat – je potřeba přijmout lidi`);
