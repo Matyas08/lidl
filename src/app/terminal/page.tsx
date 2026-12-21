@@ -138,6 +138,7 @@ type Product = {
   ordered: number; orderAt: number | null; inbound?: { qty: number; at: number; express?: boolean }[];
   discount: boolean; discountPct?: number;
   promo?: { key: string; name: string; from: number; until: number };
+  osa?: { axis: string }; // na které akční ose zboží je
 };
 type Employee = { id: string; name: string; contract: string; status: string; position?: string; role?: string; terminatedDay?: number; guestOf?: string; external?: boolean };
 type Member = { employeeId: string; position: string; from?: string; to?: string; coversCash?: boolean; fresh?: boolean };
@@ -1014,7 +1015,7 @@ function PriceScreen({ ctx }: { ctx: Ctx }) {
           <VerifyNote ok={ok} />
           <div style={S.card}>
             <div style={S.h2}>Na cenovce má být: {kc(priceNow(p))}</div>
-            <div style={S.small}>{discPct(p) ? `Akční cena −${discPct(p)} % (běžná ${kc(p.price)})` : p.promo ? `Akční zboží – ${p.promo.name}` : "Běžná cena, bez akce"}</div>
+            <div style={S.small}>{discPct(p) ? `Akční cena −${discPct(p)} % (běžná ${kc(p.price)})` : p.promo ? (p.osa ? p.promo.name : `Akční zboží – ${p.promo.name}`) : "Běžná cena, bez akce"}</div>
           </div>
           <Btn onClick={() => report("Cenovka souhlasí")} color={C.green}>✓ Cenovka souhlasí</Btn>
           <Btn kind="ghost" color={C.red} onClick={() => report("Špatná cena na cenovce")}>Špatná cena</Btn>
@@ -2154,7 +2155,7 @@ function ActivityScreen({ ctx }: { ctx: Ctx }) {
 // Rozložení prodejny staví hráč v Obchodě (klíč sms-store-layout-v1). Terminál ho jen čte.
 type MRoom = { id: string; kind: string; name: string; x: number; y: number; w: number; d: number };
 type MDil = { label: string; ids: string[] };
-type MFix = { id: string; kind: string; name: string; x: number; y: number; w: number; d: number; dily?: MDil[] };
+type MFix = { id: string; kind: string; name: string; x: number; y: number; w: number; d: number; dily?: MDil[]; osa?: string };
 type MLayout = { rooms: MRoom[]; fixtures: MFix[] };
 const asLayout = (x: unknown): MLayout | null => {
   const l = x as MLayout | null;
@@ -2169,7 +2170,7 @@ function locate(l: MLayout, p: Product): { shelf: Spot | null; store: Spot | nul
   const assigned = new Set(l.fixtures.flatMap((f) => (f.dily ?? []).flatMap((d) => d.ids)));
   let shelf: Spot | null = inDil ? { fix: inDil, dil: (inDil.dily ?? []).find((d) => d.ids.includes(p.id))?.label } : null;
   if (!shelf && !assigned.has(p.id)) {
-    const f = l.fixtures.find((x) => (p.promo ? x.kind === "akce" : (FIX_CATS[x.kind] ?? []).includes(p.category)));
+    const f = l.fixtures.find((x) => (p.promo ? x.kind === "akce" && (x.osa ?? "troso") === (p.osa?.axis ?? "troso") : (FIX_CATS[x.kind] ?? []).includes(p.category)));
     if (f) shelf = { fix: f };
   }
   // Zásoba: maso a MOPRO v chladicím boxu, TIKO a pečivo v mrazáku pekárny, ostatní ve skladovém regálu.

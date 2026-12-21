@@ -8,6 +8,8 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import * as BGU from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { osaPlaces } from "./osy";
+import type { OsaAxis, OsaProduct, OsyState } from "./osy";
 import type { StoreLayout, MapState, MapProduct, MapEquip, MapFixture, MapRoom, FixKind, RoomKind } from "./StoreMap";
 
 export type Q3D = "high" | "low" | "min";
@@ -27,6 +29,7 @@ type Props = {
   onFail: () => void;
   quality: Q3D; // high = stíny, odrazy; low = bez stínů, jednodušší materiály; min = úsporná pro slabé PC
   pinKey: string; // změna značek nad vybavením (aby se komponenta nepřekreslovala každou sekundu)
+  osy?: OsyState; // akční osy (co je nové a co stará akce)
   onSlow: () => void; // vysoká kvalita se nestíhá – přepnout na rychlou
 };
 
@@ -545,17 +548,23 @@ function buildScene(p: Props, maxAniso: number): Built {
     if (kind === "kamion" && !(hour >= 5 && hour < 8)) return;
     const g = new THREE.Group();
     g.position.set(f.x + f.w / 2, 0, f.y + f.d / 2);
-    const H = HEIGHT[kind];
+    // Akční osa vypadá jako úsek, na jehož konci stojí: vitrína, pult, pekařský regál, nebo samostatný regál TROSO.
+    const osa: OsaAxis | null = kind === "akce" ? f.osa ?? "troso" : null;
+    const look: FixKind = osa ? ({ mopro: "mopro", maso: "maso", pekarna: "pecivo", troso: "regal" } as const)[osa] : kind;
+    const H = HEIGHT[look];
     const len = L(f), wid = Wd(f);
     const inner = new THREE.Group(); // osa x = délka kusu
     orient(inner, f);
-    if (WALLSIDE.has(kind)) faceRoom(inner, f);
+    if (WALLSIDE.has(look)) faceRoom(inner, f);
     if (kind !== "dvere" && kind !== "mriz") flat(inner, decal("shadow", shadowTex, "#000000", 0.85), 0, 0, len * 1.02 + 1.1, wid * 1.02 + 1.1, 0.075);
     g.add(inner);
     const list = p.productsOf(f);
     const broken = brokenOf(f);
 
-    switch (kind) {
+    // Zboží podle akcí: [nejnovější, starší, …]
+    const waves = osa ? osaPlaces(osa, p.osy ?? { init: false, n: 0, seen: 0, pend: {}, built: {}, plan: {}, hist: [] }, list as (MapProduct & OsaProduct)[]).map((x) => x.items as MapProduct[]) : [];
+    const YEL = "#ffd21f", RED = "#b01218";
+    switch (look) {
       case "regal": {
         // Gondola: hluboká spodní police, nahoru se zužuje (jako ve skutečné prodejně), takže je zboží vidět i shora.
         const shelfM = std("#f1f2f3", 0.45, 0.3), backM = std("#dfe2e5", 0.6, 0.2), frame = std("#5a626b", 0.45, 0.6), rail = std("#39424c", 0.5, 0.3);
@@ -568,7 +577,8 @@ function buildScene(p: Props, maxAniso: number): Built {
           block(inner, len, 0.03, dep, shelfM, 0, ly - 0.03, sd * (0.03 + dep / 2));
           block(inner, len, 0.07, 0.014, rail, 0, ly - 0.07, sd * reach(lv), false);
         }));
-        const dily = f.dily ?? [];
+        const seasonal = osa ? list.filter((x) => !x.osa) : [];
+        const dily = osa ? [...(seasonal.length ? [{ label: "Sezóna", ids: seasonal.map((x) => x.id) }] : []), ...["Nová akce", "Starší akce", "Starší akce", "Doprodej"].map((label, i) => ({ label, ids: (waves[i] ?? []).map((x) => x.id) }))] : f.dily ?? [];
         const segs = dily.length ? dily.map((dl) => dl.ids.map((id) => list.find((x) => x.id === id)).filter((x): x is MapProduct => !!x)) : [list];
         const segL = len / Math.max(1, segs.length);
         const along = f.d > f.w;
@@ -583,13 +593,13 @@ function buildScene(p: Props, maxAniso: number): Built {
           const label = dily[si]?.label;
           if (label) {
             block(inner, 0.035, 0.42, 0.035, frame, off, H, 0, false);
-            [0, Math.PI].forEach((a) => signAt(inner, [label], Math.min(segL - 0.3, 2.3), 0.46, off + (along ? (a ? -0.02 : 0.02) : 0), H + 0.6, along ? 0 : a ? -0.02 : 0.02, (along ? -Math.PI / 2 : 0) + a, f.sale ? "#b42318" : "#1c3557"));
+            [0, Math.PI].forEach((a) => signAt(inner, [label], Math.min(segL - 0.3, 2.3), 0.46, off + (along ? (a ? -0.02 : 0.02) : 0), H + 0.6, along ? 0 : a ? -0.02 : 0.02, (along ? -Math.PI / 2 : 0) + a, osa ? YEL : f.sale ? "#b42318" : "#1c3557", osa ? RED : undefined));
           }
         });
         // čela regálu: boční panel s názvem a vystavené zboží na paletce
         [-1, 1].forEach((sd) => {
           block(inner, 0.05, H + 0.05, wid * 0.62, backM, sd * (len / 2 + 0.02), 0, 0);
-          signAt(inner, [f.name], Math.min(1.7, wid * 0.58), 0.4, sd * (len / 2 + 0.05), H - 0.2, 0, (sd * Math.PI) / 2, f.sale ? "#b42318" : "#2a6f4e");
+          signAt(inner, [f.name], Math.min(1.7, wid * 0.58), 0.4, sd * (len / 2 + 0.05), H - 0.2, 0, (sd * Math.PI) / 2, osa ? YEL : f.sale ? "#b42318" : "#2a6f4e", osa ? RED : undefined);
         });
         break;
       }
@@ -614,13 +624,15 @@ function buildScene(p: Props, maxAniso: number): Built {
         const levels = [0.3, 0.68, 1.06, 1.42];
         const fz = (lv: number) => wid / 2 - 0.1 - lv * Math.min(0.22, wid * 0.1);
         levels.forEach((ly, lv) => { const dep = fz(lv) + wid / 2 - 0.12; block(inner, len - 0.16, 0.025, dep, mat("fridge-shelf", () => new THREE.MeshBasicMaterial({ color: "#c3d2de" })), 0, ly - 0.025, fz(lv) - dep / 2, false); });
-        shelfGoods(inner, list, len - 0.2, 0, levels, fz, 1, { lit: true, deep: p.quality === "min" ? 1 : 3 });
+        // Na ose je blíž k MOPRU nová akce a na kraji stará.
+        if (osa) { const a = (len - 0.2) * 0.62, c = len - 0.2 - a; shelfGoods(inner, waves[0] ?? [], a - 0.1, -(len - 0.2) / 2 + a / 2, levels, fz, 1, { lit: true, deep: 3 }); shelfGoods(inner, waves.slice(1).flat(), c - 0.1, (len - 0.2) / 2 - c / 2, levels, fz, 1, { lit: true, deep: 3 }); }
+        else shelfGoods(inner, list, len - 0.2, 0, levels, fz, 1, { lit: true, deep: p.quality === "min" ? 1 : 3 });
         const doors = Math.max(1, Math.round(len / 1.3));
         block(inner, len, TOP - 0.75, 0.02, glass(), 0, 0.26, wid / 2 - 0.02, false);
         for (let i = 0; i <= doors; i++) block(inner, 0.05, TOP - 0.72, 0.06, dark, -len / 2 + (i * len) / doors, 0.24, wid / 2 - 0.03, false);
         for (let i = 0; i < doors; i++) block(inner, 0.03, 0.6, 0.05, steel(), -len / 2 + ((i + 0.86) * len) / doors, 0.8, wid / 2 + 0.03, false);
         const signs = Math.max(1, Math.round(len / 9));
-        for (let i = 0; i < signs; i++) signAt(inner, [f.name], Math.min(2.6, len / signs - 0.2), 0.42, -len / 2 + ((i + 0.5) * len) / signs, TOP - 0.23, wid / 2 - 0.29, 0, "#1f6fa8");
+        for (let i = 0; i < signs; i++) signAt(inner, [f.name], Math.min(2.6, len / signs - 0.2), 0.42, -len / 2 + ((i + 0.5) * len) / signs, TOP - 0.23, wid / 2 - 0.29, 0, osa ? YEL : "#1f6fa8", osa ? RED : undefined);
         if (broken) block(inner, len, 0.06, 0.06, glow("#ff3b30", 2.5), 0, TOP, wid / 2 - 0.3, false);
         break;
       }
@@ -637,21 +649,24 @@ function buildScene(p: Props, maxAniso: number): Built {
         const items: Item[] = [];
         const pk = p.quality === "min" ? 0.32 : 0.26;
         const cols = Math.max(1, Math.floor((len - 0.2) / pk)), rows = Math.max(1, Math.floor((wid - 0.2) / pk));
-        const total = cols * rows;
-        const per = list.length ? Math.max(1, Math.floor(total / list.length)) : 0;
-        list.forEach((x, k) => {
+        // Osa: vlevo nová akce, na pravém kraji stará. Jinak je zboží po celém pultu.
+        const cN = osa ? Math.max(1, Math.round(cols * 0.6)) : cols;
+        const zones = osa ? [{ l: waves[0] ?? [], c0: 0, cn: cN }, { l: waves.slice(1).flat(), c0: cN, cn: cols - cN }] : [{ l: list, c0: 0, cn: cols }];
+        zones.forEach((zn) => zn.l.forEach((x, k) => {
+          const tot = zn.cn * rows, per = Math.max(1, Math.floor(tot / zn.l.length));
           const n = Math.max(0, Math.round(per * fill(x)));
           for (let s = 0; s < n; s++) {
             const idx = k * per + s;
-            if (idx >= total) break;
-            const c = idx % cols, rr = Math.floor(idx / cols);
+            if (idx >= tot) break;
+            const c = zn.c0 + (idx % zn.cn), rr = Math.floor(idx / zn.cn);
             items.push({ x: -len / 2 + 0.1 + (c + 0.5) * ((len - 0.2) / cols), y: H - 0.4, z: -wid / 2 + 0.1 + (rr + 0.5) * ((wid - 0.2) / rows), w: ((len - 0.2) / cols) * 0.86, h: freezer ? 0.16 : 0.07, d: ((wid - 0.2) / rows) * 0.86, color: packColor(x) });
             // maso leží v černé vaničce, mražené má na krabici etiketu
             const it = items[items.length - 1];
             if (freezer) items.push({ ...it, y: it.y + it.h, h: 0.008, w: it.w * 0.6, d: it.d * 0.5, color: "#fdfdfd" });
             else { items.push({ ...it, y: it.y - 0.02, h: 0.045, w: it.w * 1.1, d: it.d * 1.1, color: "#20242a" }); if (s % 2) items.push({ ...it, x: it.x + it.w * 0.2, y: it.y + it.h, h: 0.006, w: it.w * 0.4, d: it.d * 0.35, color: "#ffffff" }); }
           }
-        });
+        }));
+        if (osa) { [-1, 1].forEach((sd) => block(inner, 0.05, 1.2, 0.05, darkSteel(), sd * Math.min(0.95, len / 2 - 0.2), H, 0, false)); [0, Math.PI].forEach((a) => signAt(inner, [f.name], Math.min(2.6, len - 0.3), 0.46, 0, H + 1.3, a ? -0.03 : 0.03, a, YEL, RED)); }
         addItems(inner, items, unitBox, freezer ? 0.35 : 0.5, freezer ? "pack" : "plain");
         // nerezový lem, svítící hrana a pás v barvě úseku
         [-1, 1].forEach((sd) => { block(inner, len, 0.05, 0.1, steel(), 0, H - 0.04, sd * (wid / 2 - 0.05), false); block(inner, len, 0.16, 0.012, std(freezer ? "#2f86c1" : "#a3262b", 0.5), 0, 0.5, sd * (wid / 2 + 0.005), false); block(inner, len - 0.2, 0.03, 0.03, glow("#eef8ff", 1.6), 0, H - 0.1, sd * (wid / 2 - 0.09), false); });
@@ -702,7 +717,7 @@ function buildScene(p: Props, maxAniso: number): Built {
           const dep = dep0 * (1 - li * 0.17), bz = -wid / 2 + dep, n = Math.max(1, Math.round(len / 0.62)), bw = len / n;
           if (li) block(inner, len - 0.1, 0.035, dep - 0.1, oak, 0, ly - 0.035, -wid / 2 + dep / 2);
           for (let s = 0; s < n; s++) {
-            const cx = -len / 2 + (s + 0.5) * bw, x = list.length ? list[(s + li * 3) % list.length] : undefined;
+            const cx = -len / 2 + (s + 0.5) * bw, rowL = osa ? waves[levels.length - 1 - li] ?? [] : list, x = rowL.length ? rowL[osa ? s % rowL.length : (s + li * 3) % rowL.length] : undefined; // osa: nahoře nová akce, dole nejstarší
             basket.push({ x: cx, y: ly, z: bz - 0.26, w: bw * 0.9, h: 0.035, d: 0.46, color: "#8f6236" }, { x: cx, y: ly, z: bz - 0.03, w: bw * 0.9, h: 0.1, d: 0.025, color: "#a87742" }, { x: cx + bw * 0.44, y: ly, z: bz - 0.26, w: 0.025, h: 0.1, d: 0.46, color: "#a87742" }, { x: cx, y: ly - 0.075, z: bz + 0.01, w: 0.18, h: 0.07, d: 0.012, color: "#fff7df" });
             if (!x) continue;
             const kind = Math.floor(rnd01(x.id + "druh") * 3), cnt = Math.round(fill(x) * (kind === 0 ? 4 : 10));
@@ -714,7 +729,7 @@ function buildScene(p: Props, maxAniso: number): Built {
           }
         });
         addItems(inner, basket, unitBox, 0.8); addItems(inner, loaf, unitSph, 0.8); addItems(inner, bread, unitSph, 0.75);
-        for (let i = 0; i < Math.max(1, Math.round(len / 6)); i++) signAt(inner, ["Čerstvé pečivo"], 1.9, 0.44, -len / 2 + ((i + 0.5) * len) / Math.max(1, Math.round(len / 6)), H + 0.5, -wid / 2 + 0.1, 0, "#6b4423", "#ffe9c4");
+        for (let i = 0; i < Math.max(1, Math.round(len / 6)); i++) signAt(inner, [osa ? f.name : "Čerstvé pečivo"], osa ? Math.min(2.4, len - 0.2) : 1.9, 0.44, -len / 2 + ((i + 0.5) * len) / Math.max(1, Math.round(len / 6)), H + 0.5, -wid / 2 + 0.1, 0, osa ? YEL : "#6b4423", osa ? RED : "#ffe9c4");
         break;
       }
       case "pec": {
@@ -730,26 +745,6 @@ function buildScene(p: Props, maxAniso: number): Built {
           });
           block(inner, 0.25, 0.12, 0.02, glow("#4ade80", 1), x + len / n / 2 - 0.25, H - 0.25, wid / 2 + 0.01, false);
         }
-        break;
-      }
-      case "akce": {
-        // akční ostrov: palety s vysekanými kartony, zboží do pyramidy a žlutá cedule AKCE
-        const pals = Math.max(1, Math.round(len / 1.5));
-        for (let i = 0; i < pals; i++) { block(inner, len / pals - 0.1, 0.06, wid - 0.1, wood("#b8925a"), -len / 2 + ((i + 0.5) * len) / pals, 0.1, 0); for (let k = -1; k <= 1; k++) block(inner, 0.12, 0.1, wid - 0.1, wood("#96723f"), -len / 2 + ((i + 0.5) * len) / pals + k * (len / pals - 0.3) / 2, 0, 0, false); }
-        const boxes: Item[] = [], goods: Item[] = [];
-        const cols = Math.max(1, Math.floor(len / 0.5)), rows = Math.max(1, Math.floor(wid / 0.5));
-        for (let c = 0; c < cols; c++) for (let rz = 0; rz < rows; rz++) {
-          const x = list.length ? list[(Math.floor(c / 2) + Math.floor(rz / 2) * 5) % list.length] : undefined;
-          if (!x) continue;
-          const edge = Math.min(c, cols - 1 - c, rz, rows - 1 - rz), stack = x.shelf + x.warehouse > 0 ? 1 + Math.min(2, edge) : 0;
-          const px = -len / 2 + (c + 0.5) * (len / cols), pz = -wid / 2 + (rz + 0.5) * (wid / rows), bw = (len / cols) * 0.94, bd = (wid / rows) * 0.94;
-          for (let s = 0; s < stack; s++) boxes.push({ x: px, y: 0.16 + s * 0.26, z: pz, w: bw, h: 0.25, d: bd, color: "#c79a66" });
-          const n = Math.round(fill(x) * 4), y = 0.16 + stack * 0.26;
-          for (let s = 0; s < n; s++) goods.push({ x: px + ((s % 2) - 0.5) * bw * 0.48, y, z: pz + (Math.floor(s / 2) - 0.5) * bd * 0.48, w: bw * 0.42, h: 0.14 + rnd01(x.id) * 0.16, d: bd * 0.42, color: packColor(x) });
-        }
-        addItems(inner, boxes, unitBox, 0.85, "carton"); addItems(inner, goods, unitBox, 0.5, "pack");
-        [-1, 1].forEach((sd) => block(g, 0.05, 2.0, 0.05, darkSteel(), sd * 0.95, 0, 0, false));
-        [0, Math.PI].forEach((a) => signAt(g, ["AKCE"], 2.2, 0.55, 0, 2.05, a ? -0.03 : 0.03, a, "#ffd21f", "#b01218"));
         break;
       }
       case "kasa": {

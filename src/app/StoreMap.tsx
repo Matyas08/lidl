@@ -8,6 +8,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import Store3D from "./Store3D";
 import type { Mark3D, Q3D } from "./Store3D";
+import { OSA_INFO, osaPlaces } from "./osy";
+import type { OsaAxis, OsaProduct, OsaTag, OsyState } from "./osy";
 
 /* ---------- Typy ---------- */
 
@@ -19,8 +21,8 @@ export type MapProduct = {
   shelfLife: number; expires: number; discount: boolean;
   ordered: number; orderAt: number | null; rescue?: boolean;
   promo?: { name: string; from: number; until: number }; // akční zboží
+  osa?: OsaTag; // zboží na akční ose
   novinka?: number; // nové zboží po přestavbě – den, kdy se dostalo do regálu
-  perHour?: number; // průměrný prodej za hodinu (taháky akce)
   discountPct?: number;
 };
 export type MapEquip = { id: string; name: string; kind: string; broken: boolean; fixAt?: number; fixBy?: string; fault?: string };
@@ -33,7 +35,7 @@ export type FixKind =
   | "regal" | "mopro" | "maso" | "oz" | "akce" | "mrazak" | "pec" | "pecivo" | "kasa" | "sco" | "vykup" | "dvere"
   | "vozik" | "pucka" | "mop" | "paleta" | "skladregal" | "chladbox" | "mriz" | "kamion" | "stul" | "skrinky" | "trezor" | "tiskarna" | "lis";
 export type MapDil = { label: string; ids: string[] };
-export type MapFixture = { id: string; kind: FixKind; name: string; x: number; y: number; w: number; d: number; dily?: MapDil[]; equipIds?: string[]; sale?: boolean }; // sale = slevový regál (zboží ze slevových kategorií)
+export type MapFixture = { id: string; kind: FixKind; name: string; x: number; y: number; w: number; d: number; dily?: MapDil[]; equipIds?: string[]; sale?: boolean; osa?: OsaAxis }; // sale = slevový regál (zboží ze slevových kategorií)
 export type StoreLayout = { v: 1; rooms: MapRoom[]; fixtures: MapFixture[] };
 
 export type DirtKind = "rozlité" | "bláto" | "rozbité" | "obaly";
@@ -55,7 +57,6 @@ export type MapState = {
   bottles: number; // zaplnění vaku ve výkupu lahví v %
   mat: number; // rohož ve vestibulu – jak je mokrá / špinavá (0–100)
   recvDay: number; // den, kdy proběhla poslední přejímka
-  island?: Island; // akční ostrov – jak je postavený
   haccp?: Record<string, HaccpRec[]>; // deník teplot (HACCP) po dnech
   v2?: boolean; // stav po jednorázovém vyčištění mapy (po zavedení limitu problémů)
   cool?: Partial<Record<DirtKind, number>>; // kdy se který druh špíny objevil naposledy (pauza mezi stejnými problémy)
@@ -89,7 +90,7 @@ const FIX: Record<FixKind, FixDef> = {
   mopro: { name: "Chlazení MOPRO", w: 12, d: 2, h: 46, color: "#8fc3e8", cats: ["MOPRO"], equip: ["chl-mopro"], build: true },
   maso: { name: "Pult MASO", w: 10, d: 2, h: 22, color: "#e7a3a3", cats: ["MASO"], equip: ["chl-maso"], build: true },
   oz: { name: "Ovoce a zelenina", w: 5, d: 12, h: 18, color: "#a3d48d", cats: ["Ovoce a zelenina"], equip: ["chl-ovo", "vaha"], build: true },
-  akce: { name: "Akční ostrov", w: 5, d: 3, h: 16, color: "#f2c94c", cats: ["Akční zboží"], build: true },
+  akce: { name: "TROSO – akční osa", w: 8, d: 3, h: 30, color: "#f2c94c", cats: ["Akční zboží"], build: true },
   mrazak: { name: "Mrazák TIKO", w: 5, d: 3, h: 26, color: "#acd8f2", cats: ["TIKO"], equip: ["mraz"], build: true },
   pec: { name: "Pece", w: 5, d: 2, h: 40, color: "#b4b4b4", equip: ["pec"], build: true },
   pecivo: { name: "Regál s pečivem", w: 2, d: 10, h: 30, color: "#e2b679", cats: ["Pečivo"], build: true },
@@ -119,7 +120,7 @@ const F = (id: string, kind: FixKind, x: number, y: number, w?: number, d?: numb
 const dil = (label: string, ids: string[]): MapDil => ({ label, ids });
 
 // Výchozí rozložení podle náčrtu: vlevo rampa, púčko, sklad, zázemí s kanceláří; vpravo pekárna s mrazákem, dole vestibul a vedle Tomra.
-export const defaultLayout = (): StoreLayout => ({
+export const defaultLayout = (): StoreLayout => osyLayout({
   v: 1,
   rooms: [
     R("r-plocha", "plocha", 15, 0, 38, 36),
@@ -516,210 +517,39 @@ export function haccpAdd(s: MapState, day: number, recs: HaccpRec[]): MapState {
   return { ...s, haccp: { ...kept, [key]: [...cur, ...recs] } };
 }
 
-/* ---------- Akční ostrov: minihra se stavěním akce ---------- */
+/* ---------- Akční osy: rozložení ---------- */
 
-// Ostrov má dvě strany (A do hlavní uličky, B k regálům), na každé 3 patra po 4 přihrádkách.
-export type IslandRow = "top" | "mid" | "bot";
-export type Island = { day: number; slots: Record<string, string>; score: number; by: "me" | "staff"; notes: string[] };
-export const ISLAND_SIDES = ["A", "B"] as const;
-export const ISLAND_ROWS: { id: IslandRow; label: string; hint: string }[] = [
-  { id: "top", label: "Horní police", hint: "lehké a drobné" },
-  { id: "mid", label: "Ve výšce očí", hint: "drobné a střední – prodává se nejlíp" },
-  { id: "bot", label: "Dolní koš", hint: "velké a těžké" },
-];
-export const ISLAND_COLS = 4;
-const ISLAND_TOTAL = ISLAND_SIDES.length * ISLAND_ROWS.length * ISLAND_COLS;
-export const slotKey = (side: string, row: IslandRow, col: number) => `${side}-${row}-${col}`;
-
-export type ItemSize = "velké" | "střední" | "drobné";
-export const itemSize = (p: { name: string; price: number }): ItemSize =>
-  p.price >= 350 || /bunda|batoh|hrnc|gril|lehátko|substrát|uhlí|XXL|5 l|květináč|věnec|sekt|0,75 l/i.test(p.name) ? "velké"
-    : p.price < 80 ? "drobné" : "střední";
-const FIT: Record<ItemSize, Record<IslandRow, number>> = {
-  "velké": { bot: 1, mid: 0.5, top: 0 },
-  "střední": { mid: 1, bot: 0.7, top: 0.6 },
-  "drobné": { mid: 1, top: 1, bot: 0.3 },
-};
-
-// Hodnocení postavené akce (0–100): rozpad na části, co by šlo líp, a problémy u jednotlivých přihrádek.
-export type IslandPart = { key: string; label: string; pts: number; max: number; hint: string };
-export type IslandReport = { score: number; notes: string[]; parts: IslandPart[]; slotIssues: Record<string, string>; top: string[] };
-// Taháky akce: zboží, které se prodává nejrychleji (patří do výšky očí na stranu A do hlavní uličky).
-export const islandTop = (products: MapProduct[]) => {
-  const avail = products.filter((p) => p.shelf + p.warehouse > 0);
-  if (!avail.some((p) => (p.perHour ?? 0) > 0)) return [];
-  return [...avail].sort((a, b) => (b.perHour ?? 0) - (a.perHour ?? 0)).slice(0, Math.min(3, Math.ceil(avail.length / 3))).map((p) => p.id);
-};
-export function islandAnalyze(slots: Record<string, string>, products: MapProduct[]): IslandReport {
-  const byId = new Map(products.map((p) => [p.id, p]));
-  const placed = Object.entries(slots).filter(([, id]) => byId.has(id));
-  const notes: string[] = [];
-  const slotIssues: Record<string, string> = {};
-  const top = islandTop(products);
-  const mk = (fill: number, fit: number, tog: number, shown: number, best: number): IslandPart[] => [
-    { key: "fill", label: "Zaplnění", pts: fill, max: 25, hint: "Prázdná přihrádka vypadá jako vyprodané zboží." },
-    { key: "fit", label: "Správná výška", pts: fit, max: 25, hint: "Velké a těžké dolů, drobné nahoru a do výšky očí." },
-    { key: "tog", label: "Stejné zboží pohromadě", pts: tog, max: 20, hint: "Každý druh jako jeden souvislý blok – zákazník ho najde." },
-    { key: "shown", label: "Vystavené všechno", pts: shown, max: 15, hint: "Co není na ostrově, skoro se neprodá." },
-    { key: "best", label: "Taháky ve výšce očí", pts: best, max: 15, hint: "Nejprodávanější zboží patří do výšky očí na stranu A (do hlavní uličky)." },
-  ];
-  if (!placed.length) return { score: 0, notes: ["Ostrov je prázdný – přetáhni zboží z palet do přihrádek."], parts: mk(0, 0, 0, 0, 0), slotIssues, top };
-  // 1) zaplnění
-  const empty = ISLAND_TOTAL - placed.length;
-  const fill = Math.max(0, 25 - 2.5 * empty);
-  if (empty) notes.push(`Prázdné přihrádky: ${empty} – prázdný ostrov vypadá jako vyprodaný.`);
-  ISLAND_SIDES.forEach((sd) => { if (!placed.some(([k]) => k.startsWith(sd + "-"))) notes.push(`Strana ${sd} je úplně prázdná.`); });
-  // 2) správná výška
-  let fitSum = 0;
-  const wrong: string[] = [];
-  placed.forEach(([k, id]) => {
-    const row = k.split("-")[1] as IslandRow, pr = byId.get(id)!, sz = itemSize(pr), f = FIT[sz][row];
-    fitSum += f;
-    if (f < 0.4) slotIssues[k] = sz === "velké" ? "Velké a těžké zboží patří dolů" : "Drobné zboží patří nahoru nebo do výšky očí";
-    else if (f < 0.8) slotIssues[k] = sz === "velké" ? "Velké zboží je lepší dát do dolního koše" : "Tady to jde, ale líp by bylo výš";
-    if (f < 0.4 && !wrong.includes(pr.name)) {
-      wrong.push(pr.name);
-      notes.push(sz === "velké" ? `${pr.name} je moc vysoko – velké a těžké zboží patří do dolního koše.` : `${pr.name} je dole – drobné zboží patří nahoru nebo do výšky očí.`);
-    }
+export const osaOf = (f: { kind: string; osa?: OsaAxis }): OsaAxis | null => (f.kind === "akce" ? f.osa ?? "troso" : null);
+const OSA_NAME: Record<OsaAxis, string> = { mopro: "Akční osa MOPRO", maso: "Akční osa MASO", pekarna: "Akční osa pekárna", troso: "TROSO – akční osa" };
+// Konec MOPRA, masa a pečiva se oddělí na akční osu a z akčního ostrova se stane samostatný regál TROSO.
+// Kde už osa je, nic se nemění. Osa je vždycky na pravém / dolním konci, jako v náčrtu.
+export function osyLayout(l: StoreLayout): StoreLayout {
+  let fx = l.fixtures.map((f) => (f.kind === "akce" && !f.osa ? { ...f, osa: "troso" as OsaAxis, name: /ostrov/i.test(f.name) ? f.name.replace(/Akční ostrov/i, OSA_NAME.troso) : f.name } : f));
+  const has = (a: OsaAxis) => fx.some((f) => f.osa === a);
+  ([["mopro", "mopro", 0.25, 9], ["maso", "maso", 0.45, 9], ["pecivo", "pekarna", 0.33, 5]] as const).forEach(([kind, axis, part, maxL]) => {
+    if (has(axis)) return;
+    const src = fx.filter((f) => f.kind === kind).sort((a, b) => Math.max(b.w, b.d) - Math.max(a.w, a.d))[0];
+    if (!src) return;
+    const along = src.w >= src.d, len = along ? src.w : src.d;
+    if (len < 4) return;
+    const cut = Math.round(clamp(len * part, 1.5, maxL) * 2) / 2, rest = len - cut;
+    fx = fx.map((f) => (f.id === src.id ? (along ? { ...f, w: rest } : { ...f, d: rest }) : f));
+    fx.push({ id: `f-osa-${axis}`, kind: "akce", osa: axis, name: OSA_NAME[axis], x: along ? src.x + rest : src.x, y: along ? src.y : src.y + rest, w: along ? cut : src.w, d: along ? src.d : cut });
   });
-  const fit = 25 * Math.pow(fitSum / placed.length, 2);
-  // 3) stejné zboží pohromadě – na každé straně jeden souvislý blok
-  const ids = [...new Set(placed.map(([, id]) => id))];
-  let together = 0;
-  ids.forEach((id) => {
-    let ok = true;
-    ISLAND_SIDES.forEach((sd) => {
-      const cells = ISLAND_ROWS.flatMap((r, ri) => Array.from({ length: ISLAND_COLS }, (_, c) => ({ ri, c, k: slotKey(sd, r.id, c) }))).filter((x) => slots[x.k] === id);
-      if (cells.length < 2) return;
-      const seen = new Set([cells[0].k]);
-      const stack = [cells[0]];
-      while (stack.length) {
-        const a = stack.pop()!;
-        cells.forEach((b) => { if (!seen.has(b.k) && Math.abs(a.ri - b.ri) + Math.abs(a.c - b.c) === 1) { seen.add(b.k); stack.push(b); } });
-      }
-      if (seen.size < cells.length) {
-        ok = false;
-        cells.filter((x) => !seen.has(x.k)).forEach((x) => { if (!slotIssues[x.k]) slotIssues[x.k] = "Odtržené od zbytku stejného zboží"; });
-      }
-    });
-    if (ok) together++;
-    else notes.push(`${byId.get(id)!.name} je rozházené po ostrově – dej stejné zboží k sobě.`);
-  });
-  const tog = 20 * Math.pow(together / ids.length, 1.5);
-  // 4) vystavené všechno akční zboží
-  const avail = products.filter((p) => p.shelf + p.warehouse > 0);
-  const missing = avail.filter((p) => !ids.includes(p.id));
-  const shown = 15 * (avail.length ? (avail.length - missing.length) / avail.length : 1);
-  if (missing.length) notes.push(`Chybí na ostrově: ${missing.slice(0, 3).map((p) => p.name).join(", ")}${missing.length > 3 ? "…" : ""}.`);
-  // 5) taháky ve výšce očí na straně A
-  const eyeA = new Set(Array.from({ length: ISLAND_COLS }, (_, c) => slots[slotKey("A", "mid", c)]).filter(Boolean));
-  const topOk = top.filter((id) => eyeA.has(id) || (itemSize(byId.get(id)!) === "velké" && Array.from({ length: ISLAND_COLS }, (_, c) => slots[slotKey("A", "bot", c)]).includes(id)));
-  const best = top.length ? 15 * (topOk.length / top.length) : 15;
-  const lostTop = top.filter((id) => !topOk.includes(id));
-  if (lostTop.length) notes.push(`Taháky akce (${lostTop.map((id) => byId.get(id)!.name).join(", ")}) dej na stranu A do výšky očí – prodávají se nejvíc.`);
-  // málo kusů na moc přihrádek
-  ids.forEach((id) => {
-    const pr = byId.get(id)!, n = placed.filter(([, x]) => x === id).length, cap = IS_CAP[itemSize(pr)];
-    if (n > 1 && pr.shelf + pr.warehouse < (n - 1) * cap) notes.push(`${pr.name}: jen ${pr.shelf + pr.warehouse} ks na ${n} přihrádek – brzy budou prázdné, dej ho míň.`);
-  });
-  const parts = mk(Math.round(fill), Math.round(fit), Math.round(tog), Math.round(shown), Math.round(best));
-  return { score: Math.round(fill + fit + tog + shown + best), notes: notes.slice(0, 7), parts, slotIssues, top };
-}
-export function islandScore(slots: Record<string, string>, products: MapProduct[]): { score: number; notes: string[] } {
-  const r = islandAnalyze(slots, products);
-  return { score: r.score, notes: r.notes };
-}
-// Kolik kusů se vejde do jedné přihrádky (podle velikosti zboží).
-export const IS_CAP: Record<ItemSize, number> = { "velké": 4, "střední": 10, "drobné": 24 };
-// Návrh rozložení „jak by to postavil zkušený vedoucí“: každé zboží jako souvislý blok ve správné výšce,
-// taháky ve výšce očí na straně A, nic prázdného. Porovná se s jednodušším rozložením a vezme se lepší.
-export function islandSuggest(products: MapProduct[]): Record<string, string> {
-  const avail = products.filter((p) => p.shelf + p.warehouse > 0);
-  if (!avail.length) return {};
-  const top = islandTop(products);
-  const order = [...avail].sort((a, b) => Number(top.includes(b.id)) - Number(top.includes(a.id)) || (b.perHour ?? 0) - (a.perHour ?? 0));
-  const rowsAll: { side: string; row: IslandRow }[] = ISLAND_SIDES.flatMap((sd) => ISLAND_ROWS.map((r) => ({ side: sd, row: r.id })));
-  const pref = (p: MapProduct): { side: string; row: IslandRow }[] => {
-    const sz = itemSize(p);
-    const want: [string, IslandRow][] = top.includes(p.id) && sz !== "velké" ? [["A", "mid"], ["A", "top"], ["B", "mid"]]
-      : sz === "velké" ? [["A", "bot"], ["B", "bot"], ["B", "mid"], ["A", "mid"]]
-      : sz === "drobné" ? [["A", "top"], ["B", "top"], ["B", "mid"], ["A", "mid"]]
-      : [["B", "mid"], ["A", "mid"], ["A", "top"], ["B", "top"], ["A", "bot"], ["B", "bot"]];
-    return [...want.map(([side, row]) => ({ side, row })), ...rowsAll];
-  };
-  const best = { slots: {} as Record<string, string>, score: -1 };
-  // zkusí víc šířek bloků (kolik přihrádek dostane jedno zboží) a vybere nejlepší výsledek
-  for (const width of [1, 2, 3, 4]) {
-    const slots: Record<string, string> = {};
-    const used = new Map<string, number>(); // řada → obsazené sloupce zleva
-    const rk = (x: { side: string; row: IslandRow }) => `${x.side}-${x.row}`;
-    order.forEach((p) => {
-      const w = Math.max(1, Math.min(ISLAND_COLS, width));
-      for (const r of pref(p)) {
-        const u = used.get(rk(r)) ?? 0;
-        const fit = FIT[itemSize(p)][r.row];
-        if (fit < 0.5) continue;
-        const take = Math.min(w, ISLAND_COLS - u);
-        if (take < 1 || (take < w && u > 0 && fit < 1)) continue;
-        for (let c = u; c < u + take; c++) slots[slotKey(r.side, r.row, c)] = p.id;
-        used.set(rk(r), u + take);
-        return;
-      }
-    });
-    // prázdné přihrádky protáhne zbožím zleva (bloky zůstanou souvislé)
-    rowsAll.forEach((r) => {
-      for (let c = 0; c < ISLAND_COLS; c++) {
-        const k = slotKey(r.side, r.row, c);
-        if (slots[k]) continue;
-        const left = c > 0 ? slots[slotKey(r.side, r.row, c - 1)] : undefined;
-        const right = Array.from({ length: ISLAND_COLS - c - 1 }, (_, j) => slots[slotKey(r.side, r.row, c + 1 + j)]).find(Boolean);
-        const pick = left ?? right ?? order.find((p) => FIT[itemSize(p)][r.row] >= 0.7 && !Object.values(slots).includes(p.id))?.id
-          ?? order.find((p) => FIT[itemSize(p)][r.row] >= 0.7)?.id;
-        if (pick) slots[k] = pick;
-      }
-    });
-    const sc = islandAnalyze(slots, products).score;
-    if (sc > best.score) { best.slots = slots; best.score = sc; }
+  // TROSO: dlouhý regál. Prodlouží se, jen když vedle něj nic nestojí.
+  const plocha = l.rooms.find((r) => r.kind === "plocha");
+  if (!has("troso")) fx.push({ id: "f-akce", kind: "akce", osa: "troso", name: OSA_NAME.troso, x: 21, y: 22, w: 6, d: 3 });
+  const tr = fx.find((f) => f.osa === "troso")!;
+  if (tr.w >= tr.d && tr.w < 12) {
+    const free = (x: number, w: number) => (!plocha || (x >= plocha.x + 0.5 && x + w <= plocha.x + plocha.w - 0.5))
+      && !fx.some((f) => f.id !== tr.id && x < f.x + f.w + 1.2 && x + w + 1.2 > f.x && tr.y < f.y + f.d + 0.8 && tr.y + tr.d + 0.8 > f.y)
+      && !l.rooms.some((r) => r.kind !== "plocha" && x < r.x + r.w && x + w > r.x && tr.y < r.y + r.d && tr.y + tr.d > r.y);
+    find: for (let w = 14; w > tr.w; w -= 1) for (let s = 0; s <= w - tr.w; s += 0.5) if (free(tr.x - s, w)) { fx = fx.map((f) => (f.id === tr.id ? { ...f, x: tr.x - s, w } : f)); break find; }
   }
-  const base = islandAutoBuild(products, 1);
-  return islandAnalyze(base, products).score > best.score ? base : best.slots;
+  return { ...l, fixtures: fx };
 }
 
-// Jak se prodává akční zboží podle ostrova: nepostavený 0,85×, postavený 0,75× (špatně) až 1,25× (výborně).
-export const islandSalesFactor = (island: Island | undefined, day: number) =>
-  !island || day - island.day > 4 ? 0.85 : 0.75 + clamp(island.score, 0, 100) / 200;
-
-// Jak ostrov postaví lidé ze směny: zhruba správně, ale s chybami (quality 0–1).
-export function islandAutoBuild(products: MapProduct[], quality: number): Record<string, string> {
-  const avail = products.filter((p) => p.shelf + p.warehouse > 0);
-  const slots: Record<string, string> = {};
-  if (!avail.length) return slots;
-  const used = new Map<string, number>();
-  const prefFor = (row: IslandRow) => {
-    const want: ItemSize[][] = row === "bot" ? [["velké"], ["střední"]] : row === "top" ? [["drobné"], ["střední"]] : [["střední", "drobné"], ["velké"]];
-    for (const w of want) { const l = avail.filter((p) => w.includes(itemSize(p))); if (l.length) return l; }
-    return avail;
-  };
-  // Dobré rozložení: v každém patře 2 druhy po 2 přihrádkách, přednostně ty, které ještě na ostrově nejsou.
-  ISLAND_SIDES.forEach((sd) => ISLAND_ROWS.forEach((r) => {
-    const list = [...prefFor(r.id)].sort((x, y) => (used.get(x.id) ?? 0) - (used.get(y.id) ?? 0));
-    const per = list.length >= 2 ? 2 : ISLAND_COLS;
-    for (let c = 0; c < ISLAND_COLS; c++) {
-      const pr = list[Math.floor(c / per) % list.length];
-      slots[slotKey(sd, r.id, c)] = pr.id;
-      used.set(pr.id, (used.get(pr.id) ?? 0) + 1);
-    }
-  }));
-  // Chyby podle toho, jak se lidem chce: prázdné místo, zboží jinde, než patří.
-  const keys = Object.keys(slots);
-  const errors = Math.round((1 - quality) * 40);
-  for (let i = 0; i < errors; i++) {
-    const k = keys[Math.floor(Math.random() * keys.length)];
-    if (Math.random() < 0.45) delete slots[k];
-    else slots[k] = avail[Math.floor(Math.random() * avail.length)].id;
-  }
-  return slots;
-}
+const kc = (n: number) => `${Math.round(n)} Kč`;
 
 /* ---------- Pomocné funkce zboží ---------- */
 
@@ -817,7 +647,7 @@ export type StoreMapProps = {
   queue?: { open: number; queue: number }; // otevřené pokladny a fronta (z Provozu)
   tags?: Record<string, string>; // zboží se špatnou nebo chybějící cenovkou (productId → co je špatně)
   onLabel?: (id: string) => void; // vytisknout a vyměnit cenovku
-  promoDay?: boolean; // dnes je akční den (středa, neděle) – staví se akční ostrov
+  osy?: OsyState; // akční osy – co čeká na postavení a co na nich stojí
   bakeMess?: BakeMessPin[]; // nepořádek v pekárně (drobky, kleště, rozházené pečivo) – drží page.tsx
   onCleanBakery?: (ids?: string[]) => void; // poslat uklidit pekárnu (bez id = všechno)
   pallets?: PalletPins; // palety ze závozu a aptzas (drží page.tsx)
@@ -874,6 +704,9 @@ export default function StoreMap(props: StoreMapProps) {
     // Slevový regál: zboží ze slevových kategorií. Z běžných regálů se to zboží přesunulo, takže tam není.
     if (f.sale) return (props.saleIds ?? []).map((id) => byId.get(id)).filter((p): p is MapProduct => !!p);
     if (f.dily) return f.dily.flatMap((x) => x.ids).filter((id) => !saleSet.has(id)).map((id) => byId.get(id)).filter((p): p is MapProduct => !!p);
+    // Akční osa: jen zboží z té osy. Na regálu TROSO stojí i sezónní zboží z centrály (Vánoce, Silvestr…).
+    const osa = osaOf(f);
+    if (osa) return products.filter((p) => (p.osa ? p.osa.axis === osa : osa === "troso" && p.category === "Akční zboží") && !assigned.has(p.id) && !saleSet.has(p.id));
     const cats = FIX[f.kind].cats;
     return cats ? products.filter((p) => cats.includes(p.category) && !assigned.has(p.id) && !saleSet.has(p.id)) : [];
   };
@@ -1008,8 +841,6 @@ export default function StoreMap(props: StoreMapProps) {
     setState((s) => ({ ...s, jobs: [...s.jobs, { id: uid(), kind, target, employeeId, startMs: Date.now() + devOffset(), durationMs: mins * MIN, tool, ...(kind === "sco" && w && !/attendant/i.test(w.position) ? { sub: true } : {}) }] }));
     if (w) props.setNotice(`${w.name} jde na to – hotovo za ${mins < 1 ? `${Math.round(mins * 60)} s` : `${mins} min`}.`);
   };
-  const promoGoods = products.filter((p) => p.category === "Akční zboží" && p.shelf + p.warehouse > 0);
-  const [islandOpen, setIslandOpen] = useState(false);
   const firstVykup = layout.fixtures.find((f) => f.kind === "vykup")?.id;
   // Pás na lahve od piva (v Tomře); když ho prodejna nemá, ukazuje se u výkupu.
   const beltId = layout.fixtures.find((f) => f.kind === "vykup" && /pás/i.test(f.name))?.id ?? firstVykup;
@@ -1031,7 +862,14 @@ export default function StoreMap(props: StoreMapProps) {
     }
     if (f.kind === "vozik" && (state.carts ?? 0) >= OUT_LIMIT.carts) return ({ tone: (state.carts ?? 0) >= 25 ? "red" : "amber", text: `🛒 venku ${state.carts}` });
     if (f.kind === "dvere" && (state.snow ?? 0) >= OUT_LIMIT.snow) return ({ tone: (state.snow ?? 0) >= 70 ? "red" : "amber", text: "❄ posypat vchod" });
-    if (f.kind === "akce" && props.promoDay && state.island?.day !== day && promoGoods.length) return ({ tone: "amber", text: "🏷 postavit akci" });
+    const osaF = osaOf(f);
+    if (osaF && props.osy?.pend[osaF]) return ({ tone: "amber", text: "🏷 nová akce" });
+    if (osaF) { // vyprodaná akce není problém – hlásí se jen prošlé a zboží, které jde doplnit ze skladu
+      const here = productsOf(f);
+      if (worst(here, day) === "expired") return ({ tone: "red", text: "! Prošlé" });
+      if (here.some((x) => taskOf(x.id))) return ({ tone: "blue", text: "↻ doplňuje se" });
+      return here.some((x) => x.shelf === 0 && x.warehouse > 0) ? ({ tone: "amber", text: "Doplnit akci" }) : null;
+    }
     if (f.kind === "mriz" && recvDue) return ({ tone: "amber", text: "📦 přejímka" });
     if (f.kind === "lis" && props.waste) {
       const w = props.waste;
@@ -1174,8 +1012,7 @@ export default function StoreMap(props: StoreMapProps) {
       onReset={() => { if (window.confirm("Vrátit rozložení prodejny do výchozího stavu podle náčrtu?")) { setLayout(() => defaultLayout()); setSel(null); } }} />
   ) : (
     <InfoPanel {...props} sel={sel} setSel={setSel} productsOf={productsOf} equipOf={equipOf} freeWorkers={freeWorkers}
-      now={now} taskOf={taskOf} jobOn={jobOn} startJob={startJob} puckaReady={puckaReady} charging={charging} recvDue={recvDue}
-      promoGoods={promoGoods} openIsland={() => setIslandOpen(true)} />
+      now={now} taskOf={taskOf} jobOn={jobOn} startJob={startJob} puckaReady={puckaReady} charging={charging} recvDue={recvDue} />
   );
 
   const dirtN = state.dirt.length;
@@ -1215,7 +1052,7 @@ export default function StoreMap(props: StoreMapProps) {
       <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
         {show3d ? (
           <div style={{ position: "relative", flex: "1 1 560px", minWidth: 320, height: 640, overflow: "hidden", borderRadius: 12, border: "1px solid #d5dce5", background: "#cfe3f5", userSelect: "none" }}>
-            <Store3D key={q3d} quality={q3d} onSlow={() => { const nq: Q3D = q3d === "high" ? "low" : "min"; setQuality(nq); props.setNotice(`3D mapa se na tomhle počítači sekala – kvalita snížena na ${nq === "low" ? "střední" : "úspornou"}. Změnit jde tlačítkem Kvalita v liště.`); }}
+            <Store3D key={q3d} quality={q3d} osy={props.osy} onSlow={() => { const nq: Q3D = q3d === "high" ? "low" : "min"; setQuality(nq); props.setNotice(`3D mapa se na tomhle počítači sekala – kvalita snížena na ${nq === "low" ? "střední" : "úspornou"}. Změnit jde tlačítkem Kvalita v liště.`); }}
               pinKey={layout.fixtures.map((f) => { const m = markerInfo(f); return m ? `${m.tone}${m.text}` : ""; }).join("|")}
               layout={layout} state={state} products={products} equipment={equipment} day={day} hour={hour}
               productsOf={productsOf} markerInfo={markerInfo} sel={sel} onPick={(s2) => setSel(s2)}
@@ -1241,15 +1078,6 @@ export default function StoreMap(props: StoreMapProps) {
           {panel}
         </div>
       </div>
-      {islandOpen && (
-        <IslandBuilder products={promoGoods} island={state.island} day={day}
-          onClose={() => setIslandOpen(false)}
-          onSave={(slots) => {
-            const r = islandScore(slots, promoGoods);
-            setState((s) => ({ ...s, island: { day, slots, score: r.score, by: "me", notes: r.notes } }));
-            return r;
-          }} />
-      )}
     </div>
   );
 }
@@ -1293,7 +1121,6 @@ type InfoProps = StoreMapProps & {
   taskOf: (pid: string) => MapTask | undefined; jobOn: (target: string) => MapJob | undefined;
   startJob: (kind: MapJobKind, target: string, employeeId: string, mins: number, tool?: "pucka" | "mop") => void;
   puckaReady: boolean; charging: boolean; recvDue: boolean;
-  promoGoods: MapProduct[]; openIsland: () => void;
 };
 
 function H({ title, sub }: { title: string; sub?: string }) {
@@ -1363,7 +1190,7 @@ function ProductList({ list, p }: { list: MapProduct[]; p: InfoProps }) {
             {t ? <Progress job={t} now={p.now} label={`${p.nameOf(t.employeeId)} doplňuje`} /> : (
               <div style={{ display: "flex", gap: 6, marginTop: 5, flexWrap: "wrap" }}>
                 {x.shelf < x.max && x.warehouse > 0 && <button style={BTN_SM} onClick={() => p.onRestock(x.id)}>{x.category === "Pečivo" ? "Upéct" : "Doplnit"}</button>}
-                {x.shelf < x.max && x.warehouse === 0 && <span style={{ fontSize: 12, color: "#b42318" }}>Ve skladu nic není – objednej v Zásobách.</span>}
+                {x.shelf < x.max && x.warehouse === 0 && <span style={{ fontSize: 12, color: x.promo ? "#667085" : "#b42318" }}>{x.promo ? "Víc už není – akční zboží se nedoobjednává." : "Ve skladu nic není – objednej v Zásobách."}</span>}
                 {l === "expired" && <button style={BTN_SM} onClick={() => p.onWriteOff(x.id)}>Odepsat prošlé</button>}
               </div>
             )}
@@ -1493,7 +1320,7 @@ function InfoPanel(p: InfoProps) {
     pecivo: "Regál s pečivem z pekárny – co dojde, peče se v pekárně (poslední pečení v 19:00, pak se jen doprodává). Rohlíky vozí pekař hotové.",
     mrazak: "Mrazák pro TIKO a mražené pečivo. Při poruše hrozí velký odpis.",
     chladbox: "Chladicí box ve skladu – zásoby MOPRA a masa.",
-    akce: "Akční zboží ze středy a neděle. Staví se po zavíračce.",
+    akce: "Akce ze středy a neděle. Nová přijde dopředu, stará se posune dál a prodávají se obě.",
     pec: "Pec v pekárně – 4 druhy pečiva najednou. Každá další pec přidá 4 místa; když se jedna porouchá, peče se dál v ostatních.",
     kasa: "Pokladna. Fronty a uzávěrku řešíš v Provozu.",
   };
@@ -1503,7 +1330,7 @@ function InfoPanel(p: InfoProps) {
       <H title={f.name} sub={intro[f.kind]} />
       <EquipBox list={eq} p={p} />
       {HACCP_UNITS.some((u) => u.fix === f.kind) && <HaccpPanel unit={HACCP_UNITS.find((u) => u.fix === f.kind)!} p={p} />}
-      {f.kind === "akce" && <IslandPanel p={p} />}
+      {f.kind === "akce" && <OsaPanel f={f} p={p} />}
       {f.kind === "sco" && <ScoPanel p={p} />}
       {f.kind === "vykup" && <BottlesPanel p={p} />}
       {f.kind === "pucka" && <PuckaPanel p={p} />}
@@ -1533,10 +1360,10 @@ function InfoPanel(p: InfoProps) {
           </div>
         </Sect>
       )}
-      {list.length > 0 && (
-        <Sect title="Zboží">
+      {list.length > 0 && (f.kind !== "akce" || list.some((x) => !x.osa)) && (
+        <Sect title={f.kind === "akce" ? "Sezónní zboží" : "Zboží"}>
           {low.length > 0 && <button style={{ ...BTN_SM, marginBottom: 8 }} onClick={() => p.onRestockMany(low.map((x) => x.id))}>Doplnit vše, co dochází ({low.length})</button>}
-          <ProductList list={list} p={p} />
+          <ProductList list={f.kind === "akce" ? list.filter((x) => !x.osa) : list} p={p} />
         </Sect>
       )}
     </>
@@ -1550,7 +1377,7 @@ function Overview({ p }: { p: InfoProps }) {
     if (f.kind === "chladbox") return;
     const eq = p.equipOf(f).filter((e) => e.broken);
     if (eq.length) probs.push({ text: `${f.name}: ${eq.map((e) => e.fault ?? "porucha").join(", ")}`, tone: "red", go: () => p.setSel({ type: "fixture", id: f.id }) });
-    const list = p.productsOf(f);
+    const list = p.productsOf(f).filter((x) => !x.osa || lvlOf(x, day) === "expired" || (x.warehouse > 0 && x.shelf <= x.min));
     const bad = list.filter((x) => ["expired", "out"].includes(lvlOf(x, day)));
     const low = list.filter((x) => lvlOf(x, day) === "low");
     if (bad.length) probs.push({ text: `${f.name}: ${bad.length}× ${bad.some((x) => lvlOf(x, day) === "expired") ? "prošlé / došlo" : "došlo"} (${bad.slice(0, 2).map((x) => x.name).join(", ")}${bad.length > 2 ? "…" : ""})`, tone: "red", go: () => p.setSel({ type: "fixture", id: f.id }) });
@@ -1898,322 +1725,29 @@ function HaccpPanel({ unit, p }: { unit: HaccpUnit; p: InfoProps }) {
   );
 }
 
-function IslandPanel({ p }: { p: InfoProps }) {
-  const isl = p.state.island;
-  const fresh = isl && p.day - isl.day <= 4;
-  const f = islandSalesFactor(isl, p.day);
+function OsaPanel({ f, p }: { f: MapFixture; p: InfoProps }) {
+  const axis = osaOf(f)!, info = OSA_INFO[axis], osy = p.osy;
+  if (!osy) return null;
+  const pend = osy.pend[axis], b = osy.built[axis], places = osaPlaces(axis, osy, p.products as (MapProduct & OsaProduct)[]);
   return (
-    <Sect title="Akce">
-      {fresh ? (
-        <div style={{ fontSize: 13, color: "#344054" }}>
-          Postavil{isl.by === "me" ? " jsi to ty" : "i to lidé ze směny"} ({isl.day === p.day ? "dnes" : `před ${p.day - isl.day} dny`}) · hodnocení{" "}
-          <strong style={{ color: isl.score >= 80 ? "#16743a" : isl.score >= 60 ? "#a15c07" : "#b42318" }}>{isl.score} %</strong>
-          <div style={{ color: "#667085", fontSize: 12, marginTop: 2 }}>Prodej akčního zboží {f >= 1 ? "+" : "−"}{Math.abs(Math.round((f - 1) * 100))} %</div>
+    <>
+      {pend && (
+        <div style={{ border: "1px solid #f5c518", background: "#fffbeb", borderRadius: 8, padding: "8px 10px", marginBottom: 10, fontSize: 13, color: "#344054" }}>
+          <strong>📦 Nová akce čeká na paletě</strong>
+          <div style={{ fontSize: 12.5, marginTop: 2 }}>{pend.items.map((x) => x.name).join(", ")}</div>
         </div>
-      ) : <Note>Ostrov není postavený – akční zboží se prodává o 15 % hůř.{p.promoDay ? " Dnes je akční den, po zavíračce ho jinak postaví lidé ze směny." : ""}</Note>}
-      {p.promoGoods.length ? (
-        <button style={{ ...BTN_PRI, marginTop: 8 }} onClick={p.openIsland}>{fresh && isl.day === p.day ? "🏷 Přestavět akci" : "🏷 Postavit akci"}</button>
-      ) : <Note>Teď tu není žádné akční zboží. Chodí ve středu a v neděli podle akcí z centrály.</Note>}
-    </Sect>
-  );
-}
-
-// Barva podle zboží, aby šlo na ostrově poznat, co je pohromadě.
-const hueOf = (id: string) => { let h = 0; for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 360; return h; };
-const tint = (id: string) => `hsl(${hueOf(id)}, 70%, 88%)`;
-const packC = (id: string, l = 52) => `hsl(${hueOf(id)}, 62%, ${l}%)`;
-const SIZE_ICON: Record<ItemSize, string> = { "velké": "📦", "střední": "🛍", "drobné": "🧸" };
-const ROW_FACINGS: Record<ItemSize, number> = { "velké": 2, "střední": 3, "drobné": 5 };
-// Jak dobře se která přihrádka prodává (teplotní mapa): strana A do hlavní uličky víc, výška očí nejvíc.
-const HEAT: Record<string, Record<IslandRow, number>> = { A: { top: 0.65, mid: 1, bot: 0.55 }, B: { top: 0.45, mid: 0.75, bot: 0.4 } };
-const kc = (n: number) => `${Math.round(n)} Kč`;
-
-// Obal zboží: barevná krabička s „potiskem“ (kolik kusů je vidět vepředu podle velikosti).
-function Facings({ pr, compact }: { pr: MapProduct; compact?: boolean }) {
-  const sz = itemSize(pr), n = compact ? Math.min(3, ROW_FACINGS[sz]) : ROW_FACINGS[sz];
-  const h = sz === "velké" ? 30 : sz === "střední" ? 24 : 17;
-  return (
-    <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "center", gap: 2, height: 32 }}>
-      {Array.from({ length: n }, (_, i) => (
-        <div key={i} style={{ width: sz === "drobné" ? 11 : sz === "střední" ? 15 : 22, height: h - (i % 2) * 2, borderRadius: 3, background: `linear-gradient(160deg, ${packC(pr.id, 64)}, ${packC(pr.id, 44)})`, boxShadow: "inset 0 -3px 0 rgba(0,0,0,.18), 0 1px 2px rgba(0,0,0,.25)", position: "relative", overflow: "hidden" }}>
-          <div style={{ position: "absolute", left: 2, right: 2, top: 3, height: 4, borderRadius: 2, background: "rgba(255,255,255,.65)" }} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function IslandBuilder({ products, island, day, onClose, onSave }: {
-  products: MapProduct[]; island?: Island; day: number;
-  onClose: () => void; onSave: (slots: Record<string, string>) => { score: number; notes: string[] };
-}) {
-  const ids = new Set(products.map((p) => p.id));
-  type Hist = { cur: Record<string, string>; past: Record<string, string>[]; future: Record<string, string>[] };
-  const [hist, setHist] = useState<Hist>(() => ({
-    cur: island && day - island.day <= 4 ? Object.fromEntries(Object.entries(island.slots).filter(([, id]) => ids.has(id))) : {},
-    past: [], future: [],
-  }));
-  const slots = hist.cur;
-  const [saved, setSaved] = useState<{ score: number } | null>(null);
-  const [over, setOver] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string | null>(null); // vybrané zboží – klik do přihrádky ho tam dá
-  const [q, setQ] = useState("");
-  const [sizeF, setSizeF] = useState<ItemSize | "vše">("vše");
-  const [heat, setHeat] = useState(false);
-  const [hoverSlot, setHoverSlot] = useState<string | null>(null);
-  const byId = new Map(products.map((p) => [p.id, p]));
-  const rep = useMemo(() => islandAnalyze(slots, products), [slots, products]);
-  const factor = islandSalesFactor({ day, slots, score: rep.score, by: "me", notes: [] }, day);
-  const filled = Object.keys(slots).length;
-  const campaigns = [...new Set(products.map((p) => p.promo?.name).filter(Boolean))] as string[];
-
-  // Změna rozložení s historií (Zpět / Znovu).
-  const setSlots = (fn: (s: Record<string, string>) => Record<string, string>) => {
-    setHist((h) => {
-      const next = fn(h.cur);
-      return JSON.stringify(next) === JSON.stringify(h.cur) ? h : { cur: next, past: [...h.past.slice(-40), h.cur], future: [] };
-    });
-    setSaved(null);
-  };
-  const undo = () => { setHist((h) => (h.past.length ? { cur: h.past[h.past.length - 1], past: h.past.slice(0, -1), future: [h.cur, ...h.future] } : h)); setSaved(null); };
-  const redo = () => { setHist((h) => (h.future.length ? { cur: h.future[0], past: [...h.past, h.cur], future: h.future.slice(1) } : h)); setSaved(null); };
-
-  const place = (key: string, pid: string, from?: string) => setSlots((s) => {
-    const n = { ...s };
-    const prev = n[key];
-    n[key] = pid;
-    if (from && from !== key) { if (prev) n[from] = prev; else delete n[from]; } // přesun = prohození
-    return n;
-  });
-  const clear = (key: string) => setSlots((s) => { const n = { ...s }; delete n[key]; return n; });
-  const fillEmpty = () => setSlots((s) => {
-    // prázdné přihrádky doplní sousedním zbožím (aby bloky zůstaly pohromadě), jinak zbožím, které na ostrově chybí
-    const n = { ...s };
-    const avail = products.filter((p) => p.shelf + p.warehouse > 0);
-    ISLAND_SIDES.forEach((sd) => ISLAND_ROWS.forEach((r) => {
-      for (let c = 0; c < ISLAND_COLS; c++) {
-        const k = slotKey(sd, r.id, c);
-        if (n[k]) continue;
-        const missing = avail.filter((p) => !Object.values(n).includes(p.id));
-        const fitOk = (p: MapProduct) => FIT[itemSize(p)][r.id] >= 0.7;
-        const left = c > 0 ? n[slotKey(sd, r.id, c - 1)] : undefined, right = c < ISLAND_COLS - 1 ? n[slotKey(sd, r.id, c + 1)] : undefined;
-        const pick = missing.find(fitOk) ?? [left, right].map((id) => (id ? byId.get(id) : undefined)).find((p): p is MapProduct => !!p && fitOk(p)) ?? avail.find(fitOk);
-        if (pick) n[k] = pick.id;
-      }
-    }));
-    return n;
-  });
-  const mirror = () => setSlots((s) => {
-    const n = { ...s };
-    ISLAND_ROWS.forEach((r) => { for (let c = 0; c < ISLAND_COLS; c++) { const a = s[slotKey("A", r.id, c)]; if (a) n[slotKey("B", r.id, c)] = a; else delete n[slotKey("B", r.id, c)]; } });
-    return n;
-  });
-
-  const onDragStart = (pid: string, from?: string) => (e: React.DragEvent) => {
-    e.dataTransfer.setData("text/plain", JSON.stringify({ pid, from }));
-    e.dataTransfer.effectAllowed = "move";
-  };
-  const read = (e: React.DragEvent): { pid: string; from?: string } | null => {
-    try { return JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return null; }
-  };
-  const dropOnSlot = (key: string) => (e: React.DragEvent) => {
-    e.preventDefault();
-    setOver(null);
-    const d = read(e);
-    if (d && byId.has(d.pid)) place(key, d.pid, d.from);
-  };
-  const dropOnPallet = (e: React.DragEvent) => {
-    e.preventDefault();
-    const d = read(e);
-    if (d?.from) clear(d.from);
-  };
-  const clickSlot = (key: string) => {
-    if (picked) { place(key, picked); return; }
-    if (slots[key]) setPicked(slots[key]);
-  };
-
-  // Klávesy: Ctrl+Z / Ctrl+Y, Esc zruší výběr.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); }
-      if (e.key === "Escape") setPicked(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
-  const scoreColor = rep.score >= 80 ? "#16a34a" : rep.score >= 60 ? "#d97706" : "#dc2626";
-  const list = products
-    .filter((p) => sizeF === "vše" || itemSize(p) === sizeF)
-    .filter((p) => !q.trim() || p.name.toLowerCase().includes(q.trim().toLowerCase()))
-    .sort((a, b) => Number(rep.top.includes(b.id)) - Number(rep.top.includes(a.id)) || (b.perHour ?? 0) - (a.perHour ?? 0));
-
-  // Jedna strana ostrova – vypadá jako skutečný gondolový regál: kovový rám, police s cenovkovou lištou, krabice zboží.
-  const face = (side: string) => (
-    <div style={{ flex: "1 1 360px", minWidth: 330 }}>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
-        <span style={{ fontWeight: 800, fontSize: 14, color: "#1d2939" }}>Strana {side}</span>
-        <span style={{ fontSize: 12, color: "#667085" }}>{side === "A" ? "do hlavní uličky – vidí ji každý zákazník" : "k regálům – menší provoz"}</span>
-      </div>
-      <div style={{ position: "relative", borderRadius: 12, padding: "34px 10px 10px", background: "linear-gradient(#e9edf2, #d5dbe3)", border: "1px solid #b9c2cd", boxShadow: "0 10px 24px rgba(16,24,40,.16), inset 0 1px 0 #fff" }}>
-        {/* hlavička s cedulí akce */}
-        <div style={{ position: "absolute", left: 10, right: 10, top: 6, height: 22, borderRadius: 6, background: "linear-gradient(#ffd84d, #f2b705)", color: "#7a1b1b", fontWeight: 900, fontSize: 12.5, letterSpacing: ".06em", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 2px 0 rgba(0,0,0,.15)" }}>
-          AKCE {campaigns.length ? `· ${campaigns.join(" · ").toUpperCase()}` : ""}
-        </div>
-        {ISLAND_ROWS.map((r) => (
-          <div key={r.id} style={{ marginBottom: r.id === "bot" ? 0 : 8 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, fontWeight: 700, color: "#475467", margin: "0 2px 3px" }}>
-              <span>{r.label} <span style={{ fontWeight: 500 }}>– {r.hint}</span></span>
-              {heat && <span style={{ color: "#067647" }}>prodej {Math.round(HEAT[side][r.id] * 100)} %</span>}
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: `repeat(${ISLAND_COLS}, 1fr)`, gap: 4, padding: 4, borderRadius: 8, background: r.id === "bot" ? "linear-gradient(#c9a26b, #b0864f)" : "rgba(255,255,255,.55)", boxShadow: "inset 0 -2px 0 rgba(0,0,0,.08)" }}>
-              {Array.from({ length: ISLAND_COLS }, (_, c) => {
-                const k = slotKey(side, r.id, c), pr = slots[k] ? byId.get(slots[k]) : undefined;
-                const issue = rep.slotIssues[k];
-                const hard = issue && /patří dolů|patří nahoru|Odtržené/.test(issue);
-                const isTop = pr && rep.top.includes(pr.id);
-                const target = picked && !pr;
-                return (
-                  <div key={k} title={issue ?? (pr ? `${pr.name} · ${kc(pr.price)} · ${itemSize(pr)}` : picked ? "Klikni a vlož sem vybrané zboží" : "Prázdná přihrádka")}
-                    onDragOver={(e) => { e.preventDefault(); setOver(k); }} onDragLeave={() => setOver((o) => (o === k ? null : o))} onDrop={dropOnSlot(k)}
-                    draggable={!!pr} onDragStart={pr ? onDragStart(pr.id, k) : undefined}
-                    onClick={() => clickSlot(k)} onMouseEnter={() => setHoverSlot(k)} onMouseLeave={() => setHoverSlot((h) => (h === k ? null : h))}
-                    style={{
-                      position: "relative", height: r.id === "bot" ? 92 : 80, borderRadius: 7, padding: "4px 4px 0", boxSizing: "border-box", cursor: pr ? "grab" : picked ? "copy" : "default",
-                      display: "flex", flexDirection: "column", justifyContent: "space-between", alignItems: "stretch", textAlign: "center",
-                      background: heat && !pr ? `rgba(22,163,74,${HEAT[side][r.id] * 0.35})` : pr ? tint(pr.id) : "repeating-linear-gradient(45deg, rgba(255,255,255,.6) 0 6px, rgba(255,255,255,.35) 6px 12px)",
-                      outline: over === k ? "3px solid #2463eb" : hard ? "2px solid #dc2626" : issue ? "2px dashed #d97706" : target ? "2px dashed #2463eb" : "1px solid rgba(0,0,0,.12)",
-                      outlineOffset: -2, transition: "transform .12s, box-shadow .12s",
-                      transform: hoverSlot === k && (pr || picked) ? "translateY(-2px)" : undefined, boxShadow: hoverSlot === k && (pr || picked) ? "0 6px 14px rgba(0,0,0,.18)" : undefined,
-                    }}>
-                    {pr ? (
-                      <>
-                        {isTop && <span style={{ position: "absolute", left: 3, top: 2, fontSize: 10, fontWeight: 800, color: "#b42318" }} title="Tahák akce – prodává se nejvíc">🔥</span>}
-                        {issue && <span style={{ position: "absolute", left: isTop ? 16 : 3, top: 2, fontSize: 10, color: hard ? "#dc2626" : "#d97706" }}>⚠</span>}
-                        <button onClick={(e) => { e.stopPropagation(); clear(k); }} title="Vyndat" style={{ position: "absolute", top: 0, right: 2, border: 0, background: "transparent", cursor: "pointer", fontSize: 13, color: "#475467" }}>×</button>
-                        <Facings pr={pr} compact />
-                        <div style={{ fontSize: 10.5, fontWeight: 700, color: "#1d2939", lineHeight: 1.1, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{pr.name}</div>
-                        {/* akční cenovka */}
-                        <div style={{ margin: "2px -4px 0", padding: "1px 4px", background: "#ffe14d", borderTop: "1px solid rgba(0,0,0,.12)", borderRadius: "0 0 6px 6px", display: "flex", justifyContent: "space-between", alignItems: "baseline", fontSize: 10.5 }}>
-                          <span style={{ color: "#7a1b1b", fontWeight: 800, fontSize: 9.5 }}>AKCE</span>
-                          <b style={{ color: "#b42318", fontSize: 12 }}>{kc(pr.price * (1 - (pr.discount ? (pr.discountPct ?? 30) / 100 : 0)))}</b>
-                        </div>
-                      </>
-                    ) : <span style={{ margin: "auto", fontSize: 11, color: target ? "#2463eb" : "rgba(52,64,84,.45)", fontWeight: 600 }}>{target ? "+ vložit sem" : "prázdné"}</span>}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-        {/* sokl */}
-        <div style={{ height: 8, margin: "8px -10px -10px", borderRadius: "0 0 12px 12px", background: "linear-gradient(#5b6573, #414a56)" }} />
-      </div>
-    </div>
-  );
-
-  const pctTxt = `${factor >= 1 ? "+" : "−"}${Math.abs(Math.round((factor - 1) * 100))} %`;
-  return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(16,24,40,.6)", backdropFilter: "blur(2px)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 14 }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ background: "#f8fafc", borderRadius: 16, width: "min(1380px, 100%)", maxHeight: "95vh", display: "flex", flexDirection: "column", overflow: "hidden", boxShadow: "0 24px 60px rgba(0,0,0,.35)" }}>
-        {/* záhlaví */}
-        <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "14px 18px", background: "linear-gradient(90deg, #1f3f8f, #2463eb)", color: "#fff" }}>
-          <div style={{ fontSize: 30 }}>🏷</div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 19, fontWeight: 800 }}>Akční ostrov{campaigns.length ? ` – ${campaigns.join(", ")}` : ""}</div>
-            <div style={{ fontSize: 12.5, opacity: 0.85 }}>{products.length} druhů zboží · zaplněno {filled}/{ISLAND_TOTAL} přihrádek · {picked ? `vybráno: ${byId.get(picked)?.name} – klikni do přihrádky (Esc zruší)` : "přetahuj myší, nebo klikni na zboží a pak do přihrádky"}</div>
-          </div>
-          <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 11, opacity: 0.8 }}>Prodej akčního zboží</div>
-            <div style={{ fontSize: 22, fontWeight: 900, color: factor >= 1 ? "#bbf7d0" : "#fecaca" }}>{pctTxt}</div>
-          </div>
-          <div title="Hodnocení ostrova" style={{ width: 58, height: 58, borderRadius: "50%", background: `conic-gradient(${scoreColor} ${rep.score * 3.6}deg, rgba(255,255,255,.25) 0)`, display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <div style={{ width: 46, height: 46, borderRadius: "50%", background: "#1f3f8f", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, fontSize: 16 }}>{rep.score}</div>
-          </div>
-          <button style={{ ...BTN, background: "rgba(255,255,255,.15)", color: "#fff", borderColor: "rgba(255,255,255,.4)" }} onClick={onClose}>Zavřít</button>
-        </div>
-        {/* nástroje */}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "8px 18px", borderBottom: "1px solid #e4e7ec", background: "#fff" }}>
-          <button style={BTN_SM} disabled={!hist.past.length} onClick={undo} title="Ctrl+Z">↶ Zpět</button>
-          <button style={BTN_SM} disabled={!hist.future.length} onClick={redo} title="Ctrl+Y">↷ Znovu</button>
-          <span style={{ width: 1, height: 20, background: "#e4e7ec", margin: "0 4px" }} />
-          <button style={BTN_SM} onClick={() => setSlots(() => islandSuggest(products))} title="Rozloží zboží tak, jak by to udělal zkušený vedoucí">✨ Navrhnout rozložení</button>
-          <button style={BTN_SM} disabled={filled >= ISLAND_TOTAL} onClick={fillEmpty}>Doplnit prázdné</button>
-          <button style={BTN_SM} onClick={mirror} title="Strana B bude stejná jako A">Zrcadlit A → B</button>
-          <button style={{ ...BTN_SM, color: "#b42318" }} disabled={!filled} onClick={() => setSlots(() => ({}))}>Vyprázdnit</button>
-          <span style={{ flex: 1 }} />
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "#344054", cursor: "pointer" }}>
-            <input type="checkbox" checked={heat} onChange={(e) => setHeat(e.target.checked)} /> Teplotní mapa prodeje
-          </label>
-        </div>
-        <div style={{ display: "flex", gap: 14, padding: 14, overflow: "auto", alignItems: "flex-start", flexWrap: "wrap" }}>
-          {/* palety se zbožím */}
-          <div onDragOver={(e) => e.preventDefault()} onDrop={dropOnPallet}
-            style={{ flex: "0 0 250px", maxHeight: "72vh", display: "flex", flexDirection: "column", background: "#fff", border: "1px solid #e4e7ec", borderRadius: 12, overflow: "hidden" }}>
-            <div style={{ padding: 10, borderBottom: "1px solid #eef0f3" }}>
-              <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 6 }}>Palety s akčním zbožím</div>
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Hledat zboží…" style={{ ...INPUT, marginBottom: 6 }} />
-              <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                {(["vše", "velké", "střední", "drobné"] as const).map((x) => (
-                  <button key={x} onClick={() => setSizeF(x)} style={{ ...BTN_SM, padding: "2px 8px", background: sizeF === x ? "#2463eb" : "#fff", color: sizeF === x ? "#fff" : "#344054", borderColor: sizeF === x ? "#2463eb" : "#d0d5dd" }}>
-                    {x === "vše" ? "Vše" : `${SIZE_ICON[x]} ${x}`}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div style={{ overflowY: "auto", padding: 8 }}>
-              {list.map((pr) => {
-                const n = Object.values(slots).filter((x) => x === pr.id).length;
-                const stock = pr.shelf + pr.warehouse;
-                const cap = n * IS_CAP[itemSize(pr)];
-                const isTop = rep.top.includes(pr.id);
-                const sel = picked === pr.id;
-                return (
-                  <div key={pr.id} draggable onDragStart={onDragStart(pr.id)} onClick={() => setPicked(sel ? null : pr.id)}
-                    style={{ display: "flex", gap: 8, alignItems: "center", background: sel ? "#eef4ff" : "#fff", border: `1px solid ${sel ? "#2463eb" : n ? "#b7e4c7" : "#e4e7ec"}`, borderRadius: 10, padding: "6px 8px", marginBottom: 6, cursor: "grab", boxShadow: sel ? "0 0 0 2px rgba(36,99,235,.2)" : undefined }}>
-                    <div style={{ width: 54, flex: "0 0 54px", background: tint(pr.id), borderRadius: 8, padding: "3px 0" }}><Facings pr={pr} compact /></div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "#101828", lineHeight: 1.2 }}>{isTop && <span title="Tahák akce">🔥 </span>}{pr.name}</div>
-                      <div style={{ fontSize: 11, color: "#667085" }}>{SIZE_ICON[itemSize(pr)]} {itemSize(pr)} · <b style={{ color: "#b42318" }}>{kc(pr.price)}</b></div>
-                      <div style={{ fontSize: 11, color: n ? "#16743a" : "#b54708" }}>{n ? `na ostrově ${n}× (≈${Math.min(cap, stock)} ks)` : "zatím není na ostrově"} · {stock} ks</div>
-                      <div style={{ height: 4, background: "#eef0f3", borderRadius: 2, marginTop: 3 }}><div style={{ width: `${clamp((cap / Math.max(1, stock)) * 100, 0, 100)}%`, height: 4, borderRadius: 2, background: n ? "#16a34a" : "#d0d5dd" }} /></div>
-                    </div>
-                  </div>
-                );
-              })}
-              {!list.length && <Note>Nic neodpovídá filtru.</Note>}
-              <Note>Zpátky na paletu vyndáš přetažením sem nebo křížkem v přihrádce.</Note>
-            </div>
-          </div>
-          {/* ostrov */}
-          <div style={{ flex: "1 1 700px", display: "flex", gap: 14, flexWrap: "wrap", minWidth: 0 }}>
-            {ISLAND_SIDES.map((sd) => <div key={sd} style={{ display: "contents" }}>{face(sd)}</div>)}
-          </div>
-          {/* hodnocení */}
-          <div style={{ flex: "0 0 270px", background: "#fff", border: "1px solid #e4e7ec", borderRadius: 12, padding: 12 }}>
-            <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 8 }}>Hodnocení (počítá se hned)</div>
-            {rep.parts.map((pt) => (
-              <div key={pt.key} title={pt.hint} style={{ marginBottom: 8 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}><span style={{ color: "#344054" }}>{pt.label}</span><b style={{ color: pt.pts >= pt.max * 0.8 ? "#16743a" : pt.pts >= pt.max * 0.5 ? "#b54708" : "#b42318" }}>{pt.pts}/{pt.max}</b></div>
-                <div style={{ height: 6, background: "#eef0f3", borderRadius: 3, marginTop: 3 }}><div style={{ width: `${(pt.pts / pt.max) * 100}%`, height: 6, borderRadius: 3, background: pt.pts >= pt.max * 0.8 ? "#16a34a" : pt.pts >= pt.max * 0.5 ? "#f59e0b" : "#ef4444", transition: "width .25s" }} /></div>
-              </div>
-            ))}
-            <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "12px 0 6px" }}>Co zlepšit</div>
-            {rep.notes.length ? rep.notes.map((n, i) => <div key={i} style={{ fontSize: 12.5, color: "#344054", padding: "5px 8px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, marginBottom: 5 }}>{n}</div>)
-              : <div style={{ fontSize: 12.5, color: "#16743a", padding: "6px 8px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: 8 }}>Výborně postavené, nic bych neměnil 👌</div>}
-            <div style={{ fontSize: 11.5, color: "#667085", marginTop: 10, lineHeight: 1.45 }}>
-              <div>🔥 tahák akce · <span style={{ color: "#dc2626" }}>červený rámeček</span> = špatná výška nebo rozházené · <span style={{ color: "#d97706" }}>oranžový</span> = jde to líp</div>
-            </div>
-            <button style={{ ...BTN_PRI, width: "100%", marginTop: 12, padding: "9px 12px", fontSize: 14 }} disabled={!filled}
-              onClick={() => { const r = onSave(slots); setSaved({ score: r.score }); }}>
-              {saved ? `✓ Postaveno (${saved.score} %)` : "Postavit akci"}
-            </button>
-            {saved && <Note>Uloženo – prodej akčního zboží {pctTxt}. Přestavět jde kdykoli.</Note>}
-          </div>
-        </div>
-      </div>
-    </div>
+      )}
+      <button style={{ ...(pend ? BTN_PRI : BTN), marginBottom: 6 }} onClick={() => p.onOpenPage("Akční osy")}>{pend ? "Postavit novou akci" : "Otevřít Akční osy"}</button>
+      {b && !pend && <Note>Osa je postavená na {b.score} %.</Note>}
+      {info.places.map((name, i) => {
+        const pl = places[i];
+        return pl ? (
+          <Sect key={name} title={name}>
+            {pl.items.length ? <ProductList list={pl.items} p={p} /> : <Note>Vyprodáno.</Note>}
+          </Sect>
+        ) : null;
+      })}
+    </>
   );
 }
 
