@@ -7490,6 +7490,28 @@ const STORE_KM: Record<string, number> = {
   "Prodejna Vimperk": 65,
 };
 const STORES = ["Centrála", ...Object.keys(STORE_KM)];
+// Každá okolní prodejna má svého stálého manažera – jeho jméno stojí všude u názvu prodejny, podepisuje maily a domlouvá převody, výpomoc i zaučení.
+// Sousední prodejnu (Vltava / Kohinoor) vede ta, která ji po tobě převzala.
+const STORE_MGR: Record<string, { name: string; style: string }> = {
+  [NEAR_STORE]: { name: STORE.id === "vltava" ? STORE_PROFILES.kohinoor.dep2.full : STORE_PROFILES.vltava.dep1.full, style: "kamarádský tón, dobře se s Matyášem znáte z práce, ráda pomůžeš" },
+  "Prodejna Srubec": { name: "Radka Hejtmánková", style: "veselá a ochotná, píšeš uvolněně, skoro vždycky zkusíš vyhovět" },
+  "Prodejna Trhové Sviny": { name: "Radovan Šimáček", style: "pohodář z malé prodejny, píšeš krátce a neformálně, občas s vtipem" },
+  "Prodejna Vodňany": { name: "Ivana Krejzová", style: "pečlivá a věcná, máš ráda jasné počty a termíny" },
+  "Prodejna Týn nad Vltavou": { name: "Drahomír Soukeník", style: "zkušený klidný manažer před důchodem, píšeš slušně a rozvážně" },
+  "Prodejna Písek": { name: "Pavlína Zvonařová", style: "energická, vede velkou prodejnu, píšeš rychle a k věci" },
+  "Prodejna Vimperk": { name: "Luboš Kreuzer", style: "trochu bručoun, pořád má málo lidí, ale nakonec pomůže" },
+};
+const mgrName = (store: string) => STORE_MGR[store]?.name ?? "";
+const mgrRole = (store: string) => (/á$/.test(mgrName(store)) ? "manažerka" : "manažer");
+const storeShortOf = (store: string) => store.replace("Prodejna ", "");
+// „Srubec (Radka Hejtmánková)“ – krátký název prodejny i se jménem manažera.
+const storeWho = (store: string) => (mgrName(store) ? `${storeShortOf(store)} (${mgrName(store)})` : storeShortOf(store));
+// „Radka Hejtmánková – Prodejna Srubec“ – odesílatel / příjemce v mailu.
+const mgrFrom = (store: string) => (mgrName(store) ? `${mgrName(store)} – ${store}` : store);
+const mgrSign = (store: string) => (mgrName(store) ? `\n\n${mgrName(store)}\n${mgrRole(store)}, ${store}` : "");
+const MY_MAIL = `Matyáš Tibitanzl – ${MY_STORE}`;
+// Starší uložené maily mají odesílatele „Vedoucí – Prodejna …“ – zobrazí se u nich taky jméno manažera.
+const mailFrom = (x: { from: string; store: string }) => (mgrName(x.store) && x.from.startsWith("Vedoucí – ") ? mgrFrom(x.store) : x.from);
 
 const CHIP: Record<string, [string, string]> = {
   "Nízká": ["#edf0f4", "#475467"],
@@ -7526,7 +7548,7 @@ const newMail = (
   priority: Priority, status: MailStatus, body: string, read = false
 ): Mail => ({
   id, store, subject, category, body, time, priority, status, read,
-  from: store === "Centrála" ? "Oblastní manažer" : `Vedoucí – ${store}`,
+  from: store === "Centrála" ? "Oblastní manažer" : mgrName(store) ? mgrFrom(store) : `Vedoucí – ${store}`,
   archived: false, sent: false, needsAction: true, deadline: "", assignee: "", note: "",
   history: [`${time} · Zpráva přijata`],
 });
@@ -7603,7 +7625,7 @@ function makeReply(store: string, toName: string, subject: string, text: string)
       body: any(["Díky moc za pochopení, ozvu se, jakmile budu fit.", "Děkuji, budu se snažit být co nejdřív zpátky.", "Jasně, rozumím, díky!"]),
     };
   }
-  const fromName = `Vedoucí – ${store}`;
+  const fromName = mgrName(store) ? mgrFrom(store) : `Vedoucí – ${store}`;
   const body =
     thanksOnly ? any(["Rádo se stalo, kdykoliv!", "Není zač, příště zase pomůžeme my vám."])
     : has("lidi", "výpomoc", "pomoc", "půjč", "brigád") ? any([
@@ -7616,7 +7638,7 @@ function makeReply(store: string, toName: string, subject: string, text: string)
     ])
     : has("děkuj", "díky") ? any(["Rádo se stalo, kdykoliv!", "Není zač, příště zase pomůžeme my vám."])
     : any(["Ahoj, díky za zprávu, mrknu na to a ozvu se.", "Jasně, beru na vědomí. Kdyby něco, napiš."]);
-  return { fromName, body: `${body}\n\n${fromName}` };
+  return { fromName, body: `${body}${mgrSign(store) || `\n\n${fromName}`}` };
 }
 
 // Výběr lidí, které pošleme na výpomoc. Lze poslat i méně, než chtějí.
@@ -7651,7 +7673,7 @@ function HelpPicker({ mail, employees, planOf, onSend, dateOf }: {
 
   return (
     <div className="crew-block">
-      <h3>Poslat lidi na výpomoc – {help.store}</h3>
+      <h3>Poslat lidi na výpomoc – {help.store}{mgrName(help.store) && ` · ${mgrRole(help.store)} ${mgrName(help.store)}`}</h3>
       <p style={{ margin: "0 0 8px", fontSize: 13, color: "#475467" }}>
         Chtějí <strong>{help.count}</strong> {help.count === 1 ? "člověka" : "lidi"} na {help.shift.toLowerCase()} směnu, {dateOf(help.day)} ({weekdayOf(help.day)}).
         Vybráno {chosen.length} z {help.count}. Kdo je v plánu na ten den, z naší směny se odebere.
@@ -7713,7 +7735,7 @@ const olInitials = (name: string) => {
   return (clean.length > 1 ? clean[0][0] + clean[1][0] : clean[0].slice(0, 2)).toUpperCase();
 };
 const olAddr = (name: string) => {
-  const slug = name.replace(/^Vedoucí – /, "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "");
+  const slug = name.replace(/^Vedoucí – /, "").replace(/ – (Prodejna|ČB) .*$/, "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "");
   return `${slug || "zprava"}@prodejny-jih.cz`;
 };
 const MAIL_CSS = `
@@ -7877,7 +7899,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
   const visible = mails
     .filter(inFolder[folder])
     .filter((x) => !cat || mailGroupOf(x) === cat)
-    .filter((x) => !q || [x.store, x.subject, x.from, x.body].some((t) => t.toLowerCase().includes(q)));
+    .filter((x) => !q || [x.store, x.subject, mailFrom(x), mgrName(x.store), x.body].some((t) => t.toLowerCase().includes(q)));
   const selected = mails.find((x) => x.id === selectedId) ?? null;
   const team = employees.filter((e) => e.status === "Aktivní");
 
@@ -7910,7 +7932,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
     onSent(store, toName, mailSubject, mailBody);
     return setMails((list) => [
       {
-        id: crypto.randomUUID(), from: `Vedoucí – ${MY_STORE}`, store, subject: mailSubject,
+        id: crypto.randomUUID(), from: MY_MAIL, store, subject: mailSubject,
         category: "Zpráva", body: mailBody, time: stamp, priority: "Normální", status: "Nový",
         read: true, archived: false, sent: true, needsAction: false, deadline: "", assignee: "", note: "",
         history: [`${stamp} · Odesláno`],
@@ -7924,7 +7946,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
     sendMail(x.store, `Re: ${x.subject.replace(/^Re: /, "")}`, reply.trim(), x.from);
     update(x.id, { status: x.status === "Nový" ? "V řešení" : x.status }, "Odpověď odeslána");
     setReply("");
-    setNotice(`Odpověď pro ${x.store} byla odeslána.`);
+    setNotice(`Odpověď pro ${mgrFrom(x.store)} byla odeslána.`);
   };
 
   const forward = (x: Mail) => {
@@ -7941,11 +7963,11 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
     setBody("");
     setComposing(false);
     setFolder("Odeslané");
-    setNotice(`Zpráva pro ${to} byla odeslána.`);
+    setNotice(`Zpráva pro ${mgrFrom(to)} byla odeslána.`);
   };
 
   const replyRef = useRef<HTMLTextAreaElement>(null);
-  const senderOf = (x: Mail) => (x.sent ? x.store : x.from.replace(/^Vedoucí – /, ""));
+  const senderOf = (x: Mail) => (x.sent ? mgrFrom(x.store) : mailFrom(x).replace(/^Vedoucí – /, ""));
   const olIcon: Record<Folder, string> = { "Doručené": "✉", "Nepřečtené": "●", "Odeslané": "➤", "Archivované": "▣", "Vyžadují řešení": "⚑" };
   const olName: Record<Folder, string> = { "Doručené": "Doručená pošta", "Nepřečtené": "Nepřečtené", "Odeslané": "Odeslaná pošta", "Archivované": "Archiv", "Vyžadují řešení": "Vyžadují řešení" };
   const tag = (lbl: string, text?: string) => { const [bg, fg] = CHIP[lbl] ?? CHIP["Nový"]; return <span className="ol-tag" style={{ background: bg, color: fg }}>{text ?? lbl}</span>; };
@@ -8037,7 +8059,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
           {composing ? (
             <form onSubmit={compose}>
               <div className="ol-ch"><button className="ol-new" type="submit">➤ Odeslat</button><button className="ol-cmd" type="button" onClick={() => setComposing(false)}>🗑 Zahodit</button></div>
-              <div className="ol-row"><span>Komu</span><select value={to} onChange={(e) => setTo(e.target.value)}>{STORES.map((s) => <option key={s}>{s}</option>)}</select></div>
+              <div className="ol-row"><span>Komu</span><select value={to} onChange={(e) => setTo(e.target.value)}>{STORES.map((s) => <option key={s} value={s}>{mgrName(s) ? `${s} – ${mgrName(s)}, ${mgrRole(s)}` : s}</option>)}</select></div>
               <div className="ol-row"><span>Předmět</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} placeholder="Přidat předmět" required /></div>
               <textarea className="ol-compose" value={body} onChange={(e) => setBody(e.target.value)} rows={14} placeholder="Napište zprávu…" required />
             </form>
@@ -8056,9 +8078,9 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
               <div className="ol-meta">
                 <span className="ol-av big" style={{ background: olColor(senderOf(selected)) }}>{olInitials(senderOf(selected))}</span>
                 <div className="ol-who">
-                  <b>{selected.sent ? `Vedoucí – ${MY_STORE}` : selected.from}</b>
-                  <small>{selected.sent ? `Komu: ${selected.store} <${olAddr(selected.store)}>` : `<${olAddr(selected.from)}>`}</small>
-                  <small>{selected.sent ? "Odesláno" : `Komu: Vedoucí – ${MY_STORE}`}</small>
+                  <b>{selected.sent ? MY_MAIL : mailFrom(selected)}</b>
+                  <small>{selected.sent ? `Komu: ${mgrFrom(selected.store)} <${olAddr(mgrFrom(selected.store))}>` : `<${olAddr(mailFrom(selected))}>`}</small>
+                  <small>{selected.sent ? "Odesláno" : `Komu: ${MY_MAIL}`}</small>
                 </div>
                 <span className="ol-when">{selected.time}</span>
               </div>
@@ -8104,7 +8126,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                   </div>
 
                   <div className="ol-reply">
-                    <div className="ol-rh">↩ Odpovědět – {selected.from}</div>
+                    <div className="ol-rh">↩ Odpovědět – {mailFrom(selected)}</div>
                     <textarea ref={replyRef} value={reply} onChange={(e) => setReply(e.target.value)} rows={4} placeholder="Napište odpověď…" />
                     <div className="ol-ra">
                       <button className="ol-new" onClick={() => sendReply(selected)}>➤ Odeslat</button>
@@ -13256,7 +13278,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
   const mail = (
     store: string, from: string, subject: string, category: string, priority: Priority, body: string, hours: number
   ): Mail => ({
-    ...newMail(crypto.randomUUID(), store, subject, category, time, priority, "Nový", body),
+    ...newMail(crypto.randomUUID(), store, subject, category, time, priority, "Nový", body + mgrSign(store)),
     from, ...due(hours), auto: true,
   });
 
@@ -13293,7 +13315,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
         const when = forDay === d ? "dnes" : "zítra";
         const people = count === 1 ? "jednoho člověka" : `${count} lidi`;
         return {
-          ...mail(store, `Vedoucí – ${store}`, `${store} – výpomoc: ${count} ${count === 1 ? "člověk" : "lidé"} (${when}, ${shift.toLowerCase()})`, "Personální požadavek", "Vysoká",
+          ...mail(store, mgrFrom(store), `${store} – výpomoc: ${count} ${count === 1 ? "člověk" : "lidé"} (${when}, ${shift.toLowerCase()})`, "Personální požadavek", "Vysoká",
             `Máme lidi na nemocenské a nestíháme. Potřebovali bychom ${when} na ${shift.toLowerCase()} směnu ${people}. Pošlete, koho můžete – i méně nám pomůže.`, 4),
           // Výpomoc nemá termín ani sankci – když nepomůžeš, prodejna si poradí jinak.
           dueAt: undefined, deadline: "",
@@ -13306,7 +13328,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
       make: () => {
         const store = pick(OTHER_STORES);
         const c = pick(CATEGORIES);
-        return mail(store, `Vedoucí – ${store}`, `${store} – přebytek zboží (${c.name})`, "Přesun zboží", "Nízká",
+        return mail(store, mgrFrom(store), `${store} – přebytek zboží (${c.name})`, "Přesun zboží", "Nízká",
           `Máme přebytek zboží z kategorie ${c.name}. Mohli byste převzít jednu paletu do konce zítřka? Jinak nám propadne.`, 24);
       },
     },
@@ -13703,8 +13725,8 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
             <div className="crew-block" key={m.id}>
               <div className="add-row">
                 <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
-                  <strong>{h.store}</strong> chce <strong>{h.count} {h.count === 1 ? "člověka" : "lidi"}</strong> na {h.shift.toLowerCase()} směnu · {dateOf(h.day)} ({weekdayOf(h.day)})<br />
-                  <small style={{ color: "#667085" }}>{m.body}</small>
+                  <strong>{h.store}</strong>{mgrName(h.store) && <> ({mgrRole(h.store)} <strong>{mgrName(h.store)}</strong>)</>} chce <strong>{h.count} {h.count === 1 ? "člověka" : "lidi"}</strong> na {h.shift.toLowerCase()} směnu · {dateOf(h.day)} ({weekdayOf(h.day)})<br />
+                  <small style={{ color: "#667085" }}>{m.body.replace(mgrSign(h.store), "")}</small>
                 </span>
                 {m.overdue ? <Chip label="Urgentní" text="Po termínu" /> : m.deadline ? <Chip label="Čeká na odpověď" text={`Termín: ${m.deadline}`} /> : null}
                 <button className="start-button" onClick={() => setOpenId(isOpen ? null : m.id)}>{isOpen ? "Zavřít" : "Vybrat lidi"}</button>
@@ -13719,7 +13741,7 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
             {showDone && done.slice(0, 30).map((m) => (
               <div className="add-row" key={m.id}>
                 <span style={{ flex: 1, fontSize: 13, color: "#475467" }}>
-                  <strong>{m.help?.store}</strong> · {m.help ? `${dateOf(m.help.day)} ${m.help.shift.toLowerCase()}` : ""} · {m.note || "vyřízeno"}
+                  <strong>{m.help?.store}</strong>{m.help && mgrName(m.help.store) ? ` (${mgrName(m.help.store)})` : ""} · {m.help ? `${dateOf(m.help.day)} ${m.help.shift.toLowerCase()}` : ""} · {m.note || "vyřízeno"}
                 </span>
               </div>
             ))}
@@ -13737,7 +13759,7 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
         <div className="time-controls" style={{ marginBottom: 10, flexWrap: "wrap" }}>
           {OTHER_STORES.map((s) => (
             <button key={s} className={`speed-button ${store === s && pool.length ? "selected" : ""}`} onClick={() => loadPool(s)}>
-              {s.replace("Prodejna ", "")} · {STORE_KM[s] ?? "?"} km
+              {storeShortOf(s)} – {mgrName(s)} · {STORE_KM[s] ?? "?"} km
             </button>
           ))}
         </div>
@@ -13763,7 +13785,7 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
 
         {pool.length > 0 && (
           <>
-            <span style={{ color: "#667085", fontSize: 11, fontWeight: 700, display: "block", margin: "10px 0 4px" }}>VOLNÍ LIDÉ – {store.toUpperCase()}</span>
+            <span style={{ color: "#667085", fontSize: 11, fontWeight: 700, display: "block", margin: "10px 0 4px" }}>VOLNÍ LIDÉ – {store.toUpperCase()} · {mgrRole(store).toUpperCase()} {mgrName(store).toUpperCase()}</span>
             {pool.map((c) => {
               const on = chosen.includes(c.id);
               return (
@@ -13795,7 +13817,7 @@ function HelpPage({ helpMails, day, dateOf, helpEmployees, planOf, onSendHelp, s
           return (
             <div className="add-row" key={g.id}>
               <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
-                <strong>{g.name}</strong> <Chip label={g.contract === "HPP" ? "V řešení" : "Čeká na odpověď"} text={g.contract} /> · {g.guestOf} · {g.position}<br />
+                <strong>{g.name}</strong> <Chip label={g.contract === "HPP" ? "V řešení" : "Čeká na odpověď"} text={g.contract} /> · {g.guestOf}{g.guestOf && mgrName(g.guestOf) ? ` (${mgrName(g.guestOf)})` : ""} · {g.position}<br />
                 <small style={{ color: "#667085" }}>Dny: {(g.guestDays ?? []).map((d) => `${DAY_SHORT[weekdayIndex(d)]} ${dateOf(d)}`).join(", ")}</small>
               </span>
               {upcoming.some((d) => d > day) && <button className="dismiss-button" onClick={() => onCancelGuest(g.id)}>Zrušit další dny</button>}
@@ -14152,14 +14174,14 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
               <div key={r.id} style={{ border: "1px solid #e4e7ec", borderRadius: 14, padding: 14, background: r.state === "Jednáme" ? "#f9fafb" : "#fff" }}>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "baseline" }}>
                   <strong style={{ fontSize: 15, color: "#101828" }}>{r.name}</strong>
-                  <span style={{ fontSize: 13, color: "#667085" }}>{r.role ? <b style={{ color: "#7a2e0e" }}>{r.role}</b> : r.position} · z prodejny {short} · přijde {dateOf(Math.max(r.start, day + 1))}</span>
+                  <span style={{ fontSize: 13, color: "#667085" }}>{r.role ? <b style={{ color: "#7a2e0e" }}>{r.role}</b> : r.position} · z prodejny {short} ({mgrRole(r.store)} <b>{mgrName(r.store)}</b>) · přijde {dateOf(Math.max(r.start, day + 1))}</span>
                 </div>
                 <div style={{ fontSize: 13, color: "#344054", margin: "6px 0 10px" }}>
                   {r.state === "Jednáme"
-                    ? <>Navrhl(a) jsi <b>{r.myDays} {czPlural(r.myDays ?? 0, "den", "dny", "dní")}</b> – čeká se na odpověď od {short}.</>
+                    ? <>Navrhl(a) jsi <b>{r.myDays} {czPlural(r.myDays ?? 0, "den", "dny", "dní")}</b> – odpoví {mgrName(r.store) || short}.</>
                     : r.state === "Protinávrh"
-                    ? <>{short} navrhuje <b>{r.days} {czPlural(r.days, "den", "dny", "dní")}</b> (protinávrh).</>
-                    : <>{short} navrhuje <b>{r.days} {czPlural(r.days, "den", "dny", "dní")}</b> zaučení.</>}
+                    ? <>{mgrName(r.store) || short} navrhuje <b>{r.days} {czPlural(r.days, "den", "dny", "dní")}</b> (protinávrh).</>
+                    : <>{mgrName(r.store) || short} navrhuje <b>{r.days} {czPlural(r.days, "den", "dny", "dní")}</b> zaučení.</>}
                 </div>
                 {r.state !== "Jednáme" && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
@@ -14181,7 +14203,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
           <div style={{ marginTop: 12, fontSize: 13, color: "#475467", display: "grid", gap: 4 }}>
             {extDone.map((r) => (
               <div key={r.id}>
-                <b>{r.name}</b> · {r.store.replace("Prodejna ", "")} · {r.state === "Odmítnuto" ? "odmítnuto" : r.state === "Přijato" ? `u nás ${dateOf(r.start)}–${dateOf(r.start + r.days - 1)}` : `hotovo (${r.avg ?? 0} %) – vrátil(a) se`}
+                <b>{r.name}</b> · {storeWho(r.store)} · {r.state === "Odmítnuto" ? "odmítnuto" : r.state === "Přijato" ? `u nás ${dateOf(r.start)}–${dateOf(r.start + r.days - 1)}` : `hotovo (${r.avg ?? 0} %) – vrátil(a) se`}
                 {r.state === "Odmítnuto" && r.start > day && onExtUndo && (
                   <button className="trn-btn-sm" style={{ marginLeft: 8 }} onClick={() => onExtUndo(r.id)}>↩ Vrátit zpět</button>
                 )}
@@ -14415,6 +14437,7 @@ function bossReply(text: string, topic: string | undefined, c: BossCtx, history:
   const lastBoss = [...history].reverse().find((m) => m.from === "boss")?.text.toLowerCase() ?? "";
   const num = (raw.match(/\d+[\d\s]*/)?.[0] ?? "").replace(/\s/g, "");
   const store = ["Vltav", "Srub", "Týn", "Trhov", "Vodňan", "Pís", "Vimperk"].find((x) => t.includes(x.toLowerCase()));
+  const bossMgr = store ? mgrName(Object.keys(STORE_KM).find((s) => s.replace("Prodejna ", "").replace("ČB ", "").startsWith(store)) ?? "") : "";
   const pro = c.yesterdayResult !== null ? (c.yesterdayResult >= 0 ? `Včera jste byli v plusu ${money(c.yesterdayResult)}, ` : `Včera jste byli v mínusu ${money(-c.yesterdayResult)}, `) : "";
 
   // Krátké reakce
@@ -14442,7 +14465,7 @@ function bossReply(text: string, topic: string | undefined, c: BossCtx, history:
   // Problémy podle témat
   if (has("lidi", "personál", "chybí", "nemoc", "nemocn", "směn", "výpomoc", "brigád", "nestíhá", "málo lidí")) {
     return store
-      ? `Ok, zavolám vedoucímu ${({ Vltav: "na ČB Vltava", Kohin: "na ČB Kohinoor", Srub: "ve Srubci", Týn: "v Týně", Trhov: "v Trhových Svinech", Vodňan: "ve Vodňanech", Pís: "v Písku", Vimperk: "ve Vimperku" } as Record<string, string>)[store]} a domluvím ti tam člověka. Mrkni pak do sekce Výpomoc, ať ho máš v plánu.`
+      ? `Ok, domluvím ti ${({ Vltav: "na ČB Vltava", Kohin: "na ČB Kohinoor", Srub: "ve Srubci", Týn: "v Týně", Trhov: "v Trhových Svinech", Vodňan: "ve Vodňanech", Pís: "v Písku", Vimperk: "ve Vimperku" } as Record<string, string>)[store]} člověka${bossMgr ? ` – zavolám tam, prodejnu vede ${bossMgr}` : ""}. Mrkni pak do sekce Výpomoc, ať ho máš v plánu.`
       : any([
         `Rozumím. Nejrychlejší je půjčit si lidi z okolí – sekce Výpomoc, Srubec a ${STORE.id === "vltava" ? "ČB Kohinoor" : "ČB Vltava"} jsou nejblíž. Na pokladnu dej kmenové, na krabicování brigádníky.`,
         `Jasně. Nejdřív ať ${D1.first} přeskládá plán, aby byla obsazená hlavní pokladna, 2 lidi z vedení a pekař. Na zbytek si půjč brigádníky z okolních prodejen a přesčasy ti v nejhorším schválím.`,
@@ -18200,7 +18223,7 @@ function OfficePage({ people, crewOf, tab, office, day, dateOf, products, leader
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 3fr) 100px auto", gap: 8, alignItems: "end" }}>
             <label style={{ fontSize: 13, fontWeight: 600 }}>Prodejna
               <select value={tStore} onChange={(ev) => setTStore(ev.target.value)} style={{ display: "block", width: "100%", marginTop: 4, padding: 8, borderRadius: 8, border: "1px solid #d0d5dd" }}>
-                {Object.entries(STORE_KM).map(([s, km]) => <option key={s} value={s}>{s.replace("Prodejna ", "")} ({km} km)</option>)}
+                {Object.entries(STORE_KM).map(([s, km]) => <option key={s} value={s}>{storeShortOf(s)} – {mgrName(s)} ({km} km)</option>)}
               </select>
             </label>
             <label style={{ fontSize: 13, fontWeight: 600, position: "relative" }}>Zboží
@@ -18223,17 +18246,17 @@ function OfficePage({ people, crewOf, tab, office, day, dateOf, products, leader
           {[...list].reverse().slice(0, 30).map((t, i) => (
             <div key={t.id} style={{ padding: "8px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
               <div style={{ display: "grid", gridTemplateColumns: "100px minmax(0, 2fr) minmax(0, 2fr) 90px minmax(0, 2fr)", gap: 10, alignItems: "center" }}>
-                <span>{dateOf(t.day)} {t.time}</span><span>{t.store.replace("Prodejna ", "")}</span><strong>{t.name}</strong>
+                <span>{dateOf(t.day)} {t.time}</span><span>{storeShortOf(t.store)}<small style={{ display: "block", color: "#667085" }}>{mgrName(t.store)}</small></span><strong>{t.name}</strong>
                 <span>{t.askQty != null && t.askQty !== t.qty ? `${t.qty} z ${t.askQty} ks` : `${t.qty} ks`}</span>
                 <span>{t.state === "Přijato" ? pill("✓ přijato", "#e8f7ed", "#16743a") : t.state === "Zamítnuto" ? <>{pill("zamítnuto", "#feeceb", "#b42318")} <span style={{ color: "#667085" }}>{t.reason}</span></> : t.state === "Na cestě" ? pill(`na cestě · kolem ${pad((t.arriveAbs ?? 0) % 24)}:00`, "#e8efff", "#2456b8") : pill("čeká na odpověď", "#fff4e5", "#b54708")}</span>
               </div>
               {t.chat && t.chat.length > 0 && (
                 <details open={i === 0} style={{ marginTop: 6 }}>
-                  <summary style={{ cursor: "pointer", color: "#2456b8", fontSize: 12 }}>Rozhovor s prodejnou</summary>
+                  <summary style={{ cursor: "pointer", color: "#2456b8", fontSize: 12 }}>Rozhovor – {storeWho(t.store)}</summary>
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6, maxWidth: 520 }}>
                     {t.chat.map((c, k) => (
                       <div key={k} style={{ alignSelf: c.me ? "flex-end" : "flex-start", maxWidth: "80%", padding: "6px 10px", borderRadius: 12, background: c.me ? "#dcf8c6" : "#f2f4f7", color: "#101828", fontSize: 13 }}>
-                        {!c.me && <div style={{ fontSize: 11, fontWeight: 700, color: "#667085" }}>{t.store.replace("Prodejna ", "")}</div>}
+                        {!c.me && <div style={{ fontSize: 11, fontWeight: 700, color: "#667085" }}>{mgrName(t.store) || storeShortOf(t.store)} · {storeShortOf(t.store)}</div>}
                         {c.text}
                       </div>
                     ))}
@@ -18837,7 +18860,7 @@ function MgmtPage(props: {
               {last.rows.map((r) => (
                 <div key={r.store} style={{ ...line, gridTemplateColumns: cols, background: r.me ? "#eef4ff" : r.rank === last.rows.length ? "#fef3f2" : undefined, fontWeight: r.me ? 700 : 400 }}>
                   <span>{r.rank === 1 ? "🥇" : r.rank === 2 ? "🥈" : r.rank === 3 ? "🥉" : r.rank}</span>
-                  <span>{r.me ? `${MY_STORE} (my)` : regionShort(r.store)}</span>
+                  <span>{r.me ? `${MY_STORE} (my)` : regionShort(r.store)}<small style={{ display: "block", fontWeight: 400, color: "#667085" }}>{r.me ? "Matyáš Tibitanzl" : mgrName(r.store)}</small></span>
                   <span style={{ color: r.plneni >= 100 ? "#067647" : r.plneni < 96 ? "#b42318" : undefined }}>{dec(r.plneni)} %</span>
                   <span style={{ color: r.wo > 2 ? "#b42318" : undefined }}>{dec(r.wo)} %</span>
                   <span style={{ color: r.wait > 4 ? "#b42318" : undefined }}>{dec(r.wait)} min</span>
@@ -19002,7 +19025,7 @@ function MgmtPage(props: {
                                 <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                                   <select value={moveStore[it.id] ?? ""} onChange={(ev) => setMoveStore((m) => ({ ...m, [it.id]: ev.target.value }))} style={{ padding: 4, borderRadius: 6, border: "1px solid #d0d5dd", fontSize: 12 }}>
                                     <option value="">Převést na…</option>
-                                    {Object.keys(STORE_KM).map((s) => <option key={s} value={s}>{regionShort(s)}</option>)}
+                                    {Object.keys(STORE_KM).map((s) => <option key={s} value={s}>{regionShort(s)} – {mgrName(s)}</option>)}
                                   </select>
                                   <button className="skip-button" style={{ padding: "2px 8px" }} disabled={!moveStore[it.id]} onClick={() => props.onMove(it.id, moveStore[it.id], it.left)}>Poslat {it.left} ks</button>
                                 </span>
@@ -19016,7 +19039,7 @@ function MgmtPage(props: {
               </div>
               {props.moves.filter((m) => run.items.some((it) => it.id === m.promoId)).map((m) => (
                 <div key={m.id} style={{ fontSize: 12, marginTop: 6, color: m.state === "Zamítnuto" ? "#b42318" : m.state === "Odvezeno" ? "#16743a" : "#b54708" }}>
-                  ⇄ {m.name}: {m.qty} ks → {regionShort(m.store)} · {m.state === "Čeká" ? "čeká na odpověď" : m.state === "Odvezeno" ? "odvezeno" : `zamítnuto (${m.reason})`}
+                  ⇄ {m.name}: {m.qty} ks → {storeWho(m.store)} · {m.state === "Čeká" ? "čeká na odpověď" : m.state === "Odvezeno" ? "odvezeno" : `zamítnuto (${m.reason})`}
                 </div>
               ))}
               {after && !run.ev && (
@@ -19242,7 +19265,7 @@ function MgmtPage(props: {
   const upcoming = meetings.find((m) => !m.held);
   return (
     <div className="panel subpage-panel">
-      <div className="panel-heading"><div><h2>Porada manažerů regionu Jih</h2><p>Jednou za měsíc (první úterý) svolá Tomáš manažery okolních prodejen. Na poradě dostaneš úkoly s termínem – hra sama hlídá, jestli jsou splněné. Nesplněné úkoly zhorší měsíční hodnocení od Tomáše.</p></div></div>
+      <div className="panel-heading"><div><h2>Porada manažerů regionu Jih</h2><p>Jednou za měsíc (první úterý) svolá Tomáš manažery okolních prodejen ({Object.keys(STORE_KM).map(storeWho).join(", ")}). Na poradě dostaneš úkoly s termínem – hra sama hlídá, jestli jsou splněné. Nesplněné úkoly zhorší měsíční hodnocení od Tomáše.</p></div></div>
       {upcoming ? (
         <div style={{ ...box, background: "#eef4ff" }}>📅 Příští porada: <b>{weekdayOf(upcoming.day).toLowerCase()} {dateOf(upcoming.day)} v 10:00</b> · {upcoming.place}<div style={{ fontSize: 13, marginTop: 4 }}>Témata: {upcoming.topics.join(", ")}</div></div>
       ) : props.nextMeeting ? (
@@ -20261,7 +20284,7 @@ function Game() {
   );
   const candidates = useMemo(() => storedCandidates ?? [], [storedCandidates]);
   // Nový uchazeč nedostane jméno, které tu už někdo má (zaměstnanec ani jiný uchazeč).
-  syncTakenNames([...staff.map((e) => e.name), ...candidates.map((c) => c.name)]);
+  syncTakenNames([...staff.map((e) => e.name), ...candidates.map((c) => c.name), ...Object.values(STORE_MGR).map((m) => m.name)]);
   const setCandidates = (update: Candidate[] | ((list: Candidate[]) => Candidate[])) =>
     setStoredCandidates((cur) => (typeof update === "function" ? update(cur ?? []) : update));
   useEffect(() => {
@@ -21262,8 +21285,8 @@ function Game() {
       ...x, help: { ...h, sent: ids }, status: "Vyřešený" as MailStatus, archived: true, read: true,
       note: `${x.note ? `${x.note}\n` : ""}${text}.`, history: [...x.history, `${stamp} · ${text}`],
     } : x)));
-    addEvent(ids.length ? "♙" : "×", ids.length >= h.count ? "green" : "gold", `Výpomoc – ${h.store}${by ? ` (vyřídila ${by.split(" ")[0]})` : ""}`, text);
-    if (!by) setNotice(`${h.store}: ${text}.${ids.length && ids.length < h.count ? ` Chtěli ${h.count}, poslal(a) jsi méně – i to jim pomůže.` : ""}`);
+    addEvent(ids.length ? "♙" : "×", ids.length >= h.count ? "green" : "gold", `Výpomoc – ${storeWho(h.store)}${by ? ` (vyřídila ${by.split(" ")[0]})` : ""}`, text);
+    if (!by) setNotice(`${storeWho(h.store)}: ${text}.${ids.length && ids.length < h.count ? ` Chtěli ${h.count}, poslal(a) jsi méně – i to jim pomůže.` : ""}`);
   };
   // V den výpomoci je člověk na jiné prodejně (stav „Výpomoc“), potom se vrací.
   useEffect(() => {
@@ -21295,9 +21318,10 @@ function Game() {
     const role = store === "Centrála" ? "pracuješ na centrále / v regionálním vedení řetězce"
       : store === "Zákazník" ? "jsi zákazník prodejny"
       : store === "Dodavatel" ? "jsi dodavatel zboží pro prodejnu"
+      : mgrName(store) ? `jsi ${mgrRole(store)} jiné prodejny ve stejném regionu (${store}, ${STORE_KM[store]} km od Matyáše). Tvoje povaha: ${STORE_MGR[store].style}. S Matyášem si jako kolegové tykáte a o sobě mluvíš v ${mgrRole(store) === "manažerka" ? "ženském" : "mužském"} rodě`
       : `jsi vedoucí jiné prodejny v regionu (${store})`;
     const system = [
-      `Jsi ${r.fromName} a ${role}. Odpovídáš e-mailem manažerovi prodejny ${MY_STORE} (Matyáš Tibitanzl).`,
+      `Jsi ${mgrName(store) || r.fromName} a ${role}. Odpovídáš e-mailem manažerovi prodejny ${MY_STORE} (Matyáš Tibitanzl).`,
       "Odpověz česky, smysluplně a konkrétně přímo na to, co píše nebo na co se ptá (2–5 vět). Když se ptá, odpověz na otázku; když něco žádá, řekni, jestli a jak to zařídíš. Formát e-mailu: oslovení, text, pozdrav a podpis jménem.",
       "Nevymýšlej si přesná čísla ani termíny, které z kontextu neznáš – raději řekni, že to ověříš.",
       store === "Centrála" ? `Stav jeho prodejny:\n${storeContext()}` : "",
@@ -21380,8 +21404,8 @@ function Game() {
       const short = t.traineeFrom.replace("Prodejna ", "");
       if (more > 0 && !chance(more <= 3 ? 0.8 : more <= 7 ? 0.55 : 0.3)) {
         officeMail(t.traineeFrom, `Prodloužení zaučení – ${t.name}`, `Ahoj, o ${more} ${czPlural(more, "den", "dny", "dní")} navíc to nepůjde, ${t.name.split(" ")[0]} nám chybí na směnách. Zkus to prosím stihnout v domluveném termínu, případně kratší prodloužení.`);
-        addEvent("◎", "red", `${short} nesouhlasí s prodloužením`, `${t.name} · chtěl(a) jsi +${more} ${czPlural(more, "den", "dny", "dní")}`);
-        return setNotice(`${short} nesouhlasí, aby ${t.name} zůstal(a) o ${more} ${czPlural(more, "den", "dny", "dní")} déle. Zkus kratší prodloužení.`);
+        addEvent("◎", "red", `${storeWho(t.traineeFrom)} nesouhlasí s prodloužením`, `${t.name} · chtěl(a) jsi +${more} ${czPlural(more, "den", "dny", "dní")}`);
+        return setNotice(`${storeWho(t.traineeFrom)} nesouhlasí, aby ${t.name} zůstal(a) o ${more} ${czPlural(more, "den", "dny", "dní")} déle. Zkus kratší prodloužení.`);
       }
       const gd = Array.from({ length: ONBOARDING_DAYS + extra }, (_, i) => ob.startDay + i);
       setStaff((list) => list.map((e) => (e.id === traineeId && e.onboarding ? { ...e, guestDays: gd, onboarding: { ...e.onboarding, extraDays: extra || undefined } } : e)));
@@ -21602,6 +21626,7 @@ function Game() {
       `Nepřítomní: ${away.map((e) => `${e.name} – ${e.status.toLowerCase()}${e.status === "Nemoc" && e.sickUntil ? ` do ${dateOf(e.sickUntil)}` : ""}`).join(", ") || "nikdo"}.`,
       `Podané výpovědi a ukončované poměry: ${employees.filter((e) => e.resign?.state === "Podaná").map((e) => `${e.name} (${e.resign!.fire ? "poměr ukončuje Matyáš" : "odchází sám/sama"}, poslední den ${dateOf(e.resign!.lastDay)}, důvod: ${e.resign!.reason})`).join(", ") || "žádné"}.`,
       `Schválené dovolené v příštích 7 dnech: ${leaves.filter((l) => l.state === "Schváleno" && l.to >= day && l.from <= day + 7).map((l) => `${nm(l.employeeId)} ${dateOf(l.from)}–${dateOf(l.to)}`).join(", ") || "žádné"}. Čekající žádosti o volno: ${leaves.filter((l) => l.state === "Čeká").length}.`,
+      `Manažeři okolních prodejen: ${Object.keys(STORE_KM).map(storeWho).join(", ")}.`,
       `Prošlé v regálu: ${names(products.filter((p) => levelOf(p, day) === "expired"))}. Došlo: ${names(products.filter((p) => levelOf(p, day) === "out"))}. Dochází: ${names(products.filter((p) => levelOf(p, day) === "low"))}. Končí dnes/zítra: ${names(products.filter((p) => levelOf(p, day) === "soon"))}.`,
       `Zlevněné zboží: ${products.filter((p) => p.discount).map((p) => `${p.name} −${discPct(p)} %`).slice(0, 8).join(", ") || "nic"}.`,
       `Na cestě (objednáno): ${products.filter((p) => p.ordered > 0).map((p) => `${p.name} ${p.ordered} ks`).slice(0, 8).join(", ") || "nic"}.`,
@@ -24259,7 +24284,7 @@ function Game() {
   /* --- Simulace po každé herní hodině --- */
   /* --- Kancelář: papírování --- */
   const officeMail = (from: string, subject: string, body: string, priority: Priority = "Normální") =>
-    setMails((l) => [{ ...newMail(crypto.randomUUID(), from, subject, "Provozní problém", stamp, priority, "Nový", body), needsAction: false }, ...l]);
+    setMails((l) => [{ ...newMail(crypto.randomUUID(), from, subject, "Provozní problém", stamp, priority, "Nový", body + mgrSign(from)), needsAction: false }, ...l]);
   const leaderChat = (cid: string, text: string) => {
     setChats((c) => ({ ...c, [cid]: [...(c[cid] ?? []), { id: crypto.randomUUID(), from: "them" as const, text, stamp, ms: Date.now() + devOffset() }].slice(-300) }));
     setChatList((l) => (l.includes(cid) ? l : [cid, ...l]));
@@ -24356,8 +24381,8 @@ function Game() {
       chat.push({ me: false, text: `Ahoj, bohužel – ${reason}.` }, { me: true, text: "Dobře, nevadí, zkusím jinde. Díky." });
       const trNo: Transfer = { id: crypto.randomUUID(), day, time: clock, store, productId, name: p.name, qty, askQty: qty, state: "Zamítnuto", askAbs: absHour, answerAbs: absHour, reason, chat };
       setOffice((o) => ({ ...o, transfers: [...(o.transfers ?? []), trNo].slice(-60) }));
-      addEvent("⇄", "red", `Převod zamítnut: ${p.name}`, `${short} – ${reason}`);
-      setNotice(`${short}: ${reason}. Zkus jinou prodejnu.`);
+      addEvent("⇄", "red", `Převod zamítnut: ${p.name}`, `${storeWho(store)} – ${reason}`);
+      setNotice(`${storeWho(store)}: ${reason}. Zkus jinou prodejnu.`);
       return;
     }
     const give = qty <= 5 || chance(0.7) ? qty : Math.max(1, Math.round(qty * (0.4 + Math.random() * 0.5)));
@@ -24375,8 +24400,8 @@ function Game() {
     pushTx("Výdaj", "Doprava", 250, `Převod ${p.name} z ${short}`);
     setCash((c) => c - 250);
     officeMail(store, `Převod zboží – ${p.name}`, `Ahoj, posíláme ${give} ks ${p.name}${give !== qty ? ` (víc dát nemůžeme, chtěli jste ${qty})` : ""}. Auto u vás bude kolem ${pad(arr % 24)}:00.`);
-    addEvent("⇄", "green", `Převod schválen: ${p.name}`, `${give} ks z ${short}, dorazí kolem ${pad(arr % 24)}:00`);
-    setNotice(`${short} pošle ${give}${give !== qty ? ` z ${qty}` : ""} ks – dorazí kolem ${pad(arr % 24)}:00.`);
+    addEvent("⇄", "green", `Převod schválen: ${p.name}`, `${give} ks – ${storeWho(store)}, dorazí kolem ${pad(arr % 24)}:00`);
+    setNotice(`${storeWho(store)} pošle ${give}${give !== qty ? ` z ${qty}` : ""} ks – dorazí kolem ${pad(arr % 24)}:00.`);
   };
   const repriceLabels = (id: string) => {
     const r = (office.reprices ?? []).find((x) => x.id === id);
@@ -24471,7 +24496,7 @@ function Game() {
         const okT = chance(tr.qty > 40 ? 0.45 : 0.75);
         const short = tr.store.replace("Prodejna ", "");
         if (!okT) {
-          const reason = pick(["sami toho máme málo", "nemáme dnes volné auto", "čekáme na vlastní závoz", "vedoucí není na směně, zkuste zítra"]);
+          const reason = pick(["sami toho máme málo", "nemáme dnes volné auto", "čekáme na vlastní závoz", "máme teď málo lidí, zkuste zítra"]);
           officeMail(tr.store, `Převod zboží – ${tr.name}`, `Ahoj, ${tr.qty} ks ${tr.name} vám teď poslat nemůžeme – ${reason}. Zkuste jinou prodejnu.`);
           addEvent("⇄", "red", `Převod zamítnut: ${tr.name}`, `${short} – ${reason}`);
           return { ...tr, state: "Zamítnuto" as const, reason };
@@ -25883,7 +25908,7 @@ function Game() {
       [
         { key: "z20", label: "Zlevnit o 20 %" },
         { key: "z40", label: "Zlevnit o 40 %", hint: "Prodá se rychleji, ale s menší marží" },
-        { key: "move", label: `Nabídnout ${q} ks prodejně ${regionShort(csStore)}`, hint: "Odpoví do pár hodin" },
+        { key: "move", label: `Nabídnout ${q} ks prodejně ${storeWho(csStore)}`, hint: "Odpoví do pár hodin" },
         { key: "nechat", label: "Nechat do konce akce" },
       ],
       { key: `prop-${it.id}`, pid: it.id, run: r.key, until: r.until, q, auto: "nechat" },
@@ -26200,7 +26225,7 @@ function Game() {
         if (key === "z20") mgDiscount(pid, 20);
         if (key === "z40") mgDiscount(pid, 40);
         if (key === "move") mgMove(pid, csStore, num("q"));
-        const txt = ({ z20: "Zlevněno o 20 %.", z40: "Zlevněno o 40 %.", move: `Nabídka ${num("q")} ks odeslána prodejně ${regionShort(csStore)}.`, nechat: "Necháno do konce akce." } as Record<string, string>)[key] ?? "";
+        const txt = ({ z20: "Zlevněno o 20 %.", z40: "Zlevněno o 40 %.", move: `Nabídka ${num("q")} ks odeslána prodejně ${storeWho(csStore)}.`, nechat: "Necháno do konce akce." } as Record<string, string>)[key] ?? "";
         csFinish(c, key, true, 0, `${txt} Vyhodnotí se po konci akce.`, { abs: csAbs(num("until") + 1, 8), text: `${dateOf(num("until") + 1)} ráno: kolik se prodalo?` });
         break;
       }
@@ -26640,8 +26665,8 @@ function Game() {
     officeMail(r.store, `Zaučení – ${r.name}`, mine > r.days
       ? `Ahoj, ${mine} ${czPlural(mine, "den", "dny", "dní")} je na nás moc, potřebujeme ho/ji co nejdřív na směny. Co třeba ${counter}?`
       : `Ahoj, za ${mine} ${czPlural(mine, "den", "dny", "dní")} se to nenaučí, pak bychom to museli dohánět u nás. Dáme aspoň ${counter}?`);
-    addEvent("◎", "gold", `Protinávrh od ${short}`, `${r.name} · ${counter} ${czPlural(counter, "den", "dny", "dní")}`);
-    setNotice(`${short} hned odpověděl(a): ${mine} ${czPlural(mine, "den", "dny", "dní")} nejde, navrhují ${counter}. Odpověz v Lidé → Zaučení.`);
+    addEvent("◎", "gold", `Protinávrh: ${storeWho(r.store)}`, `${r.name} · ${counter} ${czPlural(counter, "den", "dny", "dní")}`);
+    setNotice(`${storeWho(r.store)} – odpověď: ${mine} ${czPlural(mine, "den", "dny", "dní")} nejde, navrhují ${counter}. Odpověz v Lidé → Zaučení.`);
     return false;
   };
   const respondExt = (id: string, n: number) => {
@@ -26708,7 +26733,7 @@ function Game() {
       setExtTrains((l) => [...l, req].slice(-80));
       const why = pick(["náš jediný trenér je na dovolené", "máme teď málo vedoucích a nikdo nestíhá zaučovat", "u vás se zaučuje nejlíp, říkal Tomáš", "nastoupili nám tři noví najednou a nestíháme"]);
       officeMail(store, `Prosba o zaučení – ${c.name}`, `Ahoj, nastoupil(a) nám nový kolega/kolegyně ${c.name} (HPP, ${(role ?? position).toLowerCase()}).${role ? " Potřeboval(a) by zaučit od někoho z vedení prodejny." : ""} Zaučit ho/ji neumíme, protože ${why}. Mohl(a) by se zaučit u vás? Navrhujeme ${days} ${czPlural(days, "den", "dny", "dní")} od ${weekdayOf(start).toLowerCase()} ${dateOf(start)}. Mzdu platíme my. Odpověz prosím v Lidé → Zaučení.`, "Vysoká");
-      addEvent("◎", "gold", `Prosba o zaučení: ${c.name}`, `${store.replace("Prodejna ", "")} · ${days} ${czPlural(days, "den", "dny", "dní")} od ${dateOf(start)}`);
+      addEvent("◎", "gold", `Prosba o zaučení: ${c.name}`, `${storeWho(store)} · ${days} ${czPlural(days, "den", "dny", "dní")} od ${dateOf(start)}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady, extTrainsReady, staffReady]);
@@ -30641,7 +30666,7 @@ function Game() {
   if (activeShifts.length && !isDone("shift")) todoItems.push({ key: "check:shift", group: "Kontroly", title: "Denní kontrola směny", detail: "Obchůzka prodejny, docházka, pokladny", urgent: false });
   if (!isDone("stock")) todoItems.push({ key: "check:stock", group: "Kontroly", title: "Denní kontrola zásob", detail: "Projít kategorie zboží", urgent: false });
   mails.filter((m) => !m.sent && !m.archived && m.status !== "Vyřešený" && m.needsAction).forEach((m) => todoItems.push({
-    key: `mail:${m.id}`, group: m.help ? "Výpomoc" : "E-maily", title: m.subject, detail: `${m.from}${m.deadline ? ` · ${m.deadline}` : ""}${m.overdue ? " · PO TERMÍNU" : ""}`, urgent: m.priority === "Urgentní" || !!m.overdue,
+    key: `mail:${m.id}`, group: m.help ? "Výpomoc" : "E-maily", title: m.subject, detail: `${mailFrom(m)}${m.deadline ? ` · ${m.deadline}` : ""}${m.overdue ? " · PO TERMÍNU" : ""}`, urgent: m.priority === "Urgentní" || !!m.overdue,
   }));
   leaves.filter((l) => l.state === "Čeká").forEach((l) => {
     const e = empById.get(l.employeeId);
