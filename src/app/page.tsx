@@ -1928,6 +1928,8 @@ const PRINT_CSS = `
 .plp-tight .ppl td div { display: inline !important; margin-left: 4px; }
 .plp-tight .ppl td.sum small { display: inline !important; margin-left: 3px; font-size: 8px !important; }
 .plp-tight .ppl td.sum { white-space: nowrap; }
+.plp-tight .ppl:not(.month) td { font-size: 9.2px; }
+.plp-tight .ppl:not(.month) td div { font-size: 8px !important; margin-left: 3px; }
 .plp-tight .ppl th:last-child { width: 19mm !important; }
 .plp-tight .ppl td.who { white-space: normal; }
 .plp-tight .ppl td.who small { display: inline !important; margin-left: 4px !important; font-size: 8px !important; }
@@ -2275,8 +2277,8 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
                           hours += memberHours(sh, m);
                           return (
                             <td key={d} className={d === day ? "today" : ""}>
-                              <span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span> {hasOwnTime(m) ? <b>{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</b> : `${sh.start}–${sh.end}`}
-                              <div style={{ fontSize: 8.5, color: "#4b5563" }}>{isBaker(e, m) ? bakerWord(e) : posMeta(m.position).short}{marks(e, m, d, true) ? `\u00a0· ${marks(e, m, d, true)}`.replace("· ", "·\u00a0") : ""}</div>
+                              <span style={{ whiteSpace: "nowrap" }}><span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span>{" "}{hasOwnTime(m) ? <b>{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</b> : `${sh.start}–${sh.end}`}</span>
+                              {" "}<div style={{ fontSize: 8.5, color: "#4b5563", whiteSpace: "nowrap" }}>{isBaker(e, m) ? bakerWord(e) : posMeta(m.position).short}{marks(e, m, d, true) ? ` · ${marks(e, m, d, true)}` : ""}</div>
                             </td>
                           );
                         }
