@@ -53,6 +53,7 @@ export type MapState = {
   scoDays?: Record<string, Record<string, ScoAgg>>; // Doběh na SCO po dnech a lidech (klíč "" = nikdo nepřišel)
   scoLog?: ScoDone[]; // posledních pár vyřešených problémů
   beer?: number; // pás na prázdné lahve od piva – zaplnění v % (pekař je skládá do přepravek)
+  pucky?: number; // kolik pucek je na prodejně a funguje (Zboží → Vybavení); bez údaje 1, 0 = jen mop
   battery: number; water: number; // pucka: baterie a špinavá voda v %
   bottles: number; // zaplnění vaku ve výkupu lahví v %
   mat: number; // rohož ve vestibulu – jak je mokrá / špinavá (0–100)
@@ -187,6 +188,9 @@ export const isMapState = (x: unknown): boolean => {
 };
 
 /* ---------- Logika (volá i page.tsx) ---------- */
+// Pucka jde použít: je tu, je nabitá, má čistou vodu a není na ní víc lidí, než kolik je pucek.
+const puckaCan = (s: MapState, jobs: MapJob[]) =>
+  s.battery >= 15 && s.water < 90 && !jobs.some((j) => j.kind === "charge") && jobs.filter((j) => j.tool === "pucka").length < (s.pucky ?? 1);
 
 const uid = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Math.random()).slice(2));
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -322,7 +326,7 @@ export function mapAutoJobs(s: MapState, workers: MapWorker[], busyIds: string[]
   const all = () => [...s.jobs, ...out];
   const has = (pred: (j: MapJob) => boolean) => all().some(pred);
   // Pucka: vybitou dá automaticky nabíjet (na to nikoho nepotřebuje).
-  if (s.battery < 15 && !has((j) => j.kind === "charge" || j.tool === "pucka")) {
+  if (s.battery < 15 && s.pucky !== 0 && !has((j) => j.kind === "charge" || j.tool === "pucka")) {
     out.push({ id: uid(), kind: "charge", target: "pucka", employeeId: "", startMs: now, durationMs: 20 * MIN, auto: true });
   }
   const busy = new Set([...busyIds, ...s.jobs.map((j) => j.employeeId)]);
@@ -343,7 +347,7 @@ export function mapAutoJobs(s: MapState, workers: MapWorker[], busyIds: string[]
   };
   const add = (kind: MapJobKind, target: string, w: MapWorker, mins: number, tool?: "pucka" | "mop") =>
     out.push({ id: uid(), kind, target, employeeId: w.id, startMs: now, durationMs: mins * MIN, tool, auto: true });
-  const puckaFree = () => s.battery >= 15 && s.water < 90 && !has((j) => j.kind === "charge" || j.tool === "pucka");
+  const puckaFree = () => puckaCan(s, all());
 
   // 1) samoobsluha: dobíhá Attendant – i když zrovna doplňuje nebo uklízí (práci na chvilku nechá a pak se vrátí).
   //    Když má pauzu, není na směně nebo už jednu hlášku řeší, jde kdokoli volný. Limit je 30 s od pípnutí.
@@ -400,7 +404,7 @@ export function mapAutoJobs(s: MapState, workers: MapWorker[], busyIds: string[]
   if ((s.carts ?? 0) >= OUT_LIMIT.carts && !has((j) => j.kind === "carts")) { const w = outdoor(); if (w) add("carts", "parkoviste", w, 5); }
   if ((s.bins ?? 0) >= OUT_LIMIT.bins && !has((j) => j.kind === "bins")) { const w = outdoor(); if (w) add("bins", "kose", w, 4); }
   // 6) plná špinavá voda v pucce
-  if (s.water >= 90 && !has((j) => j.kind === "empty" || j.tool === "pucka")) { const w = take(false); if (w) add("empty", "pucka", w, 2); }
+  if (s.water >= 90 && s.pucky !== 0 && !has((j) => j.kind === "empty" || j.tool === "pucka")) { const w = take(false); if (w) add("empty", "pucka", w, 2); }
   return out;
 }
 
@@ -414,7 +418,7 @@ export function mapFinishJobs(s: MapState, ids: string[], day = 0): MapState {
   done.forEach((j) => {
     if (j.kind === "clean") {
       next = { ...next, dirt: next.dirt.filter((d) => d.id !== j.target) };
-      if (j.tool === "pucka") next = { ...next, battery: clamp(next.battery - 12, 0, 100), water: clamp(next.water + 15, 0, 100) };
+      if (j.tool === "pucka") next = { ...next, battery: clamp(next.battery - 12 / Math.max(1, next.pucky ?? 1), 0, 100), water: clamp(next.water + 15 / Math.max(1, next.pucky ?? 1), 0, 100) };
     } else if (j.kind === "empty") next = { ...next, water: 0 };
     else if (j.kind === "charge") next = { ...next, battery: 100 };
     else if (j.kind === "bottles") next = j.target === "pas" ? { ...next, beer: 0 } : { ...next, bottles: 0 };
@@ -845,7 +849,7 @@ export default function StoreMap(props: StoreMapProps) {
   // Pás na lahve od piva (v Tomře); když ho prodejna nemá, ukazuje se u výkupu.
   const beltId = layout.fixtures.find((f) => f.kind === "vykup" && /pás/i.test(f.name))?.id ?? firstVykup;
   const firstPaleta = layout.fixtures.find((f) => f.kind === "paleta")?.id;
-  const puckaReady = layout.fixtures.some((f) => f.kind === "pucka") && state.battery >= 15 && state.water < 90 && !charging && !state.jobs.some((j) => j.tool === "pucka");
+  const puckaReady = layout.fixtures.some((f) => f.kind === "pucka") && puckaCan(state, state.jobs);
 
   /* --- značky nad vybavením --- */
   const markerInfo = (f: MapFixture): Mark3D | null => {
@@ -857,6 +861,7 @@ export default function StoreMap(props: StoreMapProps) {
     if (f.kind === "vykup" && f.id !== firstVykup) return null;
     if (f.kind === "vykup" && state.bottles >= 85) return ({ tone: state.bottles >= 100 ? "red" : "amber", text: state.bottles >= 100 ? "Plný vak" : `${Math.round(state.bottles)} %` });
     if (f.kind === "pucka") {
+      if (state.pucky === 0) return ({ tone: "red", text: "🔧 pucka není" });
       if (charging) return ({ tone: "blue", text: "🔋 nabíjí" });
       if (state.battery < 15 || state.water >= 90) return ({ tone: "amber", text: state.battery < 15 ? "🔋 vybitá" : "plná voda" });
     }
@@ -1043,7 +1048,7 @@ export default function StoreMap(props: StoreMapProps) {
         <Chip tone={props.auto ? "green" : "amber"} text={props.auto ? "Automatika: lidé řeší sami" : "Automatika vypnutá"} />
         <Chip tone={dirtN >= 4 ? "red" : dirtN ? "amber" : "green"} text={dirtN ? `Špína na podlaze: ${dirtN}` : "Podlaha čistá"} />
         {(props.bakeMess?.length ?? 0) > 0 && <Chip tone={props.bakeMess!.some((x) => x.tongs || x.hours >= 1) ? "red" : "amber"} text={`Pekárna: ${props.bakeMess!.length}× nepořádek`} />}
-        <Chip tone={state.battery < 15 ? "red" : "green"} text={`Pucka ${Math.round(state.battery)} %${charging ? " ⚡" : ""}`} />
+        <Chip tone={state.battery < 15 || state.pucky === 0 ? "red" : "green"} text={state.pucky === 0 ? "Pucka není – jen mop" : `Pucka ${(state.pucky ?? 1) > 1 ? `${state.pucky}× ` : ""}${Math.round(state.battery)} %${charging ? " ⚡" : ""}`} />
         <Chip tone={state.bottles >= 100 ? "red" : state.bottles >= 85 ? "amber" : "green"} text={`Výkup ${Math.round(state.bottles)} %`} />
         {state.sco.length > 0 && <Chip tone="amber" text={`Samoobsluha: ${state.sco.length}`} />}
         {(state.carts ?? 0) >= OUT_LIMIT.carts && <Chip tone={(state.carts ?? 0) >= 25 ? "red" : "amber"} text={`Vozíky venku: ${state.carts}`} />}
@@ -1241,7 +1246,7 @@ function InfoPanel(p: InfoProps) {
             <Sect title="Vytřít puckou">
               {p.puckaReady
                 ? <WorkerPick workers={p.freeWorkers} prefer={d.kind === "obaly" ? (w) => !w.cash : isBakerPos} label="Poslat" onGo={(id) => p.startJob("clean", d.id, id, info.mins, "pucka")} />
-                : <Note>Pucka teď nejde použít ({p.charging ? "nabíjí se" : state.battery < 15 ? "vybitá baterie" : state.water >= 90 ? "plná špinavá voda" : "někdo s ní už jezdí"}). Najdeš ji v Tomře.</Note>}
+                : <Note>Pucka teď nejde použít ({state.pucky === 0 ? "je rozbitá nebo v opravě – půjč si náhradu ve Zboží → Vybavení" : p.charging ? "nabíjí se" : state.battery < 15 ? "vybitá baterie" : state.water >= 90 ? "plná špinavá voda" : "někdo s ní už jezdí"}). Najdeš ji v Tomře.</Note>}
             </Sect>
             <Sect title="Vytřít mopem (pomaleji)">
               <WorkerPick workers={p.freeWorkers} prefer={d.kind === "obaly" ? (w) => !w.cash : isBakerPos} label="Poslat" onGo={(id) => p.startJob("clean", d.id, id, info.mins * 2, "mop")} />
@@ -1533,6 +1538,7 @@ function PuckaPanel({ p }: { p: InfoProps }) {
   const charge = state.jobs.find((j) => j.kind === "charge");
   const empty = state.jobs.find((j) => j.kind === "empty");
   const using = state.jobs.find((j) => j.tool === "pucka");
+  if (state.pucky === 0) return <Sect title="Pucka"><Note>Pucka je rozbitá nebo v opravě, vytírá se jen mopem. Opravu a půjčení náhrady najdeš ve Zboží → Vybavení.</Note></Sect>;
   return (
     <Sect title="Pucka">
       <div style={{ fontSize: 13, color: "#344054" }}>Baterie <strong>{Math.round(state.battery)} %</strong> · špinavá voda <strong>{Math.round(state.water)} %</strong></div>

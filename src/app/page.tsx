@@ -21,6 +21,8 @@ import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMa
 import type { HaccpRec } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker, ScoAgg, CloseKey } from "./StoreMap";
 import { OsyPage, EMPTY_OSY, OSA_AXES, OSA_INFO, OSA_RETURN, isOsy, osaBuild, osaStaff, osyMorning, osySeed, osaSales, osaPlaceMap, osaCatOf, trosoFactor } from "./osy";
+import { GearPage, gearOf, gearTrucks, gearTick, gearShift, gearWear, gearCharge, gearRoom, gearCount, gearCovered, gearEffective, gearBroken, gearSummary } from "./vybaveni";
+import type { GearState, GearUi } from "./vybaveni";
 import type { OsaAxis, OsaLevels, OsaOut, OsaTag, OsyCal, OsyState } from "./osy";
 import { coReadMany, coAppendAction } from "./lucie/sync";
 import { coDiffPlans, coApplyItem, coPatchOf, coPatchApply, coPatchText, CO_SKIP, CO_LABELS } from "./cohrac";
@@ -8892,7 +8894,12 @@ const withInbound = (p: Product, list: Inbound[]): Product => ({
   ...p, inbound: list, ordered: list.reduce((n, x) => n + x.qty, 0), orderAt: list.length ? Math.min(...list.map((x) => x.at)) : null,
 });
 // Kapacita skladu pro položku (čerstvé s krátkou trvanlivostí mají míň místa).
-const whCap = (p: Product) => (p.shelfLife <= 7 && !isBake(p) ? p.max * 2 : p.max * 3);
+// Půjčený chladicí přívěs / skladový kontejner (Zboží → Vybavení) přidá místo ve skladu.
+let WH_ROOM = { cold: 1, dry: 1 };
+const syncRoom = (g: GearState) => { WH_ROOM = gearRoom(g); };
+const whCap = (p: Product) => (isBake(p) || p.category === "TIKO" ? p.max * 3
+  : p.shelfLife <= 7 ? Math.floor(p.max * 2 * WH_ROOM.cold)
+  : Math.floor(p.max * 3 * (p.category === "MOPRO" || p.category === "MASO" || p.category === "Ovoce a zelenina" ? WH_ROOM.cold : WH_ROOM.dry)));
 // Objednává se po baleních / kartonech.
 const packOf = (p: Product) => (p.max >= 150 ? 50 : p.max >= 60 ? 12 : p.max >= 24 ? 6 : 4);
 // Skutečný prodej po dnech (posledních 14 dní, z pokladen) – nastavuje ho Home. Klíč = herní den, hodnota = kusy podle zboží.
@@ -10518,7 +10525,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
         </div>
         {job ? (
           <div style={{ marginTop: 8, fontSize: 12.5, color: "#1d4ed8" }}>
-            {ui.nameOf(job.employeeId)} veze · {PAL_TRUCKS.find((t) => t.id === job.truckId)?.name} · hotovo asi v {new Date(job.startMs + job.durationMs).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}
+            {ui.nameOf(job.employeeId)} veze · {trucksOf(pal).find((t) => t.id === job.truckId)?.name} · hotovo asi v {new Date(job.startMs + job.durationMs).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}
             <div style={{ height: 5, borderRadius: 5, background: "#e0eaff", marginTop: 4 }}><div style={{ width: `${pct}%`, height: 5, borderRadius: 5, background: "#2563eb" }} /></div>
           </div>
         ) : (
@@ -10529,7 +10536,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
             </select>
             <select value={truck[pl.id] ?? ""} onChange={(e) => setTruck((t) => ({ ...t, [pl.id]: e.target.value }))} style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #d0d5dd" }}>
               <option value="">paleťák: vybere se sám</option>
-              {PAL_TRUCKS.map((t) => {
+              {trucksOf(pal).filter((t) => t.ready).map((t) => {
                 const b = pal.battery?.[t.id] ?? 100;
                 const ok = truckFree(pal, t.id) && truckFits(t, pl, products, b);
                 return <option key={t.id} value={t.id} disabled={!ok}>{t.name}{t.kind === "elektrický" ? ` (${Math.round(b)} %)` : ""}{!truckFree(pal, t.id) ? " – jede" : !ok ? " – nejde" : ""}</option>;
@@ -10561,13 +10568,13 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
           <p>Závoz přijede na paletách: MOPRO a maso do kilcky, troso (suché zboží namíchané dohromady), vody a ovoce a zelenina do skladu. TIKO jde rovnou do mrazáku. Paletu rozveze člověk s paleťákem – co se vejde, jde do regálu, zbytek na aptzas (max. {APTZAS_MAX}). Aptzas se odpoledne proveze znovu a zbytek se večer zadá přes Zebru do regálu aptzasu. Doplňování po kusech bere nejdřív z aptzasu. Když nikoho neurčíš, lidé si palety berou sami (ráno 5–10 h, aptzasy 13–17 h).</p>
         </div></div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {PAL_TRUCKS.map((t) => {
+          {trucksOf(pal).map((t) => {
             const j = pal.jobs.find((x) => x.truckId === t.id);
             const b = pal.battery?.[t.id] ?? 100;
             return (
               <div key={t.id} style={{ border: "1px solid #e4e7ec", borderRadius: 10, padding: "6px 10px", fontSize: 12, background: j ? "#f5f8ff" : "#fff", minWidth: 150 }}>
                 <strong style={{ display: "block", fontSize: 12.5 }}>{t.kind === "elektrický" ? "⚡" : "🛒"} {t.name}</strong>
-                <span style={{ color: j ? "#1d4ed8" : "#067647" }}>{j ? `jede – ${ui.nameOf(j.employeeId).split(" ")[0]}` : "volný"}</span>
+                <span style={{ color: j ? "#1d4ed8" : t.ready ? "#067647" : "#b42318" }}>{j ? `jede – ${ui.nameOf(j.employeeId).split(" ")[0]}` : t.ready ? "volný" : "mimo provoz (viz Vybavení)"}</span>
                 {t.kind === "elektrický" && <span style={{ color: b < PAL_BATT_MIN ? "#b42318" : "#667085" }}> · baterie {Math.round(b)} %</span>}
                 {t.kind === "malý" && <span style={{ color: "#667085" }}> · do {PAL_SMALL_MAX} kartonů, ne vody</span>}
               </div>
@@ -10968,7 +10975,8 @@ function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS
 }
 
 // Seznam toho, co lidé doplnili sami, když jsi nebyl(a) přihlášen(a) – odklikáš to.
-function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+  gearUi?: GearUi;
   order: OrderBits;
   ovenSlotsN?: number;
   ovenList?: { id: string; name: string; broken: boolean; fixAt?: number; fixBy?: string; fault?: string }[];
@@ -11000,7 +11008,7 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
   const [cat, setCat] = useState<Category | "Vše">("Vše");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"Vše" | "Problémy" | "Expirace" | Level>("Problémy"); // výchozí pohled: jen to, co je potřeba řešit
-  const [view, setView] = useState<"stock" | "bake" | "order" | "wo" | "incoming" | "pallets">("stock");
+  const [view, setView] = useState<"stock" | "bake" | "order" | "wo" | "incoming" | "pallets" | "gear">("stock");
   // Všechny objednávky na cestě, seřazené podle toho, kdy dorazí.
   const incoming = products.flatMap((p) => inboundOf(p).map((x, i) => ({ key: `${p.id}-${i}`, p, ...x }))).sort((a, b) => a.at - b.at || a.p.name.localeCompare(b.p.name, "cs"));
   const nearList = products.filter((p) => p.warehouse > 0 && !tasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p)));
@@ -11042,6 +11050,9 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
         <button className={`speed-button ${view === "order" ? "selected" : ""}`} onClick={() => setView("order")}>
           ▤ Objednávka zboží{order.proposals.some((x) => x.state === "Čeká" && x.day === day) ? ` · ${order.proposals.filter((x) => x.state === "Čeká" && x.day === day).length} návrh` : ""}{Object.keys(order.draft).length ? ` · 🛒 ${Object.keys(order.draft).length}` : ""}{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
         </button>
+        {gearUi && <button className={`speed-button ${view === "gear" ? "selected" : ""}`} onClick={() => setView("gear")}>
+          🔧 Vybavení{gearBroken(gearUi.gear).length ? ` · ! ${gearBroken(gearUi.gear).length}` : ""}{gearUi.gear.orders.length ? ` · 🚚 ${gearUi.gear.orders.length}` : ""}
+        </button>}
         <button className={`speed-button ${view === "incoming" ? "selected" : ""}`} onClick={() => setView("incoming")}>
           🚚 Objednáno · na cestě{incoming.length ? ` (${incoming.length})` : ""}
         </button>
@@ -11049,6 +11060,7 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
           ✕ Odpisy{woList.some((w) => w.day === day) ? ` · dnes ${woList.filter((w) => w.day === day).length}` : ""}
         </button>
       </div>
+      {view === "gear" && gearUi && <GearPage ui={gearUi} day={day} absHour={absHour} cash={cash} />}
       {view === "stock" && nearList.length > 0 && (
         <div className="add-row" style={{ marginTop: 12, alignItems: "center", background: nearList.length ? "#fffbeb" : "#f0fdf4", borderRadius: 12, padding: "10px 14px" }}>
           <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
@@ -11091,7 +11103,7 @@ function StockPage({ ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBa
           })}
         </div>
       )}
-      {view === "pallets" && palUi ? <PalletPanel ui={palUi} products={products} day={day} dateOf={dateOf} /> : view === "incoming" ? null : view === "bake" ? (
+      {view === "pallets" && palUi ? <PalletPanel ui={palUi} products={products} day={day} dateOf={dateOf} /> : view === "incoming" || view === "gear" ? null : view === "bake" ? (
         <>
           {(() => {
             const bag = products.find((p) => p.id === PEC_BAG_ID);
@@ -16889,21 +16901,15 @@ type Pallet = {
 };
 type RackEntry = { id: string; productId: string; qty: number; booked: number; day: number; by: string }; // qty = skutečně, booked = zadáno v systému
 type PalTruckKind = "velký" | "malý" | "elektrický";
-const PAL_TRUCKS: { id: string; name: string; kind: PalTruckKind }[] = [
-  { id: "pt1", name: "Paleťák velký 1", kind: "velký" },
-  { id: "pt2", name: "Paleťák velký 2", kind: "velký" },
-  { id: "pt3", name: "Paleťák velký 3", kind: "velký" },
-  { id: "pt4", name: "Paleťák malý", kind: "malý" },
-  { id: "pe1", name: "Elektrický paleťák 1", kind: "elektrický" },
-  { id: "pe2", name: "Elektrický paleťák 2", kind: "elektrický" },
-];
+// Paleťáky jsou ve Vybavení (vybaveni.tsx): jdou koupit, půjčit i poslat na opravu. ready = je tu a funguje.
+const trucksOf = (s: PalState) => gearTrucks(gearOf(s));
 const PAL_SMALL_MAX = 24; // malý paleťák uveze jen menší a lehkou paletu (kartony)
 const PAL_BATT_USE = 15, PAL_BATT_MIN = 20, PAL_BATT_CHARGE = 20; // % baterie elektrického paleťáku
 type PalJob = { id: string; palletId: string; employeeId: string; truckId: string; startMs: number; durationMs: number };
 type PalDiff = { id: string; productId: string; name: string; booked: number; real: number; day: number; how: string };
 // Kontrola aptzasu (zadání do regálu nebo přepočet): sedí / nesedí – ukáže se jako oznámení ve hře i v Zebře.
 type PalCheck = { id: string; day: number; at: number; by: string; what: string; total: number; ok: boolean; bad: { name: string; booked: number; counted: number }[] };
-type PalState = { pallets: Pallet[]; rack: RackEntry[]; jobs: PalJob[]; battery?: Record<string, number>; diffs?: PalDiff[]; seq?: Record<string, number>; checks?: PalCheck[]; wh?: Record<string, number> }; // wh = poslední známý stav skladu u zboží, které je na aptzasu
+type PalState = { pallets: Pallet[]; rack: RackEntry[]; jobs: PalJob[]; battery?: Record<string, number>; diffs?: PalDiff[]; seq?: Record<string, number>; checks?: PalCheck[]; wh?: Record<string, number>; gear?: GearState }; // gear = vybavení (paleťáky, pucka…), wh = poslední známý stav skladu u zboží, které je na aptzasu
 const EMPTY_PAL: PalState = { pallets: [], rack: [], jobs: [] };
 const palOf = (o: { pal?: PalState }): PalState => ({ ...EMPTY_PAL, ...(o.pal ?? {}) });
 const cartonsOf = (p: Product | undefined, qty: number) => (p ? Math.ceil(qty / packOf(p)) : Math.ceil(qty / 6));
@@ -16919,7 +16925,7 @@ const truckFits = (t: { kind: PalTruckKind }, pl: Pallet, prods: Product[], batt
   t.kind === "malý" ? !palHeavy(pl) && palCartons(pl, prods) <= PAL_SMALL_MAX : t.kind === "elektrický" ? batt >= PAL_BATT_MIN : true;
 const truckFree = (s: PalState, id: string) => !s.jobs.some((j) => j.truckId === id);
 const bestTruck = (s: PalState, pl: Pallet, prods: Product[]) => {
-  const ok = PAL_TRUCKS.filter((t) => truckFree(s, t.id) && truckFits(t, pl, prods, s.battery?.[t.id] ?? 100));
+  const ok = trucksOf(s).filter((t) => t.ready && truckFree(s, t.id) && truckFits(t, pl, prods, s.battery?.[t.id] ?? 100));
   // Těžké vody a velké palety přednostně na elektrický, malé na malý, jinak velký ruční.
   const c = palCartons(pl, prods);
   const order: PalTruckKind[] = palHeavy(pl) || c > 45 ? ["elektrický", "velký", "malý"] : c <= PAL_SMALL_MAX ? ["malý", "velký", "elektrický"] : ["velký", "elektrický", "malý"];
@@ -17169,8 +17175,9 @@ const palUnload = (pl: Pallet, prods: Product[], day: number): { prods: Product[
 // Dokončení rozvozu palety (volá se v reálném čase i v hodinovém kroku simulace).
 const palFinish = (s: PalState, job: PalJob, prods: Product[], day: number, who: string) => {
   const pl = s.pallets.find((x) => x.id === job.palletId);
-  const tr = PAL_TRUCKS.find((t) => t.id === job.truckId);
+  const tr = trucksOf(s).find((t) => t.id === job.truckId);
   let st: PalState = { ...s, jobs: s.jobs.filter((j) => j.id !== job.id) };
+  if (tr) st = { ...st, gear: gearWear(gearOf(st), tr.id, tr.kind === "elektrický" ? 1.4 : 1) }; // používáním se opotřebí
   if (tr?.kind === "elektrický") st = { ...st, battery: { ...(st.battery ?? {}), [tr.id]: Math.max(0, (st.battery?.[tr.id] ?? 100) - PAL_BATT_USE) } };
   if (!pl) return { s: st, prods, moved: 0, left: 0, rack: 0, pl };
   const u = palUnload(pl, prods, day);
@@ -21640,6 +21647,7 @@ function Game() {
       `Na cestě (objednáno): ${products.filter((p) => p.ordered > 0).map((p) => `${p.name} ${p.ordered} ks`).slice(0, 8).join(", ") || "nic"}.`,
       `Zavřené dny v příštích 14 dnech (nic se neprodá, závozy nejedou, objednává se o to méně): ${closedText(closedDaysIn(day, day + 14)) || "žádné"}.`,
       `Porouchané vybavení: ${equipment.filter((e) => e.broken).map((e) => `${e.name}${e.fixAt != null ? ` (opravuje ${e.fixBy})` : ""}`).join(", ") || "nic, vše funguje"}.`,
+      `Paleťáky, pucka a technika: ${gearSummary(gearOf(palOf(ops))).join(", ") || "vše funguje a je na prodejně"}. Půjčené: ${gearOf(palOf(ops)).units.filter((u) => u.loan).map((u) => `${u.name}, vrací se ${hourLabel(u.loan?.backAt ?? 0, day)}`).join("; ") || "nic"}.`,
       `Dnes zatím: tržby ${money(today.revenue)}, zákazníků ${today.customers}, odpisy ${money(today.writeOffs)}. Zůstatek na účtu ${money(cash)}.`,
     ].join("\n");
   };
@@ -22622,6 +22630,7 @@ function Game() {
     // Co nefunguje / co se rozbilo.
     const broke: string[] = [];
     equipment.filter((q) => q.broken).forEach((q) => broke.push(`${q.name}${q.fault ? ` – ${q.fault}` : ""}${q.fixAt != null ? ` (oprava už běží${q.fixBy ? `, ${q.fixBy}` : ""})` : " – nikdo to zatím neopravuje, je potřeba zavolat servis"}`));
+    gearSummary(gearOf(palOf(ops))).forEach((q) => broke.push(q));
     uniq(log.filter((x) => /^(Porucha|Závada)|nefunguje|porouch/i.test(x.title) && !equipment.some((q) => q.broken && x.title.includes(q.name))).map((x) => noMoney(x.title))).forEach((t) => broke.push(`${t} (během směny)`));
     uniq(log.filter((x) => new RegExp(`opraven|${TECH.first} opravuje|Objednán servis`, "i").test(x.title)).map((x) => x.title)).forEach((t) => done.push(t.toLowerCase()));
     // Co má udělat ranní směna.
@@ -23309,6 +23318,31 @@ function Game() {
   // Pekárna: ruční úklid – pošle člověka s pekárnou / čerstvostí na směně, jinak to uklidíš sám.
   /* --- Palety a aptzas --- */
   const palState = palOf(ops);
+  const gear = gearOf(palState);
+  syncRoom(gear);
+  // Vybavení: nákup, opravy a půjčky (jezdí ranním závozem).
+  const gearUi: GearUi = {
+    gear, inUse: new Set(palState.jobs.map((j) => j.truckId)), equipment,
+    stores: Object.keys(STORE_KM).map((id) => ({ id, who: storeWho(id) })),
+    cal: { next: nextDelivery, open: openArrival }, when: (abs) => hourLabel(abs, day),
+    change: (fn) => setOps((o) => { const q = palOf(o); return { ...o, pal: { ...q, gear: fn(gearOf(q)) } }; }),
+    pay: (amount, category, note) => {
+      pushTx(amount < 0 ? "Příjem" : "Výdaj", category, Math.abs(amount), note);
+      setCash((c) => c - amount);
+      setToday((a) => (amount < 0 ? { ...a, income: a.income - amount } : { ...a, extra: a.extra + amount }));
+    },
+    say: (icon, title, text) => { addEvent(icon, "gold", title, text); setNotice(`${title}. ${text}.`); },
+    onService: (id) => callService(id),
+    // Menší věc (pokladna, tiskárna, váha) do dílny závozem: polovina ceny servisu, ale zpátky až dalším závozem.
+    onWorkshop: (id) => {
+      const e = equipment.find((x) => x.id === id);
+      if (!e || !e.broken || e.fixAt != null) return;
+      const cost = Math.round(EQUIP_INFO[e.kind].service / 2), back = openArrival(nextDelivery(absHour) + 24);
+      setEquipment((list) => list.map((x) => (x.id === id ? { ...x, fixAt: back, fixBy: "Dílna" } : x)));
+      gearUi.pay(cost, "Servis a opravy", `Dílna: ${e.name} – ${e.fault ?? "porucha"}`);
+      gearUi.say("🔧", `Do dílny: ${e.name}`, `${money(cost)} · zpátky závozem ${hourLabel(back, day)}`);
+    },
+  };
   const palPeople = workShifts.flatMap((sh) => sh.members).filter((m, i, a) => dutyIds.has(m.employeeId) && a.findIndex((x) => x.employeeId === m.employeeId) === i)
     .map((m) => ({ id: m.employeeId, name: nameOf(m.employeeId), position: m.position, busy: palState.jobs.some((j) => j.employeeId === m.employeeId) || stockTasks.some((t) => t.employeeId === m.employeeId) || sessions.some((t) => t.employeeId === m.employeeId) }));
   // Poslat někoho rozvézt paletu. Bez paleťáku vybere hra nejlepší volný.
@@ -23319,7 +23353,7 @@ function Game() {
     if (!pl) return fail("Tahle paleta už není.");
     if (ps.jobs.some((j) => j.palletId === palletId)) return fail(`${palName(pl)} už někdo veze.`);
     if (ps.jobs.some((j) => j.employeeId === empId)) return fail(`${nameOf(empId)} už veze jinou paletu.`);
-    const tr = truckId ? PAL_TRUCKS.find((t) => t.id === truckId) : bestTruck(ps, pl, products);
+    const tr = truckId ? trucksOf(ps).find((t) => t.ready && t.id === truckId) : bestTruck(ps, pl, products);
     if (!tr) return fail("Žádný vhodný paleťák není volný (malý uveze jen menší lehkou paletu, elektrický musí být nabitý).");
     if (!truckFree(ps, tr.id)) return fail(`${tr.name} teď používá ${nameOf(ps.jobs.find((j) => j.truckId === tr.id)?.employeeId ?? "")}.`);
     if (!truckFits(tr, pl, products, ps.battery?.[tr.id] ?? 100)) return fail(tr.kind === "malý" ? `${palName(pl)} je na malý paleťák moc velká nebo těžká.` : `${tr.name} je vybitý – nabíjí se.`);
@@ -27007,6 +27041,11 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapStateReady]);
   // Úkoly z mapy (vytírání, výkup lahví, samoobsluha, přejímka…) doběhnou i když mapa není otevřená.
+  // Kolik pucek je teď na prodejně a funguje (0 = vytírá se jen mopem).
+  const puckyN = gearCount(gearOf(palOf(ops)), "pucka");
+  useEffect(() => {
+    if (mapStateReady && opsReady) setMapState((s) => ((s.pucky ?? 1) === puckyN ? s : { ...s, pucky: puckyN }));
+  }, [puckyN, mapStateReady, opsReady, setMapState]);
   const mapLive = useRef(mapState);
   mapLive.current = mapState;
   const nameOfRef = useRef(nameOf);
@@ -28526,6 +28565,7 @@ function Game() {
       if (t <= quietUntil) {
         // Klidový režim: zmrazit termíny o hodinu, o půlnoci posunout trvanlivost a dny o den.
         quietHours++;
+        if (O.pal?.gear) O = { ...O, pal: { ...O.pal, gear: gearShift(O.pal.gear) } };
         prods = prods.map((p) => (inboundOf(p).length ? withInbound(p, inboundOf(p).map((x) => ({ ...x, at: x.at + 1 }))) : p));
         tasks = tasks.map((x) => ({ ...x, doneAt: x.doneAt + 1, startMs: (x.startMs ?? 0) + 3600000 }));
         sessList = sessList.map((x) => ({ ...x, startMs: x.startMs + 3600000 }));
@@ -28610,6 +28650,21 @@ function Game() {
         }));
       }
 
+      // Vybavení: závoz přiveze nové a půjčené věci, odveze na opravu a zpátky; poruchy paleťáků a pucky.
+      {
+        const ps = palOf(O);
+        const ld = duty.find(({ x }) => isLeadPos(x.position))?.x;
+        const r = gearTick(gearOf(ps), t, { cal: { next: nextDelivery, open: openArrival }, inUse: new Set(ps.jobs.map((j) => j.truckId)), lead: ld ? byId.get(ld.employeeId)?.name : undefined, closed: isClosedDay(d) });
+        O = { ...O, pal: { ...ps, gear: r.g } };
+        syncRoom(r.g);
+        r.ev.forEach((e) => ev(e.icon, e.tone, e.title, e.text, t));
+        r.pay.forEach((x) => {
+          money_ -= x.amount;
+          acc = { ...acc, extra: acc.extra + x.amount };
+          tx(dh, "Výdaj", x.category, x.amount, x.note, `${pad(h)}:00`);
+        });
+      }
+
       // Prodej zboží (otevřeno 7–21). Tržby závisí na tom, jestli jsou obsazené směny.
       // Vybavení: dokončené opravy, nové poruchy, Martin sám opraví, co umí, a kažení zboží v nefunkčním chlazení.
       eqList = eqList.map((e) => {
@@ -28634,7 +28689,7 @@ function Game() {
           ev("⚙", "gold", `${TECH.first} opravuje: ${fixMe.name}`, fixMe.fault ?? "", t);
         }
       }
-      eqList.filter((e) => e.broken && (e.kind === "chlazení" || e.kind === "mrazák") && e.category && e.since != null && (t - e.since) % 4 === 3).forEach((e) => {
+      eqList.filter((e) => e.broken && (e.kind === "chlazení" || e.kind === "mrazák") && e.category && e.since != null && (t - e.since) % 4 === 3 && !gearCovered(gearOf(palOf(O)), eqList).has(e.id)).forEach((e) => {
         // Každé 4 hodiny bez chlazení se zboží v regálu zkrátí trvanlivost o den.
         prods = prods.map((p) => (p.category === e.category && p.shelf > 0 && p.shelfLife <= 30 ? { ...p, expires: p.expires - 1 } : p));
       });
@@ -28642,7 +28697,8 @@ function Game() {
       const sea = seasonOf(dh);
       if (isOpenHour(h) && seasonOpenAt(sea, h)) {
         const tb = trainSalesBoost(duty.map(({ x }) => x), cur.trainings, res);
-        const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqList) * tb.all;
+        const eqEff = gearEffective(gearOf(palOf(O)), eqList); // porouchané, které zastoupí půjčená náhrada, nevadí
+        const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqEff) * tb.all;
         // Nápor: víc zákazníků obslouží jen víc lidí. Bez posily se část poptávky ztratí ve frontách.
         const seaDemand = sea?.demand ?? 1;
         const rushCov = coverageOf(shiftsNow.flatMap((s) => s.members), team, sumNeeds(shiftsNow));
@@ -28671,7 +28727,7 @@ function Game() {
           // Množstevní sleva: slevu využije asi 70 % kusů, ale kupuje se po víc kusech.
           const multi = !p.discount && p.multi ? p.multi : undefined;
           const pct = multi ? Math.round(multi.pct * 0.7) : discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * (multi ? discBoost(multi.pct) * 1.15 : discBoost(pct)) * factor * remodelF * equipCatFactor(eqList, pCat) * (CATEGORIES.find((c) => c.name === pCat)?.fresh ? tb.fresh : 1) * seasonCat(sea, pCat) * extDemand(dh, pCat) * Math.min(rushCap, queueCap)) * (p.osa ? osaSales(p, OS, dh, osaPm) : promoFactor(p, dh) * (p.promo ? trosoFactor(OS, dh) : 1)) * tagSale(tagOf(labelsNext, p)) * ideaFactor(cur.ideas, dh, h, p);
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * (multi ? discBoost(multi.pct) * 1.15 : discBoost(pct)) * factor * remodelF * equipCatFactor(eqEff, pCat) * (CATEGORIES.find((c) => c.name === pCat)?.fresh ? tb.fresh : 1) * seasonCat(sea, pCat) * extDemand(dh, pCat) * Math.min(rushCap, queueCap)) * (p.osa ? osaSales(p, OS, dh, osaPm) : promoFactor(p, dh) * (p.promo ? trosoFactor(OS, dh) : 1)) * tagSale(tagOf(labelsNext, p)) * ideaFactor(cur.ideas, dh, h, p);
           // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
           const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
@@ -28886,7 +28942,7 @@ function Game() {
         });
         // b) baterie elektrických paleťáků se nabíjí, když nejedou
         const batt = { ...(ps.battery ?? {}) };
-        PAL_TRUCKS.filter((x) => x.kind === "elektrický" && truckFree(ps, x.id)).forEach((x) => { batt[x.id] = Math.min(100, (batt[x.id] ?? 100) + PAL_BATT_CHARGE); });
+        trucksOf(ps).filter((x) => x.kind === "elektrický" && x.ready && truckFree(ps, x.id)).forEach((x) => { batt[x.id] = Math.min(100, (batt[x.id] ?? 100) + gearCharge(gearOf(ps), PAL_BATT_CHARGE)); });
         ps = { ...ps, battery: batt };
         // c) lidé si sami berou palety: ráno nové (5–10 h, nejdřív chlazené), odpoledne aptzasy (13–17 h)
         const morning = h >= 5 && h <= 10, afternoon = h >= 13 && h <= 17;
@@ -31564,7 +31620,7 @@ function Game() {
                   onBuildRack={buildSaleRack} onOpenMap={() => setActivePage("Obchod")} />
                 </>
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage ovenSlotsN={ovenSlots(equipment)} ovenList={equipment.filter((e) => e.kind === "pec")} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
+                <StockPage gearUi={gearUi} ovenSlotsN={ovenSlots(equipment)} ovenList={equipment.filter((e) => e.kind === "pec")} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
                   onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, stock: stockActions, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}
