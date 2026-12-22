@@ -299,7 +299,7 @@ export const CO_LABELS: Record<string, string> = {
   "employees-v5": "Zaměstnanci", "stock-v1": "Zboží", "leaves-v1": "Dovolené", "leave-rules-v1": "Pravidla dovolených", "candidates-v1": "Nábor a uchazeči",
   "trainings-v1": "Školení", "training-sessions-v1": "Školení", "equipment-v1": "Vybavení a servis", "order-draft-v1": "Objednávka zboží", "order-props-v1": "Návrhy objednávek",
   "mail-v1": "E-maily", "office-v1": "Kancelář", "mgmt-v1": "Řízení", "ops-v1": "Provoz", "papers-v1": "Dokumenty", "store-layout-v1": "Rozložení prodejny",
-  "store-map-v1": "Mapa prodejny", "auto-v1": "Nastavení", "loans-v1": "Výpomoc", "att-fixes-v1": "Korektury docházky", "payrolls-v1": "Výplaty",
+  "store-map-v1": "Mapa prodejny", "auto-v1": "Nastavení", "loans-v1": "Výpomoc", "tym-v1": "Dění v týmu", "att-fixes-v1": "Korektury docházky", "payrolls-v1": "Výplaty",
   "interviews-v1": "Pohovory", "people-v1": "Rozhovory", "shop-v1": "Prodejna", "fun-v1": "Výzvy", "minigames-v1": "Minihry", "remodel-v1": "Přestavba",
   "bake-plan-v1": "Plán pečení", "writeoffs-v1": "Odpisy", "career-v1": "Kariéra", "reports-v1": "Reporty", "costs-v1": "Náklady", "stock-tasks-v1": "Úkoly ke zboží",
   "restock-pal-v1": "Palety", "new-goods-v1": "Nové zboží", "trainer-apps-v1": "Trenéři", "training-results-v1": "Výsledky školení", "report-reqs-v1": "Reporty",

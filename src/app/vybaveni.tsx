@@ -14,9 +14,12 @@ export type GearUnit = {
   fixes?: number; // kolikrát už byl v opravě (po každé opravě je o něco horší)
   repair?: { pickAt: number; backAt: number; cost: number; out?: boolean }; // out = už odjel do dílny
   loan?: { from: string; backAt: number; perDay: number };
+  lent?: { to: string; pickAt: number; backAt: number; out?: boolean }; // půjčené okolní prodejně
 };
 export type GearOrder = { id: string; type: "nákup" | "půjčka"; kind: GearKind; at: number; cost: number; from?: string; days?: number };
-export type GearState = { units: GearUnit[]; orders: GearOrder[]; log: { at: number; text: string }[]; auto?: boolean; seq?: number };
+// Okolní prodejna si chce půjčit od nás (odpovědět jde do 22:00).
+export type GearAsk = { id: string; store: string; kind: GearKind; days: number; until: number };
+export type GearState = { asks?: GearAsk[]; trust?: Record<string, number>;  units: GearUnit[]; orders: GearOrder[]; log: { at: number; text: string }[]; auto?: boolean; seq?: number };
 // Pevné vybavení prodejny (pokladny, chlazení…) – vede ho page.tsx, tady jen náhrady a levnější oprava v dílně.
 type FixedEq = { id: string; name: string; kind: string; category?: string; broken: boolean; fixAt?: number; fixBy?: string; fault?: string; since?: number };
 
@@ -56,7 +59,7 @@ const GEAR_START: GearState = { units: START, orders: [], log: [] };
 export const gearOf = (o: { gear?: GearState }): GearState => o.gear ?? GEAR_START;
 
 /* ---------- Co z toho plyne pro prodejnu ---------- */
-const isHere = (u: GearUnit) => !u.broken && !u.repair?.out;
+const isHere = (u: GearUnit) => !u.broken && !u.repair?.out && !u.lent?.out;
 export const gearCount = (g: GearState, k: GearKind) => g.units.filter((u) => u.kind === k && isHere(u)).length;
 export type Truck = { id: string; name: string; kind: TruckKind; ready: boolean };
 // Všechny paleťáky; ready = je na prodejně a funguje.
@@ -93,18 +96,27 @@ const note = (g: GearState, at: number, text: string): GearState => ({ ...g, log
 
 export const gearSendFix = (g: GearState, id: string, abs: number, cal: GearCal): GearState => {
   const u = g.units.find((x) => x.id === id);
-  if (!u || u.repair || u.loan || !GEAR_INFO[u.kind].fix) return g;
+  if (!u || u.repair || u.loan || u.lent || !GEAR_INFO[u.kind].fix) return g;
   const pickAt = cal.next(abs);
   const repair = { pickAt, backAt: cal.open(pickAt + (GEAR_INFO[u.kind].fixDays ?? 2) * 24), cost: fixCost(u) };
   return { ...g, units: g.units.map((x) => (x.id === id ? { ...x, repair } : x)) };
 };
+// Půjčit sousedům: ráno to odveze závoz a za domluvené dny zase přiveze. Kdo pomůže, tomu pak spíš půjčí i oni.
+export const gearLend = (g: GearState, askId: string, unitId: string, abs: number, cal: GearCal): GearState => {
+  const a = (g.asks ?? []).find((x) => x.id === askId);
+  if (!a) return g;
+  const pickAt = cal.next(abs);
+  return { ...g, asks: g.asks?.filter((x) => x.id !== askId), units: g.units.map((u) => (u.id === unitId ? { ...u, lent: { to: a.store, pickAt, backAt: cal.open(pickAt + a.days * 24) } } : u)) };
+};
+export const lendable = (g: GearState, k: GearKind) => g.units.filter((u) => u.kind === k && isHere(u) && !u.loan && !u.repair && !u.lent);
+const sName = (s: string) => s.replace("Prodejna ", "");
 export const gearOrder = (g: GearState, o: Omit<GearOrder, "id" | "at">, abs: number, cal: GearCal): GearState =>
   ({ ...g, orders: [...g.orders, { ...o, id: gid(), at: cal.next(abs) }] });
 
 export type GearEv = { icon: string; tone: "green" | "red" | "gold"; title: string; text: string };
 export type GearPay = { category: string; amount: number; note: string };
 // Jedna herní hodina: co přivezl a odvezl závoz, co se porouchalo a co v 18:00 vyřeší vedoucí za tebe.
-export const gearTick = (g0: GearState, t: number, x: { cal: GearCal; inUse: Set<string>; lead?: string; closed?: boolean }): { g: GearState; ev: GearEv[]; pay: GearPay[] } => {
+export const gearTick = (g0: GearState, t: number, x: { cal: GearCal; inUse: Set<string>; lead?: string; closed?: boolean; stores?: string[] }): { g: GearState; ev: GearEv[]; pay: GearPay[] } => {
   let g = g0;
   const ev: GearEv[] = [], pay: GearPay[] = [];
   const h = t % 24;
@@ -132,6 +144,23 @@ export const gearTick = (g0: GearState, t: number, x: { cal: GearCal; inUse: Set
       const r = { ...u.repair, out: true };
       g = note({ ...g, units: g.units.map((y) => (y.id === u.id ? { ...y, repair: r } : y)) }, t, `Odjelo na opravu: ${u.name}`);
       ev.push({ icon: "🔧", tone: "gold", title: `Odjelo na opravu: ${u.name}`, text: "Vzal to ranní závoz do dílny" });
+    } else if (u.lent && !u.lent.out && u.lent.pickAt <= t && !x.inUse.has(u.id)) {
+      const to = u.lent.to;
+      if (u.broken) { // mezitím se rozbilo – nikam nejede
+        g = { ...g, units: g.units.map((y) => (y.id === u.id ? { ...y, lent: undefined } : y)) };
+        ev.push({ icon: "⚠", tone: "red", title: `${sName(to)} nic nedostane: ${u.name}`, text: "Mezitím se to rozbilo, závoz to neodvezl" });
+      } else {
+        const lent = { ...u.lent, out: true };
+        g = note({ ...g, trust: { ...(g.trust ?? {}), [to]: Math.min(4, (g.trust?.[to] ?? 0) + 1) }, units: g.units.map((y) => (y.id === u.id ? { ...y, lent } : y)) }, t, `Půjčeno (${sName(to)}): ${u.name}`);
+        ev.push({ icon: "↗", tone: "gold", title: `Odjelo půjčené: ${u.name}`, text: `${sName(to)} ti to nezapomene, příště spíš půjčí i oni` });
+      }
+    } else if (u.lent?.out && u.lent.backAt <= t) {
+      const to = u.lent.to, bad = Math.random() < (u.cond < 50 ? 0.3 : 0.12), honest = Math.random() < 0.7;
+      const cond = Math.max(5, u.cond - 4), fix = fixCost({ ...u, broken: true });
+      g = note({ ...g, units: g.units.map((y) => (y.id === u.id ? { ...y, lent: undefined, cond, ...(bad ? { broken: true, fault: info.faults?.[0] ?? "nefunguje", since: t } : {}) } : y)) }, t, `Zpátky od prodejny ${sName(to)}: ${u.name}${bad ? " (rozbité)" : ""}`);
+      if (bad && honest) pay.push({ category: "Servis a opravy", amount: -fix, note: `${sName(to)} zaplatili opravu: ${u.name}` });
+      ev.push(bad ? { icon: "⚠", tone: "red", title: `Vrátilo se rozbité: ${u.name}`, text: honest ? `${sName(to)} se omluvili a opravu zaplatili (${kc(fix)}). Pošli to do dílny.` : `${sName(to)} tvrdí, že jim to takhle přijelo. Opravu platíš ty.` }
+        : { icon: "↩", tone: "green", title: `Zpátky od prodejny ${sName(to)}: ${u.name}`, text: "Vrátilo se v pořádku" });
     } else if (u.loan && u.loan.backAt <= t && !x.inUse.has(u.id)) {
       if (u.broken && info.fix) pay.push({ category: "Servis a opravy", amount: info.fix, note: `Rozbité půjčené vybavení: ${u.name}` });
       g = note({ ...g, units: g.units.filter((y) => y.id !== u.id) }, t, `Vráceno: ${u.name}`);
@@ -139,6 +168,16 @@ export const gearTick = (g0: GearState, t: number, x: { cal: GearCal; inUse: Set
     }
   });
   if (x.closed) return { g, ev, pay };
+  // Sousedé: nabídka propadne ve 22:00, nová přijde jednou za pár dní.
+  if (g.asks?.some((a) => a.until <= t)) g = { ...g, asks: g.asks.filter((a) => a.until > t) };
+  if (h >= 8 && h <= 17 && x.stores?.length && !g.asks?.length && !g.units.some((u) => u.lent) && Math.random() < 0.035) {
+    const kinds = KINDS.filter((k) => GEAR_INFO[k].stores && lendable(g, k).length);
+    if (kinds.length) {
+      const kind = kinds[Math.floor(Math.random() * kinds.length)], store = x.stores[Math.floor(Math.random() * x.stores.length)], days = 1 + Math.floor(Math.random() * 3);
+      g = { ...g, asks: [{ id: gid(), store, kind, days, until: t - h + 22 }] };
+      ev.push({ icon: "✉", tone: "gold", title: `${sName(store)} si chce půjčit: ${GEAR_INFO[kind].name}`, text: `Na ${daysText(days)}. Odpověz do 22:00 (Zboží → Vybavení)` });
+    }
+  }
   // 5) opotřebení pucky a poruchy (jen když se zrovna nepoužívá)
   if (h >= 7 && h <= 21) {
     g = { ...g, units: g.units.map((u) => {
@@ -169,11 +208,13 @@ export const gearTick = (g0: GearState, t: number, x: { cal: GearCal; inUse: Set
 // Klidový režim (zmrazené termíny): všechno se posune o hodinu.
 export const gearShift = (g: GearState): GearState => ({
   ...g, orders: g.orders.map((o) => ({ ...o, at: o.at + 1 })),
-  units: g.units.map((u) => ({ ...u, ...(u.repair ? { repair: { ...u.repair, pickAt: u.repair.pickAt + 1, backAt: u.repair.backAt + 1 } } : {}), ...(u.loan ? { loan: { ...u.loan, backAt: u.loan.backAt + 1 } } : {}) })),
+  units: g.units.map((u) => ({ ...u, ...(u.repair ? { repair: { ...u.repair, pickAt: u.repair.pickAt + 1, backAt: u.repair.backAt + 1 } } : {}), ...(u.loan ? { loan: { ...u.loan, backAt: u.loan.backAt + 1 } } : {}), ...(u.lent ? { lent: { ...u.lent, pickAt: u.lent.pickAt + 1, backAt: u.lent.backAt + 1 } } : {}) })),
+  ...(g.asks ? { asks: g.asks.map((a) => ({ ...a, until: a.until + 1 })) } : {}),
 });
 // Krátký přehled do reportů a pro kolegy na WhatsAppu.
 export const gearSummary = (g: GearState): string[] => [
   ...g.units.filter((u) => u.broken && !u.repair?.out).map((u) => `${u.name} – ${u.fault ?? "nefunguje"}${u.repair ? " (ráno jede na opravu)" : ""}`),
+  ...g.units.filter((u) => u.lent?.out).map((u) => `${u.name} je půjčený (${sName(u.lent?.to ?? "")})`),
   ...g.units.filter((u) => u.repair?.out).map((u) => `${u.name} je v opravě`),
 ];
 
@@ -181,9 +222,9 @@ export const gearSummary = (g: GearState): string[] => [
 // Odpověď je pro daný den pevná (nejde klikat dokola, dokud neřeknou ano).
 const hash = (s: string) => { let n = 2166136261; for (let i = 0; i < s.length; i++) n = Math.imul(n ^ s.charCodeAt(i), 16777619); n ^= n >>> 13; n = Math.imul(n, 1540483477); return (n ^ (n >>> 15)) >>> 0; };
 const NO_TEXT = ["Bohužel, máme to zrovna v opravě.", "Teď ne, zítra nám jede velký závoz a potřebujeme to sami.", "Máme jen jeden kus a bez něj bychom to nedali, promiň.", "Už jsme to půjčili jinam, zkus to zítra."];
-export const storeAnswer = (store: string, kind: GearKind, day: number) => {
+export const storeAnswer = (store: string, kind: GearKind, day: number, trust = 0) => {
   const n = hash(`${store}|${kind}|${day}`);
-  return n % 100 < 55 ? { ok: true as const, days: 1 + (Math.floor(n / 100) % 3) } : { ok: false as const, text: NO_TEXT[Math.floor(n / 100) % NO_TEXT.length] };
+  return n % 100 < Math.min(95, 55 + trust * 12) ? { ok: true as const, days: 1 + (Math.floor(n / 100) % 3) + (trust >= 2 ? 2 : 0) } : { ok: false as const, text: NO_TEXT[Math.floor(n / 100) % NO_TEXT.length] };
 };
 
 /* ---------- Obrazovka ---------- */
@@ -242,7 +283,7 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
 
   const unit = (u: GearUnit) => {
     const info = GEAR_INFO[u.kind], r = u.repair, c = Math.round(u.cond);
-    const st = r?.out ? pillOf("V opravě", "#eff4ff", "#1d4ed8") : u.broken ? pillOf("Nefunguje", "#fef3f2", "#b42318") : ui.inUse.has(u.id) ? pillOf("Používá se", "#eff4ff", "#1d4ed8") : pillOf("V pořádku", "#ecfdf3", "#067647");
+    const st = u.lent?.out ? pillOf("Půjčené pryč", "#fff4e5", "#b54708") : r?.out ? pillOf("V opravě", "#eff4ff", "#1d4ed8") : u.broken ? pillOf("Nefunguje", "#fef3f2", "#b42318") : ui.inUse.has(u.id) ? pillOf("Používá se", "#eff4ff", "#1d4ed8") : pillOf("V pořádku", "#ecfdf3", "#067647");
     return (
       <div key={u.id} style={{ ...box, borderColor: u.broken && !r ? "#fda29b" : u.loan ? "#fedf89" : "#e4e7ec" }}>
         <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
@@ -257,9 +298,11 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
         )}
         {u.broken && u.fault && !r?.out && <div style={{ fontSize: 13, color: "#b42318", marginTop: 6 }}>{u.fault}</div>}
         {r && <div style={{ ...small, marginTop: 6 }}>{r.out ? `Vrátí se závozem ${ui.when(r.backAt)}` : `Odveze závoz ${ui.when(r.pickAt)}, zpátky ${ui.when(r.backAt)}${u.broken ? "" : " · do té doby jde používat"}`} · {kc(r.cost)}</div>}
+        {u.lent && <div style={{ ...small, marginTop: 6 }}>{sName(u.lent.to)} · {u.lent.out ? "" : `odveze závoz ${ui.when(u.lent.pickAt)}, `}zpátky {ui.when(u.lent.backAt)}</div>}
+        {u.lent && !u.lent.out && <div style={row}><button className="speed-button" onClick={() => ui.change((g) => ({ ...g, units: g.units.map((x) => (x.id === u.id ? { ...x, lent: undefined } : x)) }))}>Rozmyslel jsem si to</button></div>}
         {u.loan && <div style={{ ...small, marginTop: 6 }}>Zpátky odjede závozem <strong>{ui.when(u.loan.backAt)}</strong></div>}
         <div style={row}>
-          {info.fix != null && !u.loan && !r && (u.broken || u.cond < 90) && (
+          {info.fix != null && !u.loan && !u.lent && !r && (u.broken || u.cond < 90) && (
             <button className={u.broken ? "start-button" : "speed-button"} onClick={() => {
               ui.change((g) => gearSendFix(g, u.id, absHour, ui.cal));
               ui.say("🔧", `Na opravu: ${u.name}`, `Odveze závoz ${ui.when(T)} · ${kc(fixCost(u))} se platí po opravě`);
@@ -291,7 +334,7 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
   const central = from === GEAR_CENTRAL;
   const store = ui.stores.find((s) => s.id === from);
   const ask = `${from}|${kind}|${day}`;
-  const ans = !central && asked === ask ? storeAnswer(from, kind, day) : null;
+  const ans = !central && asked === ask ? storeAnswer(from, kind, day, gear.trust?.[from] ?? 0) : null;
   const lendDays = ans?.ok ? Math.min(days, ans.days) : days;
   const cost = (info.loan ?? 0) * days;
 
@@ -308,6 +351,20 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
       </div>
 
       {tab === "mame" && <>
+        {(gear.asks ?? []).map((a) => {
+          const list = [...lendable(gear, a.kind)].sort((x, y) => y.cond - x.cond), it = GEAR_INFO[a.kind];
+          return (
+            <div key={a.id} className="panel subpage-panel">
+              <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>✉ {ui.stores.find((s) => s.id === a.store)?.who ?? sName(a.store)} si chce půjčit: {it.name.toLowerCase()}</h2>
+                <p>„Ahoj, nemáte to na {daysText(a.days)} volné? Nám to vypadlo.“ Odvezl by to závoz {ui.when(T)}, zpátky {ui.when(ui.cal.open(T + a.days * 24))}. Odpověz do 22:00. Když pomůžeš, příště spíš půjčí i oni.</p></div></div>
+              {list.length < 2 && <p style={{ fontSize: 13, color: "#b54708", margin: "0 0 8px" }}>{list.length ? "Máš to jen jednou, na tu dobu budeš bez toho." : "Teď nemáš žádný volný kus."}</p>}
+              <div style={{ ...row, marginTop: 0 }}>
+                {list.map((u) => <button key={u.id} className="start-button" onClick={() => { ui.change((g) => gearLend(g, a.id, u.id, absHour, ui.cal)); ui.say("↗", `Půjčíš: ${u.name}`, `${sName(a.store)} · odveze závoz ${ui.when(T)}`); }}>Půjčit {u.name} ({Math.round(u.cond)} %)</button>)}
+                <button className="skip-button" onClick={() => ui.change((g) => ({ ...g, asks: g.asks?.filter((x) => x.id !== a.id) }))}>Teď ne</button>
+              </div>
+            </div>
+          );
+        })}
         {gear.orders.length > 0 && (
           <div className="panel subpage-panel">
             <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>🚚 Na cestě</h2></div></div>
