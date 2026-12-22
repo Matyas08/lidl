@@ -17214,6 +17214,32 @@ const palFinish = (s: PalState, job: PalJob, prods: Product[], day: number, who:
   else if (u.left.length) st = { ...st, pallets: [...st.pallets, { ...pl, items: u.left, pm: true }] };
   return { s: st, prods: u.prods, moved: u.moved, left: u.left.reduce((n, x) => n + x.qty, 0), rack, pl };
 };
+/* ---------- Noční závoz ---------- */
+// Když je na směně „Noční příjem“ parta, přijede ve 22:00 (nebo hned, jak je na směně) zvláštní závoz s trvanlivým zbožím.
+// Parta ho rozveze, co se nevejde, zadá do regálu aptzasu, doplní prázdná místa, uklidí a vedoucí napíše jen manažerovi.
+type NightLog = { day: number; at: number; ids: string[]; items: PalItem[]; pallets: number; qty: number; cost: number; fill: number; missing: string[]; done?: boolean };
+const isNightRecv = (s: Shift) => /^noční příjem/i.test(s.name.trim()) && !s.inventory && !s.adj?.off;
+const NIGHT_LIFE = 30; // nejkratší trvanlivost (dny), která nočním závozem jezdí
+const NIGHT_CARTONS = 170; // kolik kartonů kamion nejvýš přiveze (asi 3–4 palety)
+// Co přiveze: nejdřív to, čeho je v prodejně na nejmíň dní. Jen po kartonech a jen co se vejde do skladu.
+const nightLoad = (prods: Product[], day: number, budget: number): PalItem[] => {
+  const out: PalItem[] = [];
+  let room = NIGHT_CARTONS, left = budget;
+  prods
+    .filter((p) => { const k = palKindOf(p.category); return (k === "TROSO" || k === "VODY") && p.shelfLife >= NIGHT_LIFE && !p.promo && !p.osa && !p.rescue; })
+    .map((p) => { const way = inboundOf(p).reduce((n, x) => n + x.qty, 0), sale = Math.max(0.5, dailySales(p, day)); return { p, way, sale, days: (p.shelf + p.warehouse + way) / sale }; })
+    .sort((a, b) => a.days - b.days)
+    .forEach(({ p, way, sale }) => {
+      const pack = packOf(p), free = whCap(p) - p.warehouse - way;
+      const want = Math.max(p.max - p.shelf - p.warehouse - way, 0) + Math.min(p.max * 0.35, sale); // regál doplna a k tomu malá zásoba (nejvýš na den)
+      const n = Math.min(Math.ceil(want / pack), Math.floor(free / pack), 10, room, Math.floor(left / Math.max(1, orderCost(p, pack))));
+      if (n < 1) return;
+      out.push({ id: p.id, qty: n * pack });
+      room -= n;
+      left -= orderCost(p, n * pack);
+    });
+  return out;
+};
 const PAL_WORKERS = ["Krabicování / doplňování", "Skladník", "Brigádník", "Bez pozice"];
 
 /* ---------- Denní plán pečení (připravuje vedoucí pekárny) ---------- */
@@ -17439,6 +17465,7 @@ const MONTH_CLOSE_FROM = 3; // uzavřít jde poslední 3 dny měsíce (a kdykoli
 type MonthEval = { month: number; day: number; score: number; items: { label: string; pts: number; max: number; note: string }[]; reward: number; text: string };
 type TheftDay = { n: number; value: number; caught: number };
 type OpsState = {
+  night?: NightLog; // poslední noční závoz
   evals?: MonthEval[];
   theft?: Record<string, TheftDay>;
   till?: TillHour & { day: number };
@@ -26577,8 +26604,8 @@ function Game() {
       st = { ...st, nights: { ...st.nights, [String(day)]: "hotovo" } };
       if (n >= 3) {
         setOsy((o) => ({ ...o, night: day })); // osy postaví effect u akčních os (až po ranním závozu)
-        addEvent("🌙", "green", "Noční parta rozvezla palety", `${n} lidí · novou akci dávají rovnou na akční osy`);
-      } else addEvent("🌙", "red", "Noční příjem nevyšel", n ? `Jen ${n} lidi – na rozvoz a akční osy to nestačilo` : "Nikdo nebyl zapsaný – palety čekají na ranní směnu");
+        addEvent("🌙", "green", "Noční parta je hotová", `${n} ${czPlural(n, "člověk", "lidé", "lidí")} · novou akci dávají rovnou na akční osy`);
+      } else addEvent("🌙", "red", "Noční příjem nevyšel", n ? `Přišlo jen ${n} – na akční osy to nestačilo` : "Nikdo nebyl zapsaný, akci postaví směna přes den");
     }
     setShop(st);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -28775,6 +28802,7 @@ function Game() {
     const news: GameEvent[] = [];
     const woNew: WriteOffRec[] = [];
     let promoSeen = cur.promoSent;
+    const nightMsgs: { to: string; text: string; ms: number; stamp: string }[] = []; // shrnutí od vedoucího noční (jen manažerovi)
     const closeDone: CloseKey[] = []; // co odpolední uklidila před předávkou (smaže se z mapy)
     const closeXp: { pts: number; text: string }[] = [];
     const scoOff: { day: number; traffic: number; att: string | null; others: string[] }[] = []; // samoobsluha v hodinách, kdy hra nebyla otevřená
@@ -29183,6 +29211,30 @@ function Game() {
         if (exp.length) ev("⚡", "green", `Expres dorazil: ${exp.length} položek`, exp.map((x) => `${x.name} ${x.qty} ks`).join(", "), t);
       }
 
+      // Noční závoz: parta na směně „Noční příjem“ → kamion s trvanlivým zbožím ve 22:00, jinak hned, jak je na směně.
+      const nightDay = h >= 12 ? dh : dh - (h === 0 ? 0 : 1); // den, kdy noční směna začala
+      const nightSh = nightDay > 0 ? planFor(nightDay).find(isNightRecv) : undefined;
+      const nightCrew = (nightSh?.members ?? []).filter((x) => isPresent(byId.get(x.employeeId)));
+      const nightA = nightSh ? toMin(nightSh.start) : 0, nightB = nightSh ? spillEnd(nightSh.start, nightSh.end) : 0;
+      const nightMin = (t - (nightDay - 1) * 24) * 60; // minuty od půlnoci dne, kdy směna začala
+      const nightOn = !!nightSh && nightCrew.length > 0 && nightMin >= nightA && nightMin < nightB; // směna teď běží
+      if (nightOn && nightMin + 60 <= nightB && O.night?.day !== nightDay && nightCrew.some((x) => PAL_WORKERS.includes(x.position)) && !isClosedDay(nightDay)) {
+        const load = nightLoad(prods, d, Math.max(0, money_ * 0.5));
+        if (load.length) {
+          const cost = Math.round(load.reduce((n, it) => n + orderCost(prods.find((p) => p.id === it.id)!, it.qty), 0));
+          const qty = load.reduce((n, it) => n + it.qty, 0);
+          const add = new Map(load.map((it) => [it.id, it.qty]));
+          prods = prods.map((p) => (add.has(p.id) ? { ...p, warehouse: p.warehouse + (add.get(p.id) ?? 0) } : p));
+          const had = new Set(palOf(O).pallets.map((x) => x.id));
+          O = { ...O, pal: palFromDelivery(palOf(O), load, prods, nightDay + 1) };
+          const made = palOf(O).pallets.filter((x) => !had.has(x.id));
+          money_ -= cost;
+          tx(d, "Výdaj", "Objednávka zboží", cost, `Noční závoz · ${load.length} druhů, ${qty} ks`, `${pad(h)}:00`);
+          O = { ...O, night: { day: nightDay, at: t, ids: made.map((x) => x.id), items: load, pallets: made.length, qty, cost, fill: 0, missing: [] } };
+          ev("🌙", "green", `Přijel noční závoz: ${made.length} ${czPlural(made.length, "paleta", "palety", "palet")}`, `${load.length} druhů trvanlivého zboží, ${qty} ks za ${money(cost)} · rozváží noční parta`, t);
+        } else O = { ...O, night: { day: nightDay, at: t, ids: [], items: [], pallets: 0, qty: 0, cost: 0, fill: 0, missing: [] } };
+      }
+
       // Palety a aptzas: dokončené rozvozy, ranní a odpolední rozvoz (lidé si palety berou sami), večer zadání aptzasů do regálu.
       {
         let ps = palOf(O);
@@ -29203,12 +29255,12 @@ function Game() {
         ps = { ...ps, battery: batt };
         // c) lidé si sami berou palety: ráno nové (5–10 h, nejdřív chlazené), odpoledne aptzasy (13–17 h)
         const morning = h >= 5 && h <= 10, afternoon = h >= 13 && h <= 17;
-        if ((morning || afternoon) && S.mapAuto !== false && !sea?.closed) {
+        if ((morning || afternoon || nightOn) && (nightOn || S.mapAuto !== false) && (nightOn || !sea?.closed)) {
           const busyIds = new Set([...tasks.map((x) => x.employeeId), ...ps.jobs.map((j) => j.employeeId), ...mapLive.current.jobs.map((j) => j.employeeId), ...sessList.map((q) => q.employeeId)]);
-          const free = duty.map(({ x }) => x).filter((x) => PAL_WORKERS.includes(x.position) && !busyIds.has(x.employeeId) && !atTill.has(x.employeeId));
+          const free = (nightOn ? nightCrew : duty.map(({ x }) => x)).filter((x) => PAL_WORKERS.includes(x.position) && !busyIds.has(x.employeeId) && (nightOn || !atTill.has(x.employeeId)));
           const rank = (pl: Pallet) => (pl.kind === "MOPRO" || pl.kind === "MASO" ? 0 : pl.kind === "OZ" ? 1 : pl.kind === "TROSO" ? 2 : 3);
           const todo = ps.pallets
-            .filter((pl) => !ps.jobs.some((j) => j.palletId === pl.id) && (morning ? pl.stage === "nová" || palColdRest(pl) : pl.stage === "aptzas" && !pl.pm))
+            .filter((pl) => !ps.jobs.some((j) => j.palletId === pl.id) && (nightOn ? pl.stage === "nová" : morning ? pl.stage === "nová" || palColdRest(pl) : pl.stage === "aptzas" && !pl.pm))
             .sort((a, b) => rank(a) - rank(b) || a.no - b.no);
           todo.forEach((pl) => {
             const w = free.shift();
@@ -29250,6 +29302,61 @@ function Game() {
             ev("▣", unsent.length ? "red" : "gold", `Aptzas zadán do regálu: ${rest.length} ${czPlural(rest.length, "paleta", "palety", "palet")}`,
               `${ze?.name ?? "Směna"} zadal(a) přes Zebru${unsent.length ? ` · ${unsent.length} palet se vůbec nerozvezlo!` : ""}${wrong && chance(0.35) ? " · něco se možná špatně spočítalo – uvidíš při doplňování" : ""}`, t);
           }
+        }
+        // f) noční parta: kdo zrovna neveze paletu, doplňuje ze skladu prázdná místa; na konci zadá aptzas, uklidí a vedoucí napíše manažerovi
+        if (nightSh && O.night?.day === nightDay && !O.night.done && nightCrew.length) {
+          let log: NightLog = O.night;
+          const onPal = new Set(ps.pallets.filter((pl) => pl.stage === "nová").flatMap((pl) => pl.items.map((it) => it.id)));
+          const driving = new Set(ps.jobs.map((j) => j.employeeId));
+          const hands = nightCrew.filter((x) => PAL_WORKERS.includes(x.position) && !driving.has(x.employeeId));
+          const last = nightMin + 60 > nightB; // poslední celá hodina směny
+          if (nightMin > nightA) {
+            let can = hands.length * 6;
+            prods = prods.map((p) => {
+              if (can <= 0 || isBake(p) || p.rescue || isPyro(p) || p.warehouse <= 0 || onPal.has(p.id) || p.shelf >= p.max * 0.7 || p.expires < d) return p;
+              if (tasks.some((x) => x.productId === p.id)) return p;
+              const q = Math.min(p.warehouse, p.max - p.shelf);
+              if (q <= 0) return p;
+              can--;
+              log = { ...log, fill: log.fill + 1 };
+              return { ...p, shelf: p.shelf + q, warehouse: p.warehouse - q, expires: p.shelf === 0 ? d + p.shelfLife : p.expires };
+            });
+          }
+          if (last) {
+            // Rozvoz, který by přesáhl konec směny, se ještě dodělá.
+            ps.jobs.filter((j) => log.ids.includes(j.palletId)).forEach((j) => {
+              const r = palFinish(ps, j, prods, d, byId.get(j.employeeId)?.name ?? "Noční");
+              ps = r.s; prods = r.prods;
+            });
+            const mine = new Set(log.items.map((it) => it.id));
+            const lead = nightCrew.find((x) => isLeadPos(x.position)) ?? nightCrew.find((x) => { const e = byId.get(x.employeeId); return !!e && canLead(e); }) ?? nightCrew[0];
+            const le = byId.get(lead.employeeId);
+            const apt = ps.pallets.filter((pl) => pl.kind === "APTZAS" && pl.stage === "aptzas" && pl.items.some((it) => mine.has(it.id)));
+            apt.forEach((pl) => { ps = palStoreAptzas(ps, pl.id, d, le?.name ?? "Noční"); });
+            const inRack = (id: string) => ps.rack.filter((r) => r.productId === id && r.day >= log.day).reduce((n, r) => n + r.qty, 0);
+            const kept = log.items.reduce((n, it) => n + Math.min(it.qty, inRack(it.id)), 0);
+            const wait = ps.pallets.filter((pl) => log.ids.includes(pl.id) && pl.stage === "nová");
+            const waitQty = wait.reduce((n, pl) => n + pl.items.reduce((m, it) => m + it.qty, 0), 0);
+            const M1 = closeDone.length ? mapCloseClean(mapLive.current, closeDone) : mapLive.current;
+            const dirty = (["podlaha", "lahve", "vestibul", "pucka"] as CloseKey[]).filter((q) => closeBad(M1, q));
+            if (dirty.length) closeDone.push(...dirty);
+            const CLEAN: Record<CloseKey, string> = { podlaha: "podlaha vytřená", lahve: "lahve seskládané", vestibul: "vestibul a koše uklizené", pucka: "pucka vylitá a nabitá" };
+            const missing = prods.filter((p) => p.shelf === 0 && p.warehouse === 0 && !isBake(p) && !p.rescue && !p.promo && !p.osa && !fromBaker(p)).map((p) => p.name);
+            log = { ...log, missing: missing.slice(0, 12), done: true };
+            const others = nightCrew.filter((x) => x.employeeId !== lead.employeeId).map((x) => byId.get(x.employeeId)?.name.split(" ")[0]).filter(Boolean);
+            const text = [
+              pick(["Ahoj, noční končí, posílám shrnutí 🌙", "Čau, máme po noční, tady je, co se udělalo 🌙", "Dobré ráno, noční je za námi, píšu ti jak to dopadlo 🌙"]),
+              log.pallets ? `📦 Závoz: ${log.pallets} ${czPlural(log.pallets, "paleta", "palety", "palet")} (${log.qty} ks trvanlivého). ${wait.length ? `Rozvezli jsme ${log.pallets - wait.length}, ${wait.length} ${czPlural(wait.length, "zbyla", "zbyly", "zbylo")} na ranní.` : "Všechno rozvezené."} Na krám šlo asi ${Math.max(0, log.qty - kept - waitQty)} ks${kept ? `, ${kept} ks je v aptzasu` : ""}.`
+                : "📦 Závoz nic nepřivezl, trvanlivého máme dost.",
+              log.fill ? `🛒 Ze skladu jsme doplnili ještě ${log.fill} ${czPlural(log.fill, "druh", "druhy", "druhů")}, co na krámě chyběly.` : "🛒 Jinak na krámě nic ze skladu doplnit nešlo.",
+              missing.length ? `❗ Nemáme vůbec: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` a dalších ${missing.length - 5}` : ""}. Chce to objednat.` : "",
+              dirty.length ? `🧹 Úklid: ${dirty.map((q) => CLEAN[q]).join(", ")}.` : "🧹 Uklízet nebylo co, bylo čisto.",
+              others.length ? `Na směně se mnou: ${others.join(", ")}.` : "",
+            ].filter(Boolean).join("\n");
+            nightMsgs.push({ to: lead.employeeId, text, ms: gameMs(d, h * 60), stamp: tStamp });
+            ev("🌙", wait.length ? "gold" : "green", "Noční směna skončila", `${le?.name ?? "Vedoucí"} ti poslal(a) shrnutí na WhatsApp`, t);
+          }
+          if (log !== O.night) O = { ...O, night: log };
         }
         O = { ...O, pal: ps };
       }
@@ -29593,7 +29700,7 @@ function Game() {
               if (crew.length && chance(pDo)) { did.push(key); return { label, ok: true }; }
               return { label, ok: false, note };
             };
-            const palNow = O.pal?.pallets ?? [];
+            const palNow = (O.pal?.pallets ?? []).filter((x) => !(O.night?.day === dh && O.night.ids.includes(x.id))); // noční závoz řeší noční parta
             const nextPromo = isPromoDay(dh + 1);
             const hc = [...(M0.haccp?.[String(dh)] ?? []), ...haccpNew.filter((x) => x.day === dh).flatMap((x) => x.recs)];
             ready = [
@@ -30609,6 +30716,7 @@ function Game() {
     if (promoSeen !== cur.promoSent) setPromoSent(promoSeen.slice(-600));
     if (Object.keys(labelFix).length) setLabels((l) => ({ ...l, ...labelFix }));
     if (closeDone.length) setMapState((x) => mapCloseClean(x, closeDone));
+    if (nightMsgs.length) setChats((c) => nightMsgs.reduce((a, m) => ({ ...a, [m.to]: [...(a[m.to] ?? []), { id: crypto.randomUUID(), from: "them" as const, text: m.text, stamp: m.stamp, ms: m.ms }].slice(-300) }), c));
     if (closeXp.length) setMgmt((o) => closeXp.reduce((a, x) => mgmtXp(a, x.pts, x.text), o));
     if (scoOff.length) setMapState((x) => scoOff.reduce((a, q) => mapScoOffline(a, q.day, q.traffic, q.att, q.others), x));
     if (haccpNew.length) setMapState((x) => haccpNew.reduce((acc2, n) => haccpAdd(acc2, n.day, n.recs), x));

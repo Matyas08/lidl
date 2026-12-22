@@ -80,7 +80,7 @@ export function ShopPage({ regulars, st, day, forecast, nights, mods, onAddNight
             <button className="start-button" onClick={() => onAcceptMod(m.id)}>Objednat montáž (dnes v noci)</button>
             <button className="skip-button" onClick={() => onRejectMod(m.id)}>Teď ne</button>
           </div>))}</div>)}
-      {sec("Noční příjem", "Před akčními dny chodí hodně palet. Noční parta je přes noc rozveze a dá novou akci na akční osy, ráno je všechno hotové.",
+      {sec("Noční příjem", "Ve 22:00 přijede závoz s trvanlivým zbožím. Noční parta ho rozveze (zbytek dá do aptzasu), doplní, co na krámě chybí, uklidí a dá novou akci na akční osy. Vedoucí ti ráno napíše, co se udělalo. Zboží se platí jako běžná objednávka.",
         nights.length ? <div style={{ display: "grid", gap: 8 }}>{nights.map((n) => (
           <div key={n.d} style={{ ...card, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
             <span style={{ fontSize: 24 }} aria-hidden="true">🌙</span>
