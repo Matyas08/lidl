@@ -1318,3 +1318,98 @@ export function OsyPage({ osy, products, day, cal, dayText, busy, onBuild, onDis
     </div>
   );
 }
+
+/* ======================= mimoradne-udalosti ======================= */
+// Mimořádné události na prodejně (výpadek proudu, planý poplach…). Když jsi ve hře, řešíš je sám.
+// Když ne, do dvou hodin je za tebe vyřeší vedoucí směny – podle předpisu, tedy bezpečně, ale dráž.
+export type CrisisKind = "proud" | "pozar" | "voda" | "karty";
+export type CrisisDone = { by: string; pick: string; text: string; cost: number; self: boolean };
+export type Crisis = { id: string; kind: CrisisKind; at: number; day: number; done?: CrisisDone };
+type CrisisOpt = { key: string; label: string; text: string; cost: number; xp: number; lead?: boolean };
+type CrisisInfo = { icon: string; name: string; text: string; opts: CrisisOpt[] };
+
+export const CRISIS_INFO: Record<CrisisKind, CrisisInfo> = {
+  proud: {
+    icon: "🔌", name: "Výpadek elektrického proudu",
+    text: "V celé prodejně zhaslo. Nejdou pokladny, pece ani chlazení a lidi stojí u kas s plnými vozíky. Co uděláš?",
+    opts: [
+      { key: "zavrit", label: "Zavřít prodejnu a jen dotočit lidi u kas", lead: true,
+        text: "Prodejna se zavřela, lidi u kas se odbavili na papír. Přišlo se o tržbu, ale nic se nezkazilo a nikdo nic neodnesl.", cost: 14000, xp: 6 },
+      { key: "hotovost", label: "Nechat otevřeno a prodávat jen za hotové",
+        text: "Prodávalo se potmě za hotové. Tržba se zachránila, ale v tom zmatku se dost zboží ztratilo a pár lidí odešlo naštvaných.", cost: 9000, xp: 2 },
+      { key: "elektrikar", label: "Hned volat elektrikáře a čekat se zavřenou prodejnou",
+        text: "Elektrikář přijel za hodinu a nahodil to. Zaplatil se výjezd mimo smlouvu, zato chlazení stálo jen chvíli.", cost: 19000, xp: 9 },
+    ],
+  },
+  pozar: {
+    icon: "🚨", name: "Planý požární poplach",
+    text: "Spustila se požární siréna. Nikde nehoří, nejspíš to naskočilo od páry z pekárny. Houká to na celou prodejnu.",
+    opts: [
+      { key: "evakuace", label: "Evakuovat podle předpisu a počkat na hasiče", lead: true,
+        text: "Evakuovalo se podle předpisu, hasiči to zkontrolovali a odjeli. Půl hodiny se neprodávalo, ale všechno proběhlo správně.", cost: 8000, xp: 10 },
+      { key: "vypnout", label: "Vypnout sirénu a prodávat dál",
+        text: "Siréna se vypnula a prodávalo se dál. Ušetřila se tržba, jenže zásah nikdo neohlásil – kdyby přišla kontrola, bude to problém.", cost: 0, xp: -8 },
+      { key: "zjistit", label: "Poslat vedoucího zjistit, co to spustilo",
+        text: "Vedoucí našel čidlo nad pecí zanesené párou, vyčistil ho a poplach vypnul. Zdrželo to jen pár minut.", cost: 2500, xp: 5 },
+    ],
+  },
+  voda: {
+    icon: "💧", name: "Prasklá voda ve skladu",
+    text: "Ve skladu praskla hadice u výlevky. Voda teče pod paletu s trvanlivým zbožím a rozlévá se k regálům.",
+    opts: [
+      { key: "odtahnout", label: "Zastavit přívod a všechno hned odtáhnout", lead: true,
+        text: "Voda se zastavila a zboží se odtáhlo včas. Promočilo se jen pár kartonů a podlaha se vytřela puckou.", cost: 6500, xp: 8 },
+      { key: "instalater", label: "Volat instalatéra, zboží neřešit",
+        text: "Instalatér to spravil, ale než dorazil, stihla voda nasáknout do spodní řady. Papírové obaly šly do odpisu.", cost: 16000, xp: 1 },
+      { key: "rano", label: "Dát pod to hadry a nechat to na ráno",
+        text: "Do rána se voda rozlezla po celém skladu. Odpis byl velký a ráno se místo práce uklízelo.", cost: 27000, xp: -6 },
+    ],
+  },
+  karty: {
+    icon: "💳", name: "Nejdou platby kartou",
+    text: "Terminály se nespojí s bankou. U kas stojí fronta a většina lidí nemá hotovost.",
+    opts: [
+      { key: "cedule", label: "Vyvěsit ceduli „jen hotovost“ a poslat lidi k bankomatu", lead: true,
+        text: "Na dveřích visela cedule a kdo měl hotovost, nakoupil. Část lidí nechala vozíky stát a odešla.", cost: 11000, xp: 5 },
+      { key: "podpora", label: "Volat na podporu a držet fronty",
+        text: "Podpora to spravila za dvacet minut. Fronty byly dlouhé a pár lidí to vzdalo, ale většina dokoupila.", cost: 5000, xp: 8 },
+      { key: "zavrit", label: "Zavřít kasy a počkat, až to naskočí",
+        text: "Kasy se zavřely a čekalo se. Nikdo se nehádal, zato se dvě hodiny neprodávalo.", cost: 21000, xp: 2 },
+    ],
+  },
+};
+const CRISIS_KINDS = Object.keys(CRISIS_INFO) as CrisisKind[];
+export const CRISIS_DEADLINE = 2; // za kolik hodin to vedoucí vyřeší za tebe
+
+// Nová událost: jen v otevírací době, když je na směně vedoucí, a ne víc než jednou za pár dní.
+export const crisisStart = (t: number, day: number): Crisis =>
+  ({ id: crypto.randomUUID(), kind: CRISIS_KINDS[Math.floor(Math.random() * CRISIS_KINDS.length)], at: t, day });
+export const crisisOpt = (c: Crisis, key: string) => CRISIS_INFO[c.kind].opts.find((o) => o.key === key);
+// Co vybere vedoucí, když to neřešíš ty: vždycky to podle předpisu.
+export const crisisLeadOpt = (c: Crisis) => CRISIS_INFO[c.kind].opts.find((o) => o.lead) ?? CRISIS_INFO[c.kind].opts[0];
+
+export function CrisisModal({ crisis, when, onPick, onLater }: { crisis: Crisis; when: string; onPick: (key: string) => void; onLater: () => void }) {
+  const info = CRISIS_INFO[crisis.kind];
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 2600, background: "rgb(8 12 20 / 62%)", display: "flex", alignItems: "center", justifyContent: "center", padding: 14 }}>
+      <div role="alertdialog" aria-label={info.name} style={{ ...card, width: "min(560px, 100%)", padding: 20, borderRadius: 18, boxShadow: "0 30px 70px rgb(0 0 0 / 35%)", maxHeight: "90vh", overflowY: "auto" }}>
+        <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 10 }}>
+          <span aria-hidden="true" style={{ fontSize: 30 }}>{info.icon}</span>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#b42318", letterSpacing: ".06em" }}>MIMOŘÁDNÁ UDÁLOST · {when}</div>
+            <div style={{ fontSize: 18, fontWeight: 800, color: "#101828" }}>{info.name}</div>
+          </div>
+        </div>
+        <p style={{ fontSize: 15, lineHeight: 1.55, color: "#101828", margin: "0 0 14px" }}>{info.text}</p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {info.opts.map((o) => (
+            <button key={o.key} onClick={() => onPick(o.key)} style={{ textAlign: "left", font: "inherit", fontSize: 14.5, fontWeight: 600, color: "#101828", background: "#fff", border: "1px solid #d0d5dd", borderRadius: 12, padding: "11px 13px", cursor: "pointer" }}>{o.label}</button>
+          ))}
+          <button onClick={onLater} style={{ textAlign: "center", font: "inherit", fontSize: 13.5, color: "#667085", background: "none", border: 0, padding: "8px 0", cursor: "pointer" }}>
+            Nechat to na vedoucího směny (vyřeší to do {CRISIS_DEADLINE} hodin podle předpisu)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

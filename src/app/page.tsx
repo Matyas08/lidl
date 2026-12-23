@@ -21,7 +21,8 @@ import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMa
 import type { HaccpRec } from "./mapa";
 import type { StoreLayout, MapState, MapWorker, ScoAgg, CloseKey } from "./mapa";
 import { OsyPage, EMPTY_OSY, OSA_AXES, OSA_INFO, OSA_RETURN, isOsy, osaBuild, osaStaff, osyMorning, osySeed, osaSales, osaPlaceMap, osaCatOf, trosoFactor } from "./zbozi";
-import { GoodsSales } from "./zbozi";
+import { GoodsSales, CRISIS_INFO, CRISIS_DEADLINE, crisisStart, crisisOpt, crisisLeadOpt, CrisisModal } from "./zbozi";
+import type { Crisis } from "./zbozi";
 import { GearPage, gearOf, gearTrucks, gearTick, gearShift, gearWear, gearCharge, gearRoom, gearCount, gearCovered, gearEffective, gearBroken, gearSummary } from "./zbozi";
 import type { GearState, GearUi } from "./zbozi";
 import { TeamPage, EMPTY_TEAM, isTeam, isInternId, teamBadge, teamLog, makeFairApps, fairEnd, fairPerf, fairBest, FAIR_AD, FAIR_FROM, makeInterns, internDay, internGrade, internSkills, partyInfo, partyAt, partyEnd, partyGoes, partyCost, partyStory, PARTY_GAP, makeOpening } from "./lide";
@@ -13591,6 +13592,35 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
   return templates[0]?.make() ?? null;
 }
 
+function LockSettings() {
+  const [cfg, setCfg] = useState<LockCfg>(LOCK_DEFAULT);
+  useEffect(() => { setCfg(readLock()); }, []);
+  const save = (next: LockCfg) => { setCfg(next); writeLock(next); };
+  const bad = !(lockAt(cfg.from) < lockAt(cfg.to));
+  return (
+    <div className="panel subpage-panel" style={{ marginBottom: 16 }}>
+      <div className="panel-heading">
+        <div><h2>Zámek přes svátky</h2><p>V zadaném období se hra sama zamkne, ať tě netáhne od rodiny. Herní čas se zastaví a nic se neukládá – prodejna počká.</p></div>
+      </div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        {([["Zapnutý", true], ["Vypnutý", false]] as const).map(([t, v]) => (
+          <button key={t} className={`speed-button ${cfg.on === v ? "selected" : ""}`} aria-pressed={cfg.on === v} onClick={() => save({ ...cfg, on: v })}>{t}</button>
+        ))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 210px), 1fr))", gap: 10 }}>
+        <label style={{ display: "grid", gap: 4, fontSize: 13 }}>Zamknout od
+          <input type="datetime-local" value={cfg.from} onChange={(e) => save({ ...cfg, from: e.target.value, skip: undefined })} style={{ padding: "7px 8px", borderRadius: 8, border: "1px solid #d0d5dd", background: "#fff" }} /></label>
+        <label style={{ display: "grid", gap: 4, fontSize: 13 }}>Zase otevřít
+          <input type="datetime-local" value={cfg.to} onChange={(e) => save({ ...cfg, to: e.target.value, skip: undefined })} style={{ padding: "7px 8px", borderRadius: 8, border: "1px solid #d0d5dd", background: "#fff" }} /></label>
+      </div>
+      <p style={{ fontSize: 13, color: bad ? "#b42318" : "#667085", margin: "10px 0 0" }}>
+        {bad ? "Konec musí být až po začátku, jinak se zámek nezapne." : cfg.skip === cfg.to ? "Tohle období sis už odemkl, zámek se znovu nezapne. Změnou datumu ho zase nahodíš."
+          : cfg.on ? `Zamkne se ${lockLabel(cfg.from)} a otevře ${lockLabel(cfg.to)}. Odemknout půjde i dřív.` : "Zámek je vypnutý, hra pojede pořád."}
+      </p>
+    </div>
+  );
+}
+
 function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
   dark?: boolean; setDark?: (v: boolean) => void;
   settings: AutoSettings;
@@ -13629,6 +13659,7 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
           </div>
         </div>
       )}
+      <LockSettings />
       <div className="panel subpage-panel">
         <div className="panel-heading">
           <div><h2>Automatika</h2><p>Co se má v prodejně dít samo během herního času</p></div>
@@ -17549,6 +17580,7 @@ const MONTH_CLOSE_FROM = 3; // uzavřít jde poslední 3 dny měsíce (a kdykoli
 type MonthEval = { month: number; day: number; score: number; items: { label: string; pts: number; max: number; note: string }[]; reward: number; text: string };
 type TheftDay = { n: number; value: number; caught: number };
 type OpsState = {
+  crisis?: Crisis; // poslední mimořádná událost (výpadek proudu, planý poplach…)
   night?: NightLog; // poslední noční závoz
   evals?: MonthEval[];
   theft?: Record<string, TheftDay>;
@@ -20223,12 +20255,127 @@ const INITIAL_EVENTS: GameEvent[] = [
   { id: "ev1", icon: "✓", tone: "green", title: "Prodejna byla otevřena", text: "Pokladny jsou připravené na provoz.", time: "06:00" },
 ];
 
+/* ---------- Zámek přes svátky ----------
+ * Přes svátky se hra sama zamkne, ať netáhne od rodiny. Běží mimo <Game />, takže se herní čas
+ * nepočítá, nic se neukládá a nehrozí, že by zapomenutá karta přepsala data. Datumy si nastavíš
+ * v Nastavení → Zámek přes svátky a odemknout jde i dřív. */
+const LOCK_KEY = "sms-holiday-lock";
+type LockCfg = { on: boolean; from: string; to: string; skip?: string };
+const LOCK_DEFAULT: LockCfg = { on: true, from: "2026-12-24T18:00", to: "2026-12-27T07:00" };
+const readLock = (): LockCfg => {
+  try { const r: unknown = JSON.parse(localStorage.getItem(LOCK_KEY) || "null"); return r && typeof r === "object" ? { ...LOCK_DEFAULT, ...(r as LockCfg) } : LOCK_DEFAULT; }
+  catch { return LOCK_DEFAULT; }
+};
+const writeLock = (v: LockCfg) => { try { localStorage.setItem(LOCK_KEY, JSON.stringify(v)); } catch { /* bez úložiště */ } };
+const lockAt = (v: string) => new Date(v).getTime();
+const lockOn = (c: LockCfg, now: number) => c.on && c.skip !== c.to && Number.isFinite(lockAt(c.from)) && Number.isFinite(lockAt(c.to)) && now >= lockAt(c.from) && now < lockAt(c.to);
+const lockLabel = (v: string) => { const d = new Date(v); return Number.isFinite(d.getTime()) ? `${d.getDate()}. ${d.getMonth() + 1}. v ${pad(d.getHours())}:${pad(d.getMinutes())}` : "?"; };
+
+const LOCK_CSS = `
+.hl-wrap { position: fixed; inset: 0; overflow: hidden; display: grid; place-items: center; padding: 20px;
+  background: radial-gradient(1200px 700px at 50% -10%, #1e3a8a 0%, #0b1733 55%, #060c1d 100%); color: #e8eefc; }
+.hl-card { position: relative; z-index: 2; width: min(520px, 100%); text-align: center; background: rgb(255 255 255 / 7%);
+  border: 1px solid rgb(255 255 255 / 14%); border-radius: 22px; padding: 30px 26px; backdrop-filter: blur(6px); }
+.hl-card h1 { margin: 0 0 6px; font-size: 27px; letter-spacing: -.01em; }
+.hl-sub { margin: 0 0 20px; font-size: 14.5px; line-height: 1.55; color: #b9c8ea; }
+.hl-count { display: flex; gap: 8px; justify-content: center; margin-bottom: 20px; }
+.hl-box { flex: 1; max-width: 86px; background: rgb(255 255 255 / 8%); border-radius: 14px; padding: 11px 4px; }
+.hl-num { font-size: 25px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.hl-lab { font-size: 11px; color: #9fb2d8; text-transform: uppercase; letter-spacing: .07em; }
+.hl-news { text-align: left; background: rgb(255 255 255 / 6%); border-radius: 14px; padding: 13px 15px; margin-bottom: 18px; }
+.hl-news b { display: block; font-size: 13px; color: #cfe0ff; margin-bottom: 7px; }
+.hl-news ul { margin: 0; padding-left: 17px; font-size: 13.5px; line-height: 1.65; color: #b9c8ea; }
+.hl-open { font: inherit; font-size: 13px; color: #90a6d3; background: none; border: 0; cursor: pointer; text-decoration: underline; padding: 6px; }
+.hl-snow { position: absolute; top: -8vh; z-index: 1; color: #fff; opacity: .45; animation: hl-fall linear infinite; }
+@keyframes hl-fall { to { transform: translateY(112vh) rotate(260deg); } }
+@media (prefers-reduced-motion: reduce) { .hl-snow { display: none; } }`;
+
+/* Co přibylo v posledním updatu – ukáže se po odemčení. */
+const UPDATE_ID = "2026-12-vanoce";
+const UPDATE_NEWS: { icon: string; name: string; text: string }[] = [
+  { icon: "🚨", name: "Mimořádné události", text: "Výpadek proudu, planý požární poplach, prasklá voda ve skladu nebo výpadek plateb kartou. Vybíráš, co se bude dělat, a každá volba něco stojí. Když to neřešíš, vedoucí směny to do dvou hodin vyřeší podle předpisu za tebe." },
+  { icon: "🎄", name: "Zámek přes svátky", text: "Hra se přes svátky sama zamkne, ať tě netáhne od rodiny. Datumy si přepíšeš v Nastavení a odemknout jde i dřív." },
+  { icon: "📈", name: "Přehled prodeje", text: "Ve Zboží vidíš, co se kolik prodává, co brzy dojde a co leží." },
+  { icon: "🌙", name: "Noční závoz", text: "Noční parta dostane ve 22:00 vlastní závoz trvanlivého zboží, rozveze ho, doplní krám, uklidí a ráno ti vedoucí napíše shrnutí." },
+  { icon: "🧹", name: "Pořádek v souborech", text: "Kód se poskládal z patnácti souborů do šesti, takže se web rychleji nahrává." },
+];
+
+function HolidayLock({ cfg, onOpen }: { cfg: LockCfg; onOpen: () => void }) {
+  const [, tick] = useState(0);
+  const [sure, setSure] = useState(false);
+  useEffect(() => { const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t); }, []);
+  const left = Math.max(0, lockAt(cfg.to) - Date.now());
+  const sec = Math.floor(left / 1000);
+  const d = Math.floor(sec / 86400), hh = Math.floor(sec / 3600) % 24, mm = Math.floor(sec / 60) % 60, ss = sec % 60;
+  const parts = [[d, czPlural(d, "den", "dny", "dní")], [hh, czPlural(hh, "hodina", "hodiny", "hodin")],
+    [mm, czPlural(mm, "minuta", "minuty", "minut")], [ss, czPlural(ss, "sekunda", "sekundy", "sekund")]] as const;
+  const flakes = ["❅", "❆", "✦", "❄"];
+  return (
+    <main className="hl-wrap">
+      <style>{LOCK_CSS}</style>
+      {Array.from({ length: 16 }, (_, i) => (
+        <span key={i} className="hl-snow" aria-hidden="true"
+          style={{ left: `${(i * 6.3 + 2) % 100}%`, fontSize: 9 + ((i * 7) % 13), animationDuration: `${8 + ((i * 3) % 9)}s`, animationDelay: `${-(i * 1.7) % 10}s` }}>{flakes[i % flakes.length]}</span>
+      ))}
+      <div className="hl-card">
+        <div style={{ fontSize: 40, marginBottom: 8 }} aria-hidden="true">🎄</div>
+        <h1>Prodejna je přes svátky zavřená</h1>
+        <p className="hl-sub">Běž od počítače a užij si to. Prodejna počká, nic ti mezitím neuteče – herní čas stojí a nikdo ti tu nic nerozbije.</p>
+        <div className="hl-count">
+          {parts.map(([n, l]) => <div className="hl-box" key={l}><div className="hl-num">{n}</div><div className="hl-lab">{l}</div></div>)}
+        </div>
+        <div className="hl-news">
+          <b>Až se odemkne, čeká na tebe update</b>
+          <ul>{UPDATE_NEWS.slice(0, 3).map((x) => <li key={x.name}>{x.icon} {x.name}</li>)}<li>…a další drobnosti</li></ul>
+        </div>
+        <div style={{ fontSize: 13, color: "#90a6d3", marginBottom: 10 }}>Otevře se {lockLabel(cfg.to)}.</div>
+        {sure
+          ? <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ fontSize: 13.5, color: "#e8eefc" }}>Určitě? Zámek sis zapnul právě proto, ať tě to netáhne.</div>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                <button className="hl-open" onClick={() => setSure(false)}>Ne, nechám to být</button>
+                <button className="hl-open" onClick={onOpen}>Ano, odemknout</button>
+              </div>
+            </div>
+          : <button className="hl-open" onClick={() => setSure(true)}>Odemknout dřív</button>}
+      </div>
+    </main>
+  );
+}
+
+function UpdateNews({ onClose }: { onClose: () => void }) {
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 2700, background: "rgb(8 12 20 / 62%)", display: "flex", alignItems: "center", justifyContent: "center", padding: 14 }}>
+      <div role="dialog" aria-label="Co je nového" style={{ background: "#fff", width: "min(560px, 100%)", borderRadius: 18, padding: 22, maxHeight: "90vh", overflowY: "auto", boxShadow: "0 30px 70px rgb(0 0 0 / 35%)" }}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: "#2463eb", letterSpacing: ".06em" }}>UPDATE</div>
+        <h2 style={{ margin: "2px 0 14px", fontSize: 21, color: "#101828" }}>Co je nového</h2>
+        <div style={{ display: "grid", gap: 12 }}>
+          {UPDATE_NEWS.map((x) => (
+            <div key={x.name} style={{ display: "flex", gap: 11 }}>
+              <span aria-hidden="true" style={{ fontSize: 20 }}>{x.icon}</span>
+              <div><strong style={{ fontSize: 14.5, color: "#101828" }}>{x.name}</strong><div style={{ fontSize: 13.5, color: "#475467", lineHeight: 1.55 }}>{x.text}</div></div>
+            </div>
+          ))}
+        </div>
+        <button className="start-button" style={{ marginTop: 18, width: "100%" }} onClick={onClose}>Jdu na to</button>
+      </div>
+    </div>
+  );
+}
+
 // Hra se vykresluje až v prohlížeči: aktivní prodejna (Kohinoor / Vltava) je uložená v prohlížeči
 // a server ji nezná – takhle nevznikne nesoulad mezi HTML ze serveru a prohlížečem.
 export default function Home() {
   const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); }, []);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    setMounted(true);
+    const t = window.setInterval(() => tick((n) => n + 1), 15000); // ať se po svátcích odemkne samo
+    return () => window.clearInterval(t);
+  }, []);
   if (!mounted) return <main className="app-shell" style={{ alignItems: "center", justifyContent: "center", color: "#667085" }}>Načítám prodejnu…</main>;
+  const cfg = readLock();
+  if (!CO_MODE && lockOn(cfg, Date.now())) return <HolidayLock cfg={cfg} onOpen={() => { writeLock({ ...cfg, skip: cfg.to }); tick((n) => n + 1); }} />;
   return <Game />;
 }
 
@@ -20734,6 +20881,25 @@ function Game() {
   // Záznam dne pro večerní zpětnou vazbu ve skupině Vedení (drží se jen dnešek a včerejšek).
   const logShift = (items: ShiftLogItem[]) => {
     if (items.length) setShiftLog((l) => [...l, ...items].filter((x) => x.d >= day - 1).slice(-600));
+  };
+  // Novinky z updatu: ukážou se jednou, když je hra po aktualizaci poprvé otevřená.
+  const [showNews, setShowNews] = useState(false);
+  useEffect(() => { try { if (!CO_MODE && localStorage.getItem("sms-seen-update") !== UPDATE_ID) setShowNews(true); } catch { /* bez úložiště */ } }, []);
+  // Hráč sám vyřešil mimořádnou událost.
+  const resolveCrisis = (key: string) => {
+    const cr = ops.crisis;
+    const o = cr && !cr.done ? crisisOpt(cr, key) : undefined;
+    if (!cr || !o) return;
+    const info = CRISIS_INFO[cr.kind];
+    setOps((x) => (x.crisis && !x.crisis.done ? { ...x, crisis: { ...x.crisis, done: { by: "Matyáš Tibitanzl", pick: key, text: o.text, cost: o.cost, self: true } } } : x));
+    if (o.cost) {
+      pushTx("Výdaj", "Mimořádné události", o.cost, `${info.name} – ${o.label}`);
+      setCash((v) => v - o.cost);
+      setToday((a) => ({ ...a, extra: a.extra + o.cost }));
+    }
+    if (o.xp) pplXp(o.xp, `Mimořádná událost: ${info.name}`);
+    addEvent(info.icon, o.xp >= 0 ? "green" : "red", `Vyřešeno: ${info.name}`, o.text);
+    setNotice(o.text);
   };
   const addEvent = (icon: string, tone: GameEvent["tone"], title: string, text: string) => {
     setEvents((list) => [{ id: crypto.randomUUID(), icon, tone, title, text, time: clock }, ...list].slice(0, 30));
@@ -28921,7 +29087,6 @@ function Game() {
     const tx = (d: number, kind: Tx["kind"], category: string, amount: number, note: string, time = "24:00") => {
       txList = [{ id: crypto.randomUUID(), day: d, time, kind, category, amount: Math.round(amount), note }, ...txList].slice(0, 1500);
     };
-
     for (let t = from + 1; t <= absHour; t++) {
       const h = t % 24;
       const d = Math.floor(t / 24) + 1; // den, ve kterém hodina končí
@@ -29293,6 +29458,31 @@ function Game() {
         const norm = deliveredLines.filter((x) => !x.express);
         if (norm.length) ev("▤", "green", `Závoz: ${norm.length} položek`, `${norm.reduce((n, x) => n + x.qty, 0)} ks naskladněno · ${norm.slice(0, 4).map((x) => x.name).join(", ")}${norm.length > 4 ? "…" : ""}`, t);
         if (exp.length) ev("⚡", "green", `Expres dorazil: ${exp.length} položek`, exp.map((x) => `${x.name} ${x.qty} ks`).join(", "), t);
+      }
+
+      // Mimořádné události: nová se objeví zřídka a jen když je na směně vedoucí.
+      // Když ji do dvou hodin nevyřešíš, vyřeší ji vedoucí směny podle předpisu za tebe.
+      {
+        const cr = O.crisis;
+        const lead = cr || t >= absHour - 24 ? duty.find(({ x }) => isLeadPos(x.position))?.x : undefined;
+        if (cr && !cr.done && t >= cr.at + CRISIS_DEADLINE) {
+          const o = crisisLeadOpt(cr), info = CRISIS_INFO[cr.kind];
+          const by = (lead ? byId.get(lead.employeeId)?.name : undefined) ?? "Vedoucí směny";
+          O = { ...O, crisis: { ...cr, done: { by, pick: o.key, text: o.text, cost: o.cost, self: false } } };
+          if (o.cost) {
+            money_ -= o.cost;
+            acc = { ...acc, extra: acc.extra + o.cost };
+            tx(d, "Výdaj", "Mimořádné události", o.cost, `${info.name} – řešil(a) ${by}`, `${pad(h)}:00`);
+          }
+          ev(info.icon, "red", `${by} to vyřešil(a) za tebe`, `${info.name}: ${o.label.toLowerCase()}. ${o.text}`, t);
+        } else if (!cr || (cr.done && t - cr.at >= 24 * 5)) {
+          // Jen za poslední den dohánění – po týdnu bez hraní ať se nevysype feed událostí.
+          if (t >= absHour - 24 && lead && isOpenHour(h) && !isClosedDay(d) && chance(0.012)) {
+            const nw = crisisStart(t, d), info = CRISIS_INFO[nw.kind];
+            O = { ...O, crisis: nw };
+            ev(info.icon, "red", info.name, `Mimořádná událost na prodejně – rozhodni, co se bude dělat (jinak to do ${CRISIS_DEADLINE} hodin vyřeší vedoucí)`, t);
+          }
+        }
       }
 
       // Noční závoz: parta na směně „Noční příjem“ → kamion s trvanlivým zbožím ve 22:00, jinak hned, jak je na směně.
@@ -31435,6 +31625,11 @@ function Game() {
       <style>{CASES_CSS}</style>
       <style>{FUN_CSS}</style>
       {ringing && !talkNow && <PhoneRing key={ringing.id} call={ringing} onAnswer={() => { setTalk(ringing.id, { state: "open" }); setTalkOpen(ringing.id); }} onMiss={() => setTalk(ringing.id, { state: "missed" })} />}
+      {ops.crisis && !ops.crisis.done && (
+        <CrisisModal crisis={ops.crisis} when={`${dateOf(ops.crisis.day)} ${pad(ops.crisis.at % 24)}:00`}
+          onPick={(k) => resolveCrisis(k)} onLater={() => setNotice("Dobře, nech to na vedoucím směny. Vyřeší to podle předpisu.")} />
+      )}
+      {showNews && <UpdateNews onClose={() => { setShowNews(false); try { localStorage.setItem("sms-seen-update", UPDATE_ID); } catch { /* bez úložiště */ } }} />}
       {talkNow && talkNow.state !== "done" && <TalkModal talk={talkNow} onPick={(k) => resolveTalk(talkNow.id, k)} onClose={() => { if (talkNow.channel === "phone") setTalk(talkNow.id, { state: "missed" }); setTalkOpen(null); }} />}
       {mgOpen?.kind === "regal" && (() => { const p = products.find((x) => x.id === mgOpen.productId); return p ? <RestockGame product={p} warehouse={p.warehouse} freeSpace={p.max - p.shelf} onClose={() => setMgOpen(null)} onDone={(r) => mgDone.regal(r, p.id)} /> : null; })()}
       {mgOpen?.kind === "paleta" && <PalletGame title={mgOpen.palletId ? palName(palOf(ops).pallets.find((x) => x.id === mgOpen.palletId) ?? ({} as Pallet)) : "Trénink"} onClose={() => setMgOpen(null)} onDone={(r) => mgDone.paleta(r, mgOpen.palletId)} />}

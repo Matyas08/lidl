@@ -58,7 +58,7 @@ export function readActiveStore(): StoreId {
 export const STORE: StoreProfile = STORES[readActiveStore()];
 
 // Klíče společné pro všechny prodejny (kariéra, vzhled, nastavení prohlížeče).
-const GLOBAL_KEYS = new Set([ACTIVE_STORE_KEY, "sms-career-v1", "sms-idb-keys", "sms-unsynced", "sms-dev-offset", "sms-plan-layout", "sms-theme", "sms-terminal-user"]);
+const GLOBAL_KEYS = new Set([ACTIVE_STORE_KEY, "sms-career-v1", "sms-idb-keys", "sms-unsynced", "sms-dev-offset", "sms-plan-layout", "sms-theme", "sms-terminal-user", "sms-holiday-lock", "sms-seen-update"]);
 
 export const isGlobalKey = (key: string) => GLOBAL_KEYS.has(key);
 // Patří uložený klíč aktivní prodejně? (Kohinoor = bez předpony, ostatní „sms-@…/“.)
