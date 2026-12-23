@@ -9,8 +9,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { coDb, coChan, coReadKey, coWriteKey, CO_AUTH_KEY } from "../sync";
 import { STORES, keyFor } from "../../stores";
 import type { StoreId } from "../../stores";
-import { CO_SNAP_KEY, CO_ACT_KEY } from "../../cohrac";
-import type { CoSnap, CoAction, CoMsg, CoHole } from "../../cohrac";
+import { CO_SNAP_KEY, CO_ACT_KEY } from "../../lide";
+import type { CoSnap, CoAction, CoMsg, CoHole } from "../../lide";
 
 const db = coDb;
 const AUTH_KEY = CO_AUTH_KEY;

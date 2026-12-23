@@ -23,8 +23,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { STORE, keyFor } from "../stores";
-import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "../minigames";
-import type { MgKind } from "../minigames";
+import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "../lide";
+import type { MgKind } from "../lide";
 
 /* ================================================================== */
 /*  Databáze                                                           */

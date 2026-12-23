@@ -5,8 +5,8 @@
 import { useEffect, useState } from "react";
 import Home from "../page";
 import { STORES, keyFor } from "../stores";
-import { CO_SNAP_KEY } from "../cohrac";
-import type { CoSnap } from "../cohrac";
+import { CO_SNAP_KEY } from "../lide";
+import type { CoSnap } from "../lide";
 import { coReadKey, CO_AUTH_KEY } from "./sync";
 
 export default function LucieGame() {
