@@ -752,7 +752,7 @@ async function readLocalBig(key: string): Promise<unknown> {
 async function compactLocal() {
   if (typeof window === "undefined") return;
   const sizeOf = (k: string) => (k.length + (localStorage.getItem(k) ?? "").length) * 2;
-  const keys = Object.keys(localStorage).filter((k) => k.startsWith("sms-") && k !== IDB_KEYS && k !== UNSYNCED_KEY && !isGlobalKey(k));
+  const keys = Object.keys(localStorage).filter((k) => k.startsWith("sms-") && k !== IDB_KEYS && k !== UNSYNCED_KEY && !isServiceKey(k) && !isGlobalKey(k));
   const move = async (k: string) => {
     const raw = localStorage.getItem(k);
     if (raw == null) return;
@@ -793,6 +793,68 @@ function writeUnsynced() {
   try { localStorage.setItem(UNSYNCED_KEY, JSON.stringify(Array.from(unsyncedKeys()))); } catch { /* plné úložiště */ }
 }
 
+/* --- Hra běží vždy jen na jednom zařízení ---
+ * Kdo hru otevře naposled, ten ukládá. Starší zařízení (zapomenutá karta na PC, telefon) se zastaví, aby starým stavem
+ * nepřepsalo novější objednávky. Karty ve stejném prohlížeči si data předávají samy, proto se rozlišuje prohlížeč. */
+const SESSION_KEY = "sms-session";
+const DEVICE_KEY = "sms-device-id";
+const UNSYNCED_AT_KEY = "sms-unsynced-at"; // kdy která neodeslaná změna vznikla
+const isServiceKey = (k: string) => k === DEVICE_KEY || k === UNSYNCED_AT_KEY || k === SESSION_KEY;
+let deviceMem = "";
+const deviceId = () => {
+  if (deviceMem) return deviceMem;
+  try { deviceMem = localStorage.getItem(DEVICE_KEY) || ""; } catch { /* nic */ }
+  if (!deviceMem) { deviceMem = crypto.randomUUID(); try { localStorage.setItem(DEVICE_KEY, deviceMem); } catch { /* nic */ } }
+  return deviceMem;
+};
+let sessionOk = false; // ověřeno, že hra patří tomuhle zařízení
+let sessionClaimed = false;
+const unsyncedAt = (): Record<string, number> => { try { const r: unknown = JSON.parse(localStorage.getItem(UNSYNCED_AT_KEY) || "{}"); return r && typeof r === "object" ? (r as Record<string, number>) : {}; } catch { return {}; } };
+let unsyncedTimes: Record<string, number> | null = null;
+const markUnsynced = (key: string) => {
+  unsyncedTimes = unsyncedTimes ?? unsyncedAt();
+  unsyncedTimes[key] = Date.now();
+  try { localStorage.setItem(UNSYNCED_AT_KEY, JSON.stringify(unsyncedTimes)); } catch { /* plné úložiště */ }
+};
+async function claimSession() {
+  if (CO_MODE || !supabase || sessionClaimed) return;
+  try {
+    const { error } = await supabase.from("app_state").upsert([{ store_id: STORE_ID, key: SESSION_KEY, value: { dev: deviceId(), at: Date.now() }, updated_at: new Date().toISOString() }], { onConflict: "store_id,key" });
+    if (!error) { sessionClaimed = true; sessionOk = true; }
+  } catch { /* bez sítě se zkusí znovu při ukládání */ }
+}
+// true = smí se ukládat. Když si hru mezitím otevřelo jiné zařízení, tady se zastaví.
+async function checkSession(): Promise<boolean> {
+  if (!supabase || storageLocked) return false;
+  if (!sessionClaimed) { await claimSession(); return sessionClaimed; }
+  try {
+    const { data, error } = await supabase.from("app_state").select("value").eq("store_id", STORE_ID).eq("key", SESSION_KEY);
+    if (error) return false;
+    const dev = (data as { value?: { dev?: string } }[] | null)?.[0]?.value?.dev;
+    if (dev && dev !== deviceId()) { sessionLost(); return false; }
+    sessionOk = true;
+    return true;
+  } catch { return false; }
+}
+function sessionLost() {
+  if (storageLocked) return;
+  storageLocked = true;
+  sessionOk = false;
+  pendingSaves.clear();
+  unsyncedKeys().clear();
+  writeUnsynced();
+  const box = document.createElement("div");
+  box.setAttribute("role", "alertdialog");
+  box.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:rgba(16,24,40,.78);display:grid;place-items:center;padding:20px;font-family:inherit";
+  const card = document.createElement("div");
+  card.style.cssText = "background:#fff;color:#101828;border-radius:16px;padding:24px;max-width:420px;text-align:center;font-size:15px;line-height:1.5";
+  const h = document.createElement("strong"); h.textContent = "Hra je otevřená jinde"; h.style.cssText = "display:block;font-size:19px;margin-bottom:8px";
+  const t = document.createElement("div"); t.textContent = "Otevřel(a) jsi ji na jiném zařízení. Tady se zastavila, aby starým stavem nepřepsala tvoje objednávky a směny.";
+  const b = document.createElement("button"); b.textContent = "Hrát tady"; b.style.cssText = "margin-top:16px;padding:11px 20px;border:0;border-radius:10px;background:#2463eb;color:#fff;font:inherit;font-weight:700;cursor:pointer";
+  b.onclick = () => location.reload();
+  card.append(h, t, b); box.append(card); document.body.append(box);
+}
+
 function scheduleFlush(ms = 1500) {
   if (!saveTimer) saveTimer = setTimeout(() => { void flushSaves(); }, ms);
 }
@@ -804,7 +866,13 @@ async function flushSaves(closing = false) {
   const db = supabase;
   if (CO_MODE || !db || storageLocked || pendingSaves.size === 0) return;
   if (flushing) { scheduleFlush(300); return; }
+  if (closing && !sessionOk) return; // neověřeno – změny zůstanou v prohlížeči a pošlou se příště
   flushing = true;
+  if (!closing && !(await checkSession())) {
+    flushing = false;
+    if (!storageLocked) { retryMs = Math.min(retryMs ? retryMs * 2 : 5000, 60000); scheduleFlush(retryMs); }
+    return;
+  }
   const batch = Array.from(pendingSaves.entries());
   pendingSaves.clear();
   const now = new Date().toISOString();
@@ -899,6 +967,7 @@ function queueSave(key: string, value: unknown) {
   pendingSaves.set(key, value);
   const open = unsyncedKeys();
   if (!open.has(key)) { open.add(key); writeUnsynced(); }
+  markUnsynced(key);
   scheduleFlush();
 }
 
@@ -910,7 +979,11 @@ function flushNow() {
   void flushSaves(true);
 }
 if (typeof window !== "undefined") {
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushNow(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") { flushNow(); sessionOk = false; } // po návratu se nejdřív ověří, jestli hra mezitím neběží jinde
+    else if (!CO_MODE && sessionClaimed) void checkSession();
+  });
+  if (supabase && !CO_MODE) window.setInterval(() => { if (sessionClaimed && document.visibilityState === "visible") void checkSession(); }, 20000);
   window.addEventListener("pagehide", flushNow);
   window.addEventListener("online", () => { if (pendingSaves.size) void flushSaves(); });
 }
@@ -922,12 +995,19 @@ function loadRemote(): Promise<Map<string, unknown> | null> {
   if (!remoteRows) {
     remoteRows = (async () => {
       try {
-        const { data, error } = await db.from("app_state").select("key,value").eq("store_id", STORE_ID);
+        await claimSession(); // nejdřív se zastaví ostatní zařízení, pak se načte stav
+        const { data, error } = await db.from("app_state").select("key,value,updated_at").eq("store_id", STORE_ID);
         if (error) {
           console.warn("Supabase: načtení se nepovedlo, použije se záloha v prohlížeči", error.message);
           return null;
         }
-        remoteCache = new Map(((data ?? []) as { key: string; value: unknown }[]).map((r) => [r.key, r.value]));
+        const rows = ((data ?? []) as { key: string; value: unknown; updated_at?: string }[]).filter((r) => r.key !== SESSION_KEY);
+        // Neodeslaná změna z minula platí jen tehdy, když ji mezitím jiné zařízení nepřepsalo novější.
+        const times = unsyncedAt(), open = unsyncedKeys();
+        let old = false;
+        rows.forEach((r) => { if (open.has(r.key) && times[r.key] && r.updated_at && new Date(r.updated_at).getTime() > times[r.key]) { open.delete(r.key); old = true; } });
+        if (old) writeUnsynced();
+        remoteCache = new Map(rows.map((r) => [r.key, r.value]));
         remoteEmpty = remoteCache.size === 0;
         return remoteCache;
       } catch {
@@ -1075,7 +1155,7 @@ function usePersisted<T>(rawKey: string, initial: T | (() => T), valid: (x: unkn
 async function backupData(): Promise<Record<string, unknown>> {
   const data: Record<string, unknown> = {};
   for (const k of Object.keys(localStorage)) {
-    if (!k.startsWith("sms-") || k === IDB_KEYS || k === UNSYNCED_KEY) continue;
+    if (!k.startsWith("sms-") || k === IDB_KEYS || k === UNSYNCED_KEY || isServiceKey(k)) continue;
     try { data[k] = JSON.parse(localStorage.getItem(k) || "null"); } catch { /* nic */ }
   }
   for (const k of Array.from(idbKeySet())) data[k] = await idbGet(k);
@@ -1100,7 +1180,7 @@ async function restoreBackup(text: string): Promise<string | null> {
   pendingSaves.clear();
   const open = unsyncedKeys();
   Object.entries(parsed.data).forEach(([k, v]) => {
-    if (!k.startsWith("sms-") || v == null) return;
+    if (!k.startsWith("sms-") || v == null || isServiceKey(k)) return;
     writeLocalBig(k, v);
     if (supabase) { pendingSaves.set(k, v); open.add(k); }
   });
