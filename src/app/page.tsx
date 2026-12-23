@@ -21,6 +21,7 @@ import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMa
 import type { HaccpRec } from "./StoreMap";
 import type { StoreLayout, MapState, MapWorker, ScoAgg, CloseKey } from "./StoreMap";
 import { OsyPage, EMPTY_OSY, OSA_AXES, OSA_INFO, OSA_RETURN, isOsy, osaBuild, osaStaff, osyMorning, osySeed, osaSales, osaPlaceMap, osaCatOf, trosoFactor } from "./osy";
+import { GoodsSales } from "./prodej";
 import { GearPage, gearOf, gearTrucks, gearTick, gearShift, gearWear, gearCharge, gearRoom, gearCount, gearCovered, gearEffective, gearBroken, gearSummary } from "./vybaveni";
 import type { GearState, GearUi } from "./vybaveni";
 import { TeamPage, EMPTY_TEAM, isTeam, isInternId, teamBadge, teamLog, makeFairApps, fairEnd, fairPerf, fairBest, FAIR_AD, FAIR_FROM, makeInterns, internDay, internGrade, internSkills, partyInfo, partyAt, partyEnd, partyGoes, partyCost, partyStory, PARTY_GAP, makeOpening } from "./tym";
@@ -11106,7 +11107,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
   const [cat, setCat] = useState<Category | "Vše">("Vše");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"Vše" | "Problémy" | "Expirace" | Level>("Problémy"); // výchozí pohled: jen to, co je potřeba řešit
-  const [view, setView] = useState<"stock" | "bake" | "order" | "wo" | "incoming" | "pallets" | "gear">("stock");
+  const [view, setView] = useState<"stock" | "bake" | "order" | "wo" | "incoming" | "pallets" | "gear" | "sales">("stock");
   // Všechny objednávky na cestě, seřazené podle toho, kdy dorazí.
   const incoming = products.flatMap((p) => inboundOf(p).map((x, i) => ({ key: `${p.id}-${i}`, p, ...x }))).sort((a, b) => a.at - b.at || a.p.name.localeCompare(b.p.name, "cs"));
   const nearList = products.filter((p) => p.warehouse > 0 && !tasks.some((t) => t.productId === p.id) && ((p.shelf > 0 && p.expires < day) || nearLow(p)));
@@ -11151,6 +11152,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
         {gearUi && <button className={`speed-button ${view === "gear" ? "selected" : ""}`} onClick={() => setView("gear")}>
           🔧 Vybavení{gearUi.gear.asks?.length ? " · ✉ 1" : ""}{gearBroken(gearUi.gear).length ? ` · ! ${gearBroken(gearUi.gear).length}` : ""}{gearUi.gear.orders.length ? ` · 🚚 ${gearUi.gear.orders.length}` : ""}
         </button>}
+        <button className={`speed-button ${view === "sales" ? "selected" : ""}`} onClick={() => setView("sales")}>📈 Prodej</button>
         <button className={`speed-button ${view === "incoming" ? "selected" : ""}`} onClick={() => setView("incoming")}>
           🚚 Objednáno · na cestě{incoming.length ? ` (${incoming.length})` : ""}
         </button>
@@ -11158,6 +11160,8 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
           ✕ Odpisy{woList.some((w) => w.day === day) ? ` · dnes ${woList.filter((w) => w.day === day).length}` : ""}
         </button>
       </div>
+      {view === "sales" && <GoodsSales hist={SALES_HIST} day={day} dateOf={dateOf} closed={isClosedDay} factor={SORTIMENT_FACTOR}
+        products={products.filter((p) => !p.rescue).map((p) => ({ id: p.id, name: p.name, category: p.category, price: effPrice(p), stock: p.shelf + p.warehouse, fresh: p.shelfLife <= 7, way: inboundOf(p).reduce((n, x) => n + x.qty, 0) }))} />}
       {view === "gear" && gearUi && <GearPage ui={gearUi} day={day} absHour={absHour} cash={cash} />}
       {view === "stock" && nearList.length > 0 && (
         <div className="add-row" style={{ marginTop: 12, alignItems: "center", background: nearList.length ? "#fffbeb" : "#f0fdf4", borderRadius: 12, padding: "10px 14px" }}>
@@ -11201,7 +11205,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
           })}
         </div>
       )}
-      {view === "pallets" && palUi ? <PalletPanel ui={palUi} products={products} day={day} dateOf={dateOf} /> : view === "incoming" || view === "gear" ? null : view === "bake" ? (
+      {view === "pallets" && palUi ? <PalletPanel ui={palUi} products={products} day={day} dateOf={dateOf} /> : view === "incoming" || view === "gear" || view === "sales" ? null : view === "bake" ? (
         <>
           {(() => {
             const bag = products.find((p) => p.id === PEC_BAG_ID);
@@ -30807,7 +30811,7 @@ function Game() {
         Object.entries(m).forEach(([pid, n]) => { old[pid] = (old[pid] ?? 0) + n; });
         next[dk] = old;
       });
-      const keep = Object.keys(next).map(Number).sort((a, b) => b - a).slice(0, 14);
+      const keep = Object.keys(next).map(Number).sort((a, b) => b - a).slice(0, 30); // 30 dní pro přehled Prodej
       return Object.fromEntries(keep.map((k2) => [String(k2), next[String(k2)]]));
     });
     if (OS !== cur.osy) { const no = OS; setOsy((x) => ({ ...no, night: x.night, map: x.map, plan: x.plan })); }
