@@ -5,6 +5,7 @@
  * Ukládá se přes usePersisted do klíčů sms-rizeni-v1 (data) a sms-rizeni-foto-v1 (fotky), stejně jako ostatní stránky. */
 import { Fragment, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { DataTable, askConfirm } from "./design";
 
 /* ---------- Typy ---------- */
 export type RzTab = "Úkoly" | "Kontroly prodejny" | "Závady" | "Oznámení" | "Reporty nadřízeným" | "Cvičné situace";
@@ -94,15 +95,15 @@ export const RZ_CSS = `
 .rz .panel { margin: 0; }
 .rz-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .rz-bar .sp { flex: 1; }
-.rz input:not([type=checkbox]):not([type=file]), .rz select, .rz textarea, .rz-modal input:not([type=checkbox]):not([type=file]), .rz-modal select, .rz-modal textarea { border: 1px solid #d0d5dd; border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px; background: #fff; color: #101828; max-width: 100%; box-sizing: border-box; }
+.rz input:not([type=checkbox]):not([type=file]), .rz select, .rz textarea, .rz-modal input:not([type=checkbox]):not([type=file]), .rz-modal select, .rz-modal textarea { border: 1px solid #d0d5dd; border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px; font-weight: 400; background: #fff; color: #17202b; max-width: 100%; box-sizing: border-box; }
 .rz textarea, .rz-modal textarea { width: 100%; min-height: 74px; resize: vertical; }
-.rz :is(input,select,textarea,button):focus-visible, .rz-modal :is(input,select,textarea,button):focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+.rz :is(input,select,textarea,button):focus-visible, .rz-modal :is(input,select,textarea,button):focus-visible { outline: 2px solid #0050aa; outline-offset: 1px; }
 .rz-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .rz-form label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: #475467; align-content: start; }
 .rz-form label > :is(input:not([type=checkbox]), select, textarea) { width: 100%; min-width: 0; }
 .rz-form .w { grid-column: 1 / -1; }
 .rz-list { display: grid; gap: 8px; }
-.rz-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; text-align: left; font: inherit; color: inherit; border: 1px solid #e4e7ec; border-radius: 12px; background: #fff; padding: 11px 13px; transition: border-color .15s, box-shadow .15s; }
+.rz-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; text-align: left; font: inherit; color: inherit; border: 1px solid #e4e7ec; border-radius: 9px; background: #fff; padding: 11px 13px; transition: border-color .15s, box-shadow .15s; }
 button.rz-row { cursor: pointer; }
 button.rz-row:hover { border-color: #b2ccff; box-shadow: 0 2px 8px rgba(16,24,40,.06); }
 .rz-row strong { color: #101828; font-size: 13.5px; }
@@ -115,11 +116,11 @@ button.rz-row:hover { border-color: #b2ccff; box-shadow: 0 2px 8px rgba(16,24,40
 .rz-col .rz-row { grid-template-columns: 1fr; }
 .rz-col .rz-tags { justify-content: flex-start; }
 .rz-prog { height: 5px; border-radius: 4px; background: #e4e7ec; overflow: hidden; margin-top: 7px; }
-.rz-prog i { display: block; height: 100%; background: #2563eb; transition: width .3s; }
+.rz-prog i { display: block; height: 100%; background: #0050aa; transition: width .3s; }
 .rz-areas { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
 .rz-empty { padding: 22px 12px; text-align: center; color: #667085; border: 1px dashed #d0d5dd; border-radius: 12px; }
-.rz-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.rz-kpi { border: 1px solid #e4e7ec; border-radius: 14px; background: #fff; padding: 13px 15px; }
+.rz-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.rz-kpi { border: 1px solid #e4e7ec; border-radius: 10px; background: #fff; padding: 13px 15px; }
 .rz-kpi > span { font-size: 12px; color: #667085; font-weight: 600; }
 .rz-kpi > b { display: block; font-size: 22px; color: #101828; margin: 3px 0 2px; letter-spacing: -.01em; }
 .rz-kpi > small { color: #667085; font-size: 12px; display: block; }
@@ -130,12 +131,12 @@ button.rz-row:hover { border-color: #b2ccff; box-shadow: 0 2px 8px rgba(16,24,40
 .rz-tw th:first-child, .rz-tw td:first-child { text-align: left; } .rz-tw.l td, .rz-tw.l th { text-align: left; white-space: normal; }
 .rz-chart { position: relative; } .rz-chart svg { display: block; width: 100%; height: auto; }
 .rz-leg { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #475467; margin-bottom: 4px; }
-.rz-leg i { display: inline-block; width: 12px; height: 10px; border-radius: 3px; background: #2563eb; margin-right: 6px; } .rz-leg i.ln { height: 0; border-radius: 0; background: none; border-top: 2px solid #475467; vertical-align: middle; width: 16px; }
+.rz-leg i { display: inline-block; width: 12px; height: 10px; border-radius: 3px; background: #0050aa; margin-right: 6px; } .rz-leg i.ln { height: 0; border-radius: 0; background: none; border-top: 2px solid #475467; vertical-align: middle; width: 16px; }
 .rz-tip { position: absolute; top: 0; pointer-events: none; background: #101828; color: #fff; border-radius: 8px; padding: 7px 10px; font-size: 12px; line-height: 1.5; white-space: nowrap; transform: translateX(-50%); z-index: 2; }
 .rz-item { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f0f2f5; }
 .rz-seg { display: inline-flex; border: 1px solid #d0d5dd; border-radius: 8px; overflow: hidden; flex-shrink: 0; }
 .rz-seg button { border: 0; background: #fff; padding: 7px 11px; font: inherit; font-size: 12px; font-weight: 600; color: #475467; cursor: pointer; }
-.rz-seg button + button { border-left: 1px solid #d0d5dd; } .rz-seg .ok { background: #dcfae6; color: #067647; } .rz-seg .no { background: #fee4e2; color: #b42318; } .rz-seg .on { background: #eff4ff; color: #1d4ed8; }
+.rz-seg button + button { border-left: 1px solid #d0d5dd; } .rz-seg .ok { background: #dcfae6; color: #067647; } .rz-seg .no { background: #fee4e2; color: #b42318; } .rz-seg .on { background: #eff4ff; color: #003e85; }
 .rz-ph { display: flex; flex-wrap: wrap; gap: 8px; } .rz-ph img { width: 92px; height: 92px; object-fit: cover; border-radius: 10px; border: 1px solid #e4e7ec; display: block; }
 .rz-log { border-left: 2px solid #e4e7ec; margin-left: 5px; padding-left: 13px; display: grid; gap: 7px; font-size: 12.5px; } .rz-log small { color: #667085; }
 .rz-hint { background: #fffaeb; border: 1px solid #fedf89; border-radius: 10px; padding: 9px 12px; color: #7a2e0e; font-size: 12.5px; }
@@ -144,15 +145,20 @@ button.rz-row:hover { border-color: #b2ccff; box-shadow: 0 2px 8px rgba(16,24,40
 .rz-modal { background: #fff; border-radius: 16px; width: min(720px, 100%); max-height: 92vh; overflow: auto; padding: 18px 20px; display: grid; gap: 14px; font-size: 13px; color: #344054; font-family: inherit; }
 .rz-modal h2 { margin: 0; font-size: 18px; color: #101828; } .rz-modal h3, .rz h3 { margin: 0; font-size: 13.5px; color: #101828; }
 .rz-dark { filter: invert(.9) hue-rotate(180deg); }
+.rz-ov.out { opacity: 0; transition: opacity .13s; }
+.rz-x { width: 34px; height: 34px; border: 0; border-radius: 8px; background: none; font-size: 21px; color: #626f7e; cursor: pointer; } .rz-x:hover { background: #f2f4f6; }
+.rz-modal { font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; }
+.rz-modal :is(.start-button, .skip-button, .dismiss-button, .text-button) { min-height: 36px; padding: 7px 14px; border-radius: 7px; border: 1px solid #c9d1da; background: #fff; color: #17202b; font: inherit; font-weight: 500; cursor: pointer; } .rz-modal .start-button { background: #0050aa; border-color: #0050aa; color: #fff; } .rz-modal .start-button:hover { background: #003e85; } .rz-modal .dismiss-button { color: #c8102e; border-color: #e6a9b4; } .rz-modal button:disabled { opacity: .5; cursor: not-allowed; }
 @keyframes rzin { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .rz-ov { animation: none; } }
-.rz-prof { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; } .rz-pic { width: 76px; height: 76px; border-radius: 18px; background: #dbe7ff; color: #1d4ed8; display: grid; place-items: center; font-size: 24px; font-weight: 800; overflow: hidden; flex-shrink: 0; } .rz-pic img { width: 100%; height: 100%; object-fit: cover; }
-.rz-up-btn { display: inline-block; cursor: pointer; color: #1d4ed8; font-weight: 600; font-size: 12px; } .rz-up-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; } .rz-up-btn:focus-within { outline: 2px solid #2563eb; border-radius: 6px; }
-@media (max-width: 640px) { .rz-kpi > b { font-size: 18px; } .rz-chart { overflow-x: auto; } .rz-chart svg { min-width: 600px; } .rz-row { grid-template-columns: 1fr; } .rz-tags { justify-content: flex-start; } .rz-item { flex-wrap: wrap; } .rz-board { grid-template-columns: 1fr; } .rz-col { min-height: 0; } }
+.rz-prof { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; } .rz-pic { width: 108px; height: 108px; border-radius: 14px; background: #e4ebf3; color: #003e85; display: grid; place-items: center; font-size: 32px; font-weight: 600; overflow: hidden; flex-shrink: 0; } .rz-pic img { width: 100%; height: 100%; object-fit: cover; }
+.rz-up-btn { display: inline-block; cursor: pointer; color: #003e85; font-weight: 600; font-size: 12px; } .rz-up-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; } .rz-up-btn:focus-within { outline: 2px solid #0050aa; border-radius: 6px; }
+@media (min-width: 1000px) { .rz-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .rz-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rz-kpi > b { font-size: 18px; } .rz-chart { overflow-x: auto; } .rz-chart svg { min-width: 600px; } .rz-row { grid-template-columns: 1fr; } .rz-tags { justify-content: flex-start; } .rz-item { flex-wrap: wrap; } .rz-board { grid-template-columns: 1fr; } .rz-col { min-height: 0; } }
 `;
 const TONES: Record<string, [string, string]> = {
-  "Nízká": ["#f2f4f7", "#475467"], "Normální": ["#eff4ff", "#1d4ed8"], "Vysoká": ["#fef0c7", "#93370d"], "Urgentní": ["#fee4e2", "#b42318"],
-  "Nový": ["#f2f4f7", "#344054"], "Nahlášeno": ["#fee4e2", "#b42318"], "Probíhá": ["#eff4ff", "#1d4ed8"], "V řešení": ["#eff4ff", "#1d4ed8"], "Řeší se": ["#eff4ff", "#1d4ed8"], "Otevřená": ["#fef0c7", "#93370d"],
+  "Nízká": ["#f2f4f7", "#475467"], "Normální": ["#eff4ff", "#003e85"], "Vysoká": ["#fef0c7", "#93370d"], "Urgentní": ["#fee4e2", "#b42318"],
+  "Nový": ["#f2f4f7", "#344054"], "Nahlášeno": ["#fee4e2", "#b42318"], "Probíhá": ["#eff4ff", "#003e85"], "V řešení": ["#eff4ff", "#003e85"], "Řeší se": ["#eff4ff", "#003e85"], "Otevřená": ["#fef0c7", "#93370d"],
   "Čeká na kontrolu": ["#fef0c7", "#93370d"], "Dokončeno": ["#dcfae6", "#067647"], "Vyřešeno": ["#dcfae6", "#067647"], "Uzavřená": ["#dcfae6", "#067647"], "Hotový": ["#dcfae6", "#067647"], "Koncept": ["#f2f4f7", "#475467"],
   "Běžná": ["#f2f4f7", "#475467"], "Důležitá": ["#fef0c7", "#93370d"], "Kritická": ["#fee4e2", "#b42318"],
 };
@@ -161,12 +167,14 @@ function Tag({ t, k }: { t: string; k?: string }) {
   return <span className="rz-tag" style={{ background: bg, color: fg }}>{t}</span>;
 }
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const [out, setOut] = useState(false);
   if (typeof document === "undefined") return null;
   const dark = !!document.querySelector(".sms-dark");
+  const close = () => { setOut(true); window.setTimeout(onClose, 130); };
   return createPortal(
-    <div className={`rz-ov${dark ? " rz-dark" : ""}`} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <div className={`rz-ov${dark ? " rz-dark" : ""}${out ? " out" : ""}`} onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }} onKeyDown={(e) => { if (e.key === "Escape") close(); }}>
       <div className="rz-modal" role="dialog" aria-modal="true" aria-label={title}>
-        <div className="rz-bar"><h2>{title}</h2><span className="sp" /><button className="skip-button" autoFocus onClick={onClose}>Zavřít</button></div>
+        <div className="rz-bar"><h2>{title}</h2><span className="sp" /><button className="rz-x" autoFocus onClick={close} aria-label="Zavřít">×</button></div>
         {children}
       </div>
     </div>, document.body);
@@ -383,7 +391,7 @@ function TasksPage({ c, st, set, onPraise, newFor, onNewUsed }: { c: RzCtx; st: 
             {open.state === "Dokončeno" ? <button className="skip-button" onClick={() => upd(open.id, { state: "Nový", done: 0, closed: undefined, poor: undefined }, "Úkol znovu otevřen")}>Znovu otevřít</button>
               : <button className="skip-button" onClick={() => { setForm(open); setOpenId(null); }}>Upravit</button>}
             <span className="sp" />
-            <button className="dismiss-button" onClick={() => { if (window.confirm("Smazat úkol i s historií?")) { set((s) => ({ ...s, tasks: s.tasks.filter((x) => x.id !== open.id) })); setOpenId(null); } }}>Smazat</button>
+            <button className="dismiss-button" onClick={async () => { if (await askConfirm("Smazat úkol i s historií?")) { set((s) => ({ ...s, tasks: s.tasks.filter((x) => x.id !== open.id) })); setOpenId(null); } }}>Smazat</button>
           </div>
           <h3>Historie změn</h3><LogList log={open.log} />
         </Modal>
@@ -431,9 +439,10 @@ function ChecksPage({ c, st, set, photos, setPhotos }: { c: RzCtx; st: RzState; 
         })}</div>
       </Panel>
       <Panel title="Historie kontrol" right={<select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filtr oblasti"><option value="">Všechny oblasti</option>{RZ_AREAS.map((a) => <option key={a.name}>{a.name}</option>)}</select>}>
-        {!hist.length ? <div className="rz-empty">Zatím žádná kontrola.</div> : <div className="rz-list">{hist.slice(0, 40).map((x) => (
-          <button key={x.id} className="rz-row" onClick={() => setOpenId(x.id)}><span><strong>{x.area}</strong><small>{c.dateOf(x.day)} {x.time} · {nameOf(c, x.who)}{x.items.some((i) => i.ok === false) ? ` · ${pl(x.items.filter((i) => i.ok === false).length, "nedostatek", "nedostatky", "nedostatků")}` : ""}{x.photos.length ? ` · 📷 ${x.photos.length}` : ""}</small></span>
-            <span className="rz-tags"><Tag t={`${x.score} % · ${gradeOf(x.score)[0]}`} k={gradeOf(x.score)[1]} /></span></button>))}</div>}
+        {!hist.length ? <div className="rz-empty">Zatím žádná kontrola.</div> : <DataTable rows={hist} id={(x) => x.id} search="Hledat v kontrolách…" size={10} word="kontrol" sort={{ key: "d", desc: true }} onRow={(x) => setOpenId(x.id)} cols={[
+          { key: "a", label: "Oblast", val: (x) => x.area, show: (x) => <strong>{x.area}</strong> }, { key: "d", label: "Čas kontroly", val: (x) => x.day * 10000 + Number(x.time.replace(":", "")), show: (x) => `${c.dateOf(x.day)} ${x.time}` },
+          { key: "w", label: "Provedl(a)", val: (x) => nameOf(c, x.who) }, { key: "b", label: "Nedostatky", num: true, val: (x) => x.items.filter((i) => i.ok === false).length }, { key: "f", label: "Fotky", num: true, val: (x) => x.photos.length },
+          { key: "s", label: "Výsledek", val: (x) => x.score, show: (x) => <Tag t={`${x.score} % · ${gradeOf(x.score)[0]}`} k={gradeOf(x.score)[1]} /> }]} />}
       </Panel>
       {area && (
         <Modal title={`Kontrola: ${area}`} onClose={() => setArea(null)}>
@@ -488,9 +497,11 @@ function FaultsPage({ c, st, set, equip, techOnDuty, techName, onService, onTech
           <span className="rz-seg">{["Otevřené", "Vyřešené", "Všechny"].map((x) => <button key={x} className={show === x ? "on" : ""} onClick={() => setShow(x)}>{x}</button>)}</span>
           <input style={{ flex: "1 1 180px" }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Hledat závadu nebo místo…" aria-label="Hledat závadu" />
         </div>
-        {!list.length ? <div className="rz-empty">{show === "Otevřené" ? "✓ Žádná otevřená závada." : "Nic tu není."}</div> : <div className="rz-list">{list.map((x) => (
-          <button key={x.id} className="rz-row" onClick={() => setOpenId(x.id)}><span><strong>{x.title}</strong><small>{x.type} · {x.place} · nahlášeno {c.dateOf(x.day)} {x.time}{x.who ? ` · řeší ${nameOf(c, x.who)}` : ""}</small></span>
-            <span className="rz-tags"><Tag t={x.prio} /><Tag t={x.state} /></span></button>))}</div>}
+        {!list.length ? <div className="rz-empty">{show === "Otevřené" ? "✓ Žádná otevřená závada." : "Nic tu není."}</div> : <DataTable rows={list} id={(x) => x.id} onRow={(x) => setOpenId(x.id)} word="závad" cols={[
+          { key: "n", label: "Závada", val: (x) => x.title, show: (x) => <><strong>{x.title}</strong><small>{x.type}</small></> }, { key: "p", label: "Místo", val: (x) => x.place },
+          { key: "d", label: "Nahlášeno", val: (x) => x.day * 10000 + Number(x.time.replace(":", "")), show: (x) => `${c.dateOf(x.day)} ${x.time}` }, { key: "w", label: "Řeší", val: (x) => nameOf(c, x.who) },
+          { key: "r", label: "Priorita", val: (x) => PRIO_RANK[x.prio], show: (x) => <Tag t={x.prio} /> }, { key: "s", label: "Stav", val: (x) => x.state, show: (x) => <Tag t={x.state} /> }]}
+          menu={(x) => [{ label: "Otevřít detail", run: () => setOpenId(x.id) }, { label: "Převzít na sebe", off: x.state === "Vyřešeno", run: () => upd(x.id, { who: c.me }, `Odpovědný pracovník: ${nameOf(c, c.me)}`) }, { label: "Nastavit jako urgentní", off: x.prio === "Urgentní" || x.state === "Vyřešeno", run: () => upd(x.id, { prio: "Urgentní" }, "Priorita: Urgentní") }]} />}
       </Panel>
       {f && <Modal title="Nahlásit závadu" onClose={() => setF(null)}>
         <form className="rz-form" onSubmit={(e) => {
@@ -614,7 +625,7 @@ function Delta({ now, prev, text, flip }: { now: number; prev: number; text: str
 }
 // Sloupce = skutečnost, čára = plán. Jedna osa, hodnoty po najetí nebo z klávesnice.
 type Bar = { key: string; label: string; v: number; plan?: number | null; tip: string[] };
-export function BarChart({ data, money, name, planName, color = "#2563eb" }: { data: Bar[]; money: (n: number) => string; name: string; planName?: string; color?: string }) {
+export function BarChart({ data, money, name, planName, color = "#0050aa" }: { data: Bar[]; money: (n: number) => string; name: string; planName?: string; color?: string }) {
   const [hi, setHi] = useState<number | null>(null);
   const W = 760, H = 210, L = 58, B = 26, T = 10, n = Math.max(1, data.length);
   const raw = Math.max(1, ...data.map((d) => Math.max(d.v, d.plan ?? 0)));
@@ -656,39 +667,79 @@ function PlanSetter({ c, st, set }: { c: RzCtx; st: RzState; set: RzSet }) {
 }
 
 /* ---------- Manažerský přehled (stránka Přehled) ---------- */
-export function ManagerOverview({ c, st, set, onTab, cash }: { c: RzCtx; st: RzState; set: RzSet; onTab: (t: RzTab) => void; cash: number }) {
-  const [per, setPer] = useState<Per>("Den");
+export type DashShift = { id: string; name: string; time: string; crew: { id: string; name: string; pos: string; here: boolean }[] };
+const face = (photos: RzPhotos, id: string, name: string) => <span className="ds-av">{photos[`e:${id}`] ? <img src={photos[`e:${id}`]} alt="" /> : name.split(" ").map((x) => x[0]).slice(0, 2).join("")}</span>;
+export function ManagerOverview({ c, st, set, onTab, cash, greet, today, photos, shifts, missing, nextShift, sales, top, activity, onPerson }: {
+  c: RzCtx; st: RzState; set: RzSet; onTab: (t: RzTab) => void; cash: number; greet: string; today: string; photos: RzPhotos; shifts: DashShift[]; missing: string; nextShift: string;
+  sales: { day: number; qty: number }[]; top: { name: string; qty: number }[]; activity: { id: string; time: string; title: string; text: string }[]; onPerson: (id: string) => void;
+}) {
+  const [per, setPer] = useState<Per>("Den"), [plan0, setPlan0] = useState(false), [allCrew, setAllCrew] = useState(false);
   const r = range(c, per), s = sumOf(c, r.a, r.b), p = sumOf(c, r.pa, r.pb), plan = planSum(c, st, r.a, r.end), soFar = planSum(c, st, r.a, r.b);
   const duty = c.people.filter((x) => x.duty).length;
   const todo = st.tasks.filter((x) => x.state !== "Dokončeno").sort((a, b) => Number(b.state === "Čeká na kontrolu") - Number(a.state === "Čeká na kontrolu") || PRIO_RANK[a.prio] - PRIO_RANK[b.prio] || a.due - b.due);
   const faults = st.faults.filter((x) => x.state !== "Vyřešeno");
-  const bars = useMemo(() => dayBars(c, st, 14), [c, st]);
+  const crew = shifts.flatMap((x) => x.crew.map((y) => ({ ...y, shift: x.name })));
+  const states = [
+    { l: "Na směně", n: duty, col: "#0050aa" }, { l: "Mimo směnu", n: c.staffRows.filter((x) => x.status === "Aktivní").length - c.people.filter((x) => x.duty && c.staffRows.some((y) => y.name === x.name)).length, col: "#a9c3df" },
+    { l: "Dovolená a volno", n: c.staffRows.filter((x) => x.status === "Dovolená" || x.status === "Volno").length, col: "#e0a800" }, { l: "Nemoc", n: c.staffRows.filter((x) => x.status === "Nemoc").length, col: "#c8102e" },
+    { l: "Školení a výpomoc jinde", n: c.staffRows.filter((x) => x.status === "Školení" || x.status === "Výpomoc").length, col: "#626f7e" },
+  ].map((x) => ({ ...x, n: Math.max(0, x.n) }));
+  const kpi = (label: string, val: string, foot: React.ReactNode, bar?: number) => <div className="stat-card"><div className="stat-top"><span>{label}</span></div><div className="stat-value">{val}</div><div className="stat-foot">{foot}</div>{bar != null && <div className="rz-prog"><i style={{ width: pct(Math.min(100, bar)) }} /></div>}</div>;
   return (
-    <div className="rz" style={{ marginBottom: 16 }}>
+    <div style={{ display: "grid", gap: 14, gridTemplateColumns: "minmax(0, 1fr)" }}>
       <style>{RZ_CSS}</style>
-      <div className="rz-bar"><span className="rz-seg" role="group" aria-label="Období">{(["Den", "Týden", "Měsíc"] as Per[]).map((x) => <button key={x} aria-pressed={per === x} className={per === x ? "on" : ""} onClick={() => setPer(x)}>{x}</button>)}</span><span style={{ color: "#667085" }}>{r.label}</span></div>
-      <div className="rz-kpis">
-        <div className="rz-kpi"><span>Obrat</span><b>{c.money(s.rev)}</b>{per === "Den" ? <small>{p.n ? `včera celkem ${c.money(p.rev)}` : ""}</small> : <Delta now={s.rev} prev={p.rev} text={r.prev} />}</div>
-        <div className="rz-kpi"><span>Plnění plánu</span>{plan ? <><b>{pct((s.rev / plan) * 100)}</b><small>z {c.money(plan)}{per !== "Den" && soFar ? ` · k dnešku má být ${c.money(soFar)}` : ""}</small><div className="rz-prog"><i style={{ width: pct(Math.min(100, (s.rev / plan) * 100)) }} /></div></> : <><b>–</b><small>Plán ještě není nastavený. Zadej ho pod grafem.</small></>}</div>
-        <div className="rz-kpi"><span>Náklady na zaměstnance</span><b>{c.money(s.wages)}</b><small>{s.rev ? `${((s.wages / s.rev) * 100).toFixed(1).replace(".", ",")} % z obratu` : "zatím bez tržeb"}</small></div>
-        <div className="rz-kpi"><span>Lidé na směně teď</span><b>{duty}</b><small>{c.planned ? `naplánováno ${c.planned}` : "teď neběží žádná směna"}</small></div>
-        <div className="rz-kpi"><span>Zákazníci</span><b>{s.cust.toLocaleString("cs-CZ")}</b>{per === "Den" ? <small>{p.n ? `včera celkem ${p.cust.toLocaleString("cs-CZ")}` : ""}</small> : <Delta now={s.cust} prev={p.cust} text={r.prev} />}</div>
-        <div className="rz-kpi"><span>Peníze prodejny</span><b>{c.money(cash)}</b><small>aktuální zůstatek</small></div>
+      <div className="db-h"><div><h2>{greet}, Matyáši</h2><p>{today} · {c.closed(c.day) ? "dnes je zavřeno" : duty ? `na směně ${pl(duty, "člověk", "lidé", "lidí")}` : "teď není nikdo na směně"}{todo.length ? ` · ${pl(todo.length, "otevřený úkol", "otevřené úkoly", "otevřených úkolů")}` : ""}</p></div>
+        <span className="rz-seg" role="group" aria-label="Období">{(["Den", "Týden", "Měsíc"] as Per[]).map((x) => <button key={x} aria-pressed={per === x} className={per === x ? "on" : ""} onClick={() => setPer(x)}>{x}</button>)}</span></div>
+      <div className="stats-grid k6">
+        {kpi(`Obrat · ${r.label}`, c.money(s.rev), per === "Den" ? (p.n ? `včera celkem ${c.money(p.rev)}` : "první den") : <Delta now={s.rev} prev={p.rev} text={r.prev} />)}
+        {kpi("Plnění plánu", plan ? pct((s.rev / plan) * 100) : "–", plan ? <>z {c.money(plan)}{per !== "Den" && soFar ? `, k dnešku ${c.money(soFar)}` : ""}</> : <button className="text-button" style={{ padding: 0 }} onClick={() => setPlan0(true)}>Nastavit plán obratu</button>, plan ? (s.rev / plan) * 100 : undefined)}
+        {kpi("Náklady na zaměstnance", c.money(s.wages), s.rev ? `${((s.wages / s.rev) * 100).toFixed(1).replace(".", ",")} % z obratu` : "zatím bez tržeb")}
+        {kpi("Lidé na směně", c.planned ? `${duty} / ${c.planned}` : String(duty), missing ? <span className="rz-down">chybí {missing}</span> : c.planned ? "obsazeno podle plánu" : "teď neběží žádná směna")}
+        {kpi("Zákazníci", s.cust.toLocaleString("cs-CZ"), per === "Den" ? (p.n ? `včera celkem ${p.cust.toLocaleString("cs-CZ")}` : "") : <Delta now={s.cust} prev={p.cust} text={r.prev} />)}
+        {kpi("Zůstatek prodejny", c.money(cash), "aktuální peníze na účtu")}
       </div>
-      <Panel title="Vývoj obratu" sub="Posledních 14 dní" right={<button className="text-button" onClick={() => c.go("Statistiky")}>Finance a KPI ↗</button>}>
-        <BarChart data={bars} money={c.money} name="Obrat" planName="Denní plán" /><div style={{ marginTop: 10 }}><PlanSetter c={c} st={st} set={set} /></div>
-      </Panel>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 14 }}>
-        <Panel title="Provozní problémy" sub={c.issues.length || faults.length ? "Co teď na prodejně nesedí" : "Všechno v pořádku"}>
-          {!c.issues.length && !faults.length ? <div className="rz-empty">✓ Nic nehoří.</div> : <div className="rz-list">
-            {faults.slice(0, 3).map((f) => <button key={f.id} className="rz-row" onClick={() => onTab("Závady")}><span><strong>{f.title}</strong><small>{f.text}</small></span><Tag t={f.state} /></button>)}
-            {c.issues.slice(0, 5).map((x) => <button key={x.text} className="rz-row" onClick={() => x.go && c.go(x.go)}><span><strong>{x.tone === "bad" ? "⚠ " : ""}{x.text}</strong></span><span aria-hidden="true">›</span></button>)}</div>}
-        </Panel>
-        <Panel title="Úkoly" sub={todo.length ? `${pl(todo.length, "otevřený", "otevřené", "otevřených")}, ke kontrole ${todo.filter((x) => x.state === "Čeká na kontrolu").length}` : "Nic otevřeného"} right={<button className="text-button" onClick={() => onTab("Úkoly")}>Všechny ↗</button>}>
-          {!todo.length ? <div className="rz-empty">Žádné otevřené úkoly.</div> : <div className="rz-list">{todo.slice(0, 5).map((t) => <button key={t.id} className="rz-row" onClick={() => onTab("Úkoly")}><span><strong>{t.title}</strong><small>{nameOf(c, t.who)} · do {c.dateOf(t.due)}</small></span><Tag t={t.due < c.day ? "Po termínu" : t.state} k={t.due < c.day ? "Urgentní" : t.state} /></button>)}</div>}
-        </Panel>
+      <div className="db">
+        <div className="c8 db-col">
+        <div className="panel"><div className="panel-heading"><div><h2>Obrat</h2><p>Posledních 14 dní{plan ? " a denní plán" : ""}</p></div><div className="rz-bar"><button className="text-button" onClick={() => setPlan0(!plan0)}>{plan0 ? "Skrýt plán" : "Upravit plán"}</button><button className="text-button" onClick={() => c.go("Statistiky")}>Finance</button></div></div>
+          <BarChart data={dayBars(c, st, 14)} money={c.money} name="Obrat" planName="Denní plán" />{plan0 && <div style={{ marginTop: 12 }}><PlanSetter c={c} st={st} set={set} /></div>}</div>
+        <div className="panel"><div className="panel-heading"><div><h2>Vývoj prodeje</h2><p>Prodané kusy za den</p></div></div><LineChart data={sales.map((x) => ({ key: String(x.day), label: c.dateOf(x.day), v: x.qty }))} />
+          {top.length > 0 && <p style={{ margin: "10px 0 0", fontSize: 13, color: "#626f7e" }}>Nejprodávanější za 7 dní: {top.map((x) => `${x.name} (${x.qty} ks)`).join(", ")}</p>}</div>
+        </div>
+        <div className="c4 db-col">
+        <div className="panel"><div className="panel-heading"><div><h2>Aktuální směna</h2><p>{shifts.length ? shifts.map((x) => `${x.name} ${x.time}`).join(" · ") : nextShift ? `Další: ${nextShift}` : "Dnes už žádná směna nezačíná"}</p></div><button className="text-button" onClick={() => c.go("Plán směn")}>Plán směn</button></div>
+          {!crew.length ? <div className="empty-employees">Teď není nikdo na směně.</div> : <div className="db-crew">{(allCrew ? crew : crew.slice(0, 5)).map((x) => <div key={x.id} className="db-p">{face(photos, x.id, x.name)}<div><button className="text-button" style={{ padding: 0, color: "inherit" }} onClick={() => onPerson(x.id)}>{x.name}</button><small style={{ display: "block" }}>{x.pos}</small></div>{x.here ? <Tag t="V práci" k="Dokončeno" /> : <Tag t="Není tu" k="Urgentní" />}</div>)}{crew.length > 5 && <button className="text-button" onClick={() => setAllCrew(!allCrew)}>{allCrew ? "Zobrazit méně" : `Zobrazit dalších ${crew.length - 5}`}</button>}</div>}</div>
+        <div className="panel"><div className="panel-heading"><div><h2>Stav zaměstnanců</h2><p>Celkem {pl(c.staffRows.length, "člověk", "lidé", "lidí")}</p></div></div>
+          <div className="db-bar" aria-hidden="true">{states.filter((x) => x.n).map((x) => <span key={x.l} style={{ flex: x.n, background: x.col }} />)}</div>
+          <div className="db-leg">{states.map((x) => <button key={x.l} onClick={() => c.go(x.l === "Nemoc" ? "Nemocenská" : x.l.startsWith("Dovolená") ? "Dovolené" : "Zaměstnanci")}><i style={{ background: x.col }} />{x.l}<b>{x.n}</b></button>)}</div></div>
+        </div>
+        <div className="panel c4"><div className="panel-heading"><div><h2>Provozní upozornění</h2><p>{c.issues.length || faults.length ? "Co teď na prodejně nesedí" : "Všechno v pořádku"}</p></div></div>
+          {!c.issues.length && !faults.length ? <div className="empty-employees">Nic nevyžaduje pozornost.</div> : <>
+            {faults.slice(0, 3).map((f) => <button key={f.id} className="task-item" onClick={() => onTab("Závady")}><span className="task-dot" /><span><strong>{f.title}</strong><small>{f.text}</small></span><Tag t={f.state} /></button>)}
+            {c.issues.slice(0, 6).map((x) => <button key={x.text} className="task-item" onClick={() => x.go && c.go(x.go)}><span className={`task-dot ${x.tone === "bad" ? "" : "warn"}`} /><span><strong>{x.text}</strong></span>{x.go && <span className="task-arrow" aria-hidden="true">›</span>}</button>)}</>}</div>
+        <div className="panel c4"><div className="panel-heading"><div><h2>Úkoly</h2><p>{todo.length ? `${todo.length} otevřených, ke kontrole ${todo.filter((x) => x.state === "Čeká na kontrolu").length}` : "Nic otevřeného"}</p></div><button className="text-button" onClick={() => onTab("Úkoly")}>Všechny</button></div>
+          {!todo.length ? <div className="empty-employees">Žádné otevřené úkoly.</div> : todo.slice(0, 6).map((t) => <button key={t.id} className="task-item" onClick={() => onTab("Úkoly")}><span className={`task-dot ${t.due < c.day || t.prio === "Urgentní" ? "" : t.prio === "Vysoká" ? "warn" : "normal"}`} /><span><strong>{t.title}</strong><small>{nameOf(c, t.who)} · do {c.dateOf(t.due)}</small></span><Tag t={t.due < c.day ? "Po termínu" : t.state} k={t.due < c.day ? "Urgentní" : t.state} /></button>)}</div>
+        <div className="panel c4"><div className="panel-heading"><div><h2>Poslední aktivity</h2><p>Co se na prodejně stalo</p></div></div>
+          {!activity.length ? <div className="empty-employees">Zatím žádné události.</div> : activity.slice(0, 6).map((x) => <div key={x.id} className="db-act"><time>{x.time}</time><div><b>{x.title}</b><small>{x.text}</small></div></div>)}</div>
       </div>
     </div>
+  );
+}
+// Vývoj v čase: jedna čára, hodnota po najetí myší nebo klepnutí.
+function LineChart({ data }: { data: { key: string; label: string; v: number }[] }) {
+  const [hi, setHi] = useState<number | null>(null);
+  const W = 760, H = 180, L = 58, B = 26, T = 12, n = data.length;
+  if (n < 2 || !data.some((d) => d.v)) return <div className="rz-empty">Graf se ukáže, až budou prodeje aspoň za dva dny.</div>;
+  const raw = Math.max(1, ...data.map((d) => d.v)), mag = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map((k) => (k * mag) / 2).find((k) => k * 3 >= raw) ?? mag * 5, topV = step * 3;
+  const x = (i: number) => L + 14 + ((W - L - 28) * i) / (n - 1), y = (v: number) => T + (H - T - B) * (1 - v / topV), pts = data.map((d, i) => `${x(i)},${y(d.v)}`).join(" "), every = Math.ceil(n / 8);
+  return (
+    <div className="rz-chart" onMouseLeave={() => setHi(null)}>
+      {hi != null && <div className="rz-tip" style={{ left: `${Math.min(88, Math.max(12, (x(hi) / W) * 100))}%` }}><b>{data[hi].label}</b><div>{data[hi].v.toLocaleString("cs-CZ")} ks</div></div>}
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Prodané kusy: ${data.slice(-7).map((d) => `${d.label} ${d.v}`).join(", ")}`}>
+        {[0, 1, 2, 3].map((i) => <Fragment key={i}><line x1={L} x2={W} y1={y(step * i)} y2={y(step * i)} stroke={i ? "#eef1f5" : "#cfd5de"} /><text x={L - 8} y={y(step * i) + 4} textAnchor="end" fontSize="11" fill="#626f7e">{Math.round(step * i).toLocaleString("cs-CZ")}</text></Fragment>)}
+        <polygon points={`${x(0)},${y(0)} ${pts} ${x(n - 1)},${y(0)}`} fill="#0050aa" opacity=".07" /><polyline points={pts} fill="none" stroke="#0050aa" strokeWidth="2" strokeLinejoin="round" />
+        {hi != null && <><line x1={x(hi)} x2={x(hi)} y1={T} y2={y(0)} stroke="#9aa7b5" /><circle cx={x(hi)} cy={y(data[hi].v)} r="5" fill="#0050aa" stroke="#fff" strokeWidth="2" /></>}
+        {data.map((d, i) => <Fragment key={d.key}>{(n - 1 - i) % every === 0 && <text x={x(i)} y={H - 7} textAnchor="middle" fontSize="11" fill="#626f7e">{d.label}</text>}<rect x={x(i) - (W - L) / n / 2} y={0} width={(W - L) / n} height={H - B} fill="transparent" onMouseEnter={() => setHi(i)} onClick={() => setHi(i)} /></Fragment>)}
+      </svg></div>
   );
 }
 
@@ -721,8 +772,12 @@ export function KpiPanel({ c, st, set }: { c: RzCtx; st: RzState; set: RzSet }) 
       </Panel>
       <Panel title="Výsledky po obdobích" right={<span className="rz-seg">{(["Dny", "Týdny", "Měsíce"] as const).map((x) => <button key={x} aria-pressed={per === x} className={per === x ? "on" : ""} onClick={() => setPer(x)}>{x}</button>)}</span>}>
         <BarChart data={bars} money={c.money} name="Obrat" planName="Plán" />
-        <div className="rz-tw" style={{ marginTop: 12 }}><table><thead><tr>{["Období", "Obrat", "Plán", "Rozdíl", "Mzdy", "Mzdy %", "Odpisy", "Ztráty", "Kč / hod.", "Výsledek"].map((h) => <th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{rows.map((r) => { const d = r.plan != null ? r.s.rev - r.plan : null; return <tr key={r.key}><td>{r.label}{r.b === c.day ? " (běží)" : ""}</td><td><b>{c.money(r.s.rev)}</b></td><td>{r.plan != null ? c.money(r.plan) : "–"}</td><td className={d == null ? "" : d >= 0 ? "rz-up" : "rz-down"}>{d == null ? "–" : `${d >= 0 ? "+" : "−"} ${c.money(Math.abs(d))}`}</td><td>{c.money(r.s.wages)}</td><td>{r.s.rev ? pct((r.s.wages / r.s.rev) * 100) : "–"}</td><td>{c.money(r.s.wo)}</td><td>{c.money(r.loss)}</td><td>{r.s.hours ? c.money(r.s.rev / r.s.hours) : "–"}</td><td className={r.s.result < 0 ? "rz-down" : ""}>{c.money(r.s.result)}</td></tr>; })}</tbody></table></div>
+        <div style={{ marginTop: 12 }}><DataTable key={per} rows={rows} id={(r) => r.key} size={31} cols={[
+          { key: "o", label: "Období", val: (r) => r.a, show: (r) => `${r.label}${r.b === c.day ? " (běží)" : ""}` }, { key: "r", label: "Obrat", num: true, val: (r) => r.s.rev, show: (r) => <strong>{c.money(r.s.rev)}</strong> }, { key: "p", label: "Plán", num: true, val: (r) => r.plan ?? 0, show: (r) => (r.plan != null ? c.money(r.plan) : "–") },
+          { key: "d", label: "Rozdíl", num: true, val: (r) => (r.plan != null ? r.s.rev - r.plan : 0), show: (r) => (r.plan == null ? "–" : <span className={r.s.rev >= r.plan ? "rz-up" : "rz-down"}>{r.s.rev >= r.plan ? "+" : "−"} {c.money(Math.abs(r.s.rev - r.plan))}</span>) },
+          { key: "m", label: "Mzdy", num: true, val: (r) => r.s.wages, show: (r) => c.money(r.s.wages) }, { key: "mp", label: "Mzdy %", num: true, val: (r) => (r.s.rev ? (r.s.wages / r.s.rev) * 100 : 0), show: (r) => (r.s.rev ? pct((r.s.wages / r.s.rev) * 100) : "–") },
+          { key: "w", label: "Odpisy", num: true, val: (r) => r.s.wo, show: (r) => c.money(r.s.wo) }, { key: "l", label: "Ztráty", num: true, val: (r) => r.loss, show: (r) => c.money(r.loss) }, { key: "h", label: "Kč / hod.", num: true, val: (r) => (r.s.hours ? r.s.rev / r.s.hours : 0), show: (r) => (r.s.hours ? c.money(r.s.rev / r.s.hours) : "–") },
+          { key: "v", label: "Výsledek", num: true, val: (r) => r.s.result, show: (r) => <span className={r.s.result < 0 ? "rz-down" : ""}>{c.money(r.s.result)}</span> }]} /></div>
       </Panel>
     </div>
   );
@@ -782,7 +837,10 @@ function ReportsPageRz({ c, st, set, onBoss }: { c: RzCtx; st: RzState; set: RzS
         <div className="rz-bar">{REP_TYPES.map((t) => <button key={t} className="skip-button" onClick={() => { const n = buildRzReport(c, st, t); set((s) => ({ ...s, reports: [n, ...s.reports].slice(0, 60) })); setPrev(false); setId(n.id); }}>＋ {t}</button>)}</div>
       </Panel>
       <Panel title="Uložené reporty" right={<select value={ty} onChange={(e) => setTy(e.target.value)} aria-label="Filtr typu"><option value="">Všechny typy</option>{REP_TYPES.map((x) => <option key={x}>{x}</option>)}</select>}>
-        {!list.length ? <div className="rz-empty">Zatím žádný report.</div> : <div className="rz-list">{list.map((x) => <div key={x.id} className="rz-row"><span><strong>{x.title}</strong><small>{x.period} · vytvořeno {c.dateOf(x.day)} {x.time}{x.sent ? ` · posláno Tomášovi ${x.sent}` : ""}</small></span><span className="rz-tags" style={{ alignItems: "center" }}><Tag t={x.state} /><button className="start-button" onClick={() => { setPrev(x.state === "Hotový"); setId(x.id); }}>Otevřít</button><button className="skip-button" onClick={() => { if (window.confirm("Smazat report?")) set((s) => ({ ...s, reports: s.reports.filter((y) => y.id !== x.id) })); }}>Smazat</button></span></div>)}</div>}
+        {!list.length ? <div className="rz-empty">Zatím žádný report.</div> : <DataTable rows={list} id={(x) => x.id} search="Hledat report…" word="reportů" onRow={(x) => { setPrev(x.state === "Hotový"); setId(x.id); }} cols={[
+          { key: "n", label: "Report", val: (x) => x.title, show: (x) => <strong>{x.title}</strong> }, { key: "p", label: "Období", val: (x) => x.period, noSort: true }, { key: "d", label: "Vytvořeno", val: (x) => x.day * 10000 + Number(x.time.replace(":", "")), show: (x) => `${c.dateOf(x.day)} ${x.time}` },
+          { key: "o", label: "Tomášovi", val: (x) => x.sent ?? "", show: (x) => x.sent ?? "neposláno" }, { key: "s", label: "Stav", val: (x) => x.state, show: (x) => <Tag t={x.state} /> }]}
+          menu={(x) => [{ label: "Otevřít", run: () => { setPrev(false); setId(x.id); } }, { label: "Tisk / uložit do PDF", run: () => c.print(esc(x.title), `${esc(c.store)} · ${esc(x.period)}`, reportHtml(x)) }, { label: "Smazat", bad: true, run: async () => { if (await askConfirm("Smazat report?")) set((s) => ({ ...s, reports: s.reports.filter((y) => y.id !== x.id) })); } }]} />}
       </Panel>
     </div>
   );
@@ -837,6 +895,7 @@ export type ProfileTab = (typeof PROFILE_TABS)[number];
 export function ProfileHead({ ui, id, name, hired, ids, go, tab, setTab }: { ui: RzProfileUi; id: string; name: string; hired: number; ids: { id: string; name: string }[]; go: (id: string) => void; tab: ProfileTab; setTab: (t: ProfileTab) => void }) {
   const { c, st, set, photos, setPhotos } = ui, pic = photos[`e:${id}`], i = ids.findIndex((x) => x.id === id);
   const [no, setNo] = useState<string | null>(null);
+  const me = c.people.find((x) => x.id === id), row = c.staffRows.find((x) => x.name === name);
   const cur = st.people[id]?.no ?? autoNo(id), openT = st.tasks.filter((t) => t.who === id && t.state !== "Dokončeno").length;
   const save = () => { if (no != null && no.trim()) set((s) => ({ ...s, people: { ...s.people, [id]: { ...s.people[id], no: no.trim().slice(0, 12) } } })); setNo(null); };
   return (
@@ -846,13 +905,17 @@ export function ProfileHead({ ui, id, name, hired, ids, go, tab, setTab }: { ui:
           <button className="skip-button" disabled={i <= 0} onClick={() => go(ids[i - 1].id)}>← Předchozí</button>
           <select value={id} aria-label="Přepnout zaměstnance" style={{ flex: "0 1 260px" }} onChange={(e) => go(e.target.value)}>{ids.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
           <button className="skip-button" disabled={i < 0 || i >= ids.length - 1} onClick={() => go(ids[i + 1].id)}>Další →</button><span className="sp" /><button className="skip-button" onClick={() => ui.onTask(id)}>☑ Zadat úkol</button></div>
-        <div className="rz-prof">
+        <div className="pf">
           <div className="rz-pic">{pic ? <img src={pic} alt={name} /> : name.split(" ").map((x) => x[0]).slice(0, 2).join("")}</div>
-          <div style={{ flex: 1, minWidth: 200 }}><strong style={{ fontSize: 17, color: "#101828" }}>{name}</strong>
-            <div className="rz-bar" style={{ marginTop: 6 }}><span>Osobní číslo:</span>{no == null ? <><b>{cur}</b><button className="text-button" onClick={() => setNo(cur)}>Upravit</button></> : <><input autoFocus aria-label="Osobní číslo" style={{ width: 120 }} value={no} onChange={(e) => setNo(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); }} /><button className="text-button" onClick={save}>Uložit</button></>}<span>· nástup {c.dateOf(hired)}</span>{openT > 0 && <Tag t={pl(openT, "otevřený úkol", "otevřené úkoly", "otevřených úkolů")} k="Normální" />}</div>
-            <div className="rz-bar" style={{ marginTop: 6 }}><label className="rz-up-btn">{pic ? "Změnit fotku" : "Přidat fotku"}<input type="file" accept="image/*" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) shrink(f, 160, true).then((u) => setPhotos((p) => ({ ...p, [`e:${id}`]: u }))).catch(() => c.notice("Fotku se nepodařilo načíst.")); }} /></label>{pic && <button className="text-button" onClick={() => setPhotos((p) => { const n = { ...p }; delete n[`e:${id}`]; return n; })}>Odebrat</button>}</div></div>
+          <div><h2>{name}</h2>
+            <div className="rz-bar" style={{ marginTop: 5 }}><Tag t={me?.duty ? "Na směně" : me?.present ? "Mimo směnu" : row?.status ?? "Nepřítomný"} k={me?.duty ? "Dokončeno" : me?.present ? "Nízká" : "Vysoká"} />{openT > 0 && <Tag t={pl(openT, "otevřený úkol", "otevřené úkoly", "otevřených úkolů")} k="Normální" />}</div>
+            <dl>
+              <div><dt>Pozice</dt><dd>{row?.role ?? "bez zařazení"}</dd></div><div><dt>Pracovní poměr</dt><dd>{row?.contract ?? "–"}</dd></div><div><dt>Nástup</dt><dd>{c.dateOf(hired)}</dd></div>
+              <div><dt>Osobní číslo</dt><dd>{no == null ? <>{cur} <button className="text-button" style={{ padding: 0 }} onClick={() => setNo(cur)}>Upravit</button></> : <><input autoFocus aria-label="Osobní číslo" style={{ width: 110 }} value={no} onChange={(e) => setNo(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); }} /> <button className="text-button" onClick={save}>Uložit</button></>}</dd></div>
+              <div><dt>Hodin tento měsíc</dt><dd>{Math.round(row?.hours ?? 0)}</dd></div><div><dt>Výkon</dt><dd>{row ? pct(row.perf) : "–"}</dd></div></dl></div>
+          <div className="rz-bar"><label className="rz-up-btn">{pic ? "Změnit fotku" : "Přidat fotku"}<input type="file" accept="image/*" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) shrink(f, 200, true).then((u) => setPhotos((p) => ({ ...p, [`e:${id}`]: u }))).catch(() => c.notice("Fotku se nepodařilo načíst.")); }} /></label>{pic && <button className="text-button" onClick={() => setPhotos((p) => { const n = { ...p }; delete n[`e:${id}`]; return n; })}>Odebrat</button>}</div>
         </div>
-        <div className="rz-bar" role="tablist" style={{ marginTop: 14 }}>{PROFILE_TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={`speed-button ${tab === t ? "selected" : ""}`} onClick={() => setTab(t)}>{t}</button>)}</div>
+        <div className="seg-tabs" role="tablist" style={{ margin: "18px 0 -16px" }}>{PROFILE_TABS.map((t) => <button key={t} role="tab" aria-selected={tab === t} className={`seg-tab${tab === t ? " on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}</div>
       </div></div>
   );
 }
@@ -862,7 +925,7 @@ export function ProfileShifts({ ui, id, att }: { ui: RzProfileUi; id: string; at
   const rows = all.filter((x) => kind === "Vše" || (kind === "Směny") === (x.a.h > 0)), ls = ui.leaves.filter((l) => l.employeeId === id).sort((a, b) => b.from - a.from);
   return (
     <div className="rz"><Panel title="Historie směn a docházka" sub={`${all.filter((x) => x.a.h > 0).length} směn, ${all.filter((x) => !x.a.h).length} dní nepřítomnosti`} right={<span className="rz-seg">{["Vše", "Směny", "Absence"].map((x) => <button key={x} className={kind === x ? "on" : ""} onClick={() => setKind(x)}>{x}</button>)}</span>}>
-      {!rows.length ? <div className="rz-empty">Žádné záznamy.</div> : <div className="rz-tw l"><table><thead><tr><th>Den</th><th>Směna</th><th>Hodin</th><th>Stav</th></tr></thead><tbody>{rows.slice(0, 60).map((x) => <tr key={x.d}><td>{c.dateOf(x.d)}</td><td>{x.a.shift ?? "–"}</td><td>{x.a.h ? x.a.h.toLocaleString("cs-CZ") : "–"}</td><td>{x.a.s}</td></tr>)}</tbody></table></div>}</Panel>
+      {!rows.length ? <div className="rz-empty">Žádné záznamy.</div> : <DataTable rows={rows} id={(x) => String(x.d)} word="záznamů" sort={{ key: "d", desc: true }} cols={[{ key: "d", label: "Den", val: (x) => x.d, show: (x) => c.dateOf(x.d) }, { key: "s", label: "Směna", val: (x) => x.a.shift ?? "–" }, { key: "h", label: "Hodin", num: true, val: (x) => x.a.h }, { key: "t", label: "Stav", val: (x) => x.a.s }]} />}</Panel>
       <Panel title="Dovolená a volno">{!ls.length ? <div className="rz-empty">Žádné žádosti.</div> : <div className="rz-tw l"><table><thead><tr><th>Od</th><th>Do</th><th>Důvod</th><th>Stav</th></tr></thead><tbody>{ls.slice(0, 30).map((l, i) => <tr key={i}><td>{c.dateOf(l.from)}</td><td>{c.dateOf(l.to)}</td><td>{l.reason}</td><td>{l.state}</td></tr>)}</tbody></table></div>}</Panel></div>
   );
 }

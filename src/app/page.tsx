@@ -30,6 +30,8 @@ import type { TeamState, TeamUi, TeamCal, PartyMan, Intern } from "./lide";
 import type { OsaAxis, OsaLevels, OsaOut, OsaTag, OsyCal, OsyState } from "./zbozi";
 import { coReadMany, coAppendAction } from "./lucie/sync";
 import { RizeniPage, ManagerOverview, KpiPanel, ProfileHead, ProfileShifts, ProfileNotes, EMPTY_RZ, isRz, rzTick, rzSyncFaults, rzBadge } from "./rizeni";
+import { DS_CSS, DesignHost, Sidebar, Topbar, SearchBox, DataTable, RowMenu, Pager, Ic, askConfirm } from "./design";
+import type { Alert, Hit } from "./design";
 import type { RzTab, RzState, RzPhotos, RzCtx, RzHint, RzProfileUi, ProfileTab } from "./rizeni";
 import { coDiffPlans, coApplyItem, coPatchOf, coPatchApply, coPatchText, CO_SKIP, CO_LABELS } from "./lide";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./lide";
@@ -854,7 +856,7 @@ function sessionLost() {
   card.style.cssText = "background:#fff;color:#101828;border-radius:16px;padding:24px;max-width:420px;text-align:center;font-size:15px;line-height:1.5";
   const h = document.createElement("strong"); h.textContent = "Hra je otevřená jinde"; h.style.cssText = "display:block;font-size:19px;margin-bottom:8px";
   const t = document.createElement("div"); t.textContent = "Otevřel(a) jsi ji na jiném zařízení. Tady se zastavila, aby starým stavem nepřepsala tvoje objednávky a směny.";
-  const b = document.createElement("button"); b.textContent = "Hrát tady"; b.style.cssText = "margin-top:16px;padding:11px 20px;border:0;border-radius:10px;background:#2463eb;color:#fff;font:inherit;font-weight:700;cursor:pointer";
+  const b = document.createElement("button"); b.textContent = "Hrát tady"; b.style.cssText = "margin-top:16px;padding:11px 20px;border:0;border-radius:10px;background:#0050aa;color:#fff;font:inherit;font-weight:700;cursor:pointer";
   b.onclick = () => location.reload();
   card.append(h, t, b); box.append(card); document.body.append(box);
 }
@@ -1228,11 +1230,11 @@ function StoragePanel() {
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button className="start-button" onClick={() => { void downloadBackup(); setMsg("Záloha se stahuje – ulož si ji třeba na Google Disk."); }}>⬇ Stáhnout zálohu</button>
         <button className="skip-button" onClick={() => fileRef.current?.click()}>⬆ Nahrát zálohu</button>
-        <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={(e) => {
+        <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: "none" }} onChange={async (e) => {
           const f = e.target.files?.[0];
           e.target.value = "";
           if (!f) return;
-          if (!window.confirm("Nahrát zálohu? Současný stav hry se přepíše stavem ze zálohy.")) return;
+          if (!(await askConfirm("Nahrát zálohu? Současný stav hry se přepíše stavem ze zálohy."))) return;
           void f.text().then(restoreBackup).then((err) => { if (err) setMsg(err); });
         }} />
       </div>
@@ -1553,7 +1555,7 @@ function ShiftCrew({ shift, employees, onChange, restIssue, pairInfo, onBringTra
                 <div>
                   <strong>{e.name}<LearnMarks s={shift} id={e.id} slots={schools.get(e.id)} nameOf={(id) => byId.get(id)?.name ?? "?"} /></strong>
                   {e.guestOf ? (
-                    <span style={{ color: "#2456b8", fontWeight: 700 }}>⇄ Půjčený z jiné prodejny: {e.guestOf.replace("Prodejna ", "")} · {e.contract}</span>
+                    <span style={{ color: "#003e85", fontWeight: 700 }}>⇄ Půjčený z jiné prodejny: {e.guestOf.replace("Prodejna ", "")} · {e.contract}</span>
                   ) : (
                     <span>{isBrigadnik(e) ? `Brigádník ${e.contract} · chodí ${daysText(workDaysOf(e))}` : "Kmenový · HPP"}</span>
                   )}
@@ -1624,7 +1626,7 @@ const PLN_CSS = `
 .pln-day { flex: 0 0 auto; min-width: 92px; border: 1px solid #e4e7ec; background: #fff; border-radius: 12px; padding: 8px 12px; text-align: left; cursor: pointer;
   font: inherit; color: #344054; transition: border-color .15s, box-shadow .15s, background .15s; }
 .pln-day:hover { border-color: #b8c4da; }
-.pln-day.sel { border-color: #2563eb; background: #eff4ff; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+.pln-day.sel { border-color: #0050aa; background: #eff4ff; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
 .pln-day small { display: block; font-size: 11px; color: #667085; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
 .pln-day strong { display: flex; align-items: center; gap: 6px; font-size: 15px; color: #101828; margin-top: 2px; }
 .pln-day em { display: block; font-style: normal; font-size: 11px; color: #98a2b3; margin-top: 2px; }
@@ -1638,7 +1640,7 @@ const PLN_CSS = `
 .pln-rowname small { display: block; font-weight: 500; color: #98a2b3; font-size: 11px; }
 .pln-cell { border: 1px solid #edf0f4; border-radius: 12px; padding: 8px 9px; vertical-align: top; cursor: pointer; background: #fcfcfd; min-width: 96px; transition: border-color .15s, background .15s; }
 .pln-cell:hover { border-color: #b8c4da; background: #fff; }
-.pln-cell.sel { border-color: #2563eb; background: #f5f8ff; }
+.pln-cell.sel { border-color: #0050aa; background: #f5f8ff; }
 .pln-cell .bar { height: 5px; border-radius: 5px; background: #eef1f6; overflow: hidden; margin: 2px 0 6px; }
 .pln-cell .bar i { display: block; height: 100%; border-radius: 5px; }
 .pln-cell .num { display: flex; justify-content: space-between; font-size: 12px; font-weight: 800; color: #101828; }
@@ -1658,8 +1660,8 @@ const PLN_CSS = `
 .pln-bar .grow { flex: 1; min-width: 220px; }
 .pln-btn { border: 1px solid #d0d5dd; background: #fff; color: #344054; border-radius: 10px; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
 .pln-btn:hover { background: #f9fafb; }
-.pln-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
-.pln-btn.primary:hover { background: #1d4ed8; }
+.pln-btn.primary { background: #0050aa; border-color: #0050aa; color: #fff; }
+.pln-btn.primary:hover { background: #003e85; }
 .pln-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
 .pln-sumitem { border-radius: 14px; padding: 12px 14px; border: 1px solid #e7ebf2; background: #fff; }
 .pln-sumitem span { font-size: 12px; color: #667085; font-weight: 600; }
@@ -1675,10 +1677,10 @@ const PLN_CSS = `
 .pln-shift-top .meta { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; margin-top: 8px; color: rgba(255,255,255,.88); }
 .pln-shift-top .prog { height: 6px; border-radius: 6px; background: rgba(255,255,255,.25); margin-top: 10px; overflow: hidden; }
 .pln-shift-top .prog i { display: block; height: 100%; background: #fff; border-radius: 6px; }
-.pln-shift.t0 .pln-shift-top { background: linear-gradient(135deg, #b45309, #f59e0b); }
-.pln-shift.t1 .pln-shift-top { background: linear-gradient(135deg, #6d28d9, #a855f7); }
-.pln-shift.t2 .pln-shift-top { background: linear-gradient(135deg, #1e40af, #3b82f6); }
-.pln-shift.t3 .pln-shift-top { background: linear-gradient(135deg, #0f766e, #14b8a6); }
+.pln-shift.t0 .pln-shift-top { background: #8f4a0b; }
+.pln-shift.t1 .pln-shift-top { background: #55478a; }
+.pln-shift.t2 .pln-shift-top { background: #0050aa; }
+.pln-shift.t3 .pln-shift-top { background: #0f6b64; }
 .pln-shift-body { padding: 14px 16px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; align-items: start; }
 .pln-sec { border: 1px solid #eef1f6; border-radius: 14px; padding: 10px; background: #fcfcfd; min-width: 0; }
 .pln-sec.low { border-color: #fecaca; background: #fff8f8; }
@@ -1698,7 +1700,7 @@ const PLN_CSS = `
 .pln-person .who strong { display: block; font-size: 13px; color: #101828; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pln-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
 .pln-tag { font-size: 10px; font-weight: 800; border-radius: 6px; padding: 1px 6px; background: #f2f4f7; color: #475467; }
-.pln-tag.hpp { background: #eff4ff; color: #1d4ed8; } .pln-tag.br { background: #fef6e7; color: #b54708; }
+.pln-tag.hpp { background: #eff4ff; color: #003e85; } .pln-tag.br { background: #fef6e7; color: #b54708; }
 .pln-tag.guest { background: #e0f2fe; color: #0369a1; } .pln-tag.bad { background: #fee4e2; color: #b42318; }
 .pln-tag.ok { background: #dcfae6; color: #067647; } .pln-tag.mid { background: #fef0c7; color: #93370d; }
 .pln-person .acts { grid-column: 1 / -1; display: flex; gap: 5px; align-items: center; flex-wrap: wrap; padding-top: 6px; border-top: 1px dashed #eef1f6; }
@@ -1758,7 +1760,7 @@ const PLN_CSS = `
 .pe-people { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
 .pe-pill { position: relative; display: inline-flex; align-items: center; gap: 7px; height: 28px; border: 1px solid #d0d5dd; background: #fff; border-radius: 6px; padding: 0 9px 0 3px; font: inherit; font-size: 13px; color: #101828; cursor: pointer; max-width: 100%; }
 .pe-pill:hover { background: #f9fafb; }
-.pe-pill.on { border-color: #1d4ed8; box-shadow: 0 0 0 2px rgba(29,78,216,.15); }
+.pe-pill.on { border-color: #003e85; box-shadow: 0 0 0 2px rgba(29,78,216,.15); }
 .pe-pill.warn { border-color: #fec84b; }
 .pe-pill.bad { border-color: #fda29b; }
 .pe-pill.out { color: #98a2b3; text-decoration: line-through; }
@@ -1795,7 +1797,7 @@ const PLN_CSS = `
 .pln-cell .ok { font-size: 11px; color: #98a2b3; }
 .pln-dayh { cursor: pointer; border-radius: 10px; padding: 4px 6px !important; }
 .pln-dayh:hover { background: #f2f4f7; }
-.pln-dayh.sel { background: #eff4ff; color: #1d4ed8 !important; }
+.pln-dayh.sel { background: #eff4ff; color: #003e85 !important; }
 .pln-dayh em { display: block; font-style: normal; font-weight: 500; text-transform: none; letter-spacing: 0; font-size: 11px; color: #98a2b3; }
 @media (max-width: 720px) { .pe-row, .pe-cols { grid-template-columns: 1fr 60px; } .pe-people { grid-column: 1 / -1; } .pe-meta { margin-left: 0; } }
 
@@ -1805,10 +1807,10 @@ const PLN_CSS = `
 .pln-head h2 { font-size: 17px; font-weight: 700; letter-spacing: 0; }
 .pln-head p { font-size: 13px; }
 .pln-btn { border-radius: 8px; font-weight: 600; }
-.pln-btn.primary { background: #1d4ed8; border-color: #1d4ed8; }
+.pln-btn.primary { background: #003e85; border-color: #003e85; }
 .pln-bar { border-radius: 10px; background: #fff; border-color: #e4e7ec; }
 .pln-day { border-radius: 8px; }
-.pln-day.sel { border-color: #1d4ed8; background: #f5f8ff; box-shadow: none; }
+.pln-day.sel { border-color: #003e85; background: #f5f8ff; box-shadow: none; }
 .pln-matrix table { border-spacing: 0; }
 .pln-matrix th { font-weight: 600; letter-spacing: .03em; padding: 6px; border-bottom: 1px solid #eaecf0; }
 .pln-matrix td { border-bottom: 1px solid #f2f4f7; }
@@ -1819,7 +1821,7 @@ const PLN_CSS = `
 .pln-rowname { font-weight: 700; font-size: 13px; }
 .pln-dot { width: 7px; height: 7px; flex: 0 0 7px; }
 .pln-dot.ok { background: #12b76a; } .pln-dot.warn { background: #f79009; } .pln-dot.bad { background: #f04438; }
-.pln-dayh.sel { background: #f5f8ff; color: #1d4ed8 !important; }
+.pln-dayh.sel { background: #f5f8ff; color: #003e85 !important; }
 
 /* --- Přepínač a měsíční kalendář --- */
 .pln-seg { display: inline-flex; border: 1px solid #d0d5dd; border-radius: 8px; overflow: hidden; }
@@ -1831,8 +1833,8 @@ const PLN_CSS = `
 .pln-cal-h { font-size: 11px; font-weight: 600; color: #667085; text-transform: uppercase; letter-spacing: .04em; padding: 0 4px 2px; }
 .pln-cal-d { display: flex; flex-direction: column; gap: 3px; align-items: stretch; text-align: left; min-height: 104px; border: 1px solid #e4e7ec; border-radius: 8px; background: #fff; padding: 7px 8px; font: inherit; cursor: pointer; }
 .pln-cal-d:hover { border-color: #98a2b3; }
-.pln-cal-d.sel { border-color: #1d4ed8; box-shadow: 0 0 0 2px rgba(29,78,216,.15); }
-.pln-cal-d.today .dt { color: #1d4ed8; }
+.pln-cal-d.sel { border-color: #003e85; box-shadow: 0 0 0 2px rgba(29,78,216,.15); }
+.pln-cal-d.today .dt { color: #003e85; }
 .pln-cal-d.past { background: #f9fafb; border-color: #f2f4f7; cursor: default; }
 .pln-cal-d.past .dt { color: #d0d5dd; }
 .pln-cal-d .dt { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: #101828; margin-bottom: 2px; }
@@ -1910,7 +1912,7 @@ const PLN_CSS = `
 
 const PLN_SWATCH: Record<string, string> = {
   "Manažer prodejny": "#1e3a8a",
-  "Vedení směny": "#1d4ed8", "Hlavní pokladní": "#7c3aed", "Pekař": "#c2410c", "Krabicování / doplňování": "#0f766e",
+  "Vedení směny": "#003e85", "Hlavní pokladní": "#7c3aed", "Pekař": "#c2410c", "Krabicování / doplňování": "#0f766e",
   "Attendant": "#475467", "Brigádník": "#b45309", "Bez pozice": "#98a2b3",
 };
 const shiftTone = (s: Shift, i: number) => {
@@ -1961,7 +1963,7 @@ const PRINT_CSS = `
 .plp-toolbar label { font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
 .plp-toolbar select { font: inherit; font-size: 13px; border-radius: 8px; padding: 5px 8px; border: 0; }
 .plp-toolbar button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 9px; padding: 7px 14px; border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; cursor: pointer; }
-.plp-toolbar button.go { background: #2563eb; border-color: #2563eb; }
+.plp-toolbar button.go { background: #0050aa; border-color: #0050aa; }
 .plp-sheet { width: 277mm; min-height: 190mm; margin: 18px auto; background: #fff; padding: 9mm 10mm; box-shadow: 0 6px 24px rgba(16,24,40,.12); box-sizing: border-box; }
 .plp-sheet + .plp-sheet { page-break-before: always; break-before: page; }
 .plp-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2.5px solid #111827; padding-bottom: 6px; margin-bottom: 8px; }
@@ -2414,7 +2416,7 @@ const HL_CSS = `
 .hl-strip { display: flex; gap: 3px; }
 .hl-d { width: 24px; border-radius: 6px; background: #f2f4f7; color: #98a2b3; text-align: center; font-size: 11px; font-weight: 800; padding: 2px 0 3px; line-height: 1.25; }
 .hl-d i { display: block; font-style: normal; font-weight: 500; font-size: 9px; opacity: .85; }
-.hl-d.R { background: #fef0c7; color: #93370d; } .hl-d.O { background: #dbeafe; color: #1e40af; } .hl-d.X { background: #ede9fe; color: #5b21b6; }
+.hl-d.R { background: #fef0c7; color: #93370d; } .hl-d.O { background: #dbeafe; color: #003e85; } .hl-d.X { background: #ede9fe; color: #5b21b6; }
 .hl-d.off { background: #fee4e2; color: #b42318; } .hl-d.past { opacity: .6; }
 .hl-flag { display: block; font-size: 11.5px; font-weight: 600; line-height: 1.45; color: #b54708; }
 .hl-flag.bad { color: #b42318; } .hl-flag.info { color: #667085; font-weight: 500; }
@@ -3106,8 +3108,8 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
     setSel(d);
     setNotice(`Inventura naplánovaná na ${dayLabel(d)} ${inv.start}–${inv.end} (${total} lidí, ${tasks.length} úkolů). Teď na ni přiřaď lidi.`);
   };
-  const deleteCustom = (sh: Shift) => {
-    if (!window.confirm(`Smazat směnu „${sh.name}“ ze šablony i ze všech dnů? Lidé na ní zařazení se uvolní.`)) return;
+  const deleteCustom = async (sh: Shift) => {
+    if (!(await askConfirm(`Smazat směnu „${sh.name}“ ze šablony i ze všech dnů? Lidé na ní zařazení se uvolní.`))) return;
     const drop = (list: Shift[]) => list.filter((x) => x.id !== sh.id);
     setTemplate(drop);
     setDayPlans((dp) => Object.fromEntries(Object.entries(dp).map(([k, v]) => [k, drop(v)])));
@@ -3244,17 +3246,17 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
     setNotice(`Plán zkopírován na ${dayLabel(target)}.`);
   };
   // Zkopíruje plán vybraného dne na stejný den v týdnu ve všech dalších týdnech (do konce plánování).
-  const copyWeekly = () => {
+  const copyWeekly = async () => {
     if (selDay === null) return;
     const targets: number[] = [];
     for (let d = selDay + 7; d <= lastDay; d += 7) targets.push(d);
     if (!targets.length) return setNotice("Dál už plánovat nejde.");
-    if (!window.confirm(`Zkopírovat plán (${dayLabel(selDay)}) na ${targets.length} dalších ${DAY_SHORT[weekdayIndex(selDay)]}: ${targets.map((d) => dateOf(d)).join(", ")}?`)) return;
+    if (!(await askConfirm(`Zkopírovat plán (${dayLabel(selDay)}) na ${targets.length} dalších ${DAY_SHORT[weekdayIndex(selDay)]}: ${targets.map((d) => dateOf(d)).join(", ")}?`))) return;
     setDayPlans((dp) => ({ ...dp, ...Object.fromEntries(targets.map((d) => [String(d), dp[String(selDay)] ?? template])) }));
     setNotice(`Plán zkopírován na ${targets.length} dalších ${DAY_SHORT[weekdayIndex(selDay)]}.`);
   };
-  const saveAsTemplate = () => {
-    if (selDay === null || !window.confirm("Nastavit plán tohoto dne jako šablonu pro všechny dny bez vlastního plánu?")) return;
+  const saveAsTemplate = async () => {
+    if (selDay === null || !(await askConfirm("Nastavit plán tohoto dne jako šablonu pro všechny dny bez vlastního plánu?"))) return;
     setTemplate(shown);
     setNotice("Šablona směn byla přepsána plánem vybraného dne.");
   };
@@ -3595,7 +3597,7 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
         return (
           <div className="pln-card">
             <div className="pln-head"><div>
-              <h2>⏱ Zvláštní den · {dayLabel(selDay)}</h2>
+              <h2>Zvláštní den · {dayLabel(selDay)}</h2>
               <p>Jen pro tento den: zkrať, prodluž nebo zruš směny. Lidé na směně opravdu zůstanou do nového konce (nebo půjdou dřív domů) – hodiny se podle toho zapíšou do docházky, mezd i přesčasů. Šablona se nemění.</p>
             </div></div>
             {sea && (sea.closed || sea.closeAt != null) && (
@@ -3663,7 +3665,7 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
       })()}
       {invOpen && (
         <div className="pln-card">
-          <div className="pln-head"><div><h2>📋 Naplánovat inventuru</h2><p>Vytvoří na zvolený den směnu „Inventura“ s úkoly. Přiřaď na ni lidi – během směny úkoly plní (můžeš je odškrtávat i sám) a po skončení se spočítají rozdíly ve skladu.</p></div></div>
+          <div className="pln-head"><div><h2>Naplánovat inventuru</h2><p>Vytvoří na zvolený den směnu „Inventura“ s úkoly. Přiřaď na ni lidi – během směny úkoly plní (můžeš je odškrtávat i sám) a po skončení se spočítají rozdíly ve skladu.</p></div></div>
           <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
               <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 600, color: "#344054" }}>Den
@@ -3930,9 +3932,9 @@ function InvChecklist({ inv, onToggle, dateOf, people = [], onAssign }: {
                       <div style={{ color: "#344054", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={t.text}>{t.text}</div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <div style={{ flex: 1, height: 7, borderRadius: 99, background: "#f2f4f7", overflow: "hidden" }}>
-                          <i style={{ display: "block", height: "100%", width: `${Math.min(100, t.progress ?? 0)}%`, background: "#2563eb", transition: "width .6s" }} />
+                          <i style={{ display: "block", height: "100%", width: `${Math.min(100, t.progress ?? 0)}%`, background: "#0050aa", transition: "width .6s" }} />
                         </div>
-                        <span style={{ fontWeight: 700, color: "#1d4ed8", minWidth: 32, textAlign: "right" }}>{Math.floor(t.progress ?? 0)} %</span>
+                        <span style={{ fontWeight: 700, color: "#003e85", minWidth: 32, textAlign: "right" }}>{Math.floor(t.progress ?? 0)} %</span>
                       </div>
                       <div style={{ color: "#667085" }}>ještě ≈ {eta(t, p.speed)} min{queue > 1 ? ` · ve frontě ${queue - 1}` : ""} · hotovo {mine}</div>
                     </>
@@ -3961,8 +3963,8 @@ function InvChecklist({ inv, onToggle, dateOf, people = [], onAssign }: {
               {t.done ? <span style={{ fontSize: 11, color: "#067647", fontWeight: 700 }}>✓ hotovo</span>
                 : active ? (
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    <div style={{ flex: 1, height: 6, borderRadius: 99, background: "#f2f4f7", overflow: "hidden" }}><i style={{ display: "block", height: "100%", width: `${Math.min(100, t.progress ?? 0)}%`, background: "#2563eb", transition: "width .6s" }} /></div>
-                    <span style={{ fontSize: 11, color: "#1d4ed8", fontWeight: 700 }}>{Math.floor(t.progress ?? 0)}%</span>
+                    <div style={{ flex: 1, height: 6, borderRadius: 99, background: "#f2f4f7", overflow: "hidden" }}><i style={{ display: "block", height: "100%", width: `${Math.min(100, t.progress ?? 0)}%`, background: "#0050aa", transition: "width .6s" }} /></div>
+                    <span style={{ fontSize: 11, color: "#003e85", fontWeight: 700 }}>{Math.floor(t.progress ?? 0)}%</span>
                   </div>
                 ) : <span style={{ fontSize: 11, color: "#98a2b3" }}>{t.who ? "ve frontě" : `≈ ${invTaskMins(t.text)} min`}</span>}
             </div>
@@ -4117,11 +4119,11 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     setNotice(`${tr.name} je teď na směně ${s.name} spolu se svým nováčkem${from && from.id !== s.id ? ` (přesunut(a) ze směny ${from.name})` : ""}.`);
   };
 
-  const confirmPlan = () => {
+  const confirmPlan = async () => {
     const gaps = plan.map((s) => ({ s, cov: covOf(s) })).filter(({ cov }) => cov.missing.length > 0);
     if (gaps.length === 0) return setNotice("Plán směn je potvrzený a všechny směny jsou plně obsazené.");
     const list = gaps.map(({ s, cov }) => `• ${s.name}: chybí ${missingText(cov)}`).join("\n");
-    if (!window.confirm(`Některé směny nejsou plně obsazené:\n\n${list}\n\nChceš plán přesto potvrdit a pokračovat?`)) return;
+    if (!(await askConfirm(`Některé směny nejsou plně obsazené:\n\n${list}\n\nChceš plán přesto potvrdit a pokračovat?`))) return;
     setNotice(`Plán potvrzen s nedostatky (${gaps.map(({ s }) => s.name).join(", ")}). Během směny můžeš lidi přesouvat na Přehledu.`);
   };
 
@@ -4240,7 +4242,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       .map((y) => ({ ...y, meet: Math.max(0, Math.min(y.sp.b, meSpan.b) - Math.max(y.sp.a, meSpan.a)) }))
       .sort((a, b) => Number(b.meet > 0) - Number(a.meet > 0) || Number(isTrainer(b.p)) - Number(isTrainer(a.p)) || a.p.name.localeCompare(b.p.name, "cs"));
     const chip = (key: string, text: string, pupil: string, bad = false) => (
-      <span key={key} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, borderRadius: 999, padding: "3px 6px 3px 10px", background: bad ? "#fef3f2" : "#eff4ff", color: bad ? "#b42318" : "#1d4ed8", border: `1px solid ${bad ? "#fecdca" : "#c7d7fe"}` }}>
+      <span key={key} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, borderRadius: 999, padding: "3px 6px 3px 10px", background: bad ? "#fef3f2" : "#eff4ff", color: bad ? "#b42318" : "#003e85", border: `1px solid ${bad ? "#fecdca" : "#c7d7fe"}` }}>
         {text}
         <button type="button" aria-label={`Zrušit: ${text}`} title="Zrušit přiřazení" onClick={() => unlinkLearn(s, pupil)} style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer", fontSize: 16, lineHeight: 1, padding: "2px 5px" }}>×</button>
       </span>
@@ -4260,7 +4262,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           <input type="checkbox" checked={picked2.has(t.id)} disabled={z?.state === "běží"} onChange={(ev) => toggleSchool(s, x, t, ev.target.checked)} style={{ marginTop: 2 }} />
           <span style={{ flex: 1, minWidth: 0 }}>
             <b style={{ color: "#101828" }}>{t.name}</b>
-            <small style={{ display: "block", color: z ? (z.state === "nestihne" || z.state === "neprošel" ? "#b42318" : z.state === "hotovo" ? "#067647" : "#1d4ed8") : k === 3 ? "#667085" : "#b54708", fontWeight: z ? 700 : 500 }}>{z ? `🎓 ${schoolText(z)}` : `${note} · ${trainingMinutes(t)} min`}</small>
+            <small style={{ display: "block", color: z ? (z.state === "nestihne" || z.state === "neprošel" ? "#b42318" : z.state === "hotovo" ? "#067647" : "#003e85") : k === 3 ? "#667085" : "#b54708", fontWeight: z ? 700 : 500 }}>{z ? `🎓 ${schoolText(z)}` : `${note} · ${trainingMinutes(t)} min`}</small>
           </span>
         </label>
       );
@@ -4309,7 +4311,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         <div onClick={(ev) => ev.stopPropagation()} onMouseDown={(ev) => ev.stopPropagation()} draggable={false}
           style={{ width: "min(420px, 100%)", maxHeight: "88vh", overflowY: "auto", background: "#fff", color: "#101828", borderRadius: 14, padding: 16, boxShadow: "0 20px 50px rgba(0,0,0,.35)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-            <span style={{ width: 42, height: 42, borderRadius: 10, background: "#2463eb", color: "#fff", display: "grid", placeItems: "center", fontWeight: 800 }}>{initials(e.name)}</span>
+            <span style={{ width: 42, height: 42, borderRadius: 10, background: "#0050aa", color: "#fff", display: "grid", placeItems: "center", fontWeight: 800 }}>{initials(e.name)}</span>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 16, fontWeight: 800 }}>{e.name}</div>
               <div style={{ fontSize: 12.5, color: "#667085" }}>
@@ -4333,7 +4335,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
           {e.hiredDay != null ? row("Nástup", fullDate(e.hiredDay)) : null}
           {e.skills && (
             <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "2px 10px", fontSize: 12.5, marginTop: 6 }}>
-              {(Object.keys(SKILL_LABELS) as (keyof Skills)[]).map((k) => <Fragment key={k}><span style={{ color: "#475467" }}>{SKILL_LABELS[k]}</span><span style={{ letterSpacing: 2, color: "#2463eb" }}>{dots(e.skills?.[k] ?? 0)}</span></Fragment>)}
+              {(Object.keys(SKILL_LABELS) as (keyof Skills)[]).map((k) => <Fragment key={k}><span style={{ color: "#475467" }}>{SKILL_LABELS[k]}</span><span style={{ letterSpacing: 2, color: "#0050aa" }}>{dots(e.skills?.[k] ?? 0)}</span></Fragment>)}
             </div>
           )}
           {pi?.text && <div style={{ marginTop: 8, fontSize: 12.5, fontWeight: 700, color: pi.ok ? "#067647" : "#b54708" }}>{pi.text}</div>}
@@ -4419,7 +4421,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
       </div>
     );
   };
-  const TONE = ["#d97706", "#7c3aed", "#2563eb", "#0d9488"];
+  const TONE = ["#d97706", "#7c3aed", "#0050aa", "#0d9488"];
 
   const flagsOf = (s: Shift, x: Member) => {
     const e = byId.get(x.employeeId);
@@ -5197,7 +5199,7 @@ function InterviewModal({ c, by, onDecide, onClose, onPrint }: { c: Candidate; b
       <div style={{ background: "#fff", borderRadius: 16, width: "min(640px, 100%)", maxHeight: "90vh", overflow: "auto", padding: 20, boxShadow: "0 20px 50px rgba(0,0,0,.3)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "start" }}>
           <div>
-            <div style={{ fontSize: 12, fontWeight: 800, color: "#1d4ed8", textTransform: "uppercase" }}>🗣 Pohovor · {c.wantsRole ?? "HPP"}</div>
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#003e85", textTransform: "uppercase" }}>🗣 Pohovor · {c.wantsRole ?? "HPP"}</div>
             <h2 style={{ margin: "2px 0 0" }}>{c.name}, {c.age} let</h2>
             <div style={{ fontSize: 13, color: "#667085" }}>{c.experience} · vedeš {by} · kancelář manažera</div>
           </div>
@@ -5413,7 +5415,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
       : iv.state === "Proběhl" ? `✓ Pohovor proběhl (${when.replace(/ v .*/, "")}, vedl(a) ${who}) · ${ivImpression(iv.score ?? 2)}${iv.by !== MANAGER_ID ? ` · ${who} ${iv.verdict ?? "doporučuje"}` : ""}`
       : iv.state === "Nepřišel" ? `✕ Na pohovor nepřišel(a) – můžeš dát nový termín`
       : `✕ Pohovor se nekonal${iv.note ? ` (${iv.note})` : ""} – dej nový termín`;
-    const col = iv.state === "Proběhl" ? ivColor(iv.score ?? 2) : iv.state === "Naplánováno" || iv.state === "Probíhá" ? "#1d4ed8" : "#b42318";
+    const col = iv.state === "Proběhl" ? ivColor(iv.score ?? 2) : iv.state === "Naplánováno" || iv.state === "Probíhá" ? "#003e85" : "#b42318";
     return <div style={{ fontSize: 12.5, fontWeight: 700, color: col, margin: "4px 0 2px" }}>{txt}</div>;
   };
   // Kdy může uchazeč nejdřív nastoupit (podle životopisu): ihned, od příštího týdne, za 2 týdny, po výpovědní lhůtě, od 1. příštího měsíce.
@@ -5480,10 +5482,10 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
         const expFor = c.expected * (contract === "HPP" && c.contract === "HPP" ? hoursWeek / FULL_WEEK : 1); // HPP na kratší úvazek čeká poměrnou mzdu
         const ratioPreview = expFor ? Math.round((Number(amount) / expFor) * 100) : 100;
         return (
-          <div className="crew-block" key={c.id} style={c.wantsRole ? { borderLeft: "4px solid #1d4ed8" } : undefined}>
+          <div className="crew-block" key={c.id} style={c.wantsRole ? { borderLeft: "4px solid #003e85" } : undefined}>
             <div className="add-row">
               <span style={{ flex: 1, minWidth: 220, fontSize: 13, color: "#344054" }}>
-                {c.wantsRole && <span style={{ display: "inline-block", fontSize: 11, fontWeight: 800, color: "#fff", background: "#1d4ed8", borderRadius: 5, padding: "1px 7px", marginRight: 6 }}>🎖 hlásí se na: {c.wantsRole}</span>}
+                {c.wantsRole && <span style={{ display: "inline-block", fontSize: 11, fontWeight: 800, color: "#fff", background: "#003e85", borderRadius: 5, padding: "1px 7px", marginRight: 6 }}>🎖 hlásí se na: {c.wantsRole}</span>}
                 <strong>{c.name}</strong>, {c.age} let · <Chip label={c.contract === "HPP" ? "V řešení" : "Čeká na odpověď"} text={c.contract === "HPP" ? "Kmenový" : "Brigádník"} /> · {c.experience}<br />
                 <small style={{ color: "#667085" }}>„{c.about}“ · chce {c.contract}, {c.contract === "HPP" ? `${money(c.expected)} měsíčně` : `${money(c.expected)} za hodinu`} · hodí se na: {c.position}{c.workDays ? ` · může chodit: ${daysText(c.workDays)}` : ""}</small>
               </span>
@@ -5544,7 +5546,7 @@ function RecruitPanel({ candidates, trainings, onOffer, onReject, onAdvertise, d
                 <div>
                   <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", marginBottom: 4 }}>Pracovní zkušenosti</div>
                   {c.cv.jobs.length ? c.cv.jobs.map((j, i) => <div key={i}>• <b>{j.role}</b> – {j.where} <span style={{ color: "#667085" }}>({j.years})</span></div>) : <div style={{ color: "#667085" }}>zatím bez praxe</div>}
-                  {c.cv.leadExp && <div style={{ marginTop: 4, color: "#1d4ed8", fontWeight: 600 }}>🎖 Zkušenost s vedením: {c.cv.leadExp}</div>}
+                  {c.cv.leadExp && <div style={{ marginTop: 4, color: "#003e85", fontWeight: 600 }}>🎖 Zkušenost s vedením: {c.cv.leadExp}</div>}
                   <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", margin: "8px 0 4px" }}>Vzdělání</div>
                   <div>{c.cv.education}</div>
                 </div>
@@ -5983,7 +5985,7 @@ function SalesPage({ sale, products, day, dateOf, rackOk, workers, onAddCat, onU
           <button className="start-button" onClick={() => setForm({ name: "", pct: "30", color: "žlutá", until: "soldout", days: "3" })}>+ Nová kategorie</button>
         </div>
         {form && (
-          <div style={{ ...card, borderColor: "#2463eb", marginBottom: 12, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "flex-end" }}>
+          <div style={{ ...card, borderColor: "#0050aa", marginBottom: 12, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "flex-end" }}>
             <label style={{ fontSize: 12.5, color: "#475467" }}>Název<br /><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="např. Před expirací" style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd", minWidth: 180 }} /></label>
             <label style={{ fontSize: 12.5, color: "#475467" }}>Sleva %<br /><input type="number" min={5} max={90} value={form.pct} onChange={(e) => setForm({ ...form, pct: e.target.value })} style={{ padding: 7, borderRadius: 8, border: "1px solid #d0d5dd", width: 80 }} /></label>
             <label style={{ fontSize: 12.5, color: "#475467" }}>Barva cedulky<br />
@@ -6011,7 +6013,7 @@ function SalesPage({ sale, products, day, dateOf, rackOk, workers, onAddCat, onU
                 <div style={{ fontSize: 12.5, color: "#475467", margin: "6px 0" }}>Cedulka {c.color} · {saleUntilText(c, dateOf)}</div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   <button className="skip-button" style={{ minHeight: 30 }} onClick={() => setForm({ id: c.id, name: c.name, pct: String(c.pct), color: c.color, until: c.until, days: String(Math.max(1, (c.untilDay ?? day + 3) - day)) })}>Upravit</button>
-                  <button className="skip-button" style={{ minHeight: 30, color: "#b42318" }} onClick={() => { if (window.confirm(`Ukončit kategorii „${c.name}“? Zboží z ní se vrátí za plnou cenu do svých regálů.`)) onEndCat(c.id); }}>Ukončit</button>
+                  <button className="skip-button" style={{ minHeight: 30, color: "#b42318" }} onClick={async () => { if ((await askConfirm(`Ukončit kategorii „${c.name}“? Zboží z ní se vrátí za plnou cenu do svých regálů.`))) onEndCat(c.id); }}>Ukončit</button>
                 </div>
               </div>
             );
@@ -6093,8 +6095,9 @@ function SalesPage({ sale, products, day, dateOf, rackOk, workers, onAddCat, onU
   );
 }
 
-function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence, fireOptsOf, onFire, onOrgAsk, onUnfire }: {
+function EmployeesPage({ rzUi, openId, employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence, fireOptsOf, onFire, onOrgAsk, onUnfire }: {
   rzUi: RzProfileUi;
+  openId?: string; // profil otevřený rovnou z hledání
   fireOptsOf: (e: Employee) => FireOpt[];
   onFire: (id: string, kind: FireKind, deal?: FireDeal) => void;
   onOrgAsk: (id: string) => void;
@@ -6134,7 +6137,8 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
   onTerminate: (id: string) => void;
   onUpdate: (id: string, change: Partial<Employee>, note: string) => void;
 }) {
-  const [profileId, setProfileId] = useState<string | null>(null);
+  const [profileId, setProfileId] = useState<string | null>(openId ?? null);
+  const [sortBy, setSortBy] = useState("jméno"), [pages, setPages] = useState<Record<string, number>>({});
   const [profTab, setProfTab] = useState<ProfileTab>("Přehled"); // záložka profilu zůstane i při přepnutí na dalšího člověka
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("Vše");
@@ -6178,10 +6182,10 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
     setEmployees((list) => list.map((e) => (e.id === id ? { ...e, status, ...(status === "Aktivní" ? { sickUntil: undefined, sickFrom: undefined } : {}) } : e)));
 
   const [fireId, setFireId] = useState<string | null>(null);
-  const dismiss = (employee: Employee) => {
+  const dismiss = async (employee: Employee) => {
     if (!employee.guestOf && !employee.external) { setFireId(employee.id); return; }
     // Půjčený člověk z jiné prodejny / externista: není to náš zaměstnanec, jen u nás končí.
-    if (!window.confirm(`${employee.name} už u nás nebude pomáhat. Pokračovat?`)) return;
+    if (!(await askConfirm(`${employee.name} už u nás nebude pomáhat. Pokračovat?`))) return;
     onTerminate(employee.id);
     setProfileId(null);
   };
@@ -6230,7 +6234,7 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
   const leadersG = visible.filter((e) => !!e.role || isManagement(e.id));
   const hppG = visible.filter((e) => !isBrigadnik(e) && !e.role && !isManagement(e.id));
   const brigG = visible.filter(isBrigadnik);
-  const ROSTER_COLS = "minmax(230px, 2.3fr) minmax(140px, 1.3fr) minmax(130px, 1.1fr) minmax(120px, 1fr) minmax(130px, 1.1fr)";
+  const ROSTER_COLS = "minmax(230px, 2.3fr) minmax(130px, 1.2fr) minmax(130px, 1.1fr) minmax(110px, .9fr) minmax(110px, 1fr) 40px";
   const perfTone = (p: number) => (p >= 85 ? { bg: "#e8f7ed", fg: "#16743a" } : p >= 60 ? { bg: "#fff3dc", fg: "#975a08" } : { bg: "#feeceb", fg: "#b42318" });
   const tag = (text: string, bg: string, fg: string, title?: string) => (
     <em key={text} title={title} style={{ fontStyle: "normal", fontSize: 11, fontWeight: 700, borderRadius: 20, padding: "1px 8px", marginLeft: 6, background: bg, color: fg, whiteSpace: "nowrap" }}>{text}</em>
@@ -6259,7 +6263,7 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
               {e.resign?.state === "Podaná" && tag("výpověď", "#feeceb", "#b42318", `${e.resign.fire ? "Ukončuješ poměr" : "Podal(a) výpověď"} – poslední den ${dateOf(e.resign.lastDay)}`)}
               {pens.length > 0 && tag(pens.length === 1 ? pens[0].kind.toLowerCase() : `${pens.length}× postih`, "#feeceb", "#b42318", `Postihy za posledních 30 dní: ${pens.map((r) => r.kind.toLowerCase()).join(", ")}`)}
               {(e.hiredDay ?? 1) > day && tag(`nastupuje ${dateOf(e.hiredDay ?? day)}`, "#ecfdf3", "#067647", `Podepsaná smlouva – do směn ho/ji půjde dát od ${dateOf(e.hiredDay ?? day)}${e.onboarding ? ", ten den začne zaučení" : ""}`)}
-              {inOnboarding(e) && day >= (e.onboarding?.startDay ?? day) && tag(`zaučení ${Math.min(obDays(e.onboarding), day - (e.onboarding?.startDay ?? day) + 1)}/${obDays(e.onboarding)}`, "#e8efff", "#2456b8")}
+              {inOnboarding(e) && day >= (e.onboarding?.startDay ?? day) && tag(`zaučení ${Math.min(obDays(e.onboarding), day - (e.onboarding?.startDay ?? day) + 1)}/${obDays(e.onboarding)}`, "#e8efff", "#003e85")}
             </strong>
             <span>
               {e.role ? e.role : e.position ?? (isBrigadnik(e) ? "Brigádník" : "Zaměstnanec")}
@@ -6292,36 +6296,45 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
           <span style={{ display: "inline-block", minWidth: 52, textAlign: "center", borderRadius: 20, padding: "2px 10px", fontSize: 12, fontWeight: 700, background: pt.bg, color: pt.fg }}>{e.performance} %</span>
           <small style={{ display: "block", marginTop: 2, color: "#667085", fontSize: 11 }}>{t.total ? `školení ${t.done}/${t.total}${t.avg !== null ? ` · ⌀ ${t.avg} %` : ""}` : "bez školení"}</small>
         </div>
+        <div style={{ justifySelf: "end" }}><RowMenu label={`Akce: ${e.name}`} items={[
+          { label: "Otevřít profil", run: () => { setProfTab("Přehled"); setProfileId(e.id); } },
+          { label: "Směny a absence", run: () => { setProfTab("Směny a absence"); setProfileId(e.id); } },
+          { label: "Hodnocení", run: () => { setProfTab("Hodnocení"); setProfileId(e.id); } },
+          { label: "Zadat úkol", run: () => rzUi.onTask(e.id) },
+          ...(e.id !== MANAGER_ID ? [{ label: e.external ? "Ukončit výpomoc" : "Ukončit poměr", bad: true, run: () => { setProfileId(e.id); dismiss(e); } }] : []),
+        ]} /></div>
       </div>
     );
   };
+  const sortPeople = (l: Employee[]) => [...l].sort((a, b) => (sortBy === "výkon" ? b.performance - a.performance : sortBy === "hodiny" ? yearHours(att, b.id, day) - yearHours(att, a.id, day) : sortBy === "stav" ? Number(onDuty.has(b.id)) - Number(onDuty.has(a.id)) || a.status.localeCompare(b.status, "cs") : 0) || a.name.localeCompare(b.name, "cs"));
   const group = (title: string, sub: string, list: Employee[]) => (
     <div className="panel subpage-panel" key={title}>
       <div className="panel-heading"><div><h2>{title} <span style={{ color: "#98a2b3", fontWeight: 500 }}>({list.length})</span></h2><p>{sub}</p></div></div>
       <div className="employee-table roster">
-        <div className="table-header" style={{ gridTemplateColumns: ROSTER_COLS }}><span>ZAMĚSTNANEC</span><span>SMĚNA</span><span>SMLOUVA A MZDA</span><span>STAV</span><span>VÝKON</span></div>
+        <div className="table-header" style={{ gridTemplateColumns: ROSTER_COLS }}><span>ZAMĚSTNANEC</span><span>SMĚNA</span><span>SMLOUVA A MZDA</span><span>STAV</span><span>VÝKON</span><span /></div>
         {list.length === 0 && <div className="empty-employees">Nikdo.</div>}
-        {list.map((e, i) => row(e, i))}
+        {sortPeople(list).slice((pages[title] ?? 0) * 20, ((pages[title] ?? 0) + 1) * 20).map((e, i) => row(e, i))}
       </div>
+      <Pager total={list.length} size={20} page={pages[title] ?? 0} onPage={(p) => setPages({ ...pages, [title]: p })} word="lidí" />
     </div>
   );
 
   // Povýšení / degradace (Personální oddělení).
   const ROLE_SALARY: Record<Role, number> = { "Manažer prodejny": 55000, "Zástupce manažera": 44000, "Vedoucí směny": 38000, "Zástupce vedoucího": 33000, "Oblastní manažer": 0 };
   const ROLE_ORDER: (Role | "")[] = ["", "Zástupce vedoucího", "Vedoucí směny", "Zástupce manažera"];
-  const setRole = (e: Employee, role: Role | "") => {
+  const setRole = async (e: Employee, role: Role | "") => {
     if (isBrigadnik(e)) return setNotice("Brigádník nemůže mít vedoucí roli – nejdřív mu změň smlouvu na HPP.");
     if (isManagement(e.id)) return setNotice(`${e.name} patří do vedení prodejny – její roli tady měnit nejde.`);
     const old = e.role ?? "";
     if (old === role) return;
     const up = ROLE_ORDER.indexOf(role) > ROLE_ORDER.indexOf(old);
     if (!role) {
-      if (!window.confirm(`Degradovat ${e.name} z role „${old}“ na běžného zaměstnance? Přestane moct vést směnu.`)) return;
+      if (!(await askConfirm(`Degradovat ${e.name} z role „${old}“ na běžného zaměstnance? Přestane moct vést směnu.`))) return;
       onUpdate(e.id, { role: undefined }, `Degradace: ${old} → zaměstnanec`);
       return setNotice(`${e.name} už není ${old.toLowerCase()}. Mzdu případně uprav v profilu.`);
     }
     const newSalary = Math.max(e.salary, up ? ROLE_SALARY[role] : e.salary);
-    if (!window.confirm(`${up ? "Povýšit" : "Přeřadit"} ${e.name} na „${role}“?${up && newSalary > e.salary ? ` Mzda se zvedne na ${money(newSalary)}.` : ""}`)) return;
+    if (!(await askConfirm(`${up ? "Povýšit" : "Přeřadit"} ${e.name} na „${role}“?${up && newSalary > e.salary ? ` Mzda se zvedne na ${money(newSalary)}.` : ""}`))) return;
     onUpdate(e.id, { role, salary: newSalary }, `${up ? "Povýšení" : "Změna role"}: ${old || "zaměstnanec"} → ${role}${newSalary !== e.salary ? ` · mzda ${money(newSalary)}` : ""}`);
     setNotice(`${e.name} je teď ${role.toLowerCase()}.`);
   };
@@ -6338,7 +6351,7 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
     { label: "dovolená", n: offDuty("Dovolená"), bg: "#fff4e5", fg: "#b54708", on: statusFilter === "Dovolená", pick: pickStatus("Dovolená") },
     { label: "nemoc", n: offDuty("Nemoc"), bg: "#fef3f2", fg: "#b42318", on: statusFilter === "Nemoc", pick: pickStatus("Nemoc") },
     { label: "výpomoc jinde", n: offDuty("Výpomoc"), bg: "#f2f4f7", fg: "#475467", on: statusFilter === "Výpomoc", pick: pickStatus("Výpomoc") },
-    { label: "školení", n: offDuty("Školení"), bg: "#e8efff", fg: "#2456b8", on: statusFilter === "Školení", pick: pickStatus("Školení") },
+    { label: "školení", n: offDuty("Školení"), bg: "#e8efff", fg: "#003e85", on: statusFilter === "Školení", pick: pickStatus("Školení") },
   ]).filter((s) => s.n > 0 || s.label === "na směně teď");
   const showQuick = (f: QuickFilter) => () => { setStatusFilter("Vše"); setQuick(f); };
   const attention: { text: string; urgent: boolean; run: () => void }[] = [];
@@ -6365,8 +6378,8 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
         ] as const).map(([k, t, sub, alert]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} style={{
             display: "inline-flex", alignItems: "center", gap: 8, minHeight: 42, padding: "0 16px", cursor: "pointer", font: "inherit",
-            border: 0, borderBottom: `3px solid ${tab === k ? "#2463eb" : "transparent"}`, background: "transparent",
-            color: tab === k ? "#1a3a8a" : "#475467", fontWeight: tab === k ? 700 : 600,
+            border: 0, borderBottom: `3px solid ${tab === k ? "#0050aa" : "transparent"}`, background: "transparent",
+            color: tab === k ? "#003e85" : "#475467", fontWeight: tab === k ? 700 : 600,
           }}>
             {t}
             {sub && <span style={{ color: "#667085", fontWeight: 400, fontSize: 12 }}>· {sub}</span>}
@@ -6383,7 +6396,7 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
               {statusRow.map((s) => (
                 <button key={s.label} onClick={s.pick} title="Zobrazit jen tyto lidi" style={{
                   display: "inline-flex", alignItems: "center", gap: 6, minHeight: 34, padding: "0 12px", borderRadius: 20, cursor: "pointer", font: "inherit", fontSize: 13,
-                  border: `1px solid ${s.on ? "#2463eb" : "#e4e7ec"}`, background: s.on ? "#e8efff" : s.bg, color: s.fg,
+                  border: `1px solid ${s.on ? "#0050aa" : "#e4e7ec"}`, background: s.on ? "#e8efff" : s.bg, color: s.fg,
                 }}>
                   <strong>{s.n}</strong> {s.label}
                 </button>
@@ -6413,6 +6426,7 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
               <option value="Vše">Všechny stavy</option>
               {STATUSES.map((st) => <option key={st}>{st}</option>)}
             </select>
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Řazení zaměstnanců">{["jméno", "výkon", "hodiny", "stav"].map((x) => <option key={x} value={x}>Řadit: {x}</option>)}</select>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
             {quickList.map((f) => (
@@ -6458,7 +6472,7 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
                       {!done && <button className="start-button" onClick={() => onPersuade(e.id, "bonus")}>Nabídnout bonus {money(isBrigadnik(e) ? 1000 : 2000)}</button>}
                       {!done && <button className="start-button" onClick={() => onPersuade(e.id, "raise")}>Přidat 10 % na mzdě</button>}
                       {!done && <button className="skip-button" onClick={() => onAcceptResign(e.id, false)}>Přijmout výpověď</button>}
-                      <button className="dismiss-button" onClick={() => { if (window.confirm(`${e.name} odejde hned dnes (dohodou). Pokračovat?`)) onAcceptResign(e.id, true); }}>Odejít hned</button>
+                      <button className="dismiss-button" onClick={async () => { if ((await askConfirm(`${e.name} odejde hned dnes (dohodou). Pokračovat?`))) onAcceptResign(e.id, true); }}>Odejít hned</button>
                     </div>
                   );
                 })}
@@ -6527,7 +6541,7 @@ function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds
               <div key={e.id} className="add-row" style={{ alignItems: "center", flexWrap: "wrap" }}>
                 <span style={{ flex: 1, minWidth: 240, fontSize: 13, color: "#344054" }}><strong>{e.name}</strong> · {e.resign?.reason}
                   <small style={{ display: "block", color: "#667085" }}>Předáno {fullDate(e.resign?.day ?? day)} · poslední den {fullDate(e.resign?.lastDay ?? day)}</small></span>
-                <button className="skip-button" onClick={() => { if (window.confirm(`Vzít zpět ukončení poměru – ${e.name}? Zůstane u nás dál.`)) onUnfire(e.id); }}>↶ Vzít zpět</button>
+                <button className="skip-button" onClick={async () => { if ((await askConfirm(`Vzít zpět ukončení poměru – ${e.name}? Zůstane u nás dál.`))) onUnfire(e.id); }}>↶ Vzít zpět</button>
               </div>
             ))}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -6599,8 +6613,8 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
     setShowForm(false);
   };
   const patch = (id: string, change: Partial<Training>) => setTrainings((list) => list.map((x) => (x.id === id ? { ...x, ...change } : x)));
-  const remove = (t: Training) => {
-    if (!window.confirm(`Opravdu smazat školení „${t.name}“? Výsledky zaměstnanců se skryjí.`)) return;
+  const remove = async (t: Training) => {
+    if (!(await askConfirm(`Opravdu smazat školení „${t.name}“? Výsledky zaměstnanců se skryjí.`))) return;
     setTrainings((list) => list.filter((x) => x.id !== t.id));
   };
   const team = employees.filter((e) => !e.guestOf).sort((a, b) => a.name.localeCompare(b.name, "cs"));
@@ -7309,8 +7323,8 @@ function EmployeeProfile({ tab, employee, plan, trainings, results, stats, onBac
       {tab === "Přehled" && <div className="panel subpage-panel">
         <div className="panel-heading">
           <div className="employee-name">
-            <div className="employee-avatar avatar-0">{initials(employee.name)}</div>
-            <div><h2>{employee.name}</h2><p>Osobní profil · {employee.contract} · {wageLabel(employee)} · {employee.position ?? member?.position ?? "bez zařazení"} · nástup den {employee.hiredDay ?? 1}</p></div>
+            
+            <div><h2>Pracovní údaje</h2><p>{employee.contract} · {wageLabel(employee)} · {employee.position ?? member?.position ?? "bez zařazení"} · nástup den {employee.hiredDay ?? 1}</p></div>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
             <button className="skip-button" onClick={onBack}>← Zpět na seznam</button>
@@ -7636,7 +7650,7 @@ const CHIP: Record<string, [string, string]> = {
   "Vysoká": ["#ffeadb", "#b54708"],
   "Urgentní": ["#feeceb", "#b42318"],
   "Nový": ["#edf0f4", "#344054"],
-  "V řešení": ["#e8efff", "#2456b8"],
+  "V řešení": ["#e8efff", "#003e85"],
   "Čeká na odpověď": ["#fff3dc", "#975a08"],
   "Vyřešený": ["#e8f7ed", "#16743a"],
 };
@@ -7644,7 +7658,7 @@ const CHIP: Record<string, [string, string]> = {
 const CATEGORY: Record<string, [string, string, string]> = {
   "Personální požadavek": ["♙", "#ffeadb", "#b54708"],
   "Kontrola kvality": ["✓", "#feeceb", "#b42318"],
-  "Provozní problém": ["⚙", "#e8efff", "#2456b8"],
+  "Provozní problém": ["⚙", "#e8efff", "#003e85"],
   "Cenovky a akce": ["Kč", "#fff3dc", "#975a08"],
   "Přesun zboží": ["▣", "#e8f7ed", "#16743a"],
   "Zpráva": ["✉", "#edf0f4", "#475467"],
@@ -7834,7 +7848,7 @@ const TRAIN_WHERE: Record<keyof Skills, { where: string; pos: Position; cash?: b
   spolehlivost: { where: "na Attendanta k samoobslužným pokladnám", pos: "Attendant" },
 };
 type MailGroup = (typeof MAIL_GROUPS)[number];
-const GROUP_COLOR: Record<MailGroup, string> = { "Docházka": "#0f6cbd", "Prodejna": "#498205", "Lidé": "#8764b8", "Zaučení": "#038387", "Žádosti": "#ca5010" };
+const GROUP_COLOR: Record<MailGroup, string> = { "Docházka": "#0050aa", "Prodejna": "#498205", "Lidé": "#8764b8", "Zaučení": "#038387", "Žádosti": "#ca5010" };
 const mailGroupOf = (x: Mail): MailGroup => {
   if ((MAIL_GROUPS as readonly string[]).includes(x.group ?? "")) return x.group as MailGroup;
   const t = normCz(`${x.subject} ${x.category}`);
@@ -7844,7 +7858,7 @@ const mailGroupOf = (x: Mail): MailGroup => {
   return "Prodejna";
 };
 /* Vzhled stránky E-maily – třípanelová pošta v duchu Outlooku (světlá; tmavý režim řeší přepínač ☾ v záhlaví). */
-const OL_COLORS = ["#0f6cbd", "#8764b8", "#038387", "#c239b3", "#ca5010", "#498205", "#986f0b", "#4f6bed", "#b146c2", "#da3b01"];
+const OL_COLORS = ["#0050aa", "#8764b8", "#038387", "#c239b3", "#ca5010", "#498205", "#986f0b", "#4f6bed", "#b146c2", "#da3b01"];
 const olColor = (s: string) => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return OL_COLORS[h % OL_COLORS.length]; };
 const olInitials = (name: string) => {
   const w = name.replace(/^Vedoucí – /, "").replace(/^Prodejna /, "").split(/\s+/).filter((x) => x.length > 2);
@@ -7858,16 +7872,16 @@ const olAddr = (name: string) => {
 const MAIL_CSS = `
 .ol { margin-top: 22px; border: 1px solid #d1d1d1; border-radius: 8px; overflow: hidden; background: #fff; color: #242424; font-family: "Segoe UI", "Segoe UI Variable", system-ui, -apple-system, Arial, sans-serif; }
 .ol button, .ol input, .ol select, .ol textarea { font-family: inherit; }
-.ol-top { display: flex; align-items: center; gap: 14px; background: #0f6cbd; padding: 6px 12px; }
+.ol-top { display: flex; align-items: center; gap: 14px; background: #0050aa; padding: 6px 12px; }
 .ol-logo { display: flex; align-items: center; gap: 8px; color: #fff; font-weight: 600; font-size: 15px; min-width: 150px; }
-.ol-logo i { width: 24px; height: 24px; border-radius: 5px; background: #fff; color: #0f6cbd; display: grid; place-items: center; font-style: normal; font-size: 14px; }
+.ol-logo i { width: 24px; height: 24px; border-radius: 5px; background: #fff; color: #0050aa; display: grid; place-items: center; font-style: normal; font-size: 14px; }
 .ol-search { flex: 1; max-width: 560px; margin: 0 auto; background: rgba(255,255,255,.2); border: 1px solid rgba(255,255,255,.4); color: #fff; border-radius: 4px; padding: 6px 12px; font-size: 13px; outline: none; }
 .ol-search::placeholder { color: rgba(255,255,255,.85); }
 .ol-search:focus { background: #fff; color: #242424; }
-.ol-me { width: 28px; height: 28px; border-radius: 50%; background: #fff; color: #0f6cbd; display: grid; place-items: center; font-size: 11px; font-weight: 700; margin-left: auto; }
+.ol-me { width: 28px; height: 28px; border-radius: 50%; background: #fff; color: #0050aa; display: grid; place-items: center; font-size: 11px; font-weight: 700; margin-left: auto; }
 .ol-ribbon { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 6px 10px; background: #fafafa; border-bottom: 1px solid #e0e0e0; }
 .ol-sep { width: 1px; height: 20px; background: #d1d1d1; margin: 0 6px; }
-.ol-new { background: #0f6cbd; color: #fff; border: 0; border-radius: 4px; padding: 6px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.ol-new { background: #0050aa; color: #fff; border: 0; border-radius: 4px; padding: 6px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .ol-new:hover { background: #115ea3; }
 .ol-cmd { background: transparent; border: 0; border-radius: 4px; padding: 6px 10px; font-size: 13px; color: #242424; cursor: pointer; }
 .ol-cmd:hover:not(:disabled) { background: #ebebeb; }
@@ -7878,10 +7892,10 @@ const MAIL_CSS = `
 .ol-folder { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 4px; padding: 7px 10px; font-size: 13.5px; color: #242424; cursor: pointer; }
 .ol-folder:hover { background: #ebebeb; }
 .ol-folder.on { background: #e1ecf8; font-weight: 600; }
-.ol-folder.on::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: #0f6cbd; }
-.ol-folder .ico { width: 16px; text-align: center; color: #0f6cbd; }
+.ol-folder.on::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: #0050aa; }
+.ol-folder .ico { width: 16px; text-align: center; color: #0050aa; }
 .ol-folder .n { margin-left: auto; font-size: 12px; color: #616161; }
-.ol-folder .n.b { color: #0f6cbd; font-weight: 600; }
+.ol-folder .n.b { color: #0050aa; font-weight: 600; }
 .ol-list { border-right: 1px solid #e0e0e0; overflow-y: auto; max-height: 780px; background: #fff; }
 .ol-lh { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; justify-content: space-between; padding: 10px 14px 8px; background: #fff; border-bottom: 1px solid #e8e8e8; font-size: 16px; font-weight: 600; }
 .ol-lh small { font-size: 12px; font-weight: 400; color: #616161; }
@@ -7889,7 +7903,7 @@ const MAIL_CSS = `
 .ol-item { position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 10px; align-items: start; width: 100%; text-align: left; background: #fff; border: 0; border-bottom: 1px solid #f0f0f0; padding: 10px 12px 10px 16px; cursor: pointer; font-size: 13px; }
 .ol-item:hover { background: #f5f5f5; }
 .ol-item.sel { background: #e8f1fb; }
-.ol-item.unread::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: #0f6cbd; }
+.ol-item.unread::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: #0050aa; }
 .ol-av { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 600; flex-shrink: 0; }
 .ol-av.big { width: 40px; height: 40px; font-size: 14px; }
 .ol-mid { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -7898,10 +7912,10 @@ const MAIL_CSS = `
 .ol-subj { font-size: 13px; color: #424242; }
 .ol-prev { font-size: 12.5px; color: #707070; }
 .ol-item.unread .ol-from { font-weight: 700; }
-.ol-item.unread .ol-subj { font-weight: 600; color: #0f6cbd; }
+.ol-item.unread .ol-subj { font-weight: 600; color: #0050aa; }
 .ol-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .ol-time { font-size: 12px; color: #616161; white-space: nowrap; }
-.ol-item.unread .ol-time { color: #0f6cbd; font-weight: 600; }
+.ol-item.unread .ol-time { color: #0050aa; font-weight: 600; }
 .ol-flag { color: #c50f1f; font-size: 15px; line-height: 1; }
 .ol-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .ol-tag { border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -7918,7 +7932,7 @@ const MAIL_CSS = `
 .ol-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .ol label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; font-weight: 600; color: #616161; }
 .ol select, .ol-track input, .ol-reply textarea, .ol-track textarea { border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; padding: 6px 8px; font-size: 13px; color: #242424; font-weight: 400; }
-.ol select:focus, .ol-track input:focus, .ol-reply textarea:focus, .ol-track textarea:focus, .ol-compose:focus { outline: 2px solid #0f6cbd; outline-offset: -1px; border-color: #0f6cbd; }
+.ol select:focus, .ol-track input:focus, .ol-reply textarea:focus, .ol-track textarea:focus, .ol-compose:focus { outline: 2px solid #0050aa; outline-offset: -1px; border-color: #0050aa; }
 .ol-note { margin-top: 10px; }
 .ol-note textarea { resize: vertical; }
 .ol-reply { border: 1px solid #d1d1d1; border-radius: 6px; overflow: hidden; margin-bottom: 14px; }
@@ -7926,7 +7940,7 @@ const MAIL_CSS = `
 .ol-reply textarea { display: block; width: 100%; border: 0; border-radius: 0; resize: vertical; box-sizing: border-box; padding: 10px 12px; font-size: 14px; }
 .ol-ra { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid #f0f0f0; }
 .ol-hist { font-size: 12.5px; color: #616161; }
-.ol-hist summary { cursor: pointer; color: #0f6cbd; margin-bottom: 4px; }
+.ol-hist summary { cursor: pointer; color: #0050aa; margin-bottom: 4px; }
 .ol-blank { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 420px; color: #616161; font-size: 13px; }
 .ol-blank div { font-size: 54px; color: #c8d9ec; line-height: 1; }
 .ol-blank b { font-size: 16px; color: #424242; }
@@ -7942,7 +7956,7 @@ const MAIL_CSS = `
 .ol-cats { display: flex; overflow-x: auto; padding: 0 8px; border-bottom: 1px solid #e8e8e8; background: #fff; }
 .ol-cat { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 8px 10px; font-size: 13px; color: #424242; cursor: pointer; white-space: nowrap; }
 .ol-cat:hover { background: #f5f5f5; }
-.ol-cat.on { font-weight: 600; color: #0f6cbd; border-bottom-color: #0f6cbd; }
+.ol-cat.on { font-weight: 600; color: #0050aa; border-bottom-color: #0050aa; }
 .ol-cat small { margin-left: 5px; font-size: 11px; color: #616161; font-weight: 400; }
 .ol-gtag { background: transparent; border: 1px solid; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
 .ol-gtag i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; }
@@ -7954,14 +7968,14 @@ const MAIL_CSS = `
 .ol-iss-h + .ol-iss-r { border-top: 0; }
 .ol-iss-r > i { width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: #fde7e9; color: #b10e1c; }
 .ol-iss-r.warn > i { background: #fff4ce; color: #8a5a00; }
-.ol-iss-r.run > i { background: #e1ecf8; color: #0f6cbd; }
+.ol-iss-r.run > i { background: #e1ecf8; color: #0050aa; }
 .ol-iss-r.ok > i { background: #dff6dd; color: #0e700e; }
 .ol-iss-r > span:not(.ol-iss-b) { flex: 1 1 200px; display: flex; flex-direction: column; font-size: 14px; color: #242424; }
 .ol-iss-r small { font-size: 12.5px; color: #616161; }
 .ol-iss-b { display: flex; flex-wrap: wrap; gap: 6px; }
 .ol-act { border: 1px solid #c8c8c8; background: #fff; color: #242424; border-radius: 4px; padding: 6px 12px; font-size: 13px; cursor: pointer; text-align: left; }
 .ol-act:hover { background: #f5f5f5; }
-.ol-act.main { border-color: #0f6cbd; color: #0f6cbd; font-weight: 600; }
+.ol-act.main { border-color: #0050aa; color: #0050aa; font-weight: 600; }
 .ol-act small { display: block; font-size: 11.5px; color: #616161; font-weight: 400; margin-top: 1px; }
 .ol-solver { white-space: pre-wrap; background: #e8f1fb; border-radius: 6px; padding: 10px 14px; margin-bottom: 14px; font-size: 13.5px; line-height: 1.5; color: #242424; }
 .ol-solver b { display: block; font-size: 12.5px; }
@@ -9189,7 +9203,7 @@ const LEVELS: Record<Level, { label: string; icon: string; bg: string; fg: strin
   expired: { label: "Prošlé", icon: "!", bg: "#feeceb", fg: "#b42318", rank: 4 },
   out: { label: "Došlo", icon: "!", bg: "#ffeadb", fg: "#c4320a", rank: 3 },
   low: { label: "Dochází", icon: "!", bg: "#fff6d6", fg: "#a15c07", rank: 2 },
-  soon: { label: "Brzy expiruje", icon: "◷", bg: "#e8efff", fg: "#2456b8", rank: 1 },
+  soon: { label: "Brzy expiruje", icon: "◷", bg: "#e8efff", fg: "#003e85", rank: 1 },
   ok: { label: "V pořádku", icon: "✓", bg: "#e8f7ed", fg: "#16743a", rank: 0 },
 };
 
@@ -9309,7 +9323,7 @@ function RestockPalBar({ products, actions }: { products: Product[]; actions: St
   const usable = options.filter((o) => !o.disabled);
   const chosen = usable.find((o) => o.id === who) ?? usable[0];
   return (
-    <div style={{ position: "sticky", bottom: 12, zIndex: 50, marginTop: 16, background: "#fff", border: "2px solid #2456b8", borderRadius: 14, boxShadow: "0 8px 28px rgba(16,24,40,.18)", padding: "10px 14px" }}>
+    <div style={{ position: "sticky", bottom: 12, zIndex: 50, marginTop: 16, background: "#fff", border: "2px solid #003e85", borderRadius: 14, boxShadow: "0 8px 28px rgba(16,24,40,.18)", padding: "10px 14px" }}>
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
         <span style={{ fontSize: 22 }}>📦</span>
         <span style={{ flex: "1 1 200px", fontSize: 13.5 }}>
@@ -9496,7 +9510,7 @@ const WO_CSS = `
 .wop-toolbar { position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 20px; background: #101828; color: #fff; }
 .wop-toolbar strong { font-size: 15px; margin-right: auto; }
 .wop-toolbar button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 9px; padding: 7px 14px; border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; cursor: pointer; }
-.wop-toolbar button.go { background: #2563eb; border-color: #2563eb; }
+.wop-toolbar button.go { background: #0050aa; border-color: #0050aa; }
 .wop-sheet { width: 190mm; min-height: 270mm; margin: 18px auto; background: #fff; padding: 12mm 12mm 14mm; box-shadow: 0 6px 24px rgba(16,24,40,.12); box-sizing: border-box; font-size: 10px; }
 .wop-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10mm; }
 .wop-brand { display: flex; gap: 10px; align-items: center; }
@@ -9559,7 +9573,7 @@ function HolidayWriteOff({ products, day, hour, onWriteOff }: { products: Produc
     <div className="panel subpage-panel" style={{ marginTop: 12 }}>
       <div className="panel-heading">
         <div>
-          <h2>🔒 Odpis před svátky</h2>
+          <h2>Odpis před svátky</h2>
           <p>Otevírá se zase {dm(openD)} {list.length
             ? `Tohle zboží do té doby projde (datum do ${dm(openD - 1)}, rohlíky od pekaře vždycky).${ready ? " Odškrtni, co odepsat nechceš." : ` Odepsat to půjde po zavíračce v ${closeH}:00, do té doby to zkus prodat ve slevě.`}`
             : "✓ Nic v regálech do té doby neprojde, máš hotovo."} Zboží v kilcce, mrazáku a na aptzasu se odepisovat nemusí, trvanlivost se mu ve hře počítá až od vyložení do regálu.</p>
@@ -9600,7 +9614,7 @@ function ExpiryRound({ products, day, hour, onDiscount }: { products: Product[];
     <div className="panel subpage-panel" style={{ marginTop: 12 }}>
       <div className="panel-heading">
         <div>
-          <h2>◷ Obchůzka trvanlivosti</h2>
+          <h2>Obchůzka trvanlivosti</h2>
           <p>Čerstvé zboží, které končí dnes nebo zítra. Sleva je jen taková, aby se přebytek stihl prodat (maso: den před −20 %, v den spotřeby nejvíc bez ztráty) – cena nikdy neklesne pod nákupní, takže neproděláš. Sám to dělá člověk na čerstvosti v 8:00 a 18:00 (vypíná se v Nastavení).{todo.length ? ` Když to zlevníš, ušetříš na odpisech až ${czk2(saved)}.` : ""}</p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -9738,7 +9752,7 @@ function WriteOffPanel({ list, day, dateOf, clock }: { list: WriteOffRec[]; day:
                     <td style={{ whiteSpace: "nowrap" }}>{czk2(w.value)}</td>
                     <td><span className="wo-reason" style={{ color: WO_TONE[w.reason] }}><i style={{ background: WO_TONE[w.reason] }} />{w.reason}</span></td>
                     <td>{w.by}</td>
-                    <td style={{ color: "#667085" }}>{w.central && <strong style={{ color: "#2456b8" }}>za centrálou · </strong>}{w.note ?? "–"}</td>
+                    <td style={{ color: "#667085" }}>{w.central && <strong style={{ color: "#003e85" }}>za centrálou · </strong>}{w.note ?? "–"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -10023,7 +10037,7 @@ const REP_CSS = `
 .rpp-toolbar { position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; align-items: center; padding: 12px 20px; background: #101828; color: #fff; font-family: "Segoe UI", Arial, sans-serif; }
 .rpp-toolbar strong { margin-right: auto; font-size: 15px; }
 .rpp-toolbar button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 9px; padding: 7px 14px; border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; cursor: pointer; }
-.rpp-toolbar button.go { background: #2563eb; border-color: #2563eb; }
+.rpp-toolbar button.go { background: #0050aa; border-color: #0050aa; }
 .rpp-sheet { width: 190mm; min-height: 270mm; margin: 18px auto; background: #fff; padding: 12mm; box-shadow: 0 6px 24px rgba(16,24,40,.12); box-sizing: border-box; }
 .rpp-sheet + .rpp-sheet { break-before: page; page-break-before: always; }
 @media print {
@@ -10052,7 +10066,7 @@ function ReportDoc({ r, dateOf }: { r: ReportRec; dateOf: (d: number) => string 
           <div>{STORE.city} · vedení prodejny</div>
         </div>
       </div>
-      <div style={{ height: "2mm", margin: "4mm 6mm 6mm", background: "repeating-linear-gradient(115deg, #2563eb 0 14mm, #1e3a8a 14mm 22mm, #93c5fd 22mm 25mm)", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }} />
+      <div style={{ height: "2mm", margin: "4mm 6mm 6mm", background: "repeating-linear-gradient(115deg, #0050aa 0 14mm, #1e3a8a 14mm 22mm, #93c5fd 22mm 25mm)", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }} />
       <div style={{ display: "flex", justifyContent: "space-between", lineHeight: 1.6 }}>
         <div>Č.j. <b>{no}</b><br />Druh: <b>{r.kind === "Denní" ? "denní report" : "report na vyžádání"}</b></div>
         <div style={{ textAlign: "right" }}>{STORE.city}, {dateOf(r.day)}<br />v {r.time}</div>
@@ -10133,7 +10147,7 @@ function ReportsPage({ reports, reqs, staff, day, absHour, dateOf, onRequest, on
           <span className="rep-kind d">{cur.kind === "Denní" ? "DENNÍ REPORT" : "NA VYŽÁDÁNÍ"}</span>
           <span style={{ fontSize: 12.5, color: "#667085", fontWeight: 600 }}>{cur.author} · {dateOf(cur.day)} {cur.time}</span>
           <button className="rep-btn" onClick={() => setPrint(cur)}>Tisknout dokument</button>
-          <button className="rep-btn light" style={{ color: "#b42318", borderColor: "#fda29b" }} onClick={() => { if (window.confirm("Smazat tenhle report?")) { onDelete(cur.id); setOpen(null); } }}>Smazat</button>
+          <button className="rep-btn light" style={{ color: "#b42318", borderColor: "#fda29b" }} onClick={async () => { if ((await askConfirm("Smazat tenhle report?"))) { onDelete(cur.id); setOpen(null); } }}>Smazat</button>
         </>}
       </div>
       {mode === "now" && <div className="rep-card rep-form" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>Chci report hned od {pickWho}
@@ -10187,19 +10201,19 @@ const ORD_CSS = `
 .ord-box span { font-size: 12px; color: #667085; font-weight: 600; }
 .ord-box strong { display: block; font-size: 20px; color: #101828; margin: 3px 0 2px; }
 .ord-box small { font-size: 12px; color: #667085; }
-.ord-box.dark { background: linear-gradient(135deg, #172554, #1e40af); color: #fff; border: 0; }
+.ord-box.dark { background: #003e85; color: #fff; border: 0; }
 .ord-box.dark span, .ord-box.dark small { color: rgba(255,255,255,.8); }
 .ord-box.dark strong { color: #fff; }
 .ord-cal { background: #fff; border: 1px solid #e7ebf2; border-radius: 16px; padding: 12px 14px; }
 .ord-cal h3 { margin: 0 0 8px; font-size: 13px; color: #344054; }
 .ord-cal-row { display: grid; grid-template-columns: repeat(7, minmax(96px, 1fr)); gap: 6px; overflow-x: auto; }
 .ord-cal-d { border: 1px solid #eef1f6; border-radius: 12px; padding: 7px 8px; background: #fcfcfd; min-width: 96px; }
-.ord-cal-d.next { border-color: #2563eb; background: #f5f8ff; }
+.ord-cal-d.next { border-color: #0050aa; background: #f5f8ff; }
 .ord-cal-d b { display: block; font-size: 12px; color: #101828; }
 .ord-cal-d small { font-size: 11px; color: #667085; }
 .ord-cal-d .ics { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
 .ord-cal-d .ics i { font-style: normal; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; }
-.ord-cal-d .cart { margin-top: 5px; font-size: 11px; font-weight: 700; color: #1d4ed8; }
+.ord-cal-d .cart { margin-top: 5px; font-size: 11px; font-weight: 700; color: #003e85; }
 .ord-props { display: grid; gap: 8px; }
 .ord-prop { background: #fffcf5; border: 1px solid #fedf89; border-radius: 16px; padding: 12px 14px; }
 .ord-prop-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -10217,8 +10231,8 @@ const ORD_CSS = `
 .ord-tools input { flex: 1; min-width: 180px; border: 1px solid #d0d5dd; border-radius: 10px; padding: 8px 12px; font: inherit; font-size: 13px; }
 .ord-btn { border: 1px solid #d0d5dd; background: #fff; color: #344054; border-radius: 10px; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .ord-btn:hover { background: #f9fafb; }
-.ord-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
-.ord-btn.primary:hover { background: #1d4ed8; }
+.ord-btn.primary { background: #0050aa; border-color: #0050aa; color: #fff; }
+.ord-btn.primary:hover { background: #003e85; }
 .ord-btn.primary.exp { background: #d97706; border-color: #d97706; }
 .ord-btn.ghost { border-color: transparent; color: #667085; }
 .ord-btn:disabled { opacity: .45; cursor: not-allowed; }
@@ -10226,11 +10240,11 @@ const ORD_CSS = `
 .ord-cats button { border: 1px solid #e4e7ec; background: #fff; border-radius: 20px; padding: 5px 12px; font: inherit; font-size: 12px; font-weight: 700; color: #475467; cursor: pointer; }
 .ord-cats button.on { background: #101828; color: #fff; border-color: #101828; }
 .ord-cats button i { font-style: normal; margin-left: 5px; background: #fee4e2; color: #b42318; border-radius: 10px; padding: 0 6px; }
-.ord-cats button i.b { background: #dbeafe; color: #1d4ed8; }
+.ord-cats button i.b { background: #dbeafe; color: #003e85; }
 .ord-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .ord-tile { position: relative; border: 1.5px solid #eaecf0; border-radius: 16px; padding: 11px 12px; background: #fff; display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, box-shadow .15s; }
 .ord-tile:hover { border-color: #c7d2e5; box-shadow: 0 4px 14px rgba(16,24,40,.06); }
-.ord-tile.in { border-color: #2563eb; background: #fbfcff; box-shadow: 0 0 0 3px rgba(37,99,235,.10); }
+.ord-tile.in { border-color: #0050aa; background: #fbfcff; box-shadow: 0 0 0 3px rgba(37,99,235,.10); }
 .ord-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ord-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; font-weight: 800; flex: 0 0 34px; }
 .ord-days { font-weight: 800; border-radius: 8px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
@@ -10249,13 +10263,13 @@ const ORD_CSS = `
 .ord-pick .ord-day { font-size: 13px; padding: 6px 8px; }
 .ord-deliv.later { background: #fffaeb; color: #93370d; }
 .ord-tile-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; padding-top: 4px; }
-.ord-rec { border: 1px dashed #b2ccff; background: #f5f8ff; color: #1d4ed8; border-radius: 8px; padding: 4px 7px; font: inherit; font-size: 11px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.ord-rec { border: 1px dashed #b2ccff; background: #f5f8ff; color: #003e85; border-radius: 8px; padding: 4px 7px; font: inherit; font-size: 11px; font-weight: 800; cursor: pointer; white-space: nowrap; }
 .ord-okk { font-size: 11px; font-weight: 700; color: #067647; }
 .ord-qty { display: inline-flex; align-items: center; border: 1px solid #d0d5dd; border-radius: 10px; overflow: hidden; background: #fff; }
 .ord-qty button { border: 0; background: #f9fafb; width: 28px; height: 30px; font-size: 15px; font-weight: 800; cursor: pointer; color: #344054; }
 .ord-qty button:disabled { color: #d0d5dd; cursor: default; }
 .ord-qty input { width: 44px; border: 0; text-align: center; font: inherit; font-weight: 800; font-size: 13px; height: 30px; color: #101828; }
-.ord-by { position: absolute; top: -9px; right: 10px; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 1px 7px; background: #2563eb; color: #fff; }
+.ord-by { position: absolute; top: -9px; right: 10px; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 1px 7px; background: #0050aa; color: #fff; }
 .ord-by.sys { background: #7a5af8; } .ord-by.lead { background: #f79009; } .ord-by.zebra { background: #0e9384; }
 .ord-full { font-size: 11px; color: #b42318; font-weight: 700; }
 .ord-cart { position: sticky; top: 12px; background: #fff; border: 1px solid #e7ebf2; border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; max-height: calc(100vh - 24px); }
@@ -10264,7 +10278,7 @@ const ORD_CSS = `
 .ord-seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #d0d5dd; border-radius: 10px; overflow: hidden; }
 .ord-seg button { border: 0; background: #fff; font: inherit; font-size: 12px; font-weight: 700; color: #475467; padding: 7px 6px; cursor: pointer; text-align: center; }
 .ord-seg button + button { border-left: 1px solid #d0d5dd; }
-.ord-seg button.on { background: #eff4ff; color: #1d4ed8; }
+.ord-seg button.on { background: #eff4ff; color: #003e85; }
 .ord-seg button.on.exp { background: #fffbeb; color: #b54708; }
 .ord-seg small { display: block; font-weight: 500; font-size: 10.5px; color: #667085; }
 .ord-cart-b { overflow-y: auto; padding: 6px 14px 10px; flex: 1; }
@@ -10386,11 +10400,11 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
     if (n) setCat("Košík");
   };
   const clear = () => { setDraft({}); setInfo(""); };
-  const send = () => {
+  const send = async () => {
     if (!lines.length) return;
     const bad = lines.filter((x) => x.w.some((w) => w.bad));
-    if (bad.length && !window.confirm(`U ${bad.length} ${czPlural(bad.length, "položky", "položek", "položek")} to nevypadá rozumně:\n${bad.slice(0, 6).map((x) => `• ${x.p.name}: ${x.w.filter((w) => w.bad).map((w) => w.t).join(", ")}`).join("\n")}${bad.length > 6 ? "\n…" : ""}\n\nPřesto odeslat?`)) return;
-    if (total > cash && !window.confirm(`Objednávka (${money(total)}) je vyšší než peníze na účtu (${money(cash)}). Účet půjde do mínusu. Odeslat?`)) return;
+    if (bad.length && !(await askConfirm(`U ${bad.length} ${czPlural(bad.length, "položky", "položek", "položek")} to nevypadá rozumně:\n${bad.slice(0, 6).map((x) => `• ${x.p.name}: ${x.w.filter((w) => w.bad).map((w) => w.t).join(", ")}`).join("\n")}${bad.length > 6 ? "\n…" : ""}\n\nPřesto odeslat?`))) return;
+    if (total > cash && !(await askConfirm(`Objednávka (${money(total)}) je vyšší než peníze na účtu (${money(cash)}). Účet půjde do mínusu. Odeslat?`))) return;
     onSend(lines.map((x) => ({ id: x.p.id, qty: x.q, d: draft[x.p.id]?.d })), express);
     setInfo("");
   };
@@ -10446,7 +10460,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
       )}
 
       <div className="ord-cal">
-        <h3>🚚 Závozy na příští týden <span style={{ fontWeight: 500, color: "#667085" }}>· ikony = co ten den jezdí samo. Klikni na den a zboží, které přidáš, přijede právě tehdy. Objednávej do 22:00 den předem.</span></h3>
+        <h3>Závozy na příští týden <span style={{ fontWeight: 500, color: "#667085" }}>· ikony = co ten den jezdí samo. Klikni na den a zboží, které přidáš, přijede právě tehdy. Objednávej do 22:00 den předem.</span></h3>
         <div className="ord-cal-row">
           {calendar.map((c) => (
             <div key={c.d} className={`ord-cal-d ${c.d === firstDay ? "next" : ""} ${c.d === pick ? "pick" : ""}`} style={canDeliverOn(c.d, absHour) ? { cursor: "pointer" } : undefined}
@@ -10558,13 +10572,13 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                     <div className="ord-tile-sub" title={salesStat(p, day).n >= 2 ? `Skutečně prodáno za posledních ${salesStat(p, day).n} dní: ⌀ ${Math.round(salesStat(p, day).avgDay)} ks/den` : "Zatím málo dní prodeje – počítá se s dlouhodobým průměrem"}>{money(p.price)} · balení {pack} ks · prodej ⌀ {Math.round(dailySales(p, day))} ks/den{salesStat(p, day).n < 2 ? " (odhad)" : ""}</div>
                     <div className="ord-stock" title={`Regál ${p.shelf}/${p.max} · sklad ${p.warehouse}/${whCap(p)} · na cestě ${p.ordered} · v košíku ${qn}`}>
                       <i style={{ width: pct(p.shelf), background: "#475467" }} />
-                      <i style={{ width: pct(p.warehouse), background: "#2563eb" }} />
+                      <i style={{ width: pct(p.warehouse), background: "#0050aa" }} />
                       <i style={{ width: pct(p.ordered), background: "#93c5fd" }} />
                       <i style={{ width: pct(qn), background: "#12b76a" }} />
                     </div>
                     <div className="ord-stock-l">
                       <span style={{ ["--c" as string]: "#475467" } as React.CSSProperties}>regál {p.shelf}</span>
-                      <span style={{ ["--c" as string]: "#2563eb" } as React.CSSProperties}>sklad {p.warehouse}</span>
+                      <span style={{ ["--c" as string]: "#0050aa" } as React.CSSProperties}>sklad {p.warehouse}</span>
                       {p.ordered > 0 && <span style={{ ["--c" as string]: "#93c5fd" } as React.CSSProperties}>cesta {p.ordered}</span>}
                     </div>
                     {qn > 0 && !express ? daySelect(p) : <div className={`ord-deliv ${later ? "later" : ""}`}>
@@ -10596,7 +10610,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
 
         <div className="ord-cart" ref={cartRef}>
           <div className="ord-cart-h">
-            <h3>🛒 Košík <span style={{ fontSize: 12, color: "#667085", fontWeight: 600 }}>{lines.length ? `${lines.length} položek · ${lines.reduce((n, x) => n + x.q, 0)} ks` : "prázdný"}</span></h3>
+            <h3>Košík <span style={{ fontSize: 12, color: "#667085", fontWeight: 600 }}>{lines.length ? `${lines.length} položek · ${lines.reduce((n, x) => n + x.q, 0)} ks` : "prázdný"}</span></h3>
             <div className="ord-seg">
               <button className={!express ? "on" : ""} onClick={() => setExpress(false)}>▤ Běžná<small>závoz 6:00 · bez příplatku</small></button>
               <button className={express ? "on exp" : ""} disabled={!!noExpress} title={noExpress || undefined} style={noExpress ? { opacity: 0.5 } : undefined} onClick={() => setExpress(true)}>⚡ Expres<small>{noExpress ? "zavřeno – nejede" : `do ${EXPRESS_HOURS} h · +${Math.round(EXPRESS_SURCHARGE * 100)} %`}</small></button>
@@ -10683,7 +10697,7 @@ function AptItemRow({ p, qty, ui, extra }: { p: Product | undefined; qty: number
       <span title="Kolik je teď na krámě (v regálu) / kolik se tam vejde" style={{ fontWeight: 700, color: p.shelf === 0 ? "#b42318" : low ? "#b54708" : "#067647", minWidth: 110 }}>
         🛒 na krámě {p.shelf}/{p.max} ks
       </span>
-      {busy ? <span style={{ color: "#1d4ed8", fontWeight: 600 }}>↑ doplňuje {busy.split(" ")[0]}</span>
+      {busy ? <span style={{ color: "#003e85", fontWeight: 600 }}>↑ doplňuje {busy.split(" ")[0]}</span>
         : full ? <span style={{ color: "#667085" }}>regál plný</span>
         : ui.onRestock && !picking ? <button className={low ? "start-button" : "speed-button"} onClick={() => setPicking(true)}>↑ Doplnit na krám</button>
         : null}
@@ -10745,9 +10759,9 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
           <button className="text-button" onClick={() => setOpenMap((m) => ({ ...m, [pl.id]: !isOpen(pl) }))}>{isOpen(pl) ? "Skrýt" : "Obsah"}</button>
         </div>
         {job ? (
-          <div style={{ marginTop: 8, fontSize: 12.5, color: "#1d4ed8" }}>
+          <div style={{ marginTop: 8, fontSize: 12.5, color: "#003e85" }}>
             {ui.nameOf(job.employeeId)} veze · {trucksOf(pal).find((t) => t.id === job.truckId)?.name} · hotovo asi v {new Date(job.startMs + job.durationMs).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}
-            <div style={{ height: 5, borderRadius: 5, background: "#e0eaff", marginTop: 4 }}><div style={{ width: `${pct}%`, height: 5, borderRadius: 5, background: "#2563eb" }} /></div>
+            <div style={{ height: 5, borderRadius: 5, background: "#e0eaff", marginTop: 4 }}><div style={{ width: `${pct}%`, height: 5, borderRadius: 5, background: "#0050aa" }} /></div>
           </div>
         ) : (
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
@@ -10785,7 +10799,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
     <div style={{ marginTop: 14, display: "grid", gap: 14 }}>
       <div className="panel subpage-panel">
         <div className="panel-heading"><div>
-          <h2>📦 Palety a aptzas</h2>
+          <h2>Palety a aptzas</h2>
           <p>Závoz přijede na paletách: MOPRO a maso do kilcky, troso (suché zboží namíchané dohromady), vody a ovoce a zelenina do skladu. TIKO jde rovnou do mrazáku. Paletu rozveze člověk s paleťákem – co se vejde, jde do regálu, zbytek na aptzas (max. {APTZAS_MAX}). Aptzas se odpoledne proveze znovu a zbytek se večer zadá přes Zebru do regálu aptzasu. Doplňování po kusech bere nejdřív z aptzasu. Když nikoho neurčíš, lidé si palety berou sami (ráno 5–10 h, aptzasy 13–17 h).</p>
         </div></div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -10795,7 +10809,7 @@ function PalletPanel({ ui, products, day, dateOf }: { ui: PalUi; products: Produ
             return (
               <div key={t.id} style={{ border: "1px solid #e4e7ec", borderRadius: 10, padding: "6px 10px", fontSize: 12, background: j ? "#f5f8ff" : "#fff", minWidth: 150 }}>
                 <strong style={{ display: "block", fontSize: 12.5 }}>{t.kind === "elektrický" ? "⚡" : "🛒"} {t.name}</strong>
-                <span style={{ color: j ? "#1d4ed8" : t.ready ? "#067647" : "#b42318" }}>{j ? `jede – ${ui.nameOf(j.employeeId).split(" ")[0]}` : t.ready ? "volný" : "mimo provoz (viz Vybavení)"}</span>
+                <span style={{ color: j ? "#003e85" : t.ready ? "#067647" : "#b42318" }}>{j ? `jede – ${ui.nameOf(j.employeeId).split(" ")[0]}` : t.ready ? "volný" : "mimo provoz (viz Vybavení)"}</span>
                 {t.kind === "elektrický" && <span style={{ color: b < PAL_BATT_MIN ? "#b42318" : "#667085" }}> · baterie {Math.round(b)} %</span>}
                 {t.kind === "malý" && <span style={{ color: "#667085" }}> · do {PAL_SMALL_MAX} kartonů, ne vody</span>}
               </div>
@@ -10993,7 +11007,7 @@ function BakeryPanel({ products, day, hour, woList, stats, plan, onApplyPlan, fr
     <>
       <div className="panel subpage-panel" style={{ display: "flex", flexWrap: "wrap", gap: "10px 20px", alignItems: "center", background: eveningOn ? "#f1f6ff" : "#f8fafc", borderColor: eveningOn ? "#c7d7f7" : "#e5e9ef" }}>
         <div style={{ flex: "1 1 420px" }}>
-          <strong style={{ display: "block", fontSize: 15, color: eveningOn ? "#1a3a8a" : "#344054" }}>
+          <strong style={{ display: "block", fontSize: 15, color: eveningOn ? "#003e85" : "#344054" }}>
             Večerní sleva pečiva · {eveningOn ? (hour >= EVENING_DISCOUNT_HOUR ? "dnes už proběhla" : `dnes v ${EVENING_DISCOUNT_HOUR}:00`) : "vypnuto"}
           </strong>
           <span style={{ fontSize: 13, color: "#344054" }}>
@@ -11032,7 +11046,7 @@ function BakeryPanel({ products, day, hour, woList, stats, plan, onApplyPlan, fr
                   <span style={{ color: lvl === "out" || lvl === "low" ? "#9a3412" : undefined, fontWeight: lvl === "out" || lvl === "low" ? 700 : 400 }}>{p.shelf} / {p.max} ks</span>
                   <div><strong style={{ color: p.warehouse < t ? "#9a3412" : undefined }}>{trayText(p, p.warehouse)}</strong>{p.ordered > 0 && <span style={{ display: "block", fontSize: 12, color: "#5b6676" }}>{trayText(p, p.ordered)} na cestě</span>}</div>
                   <div>
-                    <div aria-hidden="true" style={{ height: 6, borderRadius: 4, background: "#edf0f4", overflow: "hidden" }}><div style={{ width: `${Math.min(100, Math.round((done / target) * 100))}%`, height: "100%", background: done >= target ? "#16803d" : "#2463eb" }} /></div>
+                    <div aria-hidden="true" style={{ height: 6, borderRadius: 4, background: "#edf0f4", overflow: "hidden" }}><div style={{ width: `${Math.min(100, Math.round((done / target) * 100))}%`, height: "100%", background: done >= target ? "#16803d" : "#0050aa" }} /></div>
                     <span style={{ fontSize: 12, color: "#475467" }}>{baked == null ? `— / ${target} pl. · počítá se od zítřka` : `${String(done).replace(".", ",")} / ${target} pl.${done >= target ? " · hotovo" : ""}`}</span>
                   </div>
                   <div>
@@ -11128,7 +11142,7 @@ function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS
   const suggest = () => setSel(options.filter((p) => levelOf(p, day) !== "ok" || p.shelf < p.max * 0.5).slice(0, free).map((p) => p.id));
   const nameOf = (id: string) => employees.find((e) => e.id === id)?.name ?? "";
   return (
-    <div style={{ border: "1px solid #fed7aa", background: "linear-gradient(135deg, #fff7ed, #ffffff)", borderRadius: 18, padding: 16, margin: "0 0 14px" }}>
+    <div style={{ border: "1px solid #fed7aa", background: "#fff", borderRadius: 18, padding: 16, margin: "0 0 14px" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
         <span style={{ width: 36, height: 36, borderRadius: 10, background: "#c2410c", color: "#fff", display: "grid", placeItems: "center", fontWeight: 800 }}>◐</span>
         <div style={{ flex: 1, minWidth: 200 }}>
@@ -11199,7 +11213,8 @@ function OvenPanel({ products, tasks, employees, day, actions, slots: OVEN_SLOTS
 }
 
 // Seznam toho, co lidé doplnili sami, když jsi nebyl(a) přihlášen(a) – odklikáš to.
-function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+function StockPage({ initQuery, gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBakery, pecBags, order, products, day, tasks, employees, actions, writeOffs, absHour, cash, woList, dateOf, clock, hour, bakeStats, bakePlan, onApplyBakePlan, freshName, eveningOn, onEvening, bakeDay, rescue }: {
+  initQuery?: string; // zboží vybrané v hledání
   gearUi?: GearUi;
   order: OrderBits;
   ovenSlotsN?: number;
@@ -11230,8 +11245,10 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
   writeOffs: number;
 }) {
   const [cat, setCat] = useState<Category | "Vše">("Vše");
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"Vše" | "Problémy" | "Expirace" | Level>("Problémy"); // výchozí pohled: jen to, co je potřeba řešit
+  const [query, setQueryRaw] = useState(initQuery ?? "");
+  const [sortG, setSortG] = useState("stav"), [pageG, setPageG] = useState(0);
+  const setQuery = (v: string) => { setQueryRaw(v); setPageG(0); };
+  const [filter, setFilter] = useState<"Vše" | "Problémy" | "Expirace" | Level>(initQuery ? "Vše" : "Problémy"); // výchozí pohled: jen to, co je potřeba řešit
   const [view, setView] = useState<"stock" | "bake" | "order" | "wo" | "incoming" | "pallets" | "gear" | "sales">("stock");
   // Všechny objednávky na cestě, seřazené podle toho, kdy dorazí.
   const incoming = products.flatMap((p) => inboundOf(p).map((x, i) => ({ key: `${p.id}-${i}`, p, ...x }))).sort((a, b) => a.at - b.at || a.p.name.localeCompare(b.p.name, "cs"));
@@ -11250,7 +11267,9 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
     .sort((a, b) => filter === "Expirace"
       // Expiruje nejdřív: podle toho, kolik dní zbývá do konce spotřeby; prázdné regály (nic neexpiruje) na konec.
       ? Number(a.shelf === 0) - Number(b.shelf === 0) || a.expires - b.expires || a.name.localeCompare(b.name, "cs")
+      : sortG === "název" ? a.name.localeCompare(b.name, "cs") : sortG === "nejmíň na regálu" ? a.shelf / a.max - b.shelf / b.max : sortG === "nejmíň ve skladu" ? a.warehouse / a.max - b.warehouse / b.max : sortG === "cena" ? b.price - a.price
       : LEVELS[levelOf(b, day)].rank - LEVELS[levelOf(a, day)].rank);
+  const G_SIZE = 25, pgG = Math.min(pageG, Math.max(0, Math.ceil(visible.length / G_SIZE) - 1));
   const value = products.reduce((sum, p) => sum + (p.shelf + p.warehouse) * p.price, 0);
   const problemCount = products.filter((p) => levelOf(p, day) !== "ok").length;
   const scopeAll = products.filter((p) => cat === "Vše" || p.category === cat).length;
@@ -11268,21 +11287,21 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
 
       <style>{WO_CSS}</style>
       <div className="time-controls" style={{ margin: "18px 0 0" }}>
-        <button className={`speed-button ${view === "stock" ? "selected" : ""}`} onClick={() => setView("stock")}>▥ Zásoby</button>
-        <button className={`speed-button ${view === "bake" ? "selected" : ""}`} onClick={() => setView("bake")}>◐ Pekárna{(bakeMess ?? []).length ? ` · 🧹 ${(bakeMess ?? []).length}` : ""}</button>
-        {palUi && <button className={`speed-button ${view === "pallets" ? "selected" : ""}`} onClick={() => setView("pallets")}>📦 Palety a aptzas{palUi.pal.pallets.filter((x) => x.stage === "nová").length ? ` · ${palUi.pal.pallets.filter((x) => x.stage === "nová").length}` : ""}{palUi.pal.pallets.some((x) => x.stage === "aptzas") ? ` · ▣ ${palUi.pal.pallets.filter((x) => x.stage === "aptzas").length}` : ""}</button>}
+        <button className={`speed-button ${view === "stock" ? "selected" : ""}`} onClick={() => setView("stock")}>Zásoby</button>
+        <button className={`speed-button ${view === "bake" ? "selected" : ""}`} onClick={() => setView("bake")}>Pekárna{(bakeMess ?? []).length ? ` · 🧹 ${(bakeMess ?? []).length}` : ""}</button>
+        {palUi && <button className={`speed-button ${view === "pallets" ? "selected" : ""}`} onClick={() => setView("pallets")}>Palety a aptzas{palUi.pal.pallets.filter((x) => x.stage === "nová").length ? ` · ${palUi.pal.pallets.filter((x) => x.stage === "nová").length}` : ""}{palUi.pal.pallets.some((x) => x.stage === "aptzas") ? ` · ▣ ${palUi.pal.pallets.filter((x) => x.stage === "aptzas").length}` : ""}</button>}
         <button className={`speed-button ${view === "order" ? "selected" : ""}`} onClick={() => setView("order")}>
-          ▤ Objednávka zboží{order.proposals.some((x) => x.state === "Čeká" && x.day === day) ? ` · ${order.proposals.filter((x) => x.state === "Čeká" && x.day === day).length} návrh` : ""}{Object.keys(order.draft).length ? ` · 🛒 ${Object.keys(order.draft).length}` : ""}{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
+          Objednávka zboží{order.proposals.some((x) => x.state === "Čeká" && x.day === day) ? ` · ${order.proposals.filter((x) => x.state === "Čeká" && x.day === day).length} návrh` : ""}{Object.keys(order.draft).length ? ` · 🛒 ${Object.keys(order.draft).length}` : ""}{products.some((p) => daysLeft(p, day) < 1 && whCap(p) - p.warehouse - p.ordered > 0) ? " · !" : ""}
         </button>
         {gearUi && <button className={`speed-button ${view === "gear" ? "selected" : ""}`} onClick={() => setView("gear")}>
-          🔧 Vybavení{gearUi.gear.asks?.length ? " · ✉ 1" : ""}{gearBroken(gearUi.gear).length ? ` · ! ${gearBroken(gearUi.gear).length}` : ""}{gearUi.gear.orders.length ? ` · 🚚 ${gearUi.gear.orders.length}` : ""}
+          Vybavení{gearUi.gear.asks?.length ? " · ✉ 1" : ""}{gearBroken(gearUi.gear).length ? ` · ! ${gearBroken(gearUi.gear).length}` : ""}{gearUi.gear.orders.length ? ` · 🚚 ${gearUi.gear.orders.length}` : ""}
         </button>}
-        <button className={`speed-button ${view === "sales" ? "selected" : ""}`} onClick={() => setView("sales")}>📈 Prodej</button>
+        <button className={`speed-button ${view === "sales" ? "selected" : ""}`} onClick={() => setView("sales")}>Prodej</button>
         <button className={`speed-button ${view === "incoming" ? "selected" : ""}`} onClick={() => setView("incoming")}>
-          🚚 Objednáno · na cestě{incoming.length ? ` (${incoming.length})` : ""}
+          Objednáno · na cestě{incoming.length ? ` (${incoming.length})` : ""}
         </button>
         <button className={`speed-button ${view === "wo" ? "selected" : ""}`} onClick={() => setView("wo")}>
-          ✕ Odpisy{woList.some((w) => w.day === day) ? ` · dnes ${woList.filter((w) => w.day === day).length}` : ""}
+          Odpisy{woList.some((w) => w.day === day) ? ` · dnes ${woList.filter((w) => w.day === day).length}` : ""}
         </button>
       </div>
       {view === "sales" && <GoodsSales hist={SALES_HIST} day={day} dateOf={dateOf} closed={isClosedDay} factor={SORTIMENT_FACTOR}
@@ -11340,7 +11359,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
             return (
               <div className="panel subpage-panel" style={{ background: "#fffaeb", borderColor: "#fedf89" }}>
                 <div className="panel-heading"><div>
-                  <h2 style={{ fontSize: 15 }}>🥐 Tašky s pečivem ze včera · −{PEC_BAG_PCT} % · do {PEC_BAG_UNTIL}:00</h2>
+                  <h2 style={{ fontSize: 15 }}>Tašky s pečivem ze včera · −{PEC_BAG_PCT} % · do {PEC_BAG_UNTIL}:00</h2>
                   <p>Po zavíračce se neprodané pečivo, které končí, zabalí do tašek (4–7 kusů) a ráno se prodává do {PEC_BAG_UNTIL}:00. Pečivo s náplní (tvaroh, šunka, sýr…) do tašek nesmí – jde do odpisu. Rohlíky vozí pekař hotové, takže co z nich zbude (i vzadu), jde večer do tašek. Ostatní pečivo je vzadu jako mražený polotovar a nezkazí se. Poslední pečení je v {BAKE_LAST_H}:00 – pak se už jen doprodává a prázdné místo (FA) je chyba.</p>
                 </div></div>
                 <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 13, color: "#344054" }}>
@@ -11354,7 +11373,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
           <div className="panel subpage-panel" style={(bakeMess ?? []).length ? { background: "#fff8f8", borderColor: "#fecaca" } : undefined}>
             <div className="panel-heading">
               <div>
-                <h2 style={{ fontSize: 15 }}>🧹 Pořádek v pekárně {(bakeMess ?? []).length ? `· ${(bakeMess ?? []).length} ${czPlural((bakeMess ?? []).length, "věc", "věci", "věcí")} k úklidu` : "· ✓ uklizeno"}</h2>
+                <h2 style={{ fontSize: 15 }}>Pořádek v pekárně {(bakeMess ?? []).length ? `· ${(bakeMess ?? []).length} ${czPlural((bakeMess ?? []).length, "věc", "věci", "věcí")} k úklidu` : "· ✓ uklizeno"}</h2>
                 <p>Zákazníci nechávají drobky, kleště na zemi a vrací pečivo do jiných boxů. Uklízí člověk s pekárnou nebo čerstvostí (sám, když je v Nastavení zapnuté samostatné řešení úkolů na mapě). Co visí déle než hodinu, najde audit, hygiena i mystery shopper – kleště na zemi jsou pro hygienu nález.</p>
               </div>
               {(bakeMess ?? []).length > 1 && onCleanBakery && <button className="start-button" onClick={() => onCleanBakery()}>🧹 Uklidit vše</button>}
@@ -11386,7 +11405,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
         </div>
 
         <div className="coverage" style={{ marginBottom: 12 }}>
-          <div className="coverage-item" style={{ cursor: "pointer", borderColor: cat === "Vše" ? "#2463eb" : undefined, background: cat === "Vše" ? "#f1f6ff" : undefined }} onClick={() => { setCat("Vše"); setBags(false); }}>
+          <div className="coverage-item" style={{ cursor: "pointer", borderColor: cat === "Vše" ? "#0050aa" : undefined, background: cat === "Vše" ? "#f1f6ff" : undefined }} onClick={() => { setCat("Vše"); setBags(false); }}>
             <span>Všechny kategorie</span>
             <strong>{problemCount ? `${problemCount} k řešení` : "✓ OK"}</strong>
             <span>{products.length} položek</span>
@@ -11397,7 +11416,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
             const on = cat === c.name;
             return (
               <div key={c.name} className={`coverage-item ${!on && problems.some((p) => ["expired", "out"].includes(levelOf(p, day))) ? "low" : ""}`}
-                style={{ cursor: "pointer", borderColor: on ? "#2463eb" : undefined, background: on ? "#f1f6ff" : undefined }} onClick={() => { setCat(on ? "Vše" : c.name); setBags(false); }}>
+                style={{ cursor: "pointer", borderColor: on ? "#0050aa" : undefined, background: on ? "#f1f6ff" : undefined }} onClick={() => { setCat(on ? "Vše" : c.name); setBags(false); }}>
                 <span>{c.icon} {c.name}</span>
                 <strong>{problems.length ? `${problems.length} k řešení` : "✓ OK"}</strong>
                 <span>{c.note}</span>
@@ -11422,8 +11441,8 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
         {!bags && <>
         <div className="toolbar">
           <div role="group" aria-label="Co zobrazit" style={{ display: "flex", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden" }}>
-            <button onClick={() => setFilter("Problémy")} aria-pressed={filter === "Problémy"} style={{ minHeight: 40, padding: "0 14px", border: 0, cursor: "pointer", font: "inherit", background: filter === "Problémy" ? "#e8efff" : "#fff", color: filter === "Problémy" ? "#1a3a8a" : "#344054", fontWeight: filter === "Problémy" ? 700 : 600 }}>K řešení · {scopeProblems}</button>
-            <button onClick={() => setFilter("Vše")} aria-pressed={filter === "Vše"} style={{ minHeight: 40, padding: "0 14px", border: 0, borderLeft: "1px solid #d5dce5", cursor: "pointer", font: "inherit", background: filter === "Vše" ? "#e8efff" : "#fff", color: filter === "Vše" ? "#1a3a8a" : "#344054", fontWeight: filter === "Vše" ? 700 : 600 }}>Všechno · {scopeAll}</button>
+            <button onClick={() => setFilter("Problémy")} aria-pressed={filter === "Problémy"} style={{ minHeight: 40, padding: "0 14px", border: 0, cursor: "pointer", font: "inherit", background: filter === "Problémy" ? "#e8efff" : "#fff", color: filter === "Problémy" ? "#003e85" : "#344054", fontWeight: filter === "Problémy" ? 700 : 600 }}>K řešení · {scopeProblems}</button>
+            <button onClick={() => setFilter("Vše")} aria-pressed={filter === "Vše"} style={{ minHeight: 40, padding: "0 14px", border: 0, borderLeft: "1px solid #d5dce5", cursor: "pointer", font: "inherit", background: filter === "Vše" ? "#e8efff" : "#fff", color: filter === "Vše" ? "#003e85" : "#344054", fontWeight: filter === "Vše" ? 700 : 600 }}>Všechno · {scopeAll}</button>
           </div>
           <input placeholder="Hledat zboží…" value={query} onChange={(e) => setQuery(e.target.value)} />
           <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)} aria-label="Filtr podle stavu">
@@ -11433,7 +11452,8 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
             {(["expired", "out", "low", "soon", "ok"] as Level[]).map((l) => <option key={l} value={l}>{LEVELS[l].label}</option>)}
           </select>
           <button className={`speed-button ${filter === "Expirace" ? "selected" : ""}`} title="Všechno zboží seřazené podle toho, kdy mu končí spotřeba"
-            onClick={() => setFilter(filter === "Expirace" ? "Problémy" : "Expirace")}>⏳ Expiruje nejdřív</button>
+            onClick={() => setFilter(filter === "Expirace" ? "Problémy" : "Expirace")}>Expiruje nejdřív</button>
+          {filter !== "Expirace" && <select value={sortG} onChange={(e) => { setSortG(e.target.value); setPageG(0); }} aria-label="Řazení zboží">{["stav", "název", "nejmíň na regálu", "nejmíň ve skladu", "cena"].map((x) => <option key={x} value={x}>Řadit: {x}</option>)}</select>}
         </div>
 
         <style>{STOCK_CSS}</style>
@@ -11447,7 +11467,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
               Seřazeno od zboží, kterému končí spotřeba nejdřív. Prázdné regály (nic neexpiruje) jsou na konci. Rychle končící zboží můžeš rovnou zlevnit tlačítkem % Zlevnit.
             </div>
           )}
-          {visible.map((p) => {
+          {visible.slice(pgG * G_SIZE, (pgG + 1) * G_SIZE).map((p) => {
             const level = levelOf(p, day);
             const left = p.expires - day;
             return (
@@ -11459,7 +11479,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
                   <div className="performance-track"><span style={{ width: `${Math.min(100, Math.round((p.shelf / p.max) * 100))}%` }} /></div>
                   <small>{p.shelf} / {p.max} ks</small>
                 </div>
-                <div className="employee-pay" data-l="Na skladě (aptzas)"><strong>{isBake(p) ? trayText(p, p.warehouse) : `${p.warehouse} ks`}</strong><span>{p.ordered ? `+ ${isBake(p) ? trayText(p, p.ordered) : `${p.ordered} ks`} na cestě` : isBake(p) ? `plech ${trayOf(p)} ks · peče se na prodejně` : `min. na prodejně ${p.min}`}</span>{(aptz.get(p.id) ?? 0) > 0 && <span style={{ color: "#1a3a8a", fontWeight: 600 }}>▣ aptzas {aptz.get(p.id)} ks</span>}</div>
+                <div className="employee-pay" data-l="Na skladě (aptzas)"><strong>{isBake(p) ? trayText(p, p.warehouse) : `${p.warehouse} ks`}</strong><span>{p.ordered ? `+ ${isBake(p) ? trayText(p, p.ordered) : `${p.ordered} ks`} na cestě` : isBake(p) ? `plech ${trayOf(p)} ks · peče se na prodejně` : `min. na prodejně ${p.min}`}</span>{(aptz.get(p.id) ?? 0) > 0 && <span style={{ color: "#003e85", fontWeight: 600 }}>▣ aptzas {aptz.get(p.id)} ks</span>}</div>
                 <div className="employee-role" data-l="Trvanlivost">
                   {filter === "Expirace" && p.shelf > 0 ? (
                     // V režimu „Expiruje nejdřív“ ukáže přesný počet dní a datum i u trvanlivého zboží.
@@ -11475,7 +11495,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
                 </div>
                 <div className="stk-fill" style={{ fontSize: 12.5 }}>{(() => {
                   const t = tasks.find((x) => x.productId === p.id), need = Math.min(p.max - p.shelf, p.warehouse);
-                  if (t) return <span style={{ color: "#1a3a8a", fontWeight: 600 }}>↻ {employees.find((x) => x.id === t.employeeId)?.name ?? "někdo"} {isBake(p) ? "peče" : "doplňuje"}</span>;
+                  if (t) return <span style={{ color: "#003e85", fontWeight: 600 }}>↻ {employees.find((x) => x.id === t.employeeId)?.name ?? "někdo"} {isBake(p) ? "peče" : "doplňuje"}</span>;
                   if (p.shelf >= p.max) return <span style={{ color: "#667085" }}>regál je plný</span>;
                   if (need <= 0) return <span style={{ color: "#b42318" }}>není z čeho</span>;
                   return <button className="start-button" onClick={() => actions.restock(p.id)}>{isBake(p) ? "Upéct" : `Doplnit ${need} ks`}</button>;
@@ -11485,6 +11505,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
             );
           })}
         </div>
+        <Pager total={visible.length} page={pgG} size={G_SIZE} onPage={setPageG} />
         </>}
       </div>
       )}
@@ -11792,7 +11813,7 @@ const sumRecords = (list: DayRecord[]): DayRecord =>
 
 const ATT_CHIP: Record<AttStatus, [string, string, string]> = {
   "Práce": ["P", "#e8f7ed", "#16743a"],
-  "Dovolená": ["D", "#e8efff", "#2456b8"],
+  "Dovolená": ["D", "#e8efff", "#003e85"],
   "Nemoc": ["N", "#feeceb", "#b42318"],
   "Mimo plán": ["–", "#edf0f4", "#667085"],
 };
@@ -12128,7 +12149,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
   const visibleTx = txs
     .filter((t) => txFilter === "Vše" || t.kind === txFilter)
     .filter((t) => !q || `${t.category} ${t.note}`.toLowerCase().includes(q))
-    .slice(0, 150);
+    .slice(0, 1500);
 
   const last7 = Array.from({ length: 7 }, (_, i) => day - 6 + i).filter((d) => d >= 1);
   const shiftOf = (id: string) => plan.find((s) => s.members.some((x) => x.employeeId === id));
@@ -12404,19 +12425,12 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
               <input placeholder="Hledat v kategorii nebo poznámce…" value={txQuery} onChange={(e) => setTxQuery(e.target.value)} />
               <select value={txFilter} onChange={(e) => setTxFilter(e.target.value)}><option>Vše</option><option>Příjem</option><option>Výdaj</option></select>
             </div>
-            <div className="employee-table crew">
-              <div className="table-header"><span>DATUM</span><span>TYP</span><span>KATEGORIE</span><span>POZNÁMKA</span><span>ČÁSTKA</span></div>
-              {visibleTx.length === 0 && <div className="empty-employees">Zatím žádné transakce. Tržby a náklady se zapisují při uzávěrce dne o půlnoci, nákupy zboží a ruční pohyby hned.</div>}
-              {visibleTx.map((t) => (
-                <div className="employee-row" key={t.id}>
-                  <div className="employee-role">Den {t.day} · {t.time}</div>
-                  <div><Chip label={t.kind === "Příjem" ? "Vyřešený" : "Urgentní"} text={t.kind} /></div>
-                  <div className="employee-role">{t.category}</div>
-                  <div className="employee-role">{t.note}{t.cashless ? " (bez pohybu peněz)" : ""}</div>
-                  <div className="employee-pay"><strong style={{ color: t.kind === "Příjem" ? "#16743a" : "#b42318" }}>{t.kind === "Příjem" ? "+" : "−"} {money(t.amount)}</strong></div>
-                </div>
-              ))}
-            </div>
+            <DataTable rows={visibleTx} id={(t) => t.id} word="pohybů" size={20} sort={{ key: "d", desc: true }} empty="Zatím žádné transakce. Tržby a náklady se zapisují při uzávěrce dne o půlnoci, nákupy zboží a ruční pohyby hned." cols={[
+              { key: "d", label: "Datum", val: (t) => t.day * 10000 + (Number(t.time.replace(":", "")) || 0), show: (t) => `${dateOf(t.day)} ${t.time}` },
+              { key: "k", label: "Typ", val: (t) => t.kind, show: (t) => <Chip label={t.kind === "Příjem" ? "Vyřešený" : "Urgentní"} text={t.kind} /> },
+              { key: "c", label: "Kategorie", val: (t) => t.category }, { key: "n", label: "Poznámka", val: (t) => `${t.note}${t.cashless ? " (bez pohybu peněz)" : ""}` },
+              { key: "a", label: "Částka", num: true, val: (t) => (t.kind === "Příjem" ? t.amount : -t.amount), show: (t) => <strong style={{ color: t.kind === "Příjem" ? "#16743a" : "#b42318" }}>{t.kind === "Příjem" ? "+" : "−"} {money(t.amount)}</strong> },
+            ]} />
           </>
         )}
       </div>
@@ -12580,7 +12594,7 @@ function ShiftCheck({ shifts, plan, employees, checks, setChecks, onMove, onCash
               <span style={rowText}>
                 <strong>{c.name}</strong><br />
                 <small style={{ color: "#667085" }}>{c.hint}</small>
-                {st?.state === "sent" && <><br /><small style={{ color: "#2456b8", fontWeight: 700 }}>→ Napravuje: {st.who}</small></>}
+                {st?.state === "sent" && <><br /><small style={{ color: "#003e85", fontWeight: 700 }}>→ Napravuje: {st.who}</small></>}
               </span>
               <button className={`speed-button ${st?.state === "ok" ? "selected" : ""}`} onClick={() => setChecks((all) => ({ ...all, [c.key]: { state: "ok" } }))}>✓ V pořádku</button>
               <button className={`speed-button ${st?.state === "problem" || st?.state === "sent" ? "selected" : ""}`} onClick={() => setChecks((all) => ({ ...all, [c.key]: { state: "problem" } }))}>! Problém</button>
@@ -12812,7 +12826,7 @@ const LV_NAME_W = 230; // šířka sloupce se jménem v kalendáři dovolených
 const LV_LIST_COLS = "2fr 1.3fr 1.5fr 2.2fr 130px";
 const LV_GROUPS = ["Vedení", "HPP", "DPP / DPČ"] as const;
 const lvGroupOf = (e: Employee): (typeof LV_GROUPS)[number] => (isManagement(e.id) || e.role ? "Vedení" : isBrigadnik(e) ? "DPP / DPČ" : "HPP");
-const LV_GROUP_COLOR: Record<(typeof LV_GROUPS)[number], string> = { "Vedení": "#1d4ed8", HPP: "#344054", "DPP / DPČ": "#7a5af8" };
+const LV_GROUP_COLOR: Record<(typeof LV_GROUPS)[number], string> = { "Vedení": "#003e85", HPP: "#344054", "DPP / DPČ": "#7a5af8" };
 
 function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, dateOf, onDecide, onUpdate, setNotice, onPlanned }: {
   onPlanned?: (items: { employeeId: string; from: number; to: number }[]) => void; // napsat lidem na WhatsApp
@@ -12847,18 +12861,18 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
   const draft = { employeeId: who, from, to: Math.max(from, to), school };
   const draftCheck = who ? check(draft, true) : null;
   const dayOptions = Array.from({ length: 120 }, (_, i) => day + i);
-  const addLeave = () => {
+  const addLeave = async () => {
     const e = byId.get(who);
     if (!e || !draftCheck) return;
     if (draftCheck.blocking) return setNotice(`${school ? "Školení" : "Dovolenou"} nejde zapsat: ${draftCheck.issues.filter((i) => i.kind === "nárok" || i.kind === "minulost").map((i) => i.text).join(" ")}`);
-    if (draftCheck.issues.length && !window.confirm(`${e.name}: ${draftCheck.issues.map((i) => i.text).join(" ")}\n\nPřesto zapsat?`)) return;
+    if (draftCheck.issues.length && !(await askConfirm(`${e.name}: ${draftCheck.issues.map((i) => i.text).join(" ")}\n\nPřesto zapsat?`))) return;
     setLeaves((list) => [...list, { id: crypto.randomUUID(), employeeId: e.id, from: draft.from, to: draft.to, reason: reason.trim() || (school ? "Školení na LC" : "Dovolená"), state: "Schváleno", ...(school ? { school: true } : {}) }]);
     if (school) return setNotice(`${e.name}: školení ${dateOf(draft.from)} – ${dateOf(draft.to)} zapsáno. Ze směn v těch dnech vypadne, z dovolené se nic neodečte.`);
     onPlanned?.([{ employeeId: e.id, from: draft.from, to: draft.to }]);
     setNotice(`${e.name}: dovolená ${dateOf(draft.from)} – ${dateOf(draft.to)} zapsána (${dnyText(draftCheck.days)}).`);
   };
-  const cancel = (l: LeaveRequest) => {
-    if (!window.confirm(`Zrušit dovolenou ${byId.get(l.employeeId)?.name} ${dateOf(l.from)} – ${dateOf(l.to)}?`)) return;
+  const cancel = async (l: LeaveRequest) => {
+    if (!(await askConfirm(`Zrušit dovolenou ${byId.get(l.employeeId)?.name} ${dateOf(l.from)} – ${dateOf(l.to)}?`))) return;
     // Když už běží, zkrátí se do včerejška; jinak se zruší celá.
     setLeaves((list) => list.map((x) => (x.id !== l.id ? x : l.from < day ? { ...x, to: day - 1 } : { ...x, state: "Zamítnuto" as const })));
     setNotice("Dovolená zrušena – dny se vrátily do nároku.");
@@ -12995,8 +13009,8 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
           ] as const).map(([k, t, sub]) => (
             <button key={k} role="tab" aria-selected={lvTab === k} onClick={() => setLvTab(k)} style={{
               display: "inline-flex", alignItems: "center", gap: 8, minHeight: 42, padding: "0 16px", cursor: "pointer", font: "inherit",
-              border: 0, borderBottom: `3px solid ${lvTab === k ? "#2463eb" : "transparent"}`, background: "transparent",
-              color: lvTab === k ? "#1a3a8a" : "#475467", fontWeight: lvTab === k ? 700 : 600,
+              border: 0, borderBottom: `3px solid ${lvTab === k ? "#0050aa" : "transparent"}`, background: "transparent",
+              color: lvTab === k ? "#003e85" : "#475467", fontWeight: lvTab === k ? 700 : 600,
             }}>
               {t}
               {sub && <span style={{ color: "#667085", fontWeight: 400, fontSize: 12 }}>· {sub}</span>}
@@ -13127,7 +13141,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
           </div>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 12, color: "#475467", marginBottom: 10 }}>
-          {([["#dbe7ff", "1px solid #2463eb", "schválená"], ["#2463eb", "1px solid #1749bd", "právě čerpá"], ["#fff7ed", "1px dashed #c2410c", "čeká na schválení"], ["#fee4e2", "1px solid #f97066", "nemoc"], ["#fde4e1", "0", `den nad limit ${rules.maxOff}`]] as const).map(([bg, border, text]) => (
+          {([["#dbe7ff", "1px solid #0050aa", "schválená"], ["#0050aa", "1px solid #1749bd", "právě čerpá"], ["#fff7ed", "1px dashed #c2410c", "čeká na schválení"], ["#fee4e2", "1px solid #f97066", "nemoc"], ["#fde4e1", "0", `den nad limit ${rules.maxOff}`]] as const).map(([bg, border, text]) => (
             <span key={text} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 18, height: 12, borderRadius: 3, background: bg, border }} />{text}</span>
           ))}
         </div>
@@ -13140,7 +13154,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
               <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".4px", color: "#5b6676", paddingLeft: 8 }}>ZAMĚSTNANEC · ZBÝVÁ</span>
               <div style={{ display: "grid", gridTemplateColumns: `repeat(${calLen}, minmax(0, 1fr))`, textAlign: "center", fontSize: 11, lineHeight: 1.3 }}>
                 {cal.map((d) => (
-                  <span key={d} style={{ color: overDays.includes(d) ? "#9f1c12" : d === day ? "#1a3a8a" : weekdayIndex(d) >= 5 ? "#667085" : "#475467", fontWeight: d === day || overDays.includes(d) ? 800 : weekdayIndex(d) >= 5 ? 400 : 700 }}>
+                  <span key={d} style={{ color: overDays.includes(d) ? "#9f1c12" : d === day ? "#003e85" : weekdayIndex(d) >= 5 ? "#667085" : "#475467", fontWeight: d === day || overDays.includes(d) ? 800 : weekdayIndex(d) >= 5 ? 400 : 700 }}>
                     {DAY_SHORT[weekdayIndex(d)]}<br />{/\d+\./.test(dateOf(d)) ? dateOf(d).split(".")[0] : d}
                   </span>
                 ))}
@@ -13160,7 +13174,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                   const mine = selected && selected.employeeId === e.id ? selected : null;
                   const out = [
                     <div key={e.id} style={{ position: "relative", display: "grid", gridTemplateColumns: `${LV_NAME_W}px minmax(0, 1fr)`, alignItems: "center", borderBottom: "1px solid #edf0f4", background: mine ? "#f1f6ff" : undefined }}>
-                      <div style={{ padding: "4px 8px", display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline", boxShadow: mine ? "inset 3px 0 0 #2463eb" : undefined }}>
+                      <div style={{ padding: "4px 8px", display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline", boxShadow: mine ? "inset 3px 0 0 #0050aa" : undefined }}>
                         <strong style={{ fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</strong>
                         <span style={{ fontSize: 12, color: bal && bal.left < 0 ? "#b42318" : "#5b6676", whiteSpace: "nowrap" }} title={bal ? `Nárok ${bal.ent} · vyčerpáno ${bal.used} · naplánováno ${bal.planned}${bal.pending ? ` · čeká ${bal.pending}` : ""}` : "Bez nároku na dovolenou"}>
                           {e.contract}{bal ? ` · ${bal.left}` : ""}
@@ -13186,8 +13200,8 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                               style={{
                                 position: "absolute", left: pctOf(a - cal0), width: pctOf(span), top: on ? 4 : 6, height: on ? 30 : 26, boxSizing: "border-box", padding: "0 6px",
                                 borderRadius: `${l.from < cal0 ? 0 : 6}px ${l.to > calEnd ? 0 : 6}px ${l.to > calEnd ? 0 : 6}px ${l.from < cal0 ? 0 : 6}px`,
-                                border: wait ? "1px dashed #c2410c" : on ? "2px solid #1749bd" : running ? "1px solid #1749bd" : "1px solid #2463eb",
-                                background: wait ? "#fff7ed" : on || running ? "#2463eb" : "#dbe7ff", color: wait ? "#9a3412" : on || running ? "#fff" : "#1a3a8a",
+                                border: wait ? "1px dashed #c2410c" : on ? "2px solid #1749bd" : running ? "1px solid #1749bd" : "1px solid #0050aa",
+                                background: wait ? "#fff7ed" : on || running ? "#0050aa" : "#dbe7ff", color: wait ? "#9a3412" : on || running ? "#fff" : "#003e85",
                                 fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", font: "inherit",
                               }}>
                               <span style={{ fontSize: 12, fontWeight: 700 }}>{span >= 5 ? `${dateOf(l.from)} – ${dateOf(l.to)} · ${dnyText(days)}` : span >= 2 ? dnyText(days) : wait ? "?" : `${days}`}</span>
@@ -13205,7 +13219,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                     out.push(
                       <div key={`${e.id}-detail`} style={{ position: "relative", zIndex: 2, display: "flex", flexWrap: "wrap", gap: "10px 18px", alignItems: "center", background: "#f1f6ff", borderTop: "1px solid #c7d7f7", borderBottom: "1px solid #c7d7f7", padding: "12px 14px" }}>
                         <div style={{ minWidth: 220 }}>
-                          <strong style={{ display: "block", fontSize: 13, color: "#1a3a8a" }}>{e.name} · {dateOf(mine.from)} – {dateOf(mine.to)}</strong>
+                          <strong style={{ display: "block", fontSize: 13, color: "#003e85" }}>{e.name} · {dateOf(mine.from)} – {dateOf(mine.to)}</strong>
                           <span style={{ fontSize: 12, color: "#475467" }}>{workDaysText(days)} · {mine.reason}{running ? " · právě čerpá" : ""}</span>
                         </div>
                         <div style={{ flex: "1 1 300px", fontSize: 12 }}>
@@ -13257,7 +13271,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                 const running = l.from <= day;
                 return (
                   <div key={l.id} style={{ display: "grid", gridTemplateColumns: LV_LIST_COLS, gap: 12, alignItems: "center", padding: "6px 10px", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
-                    <strong>{e.name}{running && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: "#1a3a8a", background: "#e8efff", borderRadius: 20, padding: "2px 8px" }}>právě čerpá</span>}</strong>
+                    <strong>{e.name}{running && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, color: "#003e85", background: "#e8efff", borderRadius: 20, padding: "2px 8px" }}>právě čerpá</span>}</strong>
                     <span>{dateOf(l.from)} – {dateOf(l.to)}</span>
                     <span>{workDaysText(leaveDaysOf(e, l.from, l.to))}</span>
                     <span style={{ color: "#475467" }}>{l.reason}</span>
@@ -13300,7 +13314,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                 <LeaveIssues check={c} />
               </span>
               <button className="start-button" disabled={c.blocking} title={c.blocking ? "Nejde schválit" : ""}
-                onClick={() => { if (c.issues.length && !window.confirm(`${e.name}: ${c.issues.map((i) => i.text).join(" ")}\n\nPřesto schválit?`)) return; onDecide(l.id, true); }}>Schválit</button>
+                onClick={async () => { if (c.issues.length && !(await askConfirm(`${e.name}: ${c.issues.map((i) => i.text).join(" ")}\n\nPřesto schválit?`))) return; onDecide(l.id, true); }}>Schválit</button>
               <button className="dismiss-button" onClick={() => onDecide(l.id, false)}>Zamítnout</button>
             </div>
           );
@@ -14177,7 +14191,7 @@ function SkillBars({ progress }: { progress: Record<keyof Skills, number> }) {
 const TRN_CSS = `
 .trn { margin-top: 22px; display: grid; gap: 22px; }
 .trn-hero { position: relative; overflow: hidden; border-radius: 20px; padding: 26px 30px; color: #fff;
-  background: linear-gradient(135deg, #172554 0%, #1e40af 45%, #2563eb 100%); box-shadow: 0 14px 34px rgba(30,64,175,.28); }
+  background: #003e85; }
 .trn-hero::before, .trn-hero::after { content: ""; position: absolute; border-radius: 50%; background: rgba(255,255,255,.07); }
 .trn-hero::before { width: 320px; height: 320px; right: -80px; top: -140px; }
 .trn-hero::after { width: 180px; height: 180px; right: 180px; bottom: -110px; }
@@ -14202,10 +14216,10 @@ const TRN_CSS = `
 .trn-switch { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: #344054; font-weight: 600; cursor: pointer; user-select: none; }
 .trn-switch i { width: 38px; height: 22px; border-radius: 22px; background: #d0d5dd; position: relative; transition: background .2s; }
 .trn-switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .2s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
-.trn-switch.on i { background: #2563eb; }
+.trn-switch.on i { background: #0050aa; }
 .trn-switch.on i::after { left: 19px; }
 .trn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
-.trn-card { min-width: 0; border: 1px solid #e7ebf2; border-radius: 16px; padding: 18px; background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+.trn-card { min-width: 0; border: 1px solid #e7ebf2; border-radius: 16px; padding: 18px; background: #fff;
   transition: transform .15s, box-shadow .15s; }
 .trn-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(16,24,40,.08); }
 .trn-card-top { display: flex; align-items: center; gap: 14px; }
@@ -14213,7 +14227,7 @@ const TRN_CSS = `
 .trn-name { flex: 1; min-width: 0; }
 .trn-name strong { display: block; font-size: 15px; color: #101828; }
 .trn-name span { font-size: 12px; color: #667085; }
-.trn-pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #eef4ff; color: #1e40af; margin-left: 6px; }
+.trn-pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #eef4ff; color: #003e85; margin-left: 6px; }
 .trn-pill.green { background: #e8f7ed; color: #16743a; }
 .trn-pill.amber { background: #fff4e0; color: #9a5b00; }
 .trn-pill.gray { background: #f2f4f7; color: #475467; }
@@ -14222,39 +14236,39 @@ const TRN_CSS = `
 .trn-extend { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 12px; border-radius: 12px; background: #f6f8fc; flex-wrap: wrap; }
 .trn-extend label { font-size: 11px; font-weight: 700; color: #667085; letter-spacing: .06em; }
 .trn-extend input { width: 56px; border: 1px solid #d5dce5; border-radius: 8px; padding: 5px 6px; font-size: 13px; background: #fff; }
-.trn-btn-sm { border: 1px solid #2456b8; background: #2456b8; color: #fff; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.trn-btn-sm { border: 1px solid #003e85; background: #003e85; color: #fff; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
 .trn-btn-sm:disabled { opacity: .45; cursor: default; }
 .trn-btn-sm.ghost { background: #fff; color: #475467; border-color: #d0d5dd; padding: 5px 8px; }
 .trn-day { flex: 1; text-align: center; font-size: 10px; color: #98a2b3; font-weight: 600; }
 .trn-day b { display: block; height: 8px; border-radius: 8px; background: #eef1f6; margin-bottom: 5px; }
-.trn-day.done b { background: #2563eb; }
+.trn-day.done b { background: #0050aa; }
 .trn-day.solo b { background: repeating-linear-gradient(135deg, #93c5fd 0 4px, #dbeafe 4px 8px); }
-.trn-day.today b { background: #fff; box-shadow: inset 0 0 0 2px #2563eb; }
-.trn-day.today { color: #1e40af; }
+.trn-day.today b { background: #fff; box-shadow: inset 0 0 0 2px #0050aa; }
+.trn-day.today { color: #003e85; }
 .trn-body { display: grid; grid-template-columns: 170px 1fr; gap: 14px; align-items: center; margin-top: 10px; }
 .trn-skill { display: grid; grid-template-columns: 1fr 40px; gap: 2px 8px; align-items: center; margin-bottom: 7px; font-size: 12px; color: #344054; }
-.trn-skill em { font-style: normal; color: #2563eb; font-weight: 800; margin-left: 4px; font-size: 10px; }
+.trn-skill em { font-style: normal; color: #0050aa; font-weight: 800; margin-left: 4px; font-size: 10px; }
 .trn-skill strong { text-align: right; font-size: 12px; color: #101828; }
 .trn-bar { grid-column: 1 / -1; height: 6px; border-radius: 6px; background: #eef1f6; overflow: hidden; }
-.trn-bar span { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, #60a5fa, #2563eb); }
+.trn-bar span { display: block; height: 100%; border-radius: 6px; background: #0050aa; }
 .trn-trainer { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 12px; border-radius: 12px; background: #f6f8fc; }
 .trn-trainer label { font-size: 11px; font-weight: 700; color: #667085; letter-spacing: .06em; }
 .trn-trainer select { flex: 1; min-width: 0; width: 100%; border: 1px solid #d5dce5; border-radius: 10px; padding: 8px 10px; font-size: 13px; background: #fff; color: #101828; }
 .trn-bubble { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; }
 .trn-bubble .trn-text { flex: 1; font-size: 13px; line-height: 1.45; color: #344054; background: #fff; border: 1px solid #e7ebf2;
-  border-left: 4px solid var(--trn-tone, #2563eb); border-radius: 4px 12px 12px 12px; padding: 9px 12px; }
+  border-left: 4px solid var(--trn-tone, #0050aa); border-radius: 4px 12px 12px 12px; padding: 9px 12px; }
 .trn-mini { width: 30px; height: 30px; border-radius: 10px; font-size: 11px; }
 .trn-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
 .trn-tcard { position: relative; border: 1px solid #e7ebf2; border-radius: 14px; padding: 14px; display: grid; gap: 10px; }
 .trn-rank { position: absolute; top: 12px; right: 12px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; color: #fff; }
 .trn-load { display: flex; gap: 4px; }
 .trn-load i { width: 18px; height: 6px; border-radius: 6px; background: #eef1f6; }
-.trn-load i.on { background: #2563eb; }
+.trn-load i.on { background: #0050aa; }
 .trn-tstats { display: flex; justify-content: space-between; font-size: 12px; color: #667085; }
 .trn-tstats strong { display: block; font-size: 15px; color: #101828; }
 .trn-tstats .money { color: #16743a; }
 .trn-btn { border: 0; border-radius: 10px; padding: 8px 14px; font-weight: 700; font-size: 13px; cursor: pointer; }
-.trn-btn.primary { background: #2563eb; color: #fff; }
+.trn-btn.primary { background: #0050aa; color: #fff; }
 .trn-btn.primary:disabled { background: #a4bcf5; cursor: default; }
 .trn-btn.ghost { background: #f2f4f7; color: #344054; }
 .trn-btn.danger { background: #fef3f2; color: #b42318; }
@@ -14271,15 +14285,15 @@ const TRN_CSS = `
 `;
 
 const TRN_GRADIENTS = [
-  ["#2563eb", "#60a5fa"], ["#7c3aed", "#a78bfa"], ["#0f766e", "#2dd4bf"], ["#c2410c", "#fb923c"], ["#be185d", "#f472b6"],
+  ["#0050aa", "#60a5fa"], ["#7c3aed", "#a78bfa"], ["#0f766e", "#2dd4bf"], ["#c2410c", "#fb923c"], ["#be185d", "#f472b6"],
 ];
 const trnGradient = (id: string) => {
   let x = 0;
   for (const ch of id) x = (x * 31 + ch.charCodeAt(0)) % 997;
   const [a, b] = TRN_GRADIENTS[x % TRN_GRADIENTS.length];
-  return `linear-gradient(135deg, ${a}, ${b})`;
+  void b; return a;
 };
-const scoreColor = (n: number) => (n >= 75 ? "#16a34a" : n >= 50 ? "#2563eb" : n >= 35 ? "#d97706" : "#dc2626");
+const scoreColor = (n: number) => (n >= 75 ? "#16a34a" : n >= 50 ? "#0050aa" : n >= 35 ? "#d97706" : "#dc2626");
 
 function Avatar({ e, size = "" }: { e: { id: string; name: string }; size?: string }) {
   return <div className={`trn-avatar ${size}`} style={{ background: trnGradient(e.id) }}>{initials(e.name)}</div>;
@@ -14294,7 +14308,7 @@ function ProgressRing({ value, max, label }: { value: number; max: number; label
     <svg width="58" height="58" viewBox="0 0 58 58" role="img" aria-label={label}>
       <title>{label}</title>
       <circle cx="29" cy="29" r={r} fill="none" stroke="#eef1f6" strokeWidth="6" />
-      <circle cx="29" cy="29" r={r} fill="none" stroke="#2563eb" strokeWidth="6" strokeLinecap="round"
+      <circle cx="29" cy="29" r={r} fill="none" stroke="#0050aa" strokeWidth="6" strokeLinecap="round"
         strokeDasharray={`${c * pct} ${c}`} transform="rotate(-90 29 29)" />
       <text x="29" y="27" textAnchor="middle" fontSize="13" fontWeight="800" fill="#101828">{value}/{max}</text>
       <text x="29" y="39" textAnchor="middle" fontSize="8" fill="#667085">DEN</text>
@@ -14321,16 +14335,16 @@ function SkillRadar({ progress, focus }: { progress: Record<keyof Skills, number
         const [x, y] = pt(i, 100);
         return <line key={i} x1={cx} y1={cy} x2={x} y2={y} stroke="#eef1f6" strokeWidth="1" />;
       })}
-      <polygon points={poly} fill="rgba(37,99,235,.16)" stroke="#2563eb" strokeWidth="2" strokeLinejoin="round" />
+      <polygon points={poly} fill="rgba(37,99,235,.16)" stroke="#0050aa" strokeWidth="2" strokeLinejoin="round" />
       {keys.map((k, i) => {
         const [x, y] = pt(i, progress[k]);
         const [lx, ly] = pt(i, 128);
         return (
           <g key={k}>
-            <circle cx={x} cy={y} r={k === focus ? 5 : 4} fill="#2563eb" stroke="#fff" strokeWidth="2">
+            <circle cx={x} cy={y} r={k === focus ? 5 : 4} fill="#0050aa" stroke="#fff" strokeWidth="2">
               <title>{`${SKILL_LABELS[k]}: ${Math.round(progress[k])} %`}</title>
             </circle>
-            <text x={lx} y={ly + 3} textAnchor="middle" fontSize="9.5" fontWeight={k === focus ? 800 : 500} fill={k === focus ? "#1e40af" : "#667085"}>{short[k]}</text>
+            <text x={lx} y={ly + 3} textAnchor="middle" fontSize="9.5" fontWeight={k === focus ? 800 : 500} fill={k === focus ? "#003e85" : "#667085"}>{short[k]}</text>
           </g>
         );
       })}
@@ -14470,7 +14484,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
                       ))}
                     </select>
                     <button className="trn-btn-sm" onClick={() => onExtRespond?.(r.id, n)}>{n === r.days ? "Souhlasím" : `Navrhnout ${n} ${czPlural(n, "den", "dny", "dní")}`}</button>
-                    <button className="trn-btn-sm ghost" onClick={() => { if (window.confirm(`Opravdu odmítnout zaučení – ${r.name} (${short})?`)) onExtDecline?.(r.id); }}>Odmítnout</button>
+                    <button className="trn-btn-sm ghost" onClick={async () => { if ((await askConfirm(`Opravdu odmítnout zaučení – ${r.name} (${short})?`))) onExtDecline?.(r.id); }}>Odmítnout</button>
                   </div>
                 )}
               </div>
@@ -14507,7 +14521,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
           <>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: openT ? 14 : 0 }}>
             {trainees.map((t) => { const on = openT === t.id, d = Math.max(0, Math.min(obDays(t.onboarding as Onboarding), day - (t.onboarding as Onboarding).startDay + 1)); return (
-              <button key={t.id} aria-expanded={on} onClick={() => setOpenT(on ? null : t.id)} style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", border: `1.5px solid ${on ? "#2463eb" : "#e4e7ec"}`, background: on ? "#eef4ff" : "#fff", color: "#101828", borderRadius: 14, padding: "8px 14px 8px 8px", cursor: "pointer", font: "inherit" }}>
+              <button key={t.id} aria-expanded={on} onClick={() => setOpenT(on ? null : t.id)} style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", border: `1.5px solid ${on ? "#0050aa" : "#e4e7ec"}`, background: on ? "#eef4ff" : "#fff", color: "#101828", borderRadius: 14, padding: "8px 14px 8px 8px", cursor: "pointer", font: "inherit" }}>
                 <Avatar e={t} />
                 <span><strong style={{ display: "block", fontSize: 14 }}>{t.name}</strong><small style={{ color: t.onboarding?.trainerId ? "#667085" : "#b42318" }}>{d ? `den ${d} z ${obDays(t.onboarding as Onboarding)}` : "ještě nenastoupil(a)"}{t.onboarding?.trainerId ? "" : " · bez trenéra"}</small></span>
               </button>); })}
@@ -14520,7 +14534,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
               const dayN = Math.max(0, Math.min(len, day - ob.startDay + 1)); // 0 = ještě nenastoupil(a)
               const avg = SKILL_KEYS.reduce((n, k) => n + ob.progress[k], 0) / SKILL_KEYS.length;
               const focus = focusSkill(t.position);
-              const tone = !ob.trainerId ? "#dc2626" : avg >= 55 ? "#16a34a" : avg >= 35 ? "#2563eb" : "#d97706";
+              const tone = !ob.trainerId ? "#dc2626" : avg >= 55 ? "#16a34a" : avg >= 35 ? "#0050aa" : "#d97706";
               const trainer = staff.find((e) => e.id === ob.trainerId);
               return (
                 <article className="trn-card" key={t.id}>
@@ -14629,7 +14643,7 @@ function TrainingPage({ staff, day, dateOf, apps, lenkaAssigns, setLenkaAssigns,
           ))}
         </div>
         <div className="trn-nominate">
-          <strong style={{ fontSize: 13, color: "#1e40af" }}>＋ Jmenovat trenérem</strong>
+          <strong style={{ fontSize: 13, color: "#003e85" }}>＋ Jmenovat trenérem</strong>
           <select value={nominee} onChange={(e) => setNominee(e.target.value)}>
             <option value="">– vyber kmenového zaměstnance (HPP) –</option>
             {nominable.map((e) => <option key={e.id} value={e.id}>{e.name} · výkon {e.performance} %</option>)}
@@ -14777,7 +14791,7 @@ const BOSS_CSS = `
 .boss { margin-top: 22px; display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 18px; align-items: start; }
 @media (max-width: 900px) { .boss { grid-template-columns: 1fr; } }
 .boss-card { background: #fff; border: 1px solid #e7ebf2; border-radius: 20px; overflow: hidden; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
-.boss-cover { height: 84px; background: linear-gradient(135deg, #0f172a, #1e3a8a 60%, #2563eb); }
+.boss-cover { height: 84px; background: #003e85; }
 .boss-photo { width: 104px; height: 104px; border-radius: 50%; border: 4px solid #fff; margin: -56px auto 0; display: block; object-fit: cover; box-shadow: 0 6px 18px rgba(16,24,40,.18); }
 .boss-id { text-align: center; padding: 10px 18px 6px; }
 .boss-id h3 { margin: 0; font-size: 19px; color: #101828; }
@@ -14799,7 +14813,7 @@ const BOSS_CSS = `
 .boss-row img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex: 0 0 28px; }
 .boss-bubble { max-width: 72%; padding: 9px 12px; border-radius: 16px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 .boss-row.boss .boss-bubble { background: #fff; border: 1px solid #e7ebf2; color: #101828; border-bottom-left-radius: 4px; }
-.boss-row.me .boss-bubble { background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
+.boss-row.me .boss-bubble { background: #0050aa; color: #fff; border-bottom-right-radius: 4px; }
 .boss-meta { font-size: 11px; color: #98a2b3; margin-top: 3px; }
 .boss-row.me .boss-meta { text-align: right; }
 .boss-tag { display: inline-block; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 1px 6px; margin-bottom: 4px; background: rgba(255,255,255,.2); }
@@ -14810,7 +14824,7 @@ const BOSS_CSS = `
 .boss-topics button.on { background: #101828; color: #fff; border-color: #101828; }
 .boss-input { display: flex; gap: 8px; padding: 10px 14px 14px; align-items: flex-end; }
 .boss-input textarea { flex: 1; resize: none; min-height: 44px; max-height: 140px; font: inherit; font-size: 14px; border: 1px solid #d0d5dd; border-radius: 14px; padding: 10px 12px; }
-.boss-input button { border: 0; background: #2563eb; color: #fff; font: inherit; font-weight: 800; border-radius: 12px; padding: 11px 16px; cursor: pointer; }
+.boss-input button { border: 0; background: #0050aa; color: #fff; font: inherit; font-weight: 800; border-radius: 12px; padding: 11px 16px; cursor: pointer; }
 .boss-input button:disabled { opacity: .45; cursor: not-allowed; }
 .boss-empty { margin: auto; text-align: center; color: #667085; font-size: 14px; max-width: 360px; }
 .boss-empty img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; display: block; margin: 0 auto 10px; }
@@ -15128,7 +15142,7 @@ const WA_CSS = `
 .wa-hint { font-size: 12px; color: #667781; padding: 6px 16px 10px; background: #f0f2f5; }
 @media (max-width: 860px) { .wa { grid-template-columns: 1fr; } .wa-side { max-height: 260px; } }
 `;
-const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#1d4ed8", "#be123c", "#047857", "#4338ca"];
+const WA_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#003e85", "#be123c", "#047857", "#4338ca"];
 
 /* --- Dokumenty: složky s dokumenty, které se skládají z aktuálních dat hry (vždy aktuální, jdou vytisknout) --- */
 type DocRow = { e: Employee; end: number; group: "pokracuje" | "hpp" | "konci" | "nevi"; answer: string; why: string };
@@ -15146,7 +15160,7 @@ const renewalRows = (employees: Employee[]): DocRow[] => employees
   .sort((a, b) => a.e.name.localeCompare(b.e.name, "cs"));
 const DOC_GROUPS: { key: DocRow["group"]; title: string; color: string; note: string }[] = [
   { key: "pokracuje", title: "Pokračují po Novém roce", color: "#067647", note: "Odpověděli, že chtějí pokračovat – dohoda se prodlouží do dalšího 31. 12." },
-  { key: "hpp", title: "Pokračují – do budoucna chtějí HPP", color: "#1d4ed8", note: "Chtějí pokračovat a zajímá je hlavní pracovní poměr." },
+  { key: "hpp", title: "Pokračují – do budoucna chtějí HPP", color: "#003e85", note: "Chtějí pokračovat a zajímá je hlavní pracovní poměr." },
   { key: "konci", title: "Končí", color: "#b42318", note: "Sami nechtějí pokračovat, nebo jsi potvrdil „smlouvu neprodlužuji“. Po konci dohody už je nejde dát do směny." },
   { key: "nevi", title: "Zatím bez odpovědi", color: "#b54708", note: "Ještě neodpověděli – zeptej se jich na WhatsAppu." },
 ];
@@ -15268,7 +15282,7 @@ const PAPER_FOLDERS: { id: PaperFolderId; name: string; note: string }[] = [
   { id: "roster", name: "Zveřejněné rozpisy", note: "Rozpis směn se zveřejňuje nejpozději 14 dní předem" },
 ];
 
-const pBtn = (primary = false): React.CSSProperties => ({ border: primary ? 0 : "1px solid #d0d5dd", background: primary ? "#1d4ed8" : "#fff", color: primary ? "#fff" : "#344054", borderRadius: 8, padding: "5px 10px", font: "inherit", fontSize: 12.5, fontWeight: 600, cursor: "pointer" });
+const pBtn = (primary = false): React.CSSProperties => ({ border: primary ? 0 : "1px solid #d0d5dd", background: primary ? "#003e85" : "#fff", color: primary ? "#fff" : "#344054", borderRadius: 8, padding: "5px 10px", font: "inherit", fontSize: 12.5, fontWeight: 600, cursor: "pointer" });
 const pTag = (color: string, text: string) => <span style={{ display: "inline-block", fontSize: 11.5, fontWeight: 700, color, background: `${color}14`, border: `1px solid ${color}40`, borderRadius: 999, padding: "1px 8px" }}>{text}</span>;
 const pCard: React.CSSProperties = { border: "1px solid #e4e7ec", borderRadius: 12, padding: "10px 14px", background: "#fff", display: "grid", gap: 6 };
 
@@ -15290,12 +15304,12 @@ function PapersPanel({ folder, p, day, rosters, onDuty, donateNow, act }: {
           <div key={r.id} style={pCard}>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <strong>{r.name}</strong><small style={{ color: "#667085" }}>šarže {r.batch} · {r.category}</small>
-              {pTag(r.state === "Staženo" ? "#067647" : r.state === "Nesplněno" ? "#b42318" : r.state === "Stahuje se" ? "#1d4ed8" : "#b54708", r.state)}
+              {pTag(r.state === "Staženo" ? "#067647" : r.state === "Nesplněno" ? "#b42318" : r.state === "Stahuje se" ? "#003e85" : "#b54708", r.state)}
               {r.serious && pTag("#b42318", "VÁŽNÉ – zdraví zákazníků")}
             </div>
             <small style={{ color: "#475467" }}>Důvod: {r.reason} · vyhlášeno {hTime((r.day - 1) * 24 + r.h)} · stáhnout do {hTime(r.dueH)}</small>
             <small style={{ color: "#475467" }}>{r.share != null && r.share < 1 ? "Šarže je jen část zásoby – zbytek má jinou šarži a prodává se dál." : "Stahuje se celá zásoba."} Bere se z regálu, skladu i aptzasu.</small>
-            {r.state === "Stahuje se" && <small style={{ color: "#1d4ed8" }}>Stahuje {r.who} – hotovo kolem {pad((r.doneH ?? 0) % 24)}:00</small>}
+            {r.state === "Stahuje se" && <small style={{ color: "#003e85" }}>Stahuje {r.who} – hotovo kolem {pad((r.doneH ?? 0) % 24)}:00</small>}
             {r.state === "Staženo" && <small style={{ color: "#067647" }}>Staženo {r.qty} ks ({money(r.value ?? 0)}) – stáhl(a) {r.who}. Dodavatel zboží dobropisuje, do odpisů se nepočítá.</small>}
             {r.state === "Nesplněno" && <small style={{ color: "#b42318" }}>Nestaženo včas – pokuta a zboží nakonec stáhla ranní směna ({r.qty ?? 0} ks).</small>}
             {r.state === "Nové" && (
@@ -15905,7 +15919,7 @@ function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act
                   <span style={{ display: "flex", gap: 6 }}>{x.btns.map((b) => <button key={b.label} style={pBtn(b.primary)} onClick={b.run}>{b.label}</button>)}</span>
                 </div>
               ))}
-              {T.length > 6 && <button onClick={() => setAllTodo((v) => !v)} style={{ width: "100%", border: 0, borderTop: "1px solid #f2f4f7", background: "#fff", padding: 8, font: "inherit", fontSize: 12.5, fontWeight: 600, color: "#1d4ed8", cursor: "pointer" }}>{allTodo ? "Méně" : `Zobrazit všech ${T.length}`}</button>}
+              {T.length > 6 && <button onClick={() => setAllTodo((v) => !v)} style={{ width: "100%", border: 0, borderTop: "1px solid #f2f4f7", background: "#fff", padding: 8, font: "inherit", fontSize: 12.5, fontWeight: 600, color: "#003e85", cursor: "pointer" }}>{allTodo ? "Méně" : `Zobrazit všech ${T.length}`}</button>}
             </div>
 
             {/* Složky */}
@@ -15915,7 +15929,7 @@ function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act
                 return (
                   <button key={x.id} className="doc-card" onClick={() => setFolder(x.id)} style={{ position: "relative", textAlign: "left", border: `1.5px solid ${tn.border}`, borderRadius: 12, padding: 14, background: tn.bg, cursor: "pointer", font: "inherit", opacity: x.live.tone === "idle" ? 0.82 : 1, display: "flex", flexDirection: "column", gap: 4 }}>
                     <span style={{ position: "absolute", right: 10, top: 10, display: "flex", gap: 4 }}>
-                      {x.isNew > 0 && <span style={{ background: "#1d4ed8", color: "#fff", borderRadius: 999, fontSize: 10, fontWeight: 800, padding: "2px 7px", letterSpacing: 0.4 }}>NOVÉ{x.isNew > 1 ? ` ${x.isNew}` : ""}</span>}
+                      {x.isNew > 0 && <span style={{ background: "#003e85", color: "#fff", borderRadius: 999, fontSize: 10, fontWeight: 800, padding: "2px 7px", letterSpacing: 0.4 }}>NOVÉ{x.isNew > 1 ? ` ${x.isNew}` : ""}</span>}
                       {x.badge > 0 && <span style={{ background: "#d92d20", color: "#fff", borderRadius: 999, fontSize: 11, fontWeight: 700, padding: "1px 7px" }}>{x.badge}</span>}
                     </span>
                     <div style={{ fontSize: 30, display: "flex", alignItems: "center", gap: 8 }}>
@@ -15947,7 +15961,7 @@ function DocumentsPage({ employees, day, papers, rosters, onDuty, donateNow, act
                   </div>
                 ))}
               </div>
-              {feed.length > 7 && <button onClick={() => setAllFeed((v) => !v)} style={{ border: 0, background: "none", padding: "6px 0 0", font: "inherit", fontSize: 12.5, fontWeight: 600, color: "#1d4ed8", cursor: "pointer" }}>{allFeed ? "Méně" : "Zobrazit víc"}</button>}
+              {feed.length > 7 && <button onClick={() => setAllFeed((v) => !v)} style={{ border: 0, background: "none", padding: "6px 0 0", font: "inherit", fontSize: 12.5, fontWeight: 600, color: "#003e85", cursor: "pointer" }}>{allFeed ? "Méně" : "Zobrazit víc"}</button>}
             </div>
           </div>
         );
@@ -16157,7 +16171,7 @@ function WhatsAppPage({ contacts, onDutyOf, list, chats, pending, seen, bossMsgs
   const avatar = (id: string) => id === BOSS_CHAT
     ? <img className="wa-av" src={BOSS_PHOTO} alt="" />
     : id === BRIG_GROUP ? <div className="wa-av" style={{ background: "#16a34a", fontSize: 19 }}>👥</div>
-    : id === LEAD_GROUP ? <div className="wa-av" style={{ background: "#1d4ed8", fontSize: 19 }}>★</div>
+    : id === LEAD_GROUP ? <div className="wa-av" style={{ background: "#003e85", fontSize: 19 }}>★</div>
     : id === MGR_GROUP ? <div className="wa-av" style={{ background: "#7c3aed", fontSize: 19 }}>♛</div>
     : <div className="wa-av" style={{ background: colorOf(id) }}>{initials(byId.get(id)?.name ?? "?")}<i className={onDutyOf(id) ? "on" : ""} /></div>;
   const timeOf = (ms?: number) => (ms ? new Date(ms).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" }) : "");
@@ -16504,9 +16518,9 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                 {dayStrip.map(({ d, miss }) => (
                   <button key={d} aria-pressed={d === selDay} onClick={() => { setSel(d); setPicked(null); }} style={{
                     textAlign: "left", padding: "8px 12px", borderRadius: 8, cursor: "pointer", font: "inherit",
-                    border: d === selDay ? "2px solid #2463eb" : "1px solid #e5e9ef", background: d === selDay ? "#f1f6ff" : "#fff",
+                    border: d === selDay ? "2px solid #0050aa" : "1px solid #e5e9ef", background: d === selDay ? "#f1f6ff" : "#fff",
                   }}>
-                    <strong style={{ display: "block", fontSize: 13, color: d === selDay ? "#1a3a8a" : "#182230" }}>{d === day ? "Dnes · " : ""}{DAY_SHORT[weekdayIndex(d)].toLowerCase()} {dateOf(d)}{seasonOf(d) ? <span title={`${seasonOf(d)!.name} – ${seasonOf(d)!.closed ? "zavřeno" : pctText(seasonOf(d)!.demand)}`}> {seasonOf(d)!.icon}</span> : null}</strong>
+                    <strong style={{ display: "block", fontSize: 13, color: d === selDay ? "#003e85" : "#182230" }}>{d === day ? "Dnes · " : ""}{DAY_SHORT[weekdayIndex(d)].toLowerCase()} {dateOf(d)}{seasonOf(d) ? <span title={`${seasonOf(d)!.name} – ${seasonOf(d)!.closed ? "zavřeno" : pctText(seasonOf(d)!.demand)}`}> {seasonOf(d)!.icon}</span> : null}</strong>
                     <span style={{ fontSize: 12, fontWeight: miss ? 700 : 400, color: miss ? "#9a3412" : "#16743a" }}>{miss ? `chybí ${miss}` : "obsazeno"}</span>
                   </button>
                 ))}
@@ -16529,7 +16543,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
               </label>
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 14, fontSize: 12, color: "#475467", marginBottom: 10 }}>
-              {([["#dbe7ff", "1px solid #2463eb", "HPP"], ["#c9f0e4", "1px solid #0b7a66", "DPČ"], ["#e9e3ff", "1px solid #5b3fd1", "DPP"], ["transparent", "1px dashed #667085", "původní čas směny"], ["repeating-linear-gradient(135deg, #dbe7ff, #dbe7ff 4px, #fff 4px, #fff 7px)", "1px dashed #2463eb", "přesah z jiné směny"], ["#f2f4f7", "1px solid #98a2b3", "nepřítomen"], ["repeating-linear-gradient(45deg, #fff 0, #fff 3px, #98a2b3 3px, #98a2b3 4px)", "1px solid #667085", "pauza 30 min"]] as const).map(([bg, border, text]) => (
+              {([["#dbe7ff", "1px solid #0050aa", "HPP"], ["#c9f0e4", "1px solid #0b7a66", "DPČ"], ["#e9e3ff", "1px solid #5b3fd1", "DPP"], ["transparent", "1px dashed #667085", "původní čas směny"], ["repeating-linear-gradient(135deg, #dbe7ff, #dbe7ff 4px, #fff 4px, #fff 7px)", "1px dashed #0050aa", "přesah z jiné směny"], ["#f2f4f7", "1px solid #98a2b3", "nepřítomen"], ["repeating-linear-gradient(45deg, #fff 0, #fff 3px, #98a2b3 3px, #98a2b3 4px)", "1px solid #667085", "pauza 30 min"]] as const).map(([bg, border, text]) => (
                 <span key={text} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 18, height: 12, borderRadius: 3, background: bg, border }} />{text}</span>
               ))}
               {selDay === day && <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span aria-hidden="true" style={{ width: 2, height: 14, background: "#c2410c" }} />teď</span>}
@@ -16586,7 +16600,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                       const rest = here ? restIssueFor(x.employeeId, selDay, s, planOf, dateOf) : null;
                       const late = rest ? lateStartFor(x.employeeId, selDay, s, planOf) : null;
                       const on = picked === key;
-                      const col = e.contract === "DPČ" ? { bg: "#c9f0e4", bd: "#0b7a66", fg: "#07483c" } : e.contract === "DPP" ? { bg: "#e9e3ff", bd: "#5b3fd1", fg: "#3b2596" } : { bg: "#dbe7ff", bd: "#2463eb", fg: "#1a3a8a" };
+                      const col = e.contract === "DPČ" ? { bg: "#c9f0e4", bd: "#0b7a66", fg: "#07483c" } : e.contract === "DPP" ? { bg: "#e9e3ff", bd: "#5b3fd1", fg: "#3b2596" } : { bg: "#dbe7ff", bd: "#0050aa", fg: "#003e85" };
                       const hrs = Math.round(((to - from) / 60) * 100) / 100;
                       const xm: Member = live ? { ...x, from: minToTime(from), to: minToTime(to) } : x;
                       const bs = here ? breakStart(s, xm) : null;
@@ -16594,7 +16608,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                       const label = `${e.name}, ${minToTime(from)}–${minToTime(to)}, ${hrs} h${own ? ", upravený čas" : ""}${bs != null ? `, pauza ${minToTime(bs)}–${minToTime(bs + BREAK_MIN)}` : ""}`;
                       out.push(
                         <div key={key} style={{ display: "grid", gridTemplateColumns: `${TL_NAME_W}px minmax(0, 1fr)`, alignItems: "center", borderBottom: "1px solid #edf0f4", background: on ? "#f1f6ff" : undefined }}>
-                          <div style={{ padding: "6px 8px", boxShadow: on ? "inset 3px 0 0 #2463eb" : undefined, opacity: here ? 1 : 0.7 }}>
+                          <div style={{ padding: "6px 8px", boxShadow: on ? "inset 3px 0 0 #0050aa" : undefined, opacity: here ? 1 : 0.7 }}>
                             <strong style={{ display: "block", fontSize: 13 }}>{e.name}<LearnMarks s={s} id={e.id} slots={schools.get(e.id)} nameOf={(id) => byId.get(id)?.name ?? "?"} /></strong>
                             <span style={{ fontSize: 12, color: "#5b6676" }}>{e.contract} · {x.position}{here ? "" : ` · ${e.status.toLowerCase()}`}</span>
                             {rest && <small style={{ display: "block", color: "#b42318", fontWeight: 700 }} title={`Nesmí: ${rest}`}>⚠ krátký odpočinek{late ? ` – stačí příchod v ${late}` : ""}</small>}
@@ -16608,7 +16622,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                                 onClick={() => { if (justDragged.current) { justDragged.current = false; return; } setPicked(on ? null : key); }}
                                 style={{
                                   position: "absolute", left: pct(from), width: wide(from, to), top: on ? 5 : 7, height: on ? 34 : 30, boxSizing: "border-box", padding: 0, touchAction: "none",
-                                  border: on ? "2px solid #1749bd" : `1px solid ${col.bd}`, borderRadius: 6, background: on ? "#2463eb" : col.bg, color: on ? "#fff" : col.fg,
+                                  border: on ? "2px solid #1749bd" : `1px solid ${col.bd}`, borderRadius: 6, background: on ? "#0050aa" : col.bg, color: on ? "#fff" : col.fg,
                                   display: "flex", alignItems: "center", justifyContent: "space-between", cursor: live ? "grabbing" : "grab", overflow: "hidden", font: "inherit",
                                   boxShadow: on ? "0 3px 10px rgba(23,73,189,.3)" : undefined,
                                 }}>
@@ -16647,7 +16661,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                         out.push(
                           <div key={`${key}-edit`} style={{ position: "relative", zIndex: 4, display: "flex", flexWrap: "wrap", gap: "12px 18px", alignItems: "flex-end", background: "#f1f6ff", borderTop: "1px solid #c7d7f7", borderBottom: "1px solid #c7d7f7", padding: "12px 14px 14px" }}>
                             <div style={{ minWidth: 150 }}>
-                              <strong style={{ display: "block", fontSize: 13, color: "#1a3a8a" }}>{e.name}</strong>
+                              <strong style={{ display: "block", fontSize: 13, color: "#003e85" }}>{e.name}</strong>
                               <span style={{ fontSize: 12, color: "#475467" }}>směna {s.name} je {s.start}–{s.end}</span>
                             </div>
                             <label style={{ display: "grid", gap: 4, fontSize: 12, fontWeight: 700, color: "#344054" }}>Od
@@ -16699,7 +16713,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                     });
                     (spills[s.id] ?? []).forEach((g) => {
                       const homeKey = `${g.home.id}|${g.x.employeeId}`;
-                      const col = g.e.contract === "DPČ" ? { bg: "#c9f0e4", bd: "#0b7a66", fg: "#07483c" } : g.e.contract === "DPP" ? { bg: "#e9e3ff", bd: "#5b3fd1", fg: "#3b2596" } : { bg: "#dbe7ff", bd: "#2463eb", fg: "#1a3a8a" };
+                      const col = g.e.contract === "DPČ" ? { bg: "#c9f0e4", bd: "#0b7a66", fg: "#07483c" } : g.e.contract === "DPP" ? { bg: "#e9e3ff", bd: "#5b3fd1", fg: "#3b2596" } : { bg: "#dbe7ff", bd: "#0050aa", fg: "#003e85" };
                       const when = g.after ? `do ${minToTime(g.b)}` : `od ${minToTime(g.a)}`;
                       const label = `${g.e.name} – přesah ze směny ${g.home.name}, ${minToTime(g.a)}–${minToTime(g.b)}`;
                       out.push(
@@ -16836,7 +16850,7 @@ function ShiftViewBar({ view, setView, openFixes }: {
   };
   const btn = (on: boolean, firstBtn = false) => ({
     display: "inline-flex", alignItems: "center", gap: 8, minHeight: 40, padding: "0 16px", border: 0, borderLeft: firstBtn ? 0 : "1px solid #d5dce5", cursor: "pointer", font: "inherit",
-    background: on ? "#e8efff" : "#fff", color: on ? "#1a3a8a" : "#344054", fontWeight: on ? 700 : 600,
+    background: on ? "#e8efff" : "#fff", color: on ? "#003e85" : "#344054", fontWeight: on ? 700 : 600,
   });
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 22, marginBottom: view === "plan" || view === "hours" ? 0 : 16 }}>
@@ -17929,7 +17943,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
   const monthNeedsClose = !closedM(curMonth) && day > lastDayOf(curMonth) - MONTH_CLOSE_FROM;
   const btn = (on: boolean, firstBtn = false) => ({
     display: "inline-flex", alignItems: "center", gap: 8, minHeight: 40, padding: "0 16px", border: 0, borderLeft: firstBtn ? 0 : "1px solid #d5dce5", cursor: "pointer", font: "inherit",
-    background: on ? "#e8efff" : "#fff", color: on ? "#1a3a8a" : "#344054", fontWeight: on ? 700 : 600,
+    background: on ? "#e8efff" : "#fff", color: on ? "#003e85" : "#344054", fontWeight: on ? 700 : 600,
   });
   const badge = (n: number, red = true) => n > 0 ? <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: red ? "#b42318" : "#a15c07", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{n}</span> : null;
   const repeatMan = (id: string) => (ops.closes ?? []).filter((c) => c.day > day - 14 && c.rows.some((r) => r.id === id && r.diff < 0)).length;
@@ -18217,7 +18231,7 @@ function BakeDayPanel({ bd: bdToday, previewOf, mineOf, onSet, day, dateOf, prod
           <div style={{ minWidth: 820 }}>
             <div style={{ ...opsHead, gridTemplateColumns: cols }}>
               <span>DRUH</span>
-              {BAKE_WAVES.map((w) => <span key={w.h} title={w.note} style={{ color: hour >= w.h ? "#1a3a8a" : undefined }}>{w.label}{hour >= w.h && hour < (BAKE_WAVES.find((x) => x.h > w.h)?.h ?? 24) ? " ◀" : ""}</span>)}
+              {BAKE_WAVES.map((w) => <span key={w.h} title={w.note} style={{ color: hour >= w.h ? "#003e85" : undefined }}>{w.label}{hour >= w.h && hour < (BAKE_WAVES.find((x) => x.h > w.h)?.h ?? 24) ? " ◀" : ""}</span>)}
               <span>KOLIK UPÉCT (TY)</span><span>DOPORUČENO</span><span>UPEČENO</span>
             </div>
             {bake.map((p) => {
@@ -18265,7 +18279,7 @@ function RescuePanel({ rescue, day, dateOf, freshName }: { rescue: Record<string
     <div className="panel subpage-panel" style={{ background: "#f3faf4", borderColor: "#bfe3c8" }}>
       <div className="panel-heading">
         <div>
-          <h2>🥕 Tašky s ovocem a zeleninou</h2>
+          <h2>Tašky s ovocem a zeleninou</h2>
           <p>Každé ráno v {RESCUE_HOUR}:00 projde člověk na čerstvosti ovoce a zeleninu. Co už nevypadá dobře nebo končí, ale jde ještě sníst, naskládá do tašek ({RESCUE_UNITS} ks do tašky, {money(RESCUE_PRICE)}). Do odpisu jde jen to, co je opravdu zkažené. Neprodané tašky se večer odepíší.</p>
         </div>
         <div style={{ fontSize: 13, textAlign: "right" }}>{freshName ? <>Čerstvost teď: <strong>{freshName}</strong></> : <span style={{ color: "#b42318", fontWeight: 700 }}>Teď nikdo nemá čerstvost</span>}</div>
@@ -18465,7 +18479,7 @@ function OfficePage({ people, crewOf, tab, office, day, dateOf, products, leader
           {rows.map((r, i) => (
             <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(140px, 1fr) minmax(0, 3fr) 150px 32px", gap: 8, marginBottom: 6 }}>
               <div style={{ display: "grid", gap: 4, alignContent: "start" }}>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{r.to.map((x) => <span key={x} style={{ background: "#eef4ff", color: "#1a3a8a", borderRadius: 12, fontSize: 12, padding: "2px 4px 2px 9px" }}>{x.startsWith("sm:") ? `👥 celá ${x.slice(3)}` : nm(x)}<button aria-label="Odebrat" onClick={() => setRow(i, { to: r.to.filter((y) => y !== x) })} style={{ border: 0, background: "transparent", cursor: "pointer", color: "#1a3a8a" }}>×</button></span>)}</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{r.to.map((x) => <span key={x} style={{ background: "#eef4ff", color: "#003e85", borderRadius: 12, fontSize: 12, padding: "2px 4px 2px 9px" }}>{x.startsWith("sm:") ? `👥 celá ${x.slice(3)}` : nm(x)}<button aria-label="Odebrat" onClick={() => setRow(i, { to: r.to.filter((y) => y !== x) })} style={{ border: 0, background: "transparent", cursor: "pointer", color: "#003e85" }}>×</button></span>)}</div>
                 <select value="" aria-label="Komu úkol dát" onChange={(ev) => { const v = ev.target.value; if (v && !r.to.includes(v)) setRow(i, { to: [...r.to, v] }); }} style={{ padding: 8, borderRadius: 8, border: "1px solid #d0d5dd", width: "100%" }}>
                   <option value="">+ komu…</option>
                   <optgroup label="Celá směna">{crewOf(r.due).map((c) => <option key={c.name} value={`sm:${c.name}`}>👥 {c.name} ({c.ids.length} lidí)</option>)}</optgroup>
@@ -18549,11 +18563,11 @@ function OfficePage({ people, crewOf, tab, office, day, dateOf, products, leader
               <div style={{ display: "grid", gridTemplateColumns: "100px minmax(0, 2fr) minmax(0, 2fr) 90px minmax(0, 2fr)", gap: 10, alignItems: "center" }}>
                 <span>{dateOf(t.day)} {t.time}</span><span>{storeShortOf(t.store)}<small style={{ display: "block", color: "#667085" }}>{mgrName(t.store)}</small></span><strong>{t.name}</strong>
                 <span>{t.askQty != null && t.askQty !== t.qty ? `${t.qty} z ${t.askQty} ks` : `${t.qty} ks`}</span>
-                <span>{t.state === "Přijato" ? pill("✓ přijato", "#e8f7ed", "#16743a") : t.state === "Zamítnuto" ? <>{pill("zamítnuto", "#feeceb", "#b42318")} <span style={{ color: "#667085" }}>{t.reason}</span></> : t.state === "Na cestě" ? pill(`na cestě · kolem ${pad((t.arriveAbs ?? 0) % 24)}:00`, "#e8efff", "#2456b8") : pill("čeká na odpověď", "#fff4e5", "#b54708")}</span>
+                <span>{t.state === "Přijato" ? pill("✓ přijato", "#e8f7ed", "#16743a") : t.state === "Zamítnuto" ? <>{pill("zamítnuto", "#feeceb", "#b42318")} <span style={{ color: "#667085" }}>{t.reason}</span></> : t.state === "Na cestě" ? pill(`na cestě · kolem ${pad((t.arriveAbs ?? 0) % 24)}:00`, "#e8efff", "#003e85") : pill("čeká na odpověď", "#fff4e5", "#b54708")}</span>
               </div>
               {t.chat && t.chat.length > 0 && (
                 <details open={i === 0} style={{ marginTop: 6 }}>
-                  <summary style={{ cursor: "pointer", color: "#2456b8", fontSize: 12 }}>Rozhovor – {storeWho(t.store)}</summary>
+                  <summary style={{ cursor: "pointer", color: "#003e85", fontSize: 12 }}>Rozhovor – {storeWho(t.store)}</summary>
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6, maxWidth: 520 }}>
                     {t.chat.map((c, k) => (
                       <div key={k} style={{ alignSelf: c.me ? "flex-end" : "flex-start", maxWidth: "80%", padding: "6px 10px", borderRadius: 12, background: c.me ? "#dcf8c6" : "#f2f4f7", color: "#101828", fontSize: 13 }}>
@@ -18685,7 +18699,7 @@ function TransferCard({ moved, back, onAccept, onSwitch, onReturn }: { moved: bo
   const box: React.CSSProperties = { display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap", padding: 20, marginBottom: 18, borderRadius: 16 };
   if (STORE.id === "kohinoor" && !moved) {
     return (
-      <section className="panel transfer-card" style={{ ...box, background: "linear-gradient(120deg, #0f2a5c, #2463eb)", color: "#fff", border: 0 }}>
+      <section className="panel transfer-card" style={{ ...box, background: "#003e85", color: "#fff", border: 0 }}>
         <div style={{ fontSize: 40 }}>🏬</div>
         <div style={{ flex: "1 1 320px", minWidth: 0 }}>
           <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", opacity: 0.8 }}>NABÍDKA OD TOMÁŠE BUŘIČE</div>
@@ -18739,11 +18753,11 @@ function CareerPage({ career, dateOf, onAccept }: { career: Career; dateOf: (d: 
     <div style={{ marginTop: 22 }}>
       <div className="panel subpage-panel">
         <div style={{ display: "flex", flexWrap: "wrap", gap: 18, alignItems: "center" }}>
-          <div style={{ width: 72, height: 72, borderRadius: 36, background: "linear-gradient(135deg, #2456b8, #7c3aed)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 30, fontWeight: 800 }}>{r + 1}</div>
+          <div style={{ width: 72, height: 72, borderRadius: 36, background: "#0050aa", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 30, fontWeight: 800 }}>{r + 1}</div>
           <div style={{ flex: "1 1 260px" }}>
             <div style={{ fontSize: 13, color: "#667085" }}>Matyáš Tibitanzl</div>
             <h2 style={{ margin: "2px 0 6px" }}>{cur.name}</h2>
-            <div style={{ height: 12, borderRadius: 6, background: "#eaecf0", overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: "linear-gradient(90deg, #2456b8, #7c3aed)" }} /></div>
+            <div style={{ height: 12, borderRadius: 6, background: "#eaecf0", overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: "#0050aa" }} /></div>
             <div style={{ fontSize: 13, color: "#475467", marginTop: 4 }}>{career.xp} XP{next ? ` · do hodnosti „${next.name}“ chybí ${Math.max(0, next.xp - career.xp)} XP` : " · nejvyšší hodnost"}</div>
             {below && <div style={{ fontSize: 12.5, color: "#b54708", marginTop: 4 }}>⚠ XP ti klesly pod hranici hodnosti ({cur.xp} XP) – hodnost „{cur.name}“ ti ale zůstává.</div>}
           </div>
@@ -18799,7 +18813,7 @@ function MyDayPage({ title, sub, sections, autoOpen, setAutoOpen }: { title: str
   const urgent = sections.reduce((n, s) => n + s.items.filter((i) => i.tone === "red").length, 0);
   return (
     <div style={{ marginTop: 22 }}>
-      <div className="panel subpage-panel" style={{ background: "linear-gradient(135deg, #eef4ff, #f9f5ff)" }}>
+      <div className="panel subpage-panel" style={{ marginBottom: 14 }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between" }}>
           <div>
             <h2 style={{ margin: 0 }}>{title}</h2>
@@ -18811,7 +18825,7 @@ function MyDayPage({ title, sub, sections, autoOpen, setAutoOpen }: { title: str
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 14 }}>
         {sections.map((s) => (
           <div key={s.title} className="panel subpage-panel" style={{ margin: 0 }}>
-            <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>{s.icon} {s.title}</h3>
+            <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>{s.title}</h3>
             {s.items.length === 0 && <div style={{ fontSize: 13, color: "#067647" }}>✓ V pořádku</div>}
             {s.items.map((it, i) => (
               <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", padding: "6px 0", borderTop: i ? "1px solid #f2f4f7" : "none" }}>
@@ -18917,7 +18931,7 @@ function RemodelPage({ list, layout, day, dateOf, staff, staffOn, onCrew, onOpen
             const ids = cur.crews[String(n)] ?? [];
             const did = cur.nightsDone[String(n)];
             return (
-              <button key={n} onClick={() => setNight(night === n ? null : n)} style={{ textAlign: "left", padding: 10, borderRadius: 10, border: `2px solid ${night === n ? "#2456b8" : did != null ? "#a6e3bd" : crewOk(ids) ? "#d0d5dd" : "#f5b7b1"}`, background: did != null ? "#ecfdf3" : "#fff", cursor: "pointer", font: "inherit" }}>
+              <button key={n} onClick={() => setNight(night === n ? null : n)} style={{ textAlign: "left", padding: 10, borderRadius: 10, border: `2px solid ${night === n ? "#003e85" : did != null ? "#a6e3bd" : crewOk(ids) ? "#d0d5dd" : "#f5b7b1"}`, background: did != null ? "#ecfdf3" : "#fff", cursor: "pointer", font: "inherit" }}>
                 <strong style={{ display: "block" }}>Noc {i + 1} · {weekdayOf(n).toLowerCase()} {dateOf(n)}</strong>
                 <span style={{ fontSize: 13, color: did != null ? "#067647" : crewOk(ids) ? "#344054" : "#b42318" }}>{did != null ? `hotovo ${did} %` : `${ids.length} lidí${crewOk(ids) ? " ✓" : ` – potřeba ${REMODEL_CREW} + vedoucí`}`}</span>
               </button>
@@ -19284,7 +19298,7 @@ function MgmtPage(props: {
               <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
                 <div><strong style={{ fontSize: 16 }}>{run.icon} {run.name}</strong> <span style={small}>{dateOf(run.from)} – {dateOf(run.until)}</span></div>
                 {run.ev ? pill(`Vyhodnoceno · prodáno ${run.ev.pct} %`, "#e8f7ed", "#16743a")
-                  : before ? pill(`Začíná za ${run.from - day} ${czPlural(run.from - day, "den", "dny", "dní")}`, "#eef4ff", "#1d4ed8")
+                  : before ? pill(`Začíná za ${run.from - day} ${czPlural(run.from - day, "den", "dny", "dní")}`, "#eef4ff", "#003e85")
                   : after ? pill("Skončila – vyhodnoť", "#fff4e5", "#b54708") : pill(`Běží · prodáno ${sell} %`, "#e8f7ed", "#16743a")}
               </div>
               <div style={{ border: "1px solid #eaecf0", borderRadius: 8, overflow: "hidden" }}>
@@ -19382,7 +19396,7 @@ function MgmtPage(props: {
                     <span>{r.refunds}</span>
                     <span style={{ color: r.manko < 0 ? "#b42318" : undefined }}>{r.manko ? money(r.manko) : "–"}</span>
                     <span>
-                      {pr ? pill(pr.state === "Prověřuje se" ? "🎥 prověřuje se" : "Prokázáno – rozhodni", pr.state === "Prokázáno" ? "#fef3f2" : "#eef4ff", pr.state === "Prokázáno" ? "#b42318" : "#1d4ed8")
+                      {pr ? pill(pr.state === "Prověřuje se" ? "🎥 prověřuje se" : "Prokázáno – rozhodni", pr.state === "Prokázáno" ? "#fef3f2" : "#eef4ff", pr.state === "Prokázáno" ? "#b42318" : "#003e85")
                         : r.flag ? <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}><span style={{ color: "#b42318", fontSize: 12 }}>⚠ {r.flag}</span><button className="skip-button" style={{ padding: "2px 8px" }} onClick={() => props.onProbe(r.empId, r.flagKind)}>Prověřit kamery</button></span>
                         : <span style={{ color: "#067647", fontSize: 12 }}>v pořádku</span>}
                     </span>
@@ -19462,9 +19476,9 @@ function MgmtPage(props: {
             <div key={p.id} className="panel subpage-panel">
               <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between" }}>
                 <div><strong style={{ fontSize: 16 }}>{p.name}</strong> <span style={small}>→ {p.target.toLowerCase()} · v plánu od {dateOf(p.start)}{e?.position ? ` · teď ${e.position}` : ""}</span></div>
-                {p.state === "Připraven" ? pill("Připraven/a na povýšení", "#e8f7ed", "#16743a") : pill(`Připravenost ${readyP} %`, "#eef4ff", "#1d4ed8")}
+                {p.state === "Připraven" ? pill("Připraven/a na povýšení", "#e8f7ed", "#16743a") : pill(`Připravenost ${readyP} %`, "#eef4ff", "#003e85")}
               </div>
-              <div style={{ height: 6, background: "#eaecf0", borderRadius: 4, margin: "8px 0" }}><div style={{ width: `${readyP}%`, height: 6, borderRadius: 4, background: readyP >= 100 ? "#16a34a" : "#2563eb" }} /></div>
+              <div style={{ height: 6, background: "#eaecf0", borderRadius: 4, margin: "8px 0" }}><div style={{ width: `${readyP}%`, height: 6, borderRadius: 4, background: readyP >= 100 ? "#16a34a" : "#0050aa" }} /></div>
               {steps.map((s) => (
                 <div key={s.key} style={{ display: "grid", gridTemplateColumns: "24px minmax(0, 2fr) minmax(0, 2fr) auto", gap: 8, alignItems: "center", padding: "6px 0", borderTop: "1px solid #edf0f4", fontSize: 13 }}>
                   <span style={{ color: s.ok ? "#16a34a" : "#98a2b3", fontWeight: 700 }}>{s.ok ? "✓" : "○"}</span>
@@ -20163,21 +20177,25 @@ function AssistantPage({ jobs, day, hour, nowMs, dateOf, aiNote, onAssign, onOpe
   );
 }
 
-// Hlavní menu: 8 skupin, každá má své záložky (stránky). Terminál a Nastavení jsou pod menu v jednom řádku.
+// Hlavní menu: položky po oddílech, každá má své záložky (stránky). Terminál a Nastavení jsou v patě menu.
 type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab; mg?: MgmtTab; rz?: RzTab };
-type NavGroup = { icon: string; label: string; tabs: NavTab[] };
+type NavGroup = { icon: string; label: string; tabs: NavTab[]; sec?: string; ic?: string }; // sec = oddíl menu, ic = ikona z design.tsx
 const mgTab = (t: MgmtTab, label: string = t): NavTab => ({ label, page: "Řízení", mg: t });
 const ofTab = (t: OfficeTab, label: string = t): NavTab => ({ label, page: "Kancelář", office: t });
 const rzTabOf = (t: RzTab): NavTab => ({ label: t, page: "Řízení prodejny", rz: t });
 const NAV_GROUPS: NavGroup[] = [
-  { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Případy", page: "Případy" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }] },
-  { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Akční osy", page: "Akční osy" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Doběh na SCO", page: "Provoz", ops: "Doběh na SCO" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
-  { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Dění v týmu", page: "Dění v týmu" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
-  { icon: "◎", label: "Řízení", tabs: (["Úkoly", "Kontroly prodejny", "Závady", "Oznámení", "Reporty nadřízeným", "Cvičné situace"] as RzTab[]).map(rzTabOf) },
-  { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }] },
-  { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, { label: "Slevy", page: "Slevy" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
-  { icon: "✎", label: "Kancelář", tabs: [{ label: "Asistentka", page: "Asistentka" }, { label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }, ofTab("Porada vedoucích"), ofTab("Převody zboží"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
-  { icon: "✉", label: "Zprávy", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }] },
+  { sec: "Provoz", icon: "▦", ic: "home", label: "Přehled", tabs: [{ label: "Přehled", page: "Přehled" }, { label: "Můj den", page: "Můj den" }, { label: "Případy", page: "Případy" }, { label: "Kariéra", page: "Kariéra" }, rzTabOf("Cvičné situace")] },
+  { sec: "Provoz", icon: "☑", ic: "task", label: "Úkoly", tabs: [rzTabOf("Úkoly"), ofTab("Porada vedoucích"), { label: "Asistentka", page: "Asistentka" }] },
+  { sec: "Provoz", icon: "⌂", ic: "store", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Akční osy", page: "Akční osy" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Doběh na SCO", page: "Provoz", ops: "Doběh na SCO" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Přestavba", page: "Přestavba" }] },
+  { sec: "Lidé", icon: "♙", ic: "people", label: "Zaměstnanci", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Dění v týmu", page: "Dění v týmu" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
+  { sec: "Lidé", icon: "◷", ic: "plan", label: "Plán směn", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }] },
+  { sec: "Zboží a finance", icon: "▣", ic: "box", label: "Zásoby a zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, { label: "Slevy", page: "Slevy" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění"), ofTab("Převody zboží")] },
+  { sec: "Zboží a finance", icon: "Kč", ic: "money", label: "Finance", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }, mgTab("Žebříček regionu"), { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
+  { sec: "Kvalita a technika", icon: "✓", ic: "check", label: "Kontroly", tabs: [rzTabOf("Kontroly prodejny"), { label: "Kontroly zvenku", page: "Provoz", ops: "Kontroly" }] },
+  { sec: "Kvalita a technika", icon: "⚙", ic: "wrench", label: "Technické závady", tabs: [rzTabOf("Závady")] },
+  { sec: "Komunikace", icon: "✉", ic: "chat", label: "Komunikace", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }, rzTabOf("Oznámení")] },
+  { sec: "Komunikace", icon: "▤", ic: "report", label: "Reporty", tabs: [rzTabOf("Reporty nadřízeným"), { label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše")] },
+  { sec: "Komunikace", icon: "✎", ic: "office", label: "Kancelář", tabs: [{ label: "Dokumenty", page: "Dokumenty" }, ofTab("Výkazy k podpisu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše")] },
 ];
 // Ikony menu (čárové SVG, barva podle textu).
 const NAV_SVG: Record<string, string> = {
@@ -20483,7 +20501,7 @@ function UpdateNews({ onClose }: { onClose: () => void }) {
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 2700, background: "rgb(8 12 20 / 62%)", display: "flex", alignItems: "center", justifyContent: "center", padding: 14 }}>
       <div role="dialog" aria-label="Co je nového" style={{ background: "#fff", width: "min(560px, 100%)", borderRadius: 18, padding: 22, maxHeight: "90vh", overflowY: "auto", boxShadow: "0 30px 70px rgb(0 0 0 / 35%)" }}>
-        <div style={{ fontSize: 12, fontWeight: 800, color: "#2463eb", letterSpacing: ".06em" }}>UPDATE</div>
+        <div style={{ fontSize: 12, fontWeight: 800, color: "#0050aa", letterSpacing: ".06em" }}>UPDATE</div>
         <h2 style={{ margin: "2px 0 14px", fontSize: 21, color: "#101828" }}>Co je nového</h2>
         <div style={{ display: "grid", gap: 12 }}>
           {UPDATE_NEWS.map((x) => (
@@ -20654,6 +20672,17 @@ function Game() {
   const [rzPhotos, setRzPhotos] = usePersisted<RzPhotos>("sms-rizeni-foto-v1", {}, isRecord);
   const [rzTab, setRzTab] = useState<RzTab>("Úkoly");
   const [rzNew, setRzNew] = useState<string | undefined>(undefined);
+  // Kostra aplikace: sbalené menu (pamatuje si prohlížeč), vysunuté menu na mobilu, hledání a odkaz z hledání na konkrétní záznam.
+  const [navMini, setNavMini] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [jump, setJump] = useState<{ n: number; emp?: string; goods?: string }>({ n: 0 });
+  useEffect(() => { try { setNavMini(localStorage.getItem("ui-menu") === "mini"); } catch { /* bez úložiště */ } }, []);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setFindOpen((v) => !v); } if (e.key === "Escape") setNavOpen(false); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
   PROMO_PLAN = mgmt.promoPlan ?? {};
   MGMT_LIVE = mgmt;
   const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
@@ -20958,7 +20987,7 @@ function Game() {
   const tabMatch = (t: NavTab) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab) && (!t.mg || t.mg === mgmtTab) && (!t.rz || t.rz === rzTab);
   const activeGroup = NAV_GROUPS.find((g) => g.tabs.some(tabMatch)) ?? groupOfPage(activePage);
   const activeTab = activeGroup.tabs.find(tabMatch) ?? activeGroup.tabs.find((t) => t.page === activePage);
-  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); if (t.rz) { setRzTab(t.rz); setRzNew(undefined); } setActivePage(t.page); };
+  const openTab = (t: NavTab) => { setJump((j) => (j.emp || j.goods ? { n: j.n + 1 } : j)); if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); if (t.rz) { setRzTab(t.rz); setRzNew(undefined); } setActivePage(t.page); };
   const pplBadgeRef = useRef(0);
   const casesBadgeRef = useRef(0);
   const asBadgeRef = useRef(0);
@@ -27602,9 +27631,9 @@ function Game() {
     });
     return out;
   };
-  const startTransfer = () => {
+  const startTransfer = async () => {
     if (STORE.id !== "kohinoor" || career.moved) return;
-    if (!window.confirm(`Přijmout nabídku od Tomáše a přejít jako manažer na ${STORE_PROFILES.vltava.name}?\n\nKohinoor zůstane uložený (vedení přebírá ${D2.full}) a kdykoli se na něj můžeš podívat přes výběr prodejny v menu. Na Vltavě začínáš s novým týmem, kariéra (XP a hodnost) jde s tebou.`)) return;
+    if (!(await askConfirm(`Přijmout nabídku od Tomáše a přejít jako manažer na ${STORE_PROFILES.vltava.name}?\n\nKohinoor zůstane uložený (vedení přebírá ${D2.full}) a kdykoli se na něj můžeš podívat přes výběr prodejny v menu. Na Vltavě začínáš s novým týmem, kariéra (XP a hodnost) jde s tebou.`))) return;
     const lines = farewellLines();
     const ms0 = Date.now() + devOffset();
     setChats((c) => ({ ...c, [LEAD_GROUP]: [...(c[LEAD_GROUP] ?? []), { id: crypto.randomUUID(), from: "me" as const, text: "Lidi, mám novinku – od příštího týdne přecházím jako manažer na ČB Vltava. Moc díky za všechno, byla to s váma jízda 🙏", stamp, ms: ms0 },
@@ -27679,8 +27708,8 @@ function Game() {
   }, [clockReady, staffReady, migReady, careerReady]);
 
   /* --- Návrat na Kohinoor: manažer se vrací a prodejnu zase vede on (ne zástupkyně) --- */
-  const returnHome = () => {
-    if (!window.confirm(`Vrátit se natrvalo na ${STORE_PROFILES.kohinoor.name}? Kohinoor zase povedeš ty, Vltavu převezme ${STORE_PROFILES.vltava.dep1.full}.`)) return;
+  const returnHome = async () => {
+    if (!(await askConfirm(`Vrátit se natrvalo na ${STORE_PROFILES.kohinoor.name}? Kohinoor zase povedeš ty, Vltavu převezme ${STORE_PROFILES.vltava.dep1.full}.`))) return;
     setCareer((c) => ({ ...c, back: true, log: [...c.log, { day, text: "Návrat na ČB Kohinoor – prodejnu zase vedu já", xp: 0 }] }));
     if (STORE.id === "vltava") {
       setChats((c) => ({ ...c, [LEAD_GROUP]: [...(c[LEAD_GROUP] ?? []), { id: crypto.randomUUID(), from: "me" as const, text: `Lidi, vracím se zpátky na Kohinoor. Vltavu od teď vede ${STORE_PROFILES.vltava.dep1.full}. Díky za všechno, bylo to s vámi fajn 🙏`, stamp, ms: Date.now() + devOffset() }].slice(-400) }));
@@ -31523,7 +31552,7 @@ function Game() {
   const wagesToday = useMemo(() => dayWages(staff, day, att), [staff, day, att]);
 
   const resetAll = async () => {
-    if (!window.confirm("Opravdu smazat VŠECHNA data prodejny a začít od nuly? Tohle nejde vrátit.")) return;
+    if (!(await askConfirm("Opravdu smazat VŠECHNA data prodejny a začít od nuly? Tohle nejde vrátit."))) return;
     try {
       await storage.clearAll();
       window.location.reload();
@@ -31894,15 +31923,44 @@ function Game() {
     setOpenTask((cur) => (cur === key ? null : key));
     window.setTimeout(() => document.getElementById("task-detail")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
   };
-  const noticeBar = (
-    <div className="notice-bar">
-      <span className="notice-symbol">i</span><span>{notice}</span>
-      <button onClick={() => setNotice(START_NOTICE)}>×</button>
+  // Hláška po akci: ukáže se dole a po chvíli sama zmizí.
+  useEffect(() => {
+    if (notice === START_NOTICE) return;
+    const t = window.setTimeout(() => setNotice(START_NOTICE), 9000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+  const noticeBar = notice === START_NOTICE ? null : (
+    <div className="notice-bar" role="status">
+      <span className="notice-symbol"><Ic n="info" /></span><span>{notice}</span>
+      <button onClick={() => setNotice(START_NOTICE)} aria-label="Zavřít hlášku">×</button>
     </div>
   );
+  const goPage = (pg: string) => { if (pg === "Provoz") setOpsTab("Pokladny a fronty"); setActivePage(pg); };
+  const groupBadge = (g: NavGroup) => g.tabs.reduce((a, t) => a + navBadge(t), 0);
+  const topAlerts: Alert[] = [
+    ...rzCtx().issues.map((x) => ({ key: x.text, text: x.text, tone: x.tone, run: x.go ? () => goPage(x.go as string) : undefined })),
+    ...rz.faults.filter((x) => x.state !== "Vyřešeno").slice(0, 4).map((x) => ({ key: x.id, text: x.title, sub: x.text, tone: "bad" as const, run: () => rzOpen("Závady") })),
+    ...(rzBadge(rz, "Úkoly", day) ? [{ key: "ukoly", text: `Úkoly ke kontrole nebo po termínu: ${rzBadge(rz, "Úkoly", day)}`, tone: "warn" as const, run: () => rzOpen("Úkoly") }] : []),
+    ...(unread ? [{ key: "maily", text: `Nepřečtené e-maily: ${unread}`, tone: "info" as const, run: () => setActivePage("Komunikace") }] : []),
+    ...(bossUnread + chatUnread ? [{ key: "wa", text: `Nové zprávy na WhatsAppu: ${bossUnread + chatUnread}`, tone: "info" as const, run: () => setActivePage("WhatsApp") }] : []),
+  ];
+  const searchHits = (): Hit[] => [
+    ...NAV_GROUPS.flatMap((g) => g.tabs.map((t) => ({ group: "Stránky", label: t.label, sub: g.label, run: () => openTab(t) }))),
+    { group: "Stránky", label: "Nastavení", run: () => setActivePage("Nastavení") },
+    ...employees.map((e) => ({ group: "Zaměstnanci", label: e.name, sub: `${e.role ?? e.position ?? "bez zařazení"} · ${e.contract}`, run: () => { setJump((j) => ({ n: j.n + 1, emp: e.id })); setActivePage("Zaměstnanci"); } })),
+    ...products.filter((p) => !p.rescue).map((p) => ({ group: "Zboží", label: p.name, sub: `${p.shelf} ks na prodejně · ${p.warehouse} ks sklad`, run: () => { setJump((j) => ({ n: j.n + 1, goods: p.name })); setActivePage("Zásoby a zboží"); } })),
+    ...rz.tasks.map((t) => ({ group: "Úkoly", label: t.title, sub: t.state, run: () => rzOpen("Úkoly") })),
+    ...rz.faults.map((t) => ({ group: "Závady", label: t.title, sub: t.state, run: () => rzOpen("Závady") })),
+    ...mails.filter((m) => !m.archived).slice(0, 80).map((m) => ({ group: "E-maily", label: m.subject, sub: m.from, run: () => setActivePage("Komunikace") })),
+  ];
 
   return (
-    <main className={`app-shell store-${STORE.id}${dark ? " sms-dark" : ""}${CO_MODE ? " co-mode" : ""}`}>
+    <main className={`ds app-shell store-${STORE.id}${dark ? " sms-dark" : ""}${CO_MODE ? " co-mode" : ""}${navMini ? " is-mini" : ""}${navOpen ? " is-open" : ""}`}>
+      {/* Písmo IBM Plex Sans; když se nenačte, použije se písmo systému. */}
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" />
+      <style>{DS_CSS}</style>
+      <DesignHost />
+      {findOpen && <SearchBox hits={searchHits()} onClose={() => setFindOpen(false)} />}
       {CO_MODE && <CoModeBar name={D2.full} first={D2.first} dayPlans={dayPlans} plan={plan} setDayPlans={setDayPlans} setPlan={setPlan} lines={coLines} />}
       <style>{DARK_CSS}</style>
       <style>{MG_CSS}</style>
@@ -31939,118 +31997,48 @@ function Game() {
           </div>
         </div>
       )}
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">SM</div>
-          <div>
-            <div className="brand-name">STORE MANAGER</div>
-            <div className="brand-subtitle">SIMULATOR</div>
-          </div>
-        </div>
+      <button type="button" className="ds-scrim" aria-label="Zavřít menu" tabIndex={navOpen ? 0 : -1} onClick={() => setNavOpen(false)} />
+      <Sidebar onNav={() => setNavOpen(false)}
+        groups={[...new Set(NAV_GROUPS.map((g) => g.sec ?? ""))].map((cap) => ({ cap, items: NAV_GROUPS.filter((g) => (g.sec ?? "") === cap).map((g) => ({ key: g.label, label: g.label, icon: g.ic ?? "info", n: groupBadge(g), hot: g.label === "Technické závady", on: activeGroup.label === g.label, run: () => openTab(g.tabs[0]) })) }))}
+        foot={[{ key: "zebra", label: "Terminál Zebra", icon: "phone", href: "/terminal", n: tempMiss ? 1 : 0, hot: true, title: tempMiss ? "Chybí zápis teploty – otevřít terminál v novém okně" : "Terminál zaměstnanců – otevře se v novém okně" },
+          { key: "nast", label: "Nastavení", icon: "gear", on: activePage === "Nastavení", run: () => setActivePage("Nastavení") }]} />
 
-        <button type="button" className="store-switcher" title={career.moved ? `Přepnout na ${STORE_PROFILES[otherStore].name}` : "Tvoje prodejna"}
-          onClick={() => { if (!career.moved) { setActivePage("Kariéra"); return; } if (window.confirm(`Přepnout na prodejnu ${STORE_PROFILES[otherStore].name}? Hra se uloží a stránka se obnoví.`)) switchStore(otherStore); }}>
-          <div className="store-icon">⌂</div>
-          <div className="store-info">
-            <span>TVÁ PRODEJNA</span>
-            <strong>{MY_STORE}</strong>
-            <small>{STORE.city}{career.moved ? ` · přepnout na ${STORE_PROFILES[otherStore].name.replace(/^ČB – /, "")}` : ""}</small>
-          </div>
-          <span className="chevron">⇄</span>
-        </button>
-
-        <div className="nav-caption">HLAVNÍ MENU</div>
-        <nav className="navigation">
-          {NAV_GROUPS.map((g) => {
-            const n = g.tabs.reduce((a, t) => a + navBadge(t), 0);
-            return (
-              <button
-                key={g.label}
-                className={`nav-item ${activeGroup.label === g.label ? "active" : ""}`}
-                onClick={() => openTab(g.tabs[0])}
-              >
-                <span className="nav-icon"><NavIcon name={g.label} fallback={g.icon} /></span>
-                <span>{g.label}</span>
-                {n > 0 && <span className="nav-badge">{n}</span>}
-              </button>
-            );
-          })}
-          <div aria-hidden="true" style={{ height: 1, background: "rgba(255,255,255,.12)", margin: "8px 10px" }} />
-          <div style={{ display: "flex", gap: 4 }}>
-            <a className="nav-item" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title="Pracovní terminál zaměstnanců (Zebra TC56) – otevře se v novém okně">
-              <span className="nav-icon"><NavIcon name="Terminál" /></span>
-              <span>Zebra ↗</span>
-              {tempMiss && <span className="nav-badge" title="Chybí zápis teploty – Zebra hlásí červenou obrazovkou">⚠</span>}
-            </a>
-            <button className={`nav-item ${activePage === "Nastavení" ? "active" : ""}`} onClick={() => setActivePage("Nastavení")} style={{ whiteSpace: "nowrap", flex: "0 0 auto", width: "auto" }} title="Nastavení" aria-label="Nastavení">
-              <span className="nav-icon"><NavIcon name="Nastavení" /></span>
-            </button>
-          </div>
-        </nav>
-
-        <div className="sidebar-bottom">
-          <div className="profile">
-            <div className="avatar">MT</div>
-            <div className="profile-text">
-              <strong>Matyáš Tibitanzl</strong>
-              <span>Manažer prodejny</span>
-            </div>
-            <span className="profile-menu">•••</span>
-          </div>
-        </div>
-      </aside>
-
-      <section className="workspace">
-        <header className="topbar">
-          <div className="breadcrumb">{activeGroup.label.toUpperCase()}{activeGroup.tabs.length > 1 && activeTab ? <> <span>/</span> {activeTab.label.toUpperCase()}</> : null}</div>
-          <div className="topbar-right">
-            <div className="live-indicator"><span /> ŽIVĚ · SKUTEČNÝ ČAS</div>
-            <button className="icon-button" onClick={() => setDark(!dark)} aria-label={dark ? "Světlý režim" : "Tmavý režim"} title={dark ? "Přepnout na světlý režim" : "Přepnout na tmavý režim"}>{dark ? "☀" : "☾"}</button>
-            <button className="icon-button" onClick={() => setNotice("Nemáš žádná nová systémová upozornění.")} aria-label="Upozornění">♧</button>
-            <div className="top-date">Den {day} · {clock}</div>
-          </div>
-        </header>
+      <section className="ds-work">
+        <Topbar title={activeTab?.label ?? activePage} sub={activeGroup.tabs.length > 1 && activeTab?.label !== activeGroup.label ? activeGroup.label : activeGroup.sec ?? "Systém"} store={MY_STORE} city={STORE.city} open={hour >= OPEN_FROM && hour < closeHourOn(day) && !isClosedDay(day)}
+          storeTitle={career.moved ? `Přepnout na ${STORE_PROFILES[otherStore].name}` : "Tvoje prodejna"}
+          onStore={async () => { if (!career.moved) { setActivePage("Kariéra"); return; } if (await askConfirm(`Přepnout na prodejnu ${STORE_PROFILES[otherStore].name}? Hra se uloží a stránka se obnoví.`)) switchStore(otherStore); }}
+          date={`${weekdayOf(day)} ${dateOf(day)} · ${day}. den`} clock={clock} dark={dark} onDark={() => setDark(!dark)}
+          onMenu={() => setNavOpen((v) => !v)} onFold={() => setNavMini((v) => { try { localStorage.setItem("ui-menu", v ? "full" : "mini"); } catch { /* bez úložiště */ } return !v; })}
+          onSearch={() => setFindOpen(true)} alerts={topAlerts}
+          events={events.map((e) => ({ key: e.id, text: e.title, sub: e.text, time: e.time }))} user="Matyáš Tibitanzl" role="Manažer prodejny" photo={rzPhotos[`e:${MANAGER_ID}`]}
+          menu={[{ label: "Můj den", icon: "plan", run: () => setActivePage("Můj den") }, { label: "Kariéra", icon: "star", run: () => setActivePage("Kariéra") }, { label: "Nastavení", icon: "gear", run: () => setActivePage("Nastavení") }]} />
 
         <div className="page-content">
+              {activeGroup.tabs.length > 1 && (
+                <div role="tablist" aria-label={activeGroup.label} className="seg-tabs">
+                  {activeGroup.tabs.map((t) => {
+                    const on = activeTab === t;
+                    const n = navBadge(t);
+                    return (
+                      <button key={t.label} role="tab" aria-selected={on} onClick={() => openTab(t)} className={`seg-tab${on ? " on" : ""}`}>
+                        {t.label}
+                        {n > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{n}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
           {activePage === "Přehled" ? (
             <>
               <style>{OVR_CSS}</style>
-              <div className="welcome-row">
-                <div>
-                  <div className="eyebrow"><span className="eyebrow-line" /> TVOJE MANAŽERSKÁ KARIÉRA</div>
-                  <h1>Dobré ráno, Matyáši.</h1>
-                  <p className="page-description">Nový den, nová směna. Dostaň svou prodejnu zpátky do formy.</p>
-                </div>
-                <div className="date-card">
-                  <span>HERNÍ DATUM</span>
-                  <strong>{String(day).padStart(2, "0")}. den</strong>
-                  <small>{clock} · {weekdayOf(day)} {startDate ? dateOf(day) : ""}</small>
-                </div>
-              </div>
+              <ManagerOverview c={rzCtx()} st={rz} set={rzSet} onTab={(t) => rzOpen(t)} cash={cash} greet={hour < 9 ? "Dobré ráno" : hour < 18 ? "Dobrý den" : "Dobrý večer"} today={`${weekdayOf(day)} ${dateOf(day)}`} photos={rzPhotos}
+                shifts={activeShifts.map((sh) => ({ id: sh.id, name: sh.name, time: `${sh.start}–${sh.end}`, crew: sh.members.map((m) => ({ id: m.employeeId, name: nameOf(m.employeeId), pos: m.position, here: dutyIds.has(m.employeeId) })) }))}
+                missing={activeShifts.length ? missingText(shiftCov) : ""} nextShift={safePlan.filter((sh) => sh.members.length && toMin(sh.start) > nowMin).sort((x, y) => toMin(x.start) - toMin(y.start)).map((sh) => `${sh.name} ${sh.start}, ${sh.members.length} lidí`)[0] ?? ""}
+                sales={Array.from({ length: 14 }, (_, i) => day - 13 + i).filter((d) => d >= 1 && (d < day || prodSales[String(d)])).map((d) => ({ day: d, qty: Object.values(prodSales[String(d)] ?? {}).reduce((n, q) => n + q, 0) }))}
+                top={(() => { const m = new Map<string, number>(); for (let d = Math.max(1, day - 6); d <= day; d++) Object.entries(prodSales[String(d)] ?? {}).forEach(([id, q]) => m.set(id, (m.get(id) ?? 0) + q)); return [...m].sort((x, y) => y[1] - x[1]).slice(0, 5).map(([id, q]) => ({ name: products.find((p) => p.id === id)?.name ?? id, qty: q })); })()}
+                activity={events.map((e) => ({ id: e.id, time: e.time, title: e.title, text: e.text }))} onPerson={(id) => { setJump((j) => ({ n: j.n + 1, emp: id })); setActivePage("Zaměstnanci"); }} />
 
-              <div className="simulation-bar">
-                <div className="simulation-label">
-                  <div className="play-symbol">▶</div>
-                  <div>
-                    <strong>Skutečný čas</strong>
-                    <span>Prodejna běží podle reálných hodin. Když nejsi přihlášen(a), stojí – nic se nehromadí.</span>
-                  </div>
-                </div>
-                <div className="time-controls">
-                  <span className="live-tag"><i /> ŽIVĚ · {weekdayOf(day)} {dateOf(day)} {clock}</span>
-                </div>
-              </div>
-
-              <div className="section-heading">
-                <div>
-                  <h2>Provozní přehled</h2>
-                  <p>Klíčové ukazatele tvé prodejny za den, týden a měsíc.</p>
-                </div>
-                <span className="status-pill"><span /> PROVOZ AKTIVNÍ</span>
-              </div>
-
-              <ManagerOverview c={rzCtx()} st={rz} set={rzSet} onTab={(t) => rzOpen(t)} cash={cash} />
-
+              <div className="section-heading"><div><h2>Provoz podrobně</h2><p>Priority dne, směna, vybavení a příprava na zítřek.</p></div></div>
               {(() => {
                 const nowS = seasonOf(day);
                 const nextS = upcomingSeasons(day, 45).filter((x, i, all) => x.season.key !== nowS?.key && all.findIndex((y) => y.season.key === x.season.key) === i).slice(0, 4);
@@ -32064,7 +32052,7 @@ function Game() {
                   <section className="panel" style={{ marginBottom: 16 }}>
                     <div className="panel-heading">
                       <div>
-                        <h2>📅 Sezóna a svátky</h2>
+                        <h2>Sezóna a svátky</h2>
                         <p>Kalendář mění počet zákazníků, co se prodává, a kdy lidé chtějí volno. V náporu potřebuješ na směnách víc lidí než obvykle.</p>
                       </div>
                       <button className="text-button" onClick={() => setActivePage("Plán směn")}>Naplánovat směny ↗</button>
@@ -32124,7 +32112,7 @@ function Game() {
                   <section className="panel" style={{ marginBottom: 16 }}>
                     <div className="panel-heading">
                       <div>
-                        <h2>📱 Terminál zaměstnanců</h2>
+                        <h2>Terminál zaměstnanců</h2>
                         <p>{todayWork.length ? `Dnes ${todayWork.length} úkonů celého týmu: ${proven} doložených (sken, počet, foto) a ${todayWork.length - proven} jen odkliknutých. Podrobnosti po lidech jsou v terminálu → Výsledky.` : "Dnes zatím nikdo nic nezapsal. Všichni zaměstnanci pracují přes terminál (/terminal)."}</p>
                       </div>
                       <a className="text-button" href="/terminal" target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>Otevřít terminál ↗</a>
@@ -32168,7 +32156,7 @@ function Game() {
                     const exp = lastInv.lines.reduce((n, l) => n + l.expired * l.price, 0);
                     return (
                       <div className="crew-block" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                        <h3 style={{ margin: 0 }}>📋 Inventura {lastInv.date}</h3>
+                        <h3 style={{ margin: 0 }}>Inventura {lastInv.date}</h3>
                         <span style={{ fontSize: 13, color: net < 0 ? "#b42318" : "#067647", fontWeight: 700 }}>rozdíl {money(net)}</span>
                         {exp > 0 && <span style={{ fontSize: 13, color: "#b54708" }}>· odpis prošlého {money(exp)}</span>}
                         <button className="pln-btn primary" style={{ marginLeft: "auto" }} onClick={() => setInvReport(lastInv)}>📄 Inventurní protokol</button>
@@ -32376,32 +32364,10 @@ function Game() {
                 const c = candidates.find((x) => x.id === ivShow && x.interview?.state === "Probíhá");
                 return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} onPrint={() => printHtml(ivDocHtml(ivRecOf(c, c.interview!, "Čeká na rozhodnutí manažera")))} /> : null;
               })()}
-              {noticeBar}
               <footer className="footer"><span>STORE MANAGER SIMULATOR <i>•</i> VÝVOJOVÁ VERZE 0.3</span><span>Data zaměstnanců se ukládají v tomto prohlížeči.</span></footer>
             </>
           ) : (
             <div className="subpage">
-              <div className="page-hero">
-                <span className="page-hero-icon"><NavIcon name={activeGroup.label} fallback={activeGroup.icon} /></span>
-                <div>
-                  <div className="eyebrow"><span className="eyebrow-line" /> {MY_STORE.toUpperCase()} · SPRÁVA PRODEJNY</div>
-                  <h1>{activeGroup.label}</h1>
-                </div>
-              </div>
-              {activeGroup.tabs.length > 1 && (
-                <div role="tablist" aria-label={activeGroup.label} className="seg-tabs">
-                  {activeGroup.tabs.map((t) => {
-                    const on = activeTab === t;
-                    const n = navBadge(t);
-                    return (
-                      <button key={t.label} role="tab" aria-selected={on} onClick={() => openTab(t)} className={`seg-tab${on ? " on" : ""}`}>
-                        {t.label}
-                        {n > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{n}</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
               <p className="page-description">
                 {activePage === "Zaměstnanci"
                   ? "Spravuj svůj tým, pracovní smlouvy, docházku a měsíční mzdové náklady."
@@ -32473,7 +32439,7 @@ function Game() {
                 return c ? <InterviewModal c={c} by="ty" onDecide={(pass) => finishInterview(c.id, pass)} onClose={() => setIvShow(null)} onPrint={() => printHtml(ivDocHtml(ivRecOf(c, c.interview!, "Čeká na rozhodnutí manažera")))} /> : null;
               })()}
               {activePage === "Zaměstnanci" ? (
-                <EmployeesPage employees={employees.filter((e) => !e.guestOf)} former={former.filter((e) => !e.guestOf)} setEmployees={setEmployees} plan={safePlan} plannedIds={plannedIds} setNotice={setNotice}
+                <EmployeesPage key={`emp-${jump.n}`} openId={jump.emp} employees={employees.filter((e) => !e.guestOf)} former={former.filter((e) => !e.guestOf)} setEmployees={setEmployees} plan={safePlan} plannedIds={plannedIds} setNotice={setNotice}
                   trainings={trainings} setTrainings={setTrainings} results={results} stats={stats} stamp={stamp}
                   day={day} att={att} candidates={candidates} onOffer={offerCandidate} onReject={rejectCandidate} onAdvertise={advertise}
                   ivSlots={ivSlots} onInterview={scheduleInterview} onOpenInterview={(id) => setIvShow(id)} onPrintInterview={printInterview} nowMin={nowMin}
@@ -32523,7 +32489,7 @@ function Game() {
                   onBuildRack={buildSaleRack} onOpenMap={() => setActivePage("Obchod")} />
                 </>
               ) : activePage === "Zásoby a zboží" ? (
-                <StockPage gearUi={gearUi} ovenSlotsN={ovenSlots(equipment)} ovenList={equipment.filter((e) => e.kind === "pec")} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
+                <StockPage key={`zb-${jump.goods ? jump.n : 0}`} initQuery={jump.goods} gearUi={gearUi} ovenSlotsN={ovenSlots(equipment)} ovenList={equipment.filter((e) => e.kind === "pec")} palUi={{ pal: palState, people: palPeople, onGo: (pid, eid, tid) => startPallet(pid, eid, tid), onStore: storeAptzas, onRecount: (id, by) => recountRack(id, by), onRecountAll: (by) => recountAllRack(by), nameOf, nowMs: nowMs ?? Date.now(),
                   onRestock: (id, wid) => stockActions.restock(id, wid), workersFor, stock: stockActions, restockerOf: (id) => { const t = stockTasks.find((x) => x.productId === id); return t ? nameOf(t.employeeId) : undefined; } }} bakeMess={ops.bakeMess} onCleanBakery={cleanBakery} pecBags={ops.pecBags} order={{ draft: orderDraft, setDraft: setOrderDraft, proposals: orderProps, onTake: takeProposal, onReject: rejectProposal }} products={products} day={day} tasks={stockTasks} employees={employees} actions={stockActions} writeOffs={today.writeOffs} absHour={absHour} cash={cash} woList={writeoffs} dateOf={dateOf} clock={clock}
                   hour={hour} bakeStats={bakeStats} bakePlan={bakePlan} freshName={freshName}
                   onApplyBakePlan={() => { setBakePlan(buildBakePlan(products, bakeStats, day, bakePlan)); setNotice("Plán pečení upraven podle průměrů na všechny dny v týdnu."); }}
@@ -32574,7 +32540,7 @@ function Game() {
                   const list = products.filter(isPyro), who = safePlan.filter((s) => s.members.length && !s.inventory);
                   return (
                     <div className="panel subpage-panel" style={{ borderColor: ops.pyroBlock ? "#fda29b" : "#fedf89", background: ops.pyroBlock ? "#fff5f4" : "#fffcf5" }}>
-                      <div className="panel-heading"><div><h2>🧨 Pyrotechnika</h2><p>Závoz před Silvestrem. V regálu může být nejvýš plný regál, zbytek leží ve skladu a metr kolem něj musí být volno. Doplňovat ji smí jen jeden zakliknutý člověk na směně.</p></div></div>
+                      <div className="panel-heading"><div><h2>Pyrotechnika</h2><p>Závoz před Silvestrem. V regálu může být nejvýš plný regál, zbytek leží ve skladu a metr kolem něj musí být volno. Doplňovat ji smí jen jeden zakliknutý člověk na směně.</p></div></div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10, fontSize: 13 }}>
                         {who.map((s) => { const m = s.members.find((x) => x.pyro); return <span key={s.id} style={{ padding: "4px 10px", borderRadius: 20, fontWeight: 600, background: m ? "#e8f7ed" : "#feeceb", color: m ? "#16743a" : "#b42318" }}>{s.name}: {m ? `🧨 ${nameOf(m.employeeId)}` : "nikdo nezakliknutý"}</span>; })}
                         <button className="skip-button" onClick={() => { setActivePage("Plán směn"); setShiftView("plan"); }}>Zakliknout v Docházce</button>
@@ -32701,15 +32667,15 @@ function Game() {
                 </div>
               )}
 
-              {noticeBar}
             </div>
           )}
         </div>
       </section>
+      {noticeBar}
       {activePage !== "WhatsApp" && (
         <ChatHeads heads={headIds}
           nameOf={(id) => id === BOSS_CHAT ? BOSS_NAME : id === BRIG_GROUP ? "Brigádníci" : id === LEAD_GROUP ? "Vedení" : id === MGR_GROUP ? "Manažeři" : nameOf(id)}
-          avatarOf={(id) => id === BOSS_CHAT ? { bg: "#b45309", label: "TB" } : id === BRIG_GROUP ? { bg: "#16a34a", label: "👥" } : id === LEAD_GROUP ? { bg: "#1d4ed8", label: "★" } : id === MGR_GROUP ? { bg: "#7c3aed", label: "♛" }
+          avatarOf={(id) => id === BOSS_CHAT ? { bg: "#b45309", label: "TB" } : id === BRIG_GROUP ? { bg: "#16a34a", label: "👥" } : id === LEAD_GROUP ? { bg: "#003e85", label: "★" } : id === MGR_GROUP ? { bg: "#7c3aed", label: "♛" }
             : { bg: WA_COLORS[Math.abs([...id].reduce((n, ch) => n + ch.charCodeAt(0), 0)) % WA_COLORS.length], label: initials(nameOf(id)).toUpperCase() }}
           msgsOf={(id) => id === BOSS_CHAT
             ? bossMsgs.map((m) => ({ id: m.id, mine: m.from === "me", text: m.text, ms: m.ms }))
