@@ -8267,7 +8267,7 @@ const issueLive = (i: MailIssue, p: Product | undefined, day: number, abs: numbe
   if (tasks.some((t) => t.productId === p.id)) return { text: isBake(p) ? "Právě se peče" : "Někdo to právě doplňuje", tone: "run" };
   if (lv === "expired") return { text: `Na regálu je ${p.shelf} ks po datu spotřeby`, act: "odepsat", tone: "bad" };
   if (i.kind === "soon") {
-    if (lv === "soon") return { text: `${p.shelf} ks na regálu, trvanlivost končí ${p.expires <= day ? "dnes" : "zítra"}`, act: "zlevnit", tone: "warn" };
+    if (lv === "soon") return { text: `${p.shelf} ks na regálu, trvanlivost končí ${endText(p, day)}`, act: "zlevnit", tone: "warn" };
     return ok(p.discount ? `Zlevněno −${discPct(p)} %` : p.shelf === 0 ? "Doprodáno" : "V pořádku");
   }
   if (lv !== "out" && lv !== "low") return ok(i.kind === "expired" ? "Prošlé kusy jsou pryč, regál je v pořádku" : "Doplněno");
@@ -8492,6 +8492,18 @@ const lastOpenDay = (d: number) => { let x = d; for (let i = 0; i < 10 && isClos
 const openHoursOn = (d: number) => { const s = seasonOf(d); return s?.closed ? 0 : s?.closeAt != null ? Math.max(0, s.closeAt - OPEN_FROM + 1) : OPEN_HOURS; };
 const openDaysIn = (from: number, to: number) => { let n = 0; for (let d = from; d <= to; d++) if (!isClosedDay(d)) n++; return n; };
 const closedDaysIn = (from: number, to: number) => { const out: number[] = []; for (let d = from; d <= to; d++) if (isClosedDay(d)) out.push(d); return out; };
+/* Před zavřenými dny: co končí dřív, než se zase otevře, se po zavíračce odepíše (24. 12. → vše s datem do 26. 12.). */
+const closeHourOn = (d: number) => seasonOf(d)?.closeAt ?? OPEN_TO;
+const isHolEve = (d: number) => !isClosedDay(d) && isClosedDay(d + 1);
+const endsBeforeOpen = (p: { expires: number }, d: number) => p.expires < nextOpenDay(d + 1); // dnešek je poslední den, kdy se dá prodat
+const endsSoon = (p: { expires: number }, d: number) => p.expires < nextOpenDay(nextOpenDay(d + 1) + 1); // dnešek nebo příští otevřený den je poslední
+const endText = (p: { expires: number }, d: number) => (p.expires <= d ? "dnes" : p.expires === d + 1 && !isClosedDay(d + 1) ? "zítra" : dm(p.expires));
+// Zboží z komise (letákové akce a akční osy) má vlastní vyúčtování, to se tu neřeší.
+const holWoList = (prods: Product[], d: number) => prods.filter((p) => !p.promo && !p.osa && (fromBaker(p) ? p.shelf + p.warehouse > 0 : p.shelf > 0) && (fromBaker(p) || endsBeforeOpen(p, d)));
+const holWoQty = (p: Product) => (fromBaker(p) ? p.shelf + p.warehouse : p.shelf);
+const holWoClear = (p: Product): Product => ({ ...p, shelf: 0, ...(fromBaker(p) ? { warehouse: 0 } : {}), discount: false, discountPct: undefined, fifo: undefined });
+// Po zavíračce před svátky se nedoplňuje to, co by v regálu prošlo dřív, než se otevře (h = 1–24).
+const holNoFill = (p: Product, d: number, h: number) => (isClosedDay(d) || (isHolEve(d) && h >= closeHourOn(d))) && d + p.shelfLife < nextOpenDay(d + 1);
 // Kalendář pro akční osy (osy.tsx).
 const OSY_CAL: OsyCal = { isPromo: isPromoDay, isClosed: isClosedDay, month: (d) => (gameDate(d)?.getMonth() ?? 0) + 1, openDays: openDaysIn, hours: 14 };
 const closedText = (days: number[]) => days.map((d) => dm(d)).join(days.length === 2 ? " a " : ", ");
@@ -9164,7 +9176,7 @@ const levelOf = (p: Product, day: number): Level =>
     : p.shelf > 0 && p.expires < day ? "expired"
     : p.shelf === 0 ? "out"
     : p.shelf <= p.min ? "low"
-    : p.shelfLife <= 30 && p.expires - day <= 1 && !p.discount ? "soon"
+    : p.shelfLife <= 30 && !p.discount && endsSoon(p, day) ? "soon"
     : "ok";
 
 const worstLevel = (list: Product[], day: number): Level =>
@@ -9244,6 +9256,7 @@ function TimeBar({ startMs, durationMs, name }: { startMs: number; durationMs: n
 
 type StockActions = {
   writeOff: (id: string) => void;
+  writeOffHoliday: (ids: string[]) => void; // odpis před svátky (najednou)
   order: (id: string) => void;
   placeOrder: (lines: { id: string; qty: number }[], express: boolean) => void;
   writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
@@ -9510,6 +9523,49 @@ const WO_PERIODS: { key: WoPeriod; label: string }[] = [
 const woRange = (k: WoPeriod, day: number): [number, number] =>
   k === "today" ? [day, day] : k === "yesterday" ? [Math.max(1, day - 1), Math.max(1, day - 1)] : k === "week" ? [Math.max(1, day - 6), day] : k === "month" ? [Math.max(1, day - 29), day] : [1, day];
 
+// Odpis před svátky: ukáže se poslední otevřený den (a dokud je zavřeno), když by něco prošlo dřív, než se otevře.
+function HolidayWriteOff({ products, day, hour, onWriteOff }: { products: Product[]; day: number; hour: number; onWriteOff: (ids: string[]) => void }) {
+  const [keep, setKeep] = useState<string[]>([]);
+  if (!isClosedDay(day) && !isClosedDay(day + 1)) return null;
+  const openD = nextOpenDay(day + 1);
+  const closeH = closeHourOn(day);
+  const ready = isClosedDay(day) || hour >= closeH; // do zavíračky se to ještě může prodat
+  const list = holWoList(products, day).sort((a, b) => a.expires - b.expires || a.category.localeCompare(b.category, "cs") || a.name.localeCompare(b.name, "cs"));
+  const sel = list.filter((p) => !keep.includes(p.id));
+  const loss = sel.reduce((n, p) => n + Math.round(holWoQty(p) * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR), 0);
+  return (
+    <div className="panel subpage-panel" style={{ marginTop: 12 }}>
+      <div className="panel-heading">
+        <div>
+          <h2>🔒 Odpis před svátky</h2>
+          <p>Otevírá se zase {dm(openD)} {list.length
+            ? `Tohle zboží do té doby projde (datum do ${dm(openD - 1)}, rohlíky od pekaře vždycky).${ready ? " Odškrtni, co odepsat nechceš." : ` Odepsat to půjde po zavíračce v ${closeH}:00, do té doby to zkus prodat ve slevě.`}`
+            : "✓ Nic v regálech do té doby neprojde, máš hotovo."} Zboží v kilcce, mrazáku a na aptzasu se odepisovat nemusí, trvanlivost se mu ve hře počítá až od vyložení do regálu.</p>
+        </div>
+        {list.length > 0 && <button className="start-button" disabled={!ready || !sel.length} style={!ready || !sel.length ? { opacity: 0.5 } : undefined} onClick={() => onWriteOff(sel.map((p) => p.id))}>✕ Odepsat vybrané ({sel.length}) · {money(loss)}</button>}
+      </div>
+      {list.length > 0 && (
+        <div style={{ overflowX: "auto" }}>
+          <table className="wo-table">
+            <thead><tr><th>Odepsat</th><th>Zboží</th><th>Datum do</th><th>Kusů</th><th>Ztráta</th></tr></thead>
+            <tbody>
+              {list.map((p) => (
+                <tr key={p.id}>
+                  <td><input type="checkbox" aria-label={`Odepsat ${p.name}`} checked={!keep.includes(p.id)} onChange={() => setKeep((k) => (k.includes(p.id) ? k.filter((x) => x !== p.id) : [...k, p.id]))} /></td>
+                  <td><strong>{p.name}</strong><div style={{ fontSize: 11, color: "#98a2b3" }}>{p.category}</div></td>
+                  <td>{fromBaker(p) ? "jen dnes" : dm(p.expires)}</td>
+                  <td>{holWoQty(p)} ks</td>
+                  <td>{money(Math.round(holWoQty(p) * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Obchůzka trvanlivosti: co končí dnes / zítra, kolik se toho za plnou cenu prodá a jaká sleva stačí (bez ztráty).
 function ExpiryRound({ products, day, hour, onDiscount }: { products: Product[]; day: number; hour: number; onDiscount: (id: string, pct?: number) => void }) {
   const [open, setOpen] = useState(true);
@@ -9538,7 +9594,7 @@ function ExpiryRound({ products, day, hour, onDiscount }: { products: Product[];
               {list.map(({ p, s, cur }) => (
                 <tr key={p.id}>
                   <td><strong>{p.name}</strong><div style={{ fontSize: 11, color: "#98a2b3" }}>{p.category}</div></td>
-                  <td style={{ color: p.expires === day ? "#b42318" : "#a15c07", fontWeight: 700 }}>{p.expires === day ? "dnes" : "zítra"}</td>
+                  <td style={{ color: endsBeforeOpen(p, day) ? "#b42318" : "#a15c07", fontWeight: 700 }}>{endText(p, day)}</td>
                   <td>{p.shelf} ks</td>
                   <td>{s.expect} ks</td>
                   <td style={{ fontWeight: 700, color: s.surplus ? "#b42318" : "#16743a" }}>{s.surplus ? `${s.surplus} ks` : "–"}</td>
@@ -10765,6 +10821,9 @@ const eveningPct = (p: { price: number }) => {
 
 /* ---------- Plánované slevy: ráno a večer zlevní člověk na čerstvosti zboží, které by se nestihlo prodat ---------- */
 const TIMED_DISC = [{ h: 8, label: "Ranní" }, { h: 18, label: "Večerní" }] as const;
+// Když se zavírá dřív (Štědrý den ve 12:00), je druhé kolo 2 hodiny před zavíračkou.
+const timedRoundAt = (h: number, d: number) => TIMED_DISC.find((r) => Math.min(r.h, closeHourOn(d) - 2) === h);
+const eveningHourOn = (d: number) => Math.min(EVENING_DISCOUNT_HOUR, closeHourOn(d) - 2);
 const WO_TARGET_PCT = 2; // cíl: odpisy do 2 % tržeb (stejně počítá i Tomáš)
 // Nejvyšší sleva, při které se neprodělá: cena neklesne pod nákupní cenu + 1 Kč (u zboží do 10 Kč stačí, aby nebylo ve ztrátě).
 const safeMaxPct = (p: { price: number }) => {
@@ -10774,10 +10833,10 @@ const safeMaxPct = (p: { price: number }) => {
 };
 // Čerstvé zboží, které končí dnes nebo zítra (pečivo má vlastní večerní slevu, akce a tašky se neřeší).
 const canTimedDisc = (p: Product, day: number) =>
-  p.shelf > 0 && !p.rescue && !p.promo && !isPecivo(p) && !isBake(p) && p.shelfLife <= 30 && p.expires >= day && p.expires <= nextOpenDay(day + 1); // před svátky i to, co projde, když je zavřeno
+  p.shelf > 0 && !p.rescue && !p.promo && !isPecivo(p) && !isBake(p) && p.shelfLife <= 30 && p.expires >= day && endsSoon(p, day); // před svátky i to, co projde, když je zavřeno
 // Kolik se asi prodá do konce trvanlivosti (od hodiny h) za plnou cenu.
 const sellBeforeExpiry = (p: Product, day: number, h: number) => {
-  let hours = Math.min(openHoursOn(day), Math.max(0, OPEN_TO - Math.max(h, OPEN_FROM)));
+  let hours = Math.min(openHoursOn(day), Math.max(0, closeHourOn(day) - Math.max(h, OPEN_FROM)));
   for (let d = day + 1; d <= p.expires; d++) hours += openHoursOn(d); // zavřené dny se neprodává
   return rateOfSale(p, day) * 0.7 * hours;
 };
@@ -10787,7 +10846,7 @@ const smartDiscount = (p: Product, day: number, h: number) => {
   const expect = sellBeforeExpiry(p, day, h);
   const surplus = Math.max(0, Math.round(p.shelf - expect));
   // Maso: den před datem spotřeby vždy −20 %, v den spotřeby tolik, kolik jde bez ztráty.
-  if (p.category === "MASO") return { pct: max ? (p.expires > day ? Math.min(max, 20) : max) : 0, expect: Math.round(expect), surplus, max };
+  if (p.category === "MASO") return { pct: max ? (endsBeforeOpen(p, day) ? max : Math.min(max, 20)) : 0, expect: Math.round(expect), surplus, max };
   if (!max || surplus < 1) return { pct: 0, expect: Math.round(expect), surplus, max };
   const boost = expect > 0.1 ? p.shelf / expect : 4;
   const raw = 100 * Math.pow(Math.max(0, boost - 1) / 2.4, 1 / 0.8);
@@ -10861,7 +10920,7 @@ function BakeryPanel({ products, day, hour, woList, stats, plan, onApplyPlan, fr
   const [showAll, setShowAll] = useState(false);
   const bake = products.filter(isBake).sort((a, b) => LEVELS[levelOf(b, day)].rank - LEVELS[levelOf(a, day)].rank || a.name.localeCompare(b.name, "cs"));
   const shown = showAll ? bake : bake.slice(0, 8);
-  const dueTonight = bake.filter((p) => p.shelf > 0 && p.expires <= day && !p.discount && eveningPct(p) > 0);
+  const dueTonight = bake.filter((p) => p.shelf > 0 && endsBeforeOpen(p, day) && !p.discount && eveningPct(p) > 0);
   const hasData = bake.some((p) => bakeAverage(stats, p.id, wd, day));
   const head = { display: "grid", gap: 12, padding: "8px 10px", background: "#f8fafc", fontSize: 11, fontWeight: 700, letterSpacing: ".4px", color: "#5b6676" };
   const line = { display: "grid", gap: 12, alignItems: "center", padding: "8px 10px", borderTop: "1px solid #edf0f4", fontSize: 13 };
@@ -11175,6 +11234,7 @@ function StockPage({ gearUi, ovenSlotsN, ovenList, palUi, bakeMess, onCleanBaker
           {nearList.length > 0 && <button className="start-button" onClick={actions.restockLow}>▣ Poslat doplnit vše</button>}
         </div>
       )}
+      {view === "stock" && <HolidayWriteOff products={products} day={day} hour={hour} onWriteOff={actions.writeOffHoliday} />}
       {view === "stock" && <ExpiryRound products={products} day={day} hour={hour} onDiscount={actions.discount} />}
       {view === "incoming" && (
         <div className="panel subpage-panel">
@@ -13286,6 +13346,7 @@ type AutoSettings = {
   candidates: boolean; // chodí nové životopisy
   resignations?: boolean; // zaměstnanci můžou sami podat výpověď
   eveningDiscount?: boolean; // večerní sleva pečiva (po 19:00 zlevní člověk na čerstvosti)
+  holidayWo?: boolean; // před svátky směna sama odepíše, co projde, než se otevře
   timedDiscount?: boolean; // ranní (8:00) a večerní (18:00) slevy čerstvého zboží, které končí – bez ztráty
   chatIncoming?: boolean; // kolegové sami píšou na WhatsApp
   selfTraining: boolean; // školení si dělají sami během směn (bez posílání)
@@ -13297,7 +13358,7 @@ type AutoSettings = {
   briefing?: boolean; // po prvním přihlášení dne se otevře „Můj den“
   intensity: 1 | 2 | 3; // jak často se věci dějí
 };
-const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, eveningDiscount: true, timedDiscount: true, selfTraining: false, homeTraining: true, mapAuto: true, autoLabels: true, intensity: 2 };
+const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, eveningDiscount: true, timedDiscount: true, holidayWo: true, selfTraining: false, homeTraining: true, mapAuto: true, autoLabels: true, intensity: 2 };
 const INTENSITY_LABEL: Record<number, string> = { 1: "Klidný provoz", 2: "Běžný provoz", 3: "Hektický provoz" };
 
 const pick = <T,>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
@@ -13403,8 +13464,9 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
   });
 
   const fresh = products.filter((p) => CATEGORIES.find((c) => c.name === p.category)?.fresh);
-  const expired = products.filter((p) => levelOf(p, d) === "expired");
-  const out = products.filter((p) => levelOf(p, d) === "out");
+  const shut = isClosedDay(d); // ve svátek je zavřeno – nikdo nenakupuje, takže žádné stížnosti na regály
+  const expired = shut ? [] : products.filter((p) => levelOf(p, d) === "expired");
+  const out = shut ? [] : products.filter((p) => levelOf(p, d) === "out");
   const shiftNames = ctx.plan.map((s) => s.name);
   const mandatoryOpen = ctx.trainings.filter((tr) => tr.mandatory)
     .reduce((n, tr) => n + ctx.employees.filter((e) => !ctx.results[e.id]?.[tr.id]?.done).length, 0);
@@ -13639,6 +13701,7 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
     { key: "resignations", name: "Výpovědi zaměstnanců", text: "Zapnuto = zaměstnanci můžou sami podat výpověď – častěji po výtkách a odebraném ohodnocení, zamítnutém volnu nebo přetížení, občas i jen tak. Najdeš je v Zaměstnanci → Personální oddělení a v Prioritách dne, kde je můžeš zkusit přemluvit." },
     { key: "eveningDiscount", name: "Večerní sleva pečiva", text: "Zapnuto = v 19:00 zlevní člověk na čerstvosti pečivo, které ten den končí. Cena neklesne pod nákupní cenu + 2 Kč (u zboží do 10 Kč stačí, aby nebylo ve ztrátě). Když na směně nikdo čerstvost nemá, sleva neproběhne a dostaneš upozornění." },
     { key: "timedDiscount", name: "Ranní a večerní slevy čerstvého zboží", text: "Zapnuto = v 8:00 a v 18:00 projde člověk na čerstvosti zboží, které končí dnes nebo zítra (MOPRO, maso, ovoce a zelenina…). Zlevní jen to, co by se za plnou cenu nestihlo prodat, a jen o tolik, kolik je potřeba. Maso: den před datem spotřeby −20 %, v den spotřeby nejvíc, kolik jde bez ztráty. Cena nikdy neklesne pod nákupní cenu + 1 Kč, takže na slevě neproděláš. Čím lepší má čerstvost, tím méně toho přehlédne. Ručně to najdeš v Zásobách → Obchůzka trvanlivosti." },
+    { key: "holidayWo", name: "Odpis před svátky udělá směna", text: "Zapnuto = před dny, kdy je zavřeno (25.–26. 12., 1. 1. …), směna po zavíračce odepíše zboží, které by prošlo, než se otevře, a napíše to do skupiny Vedení. Když jsi ve hře, počká do 22:00, ať si to můžeš odepsat sám v Zboží → Zásoby. Vypnuto = odepisuješ jen ty." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
     { key: "mapAuto", name: "Úkoly na mapě Obchodu řeší lidé sami", text: "Zapnuto = když se v Obchodě objeví rozbité nebo rozlité zboží, špína, plný vak ve výkupu lahví, mokrá rohož nebo problém na samoobsluze, po pár minutách to sám vezme volný člověk ze směny (pokladní zůstávají na pokladně, kdo má pauzu, toho nikdo neruší, najednou jdou nejvýš 2 lidé). Vybitou pucku dá někdo nabíjet. Vypnuto = posíláš lidi ručně z mapy." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
@@ -17405,7 +17468,7 @@ const buildBakeDay = (products: Product[], stats: BakeStats, plan: BakePlan, d: 
     const y = stats[String(d - 1)]?.[p.id];
     if (y && y.b != null && y.b > 0) {
       if ((y.w ?? 0) >= t * 0.5 && n > 1) { n--; adj.push(`${p.name} −1 pl. (včera odpis ${y.w} ks)`); }
-      else if ((y.w ?? 0) === 0 && y.d === 0 && y.s >= y.b * 0.97) { n++; adj.push(`${p.name} +1 pl. (včera vyprodáno)`); }
+      else if (!isHolEve(d) && (y.w ?? 0) === 0 && y.d === 0 && y.s >= y.b * 0.97) { n++; adj.push(`${p.name} +1 pl. (včera vyprodáno)`); }
     }
     trays[p.id] = n;
   });
@@ -17427,7 +17490,7 @@ const bakeNeedNow = (p: Product, bd: BakeDay | undefined, h: number, d: number) 
   const done = bd.done[p.id] ?? 0;
   const due = bakeTargetBy(plan, t, h, last) - done;
   // Od 16:00 se peče jen tolik, kolik se do zavíračky reálně prodá (co je v regálu, se odečte) – ať večer nezbývá na odpis.
-  const late0 = h >= 16 ? Math.max(0, Math.ceil((rateOfSale(p, d) * Math.max(1, OPEN_TO - h) * 1.1 - p.shelf) / t) * t) : Infinity;
+  const late0 = h >= Math.min(16, bakeCloseOf(d) - 4) ? Math.max(0, Math.ceil((rateOfSale(p, d) * Math.max(1, bakeCloseOf(d) - h) * (isHolEve(d) ? 1 : 1.1) - p.shelf) / t) * t) : Infinity;
   const late = minus2 ? Math.min(late0, t) : late0; // −2: zbytek jen po málu – nejvýš jeden plech
   if (due > t * 0.25) return Math.min(late, Math.ceil(due / t) * t);
   if (lvl === "out" && h <= last && done < plan * t + t) return t; // prázdné místo (FA) ne
@@ -19602,7 +19665,7 @@ const asWriteOffs = (c: AsCtx): AsPart => {
       { t: "h", x: "Hlavní zjištění" }, { t: "ul", x: points },
       { t: "h", x: "Co udělat" }, { t: "table", head: ["Krok", "Kdo", "Kdy"], rows: steps },
       ...(risk.length ? [{ t: "h", x: "Co hrozí teď" } as AsBlock, { t: "table", head: ["Zboží", "V regálu", "Končí", "Nestihne se prodat", "Sleva teď", "Navržená sleva"], num: [1, 3, 4, 5],
-        rows: risk.slice(0, 20).map((x) => [x.p.name, `${x.p.shelf} ks`, x.p.expires === day ? "dnes" : "zítra", `~${x.s.surplus} ks`, x.now ? `${x.now} %` : "–", x.s.pct > x.now ? `${x.s.pct} %` : x.now ? "stačí" : "nejde bez ztráty"]) } as AsBlock] : []),
+        rows: risk.slice(0, 20).map((x) => [x.p.name, `${x.p.shelf} ks`, endText(x.p, day), `~${x.s.surplus} ks`, x.now ? `${x.now} %` : "–", x.s.pct > x.now ? `${x.s.pct} %` : x.now ? "stačí" : "nejde bez ztráty"]) } as AsBlock] : []),
       ...(items.length ? [{ t: "h", x: "Nejhorší položky za 30 dní" } as AsBlock, { t: "table", head: ["Zboží", "Kusů", "Ztráta", "Hlavní důvod", "Návrh"], num: [1, 2],
         rows: items.slice(0, 10).map((x) => [x.list[0].name, x.q, money(x.v), group2(x.list), advise(x.k, x.list)]) } as AsBlock] : []),
       ...(reasons.length ? [{ t: "h", x: "Důvody odpisů za 30 dní" } as AsBlock, { t: "table", head: ["Důvod", "Kusů", "Ztráta", "Podíl"], num: [1, 2, 3], rows: reasons.map((x) => [x.k, x.q, money(x.v), `${pct(x.v, all)} %`]) } as AsBlock] : []),
@@ -24239,6 +24302,20 @@ function Game() {
       addEvent("!", "red", `Odepsáno: ${p.name}`, `${p.shelf} ks prošlého zboží · ztráta ${money(loss)}`);
       setNotice(`${p.name}: prošlé zboží odepsáno. Teď ho nech doplnit ze skladu nebo objednej.`);
     },
+    // Odpis před svátky: všechno vybrané, co projde, než se zase otevře – najednou.
+    writeOffHoliday: (ids) => {
+      const list = holWoList(products, day).filter((p) => ids.includes(p.id));
+      if (!list.length) return setNotice("Není co odepsat – před svátky už nic neprojde.");
+      const set = new Set(list.map((p) => p.id));
+      const loss = list.reduce((n, p) => n + Math.round(holWoQty(p) * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR), 0);
+      const pcs = list.reduce((n, p) => n + holWoQty(p), 0);
+      setProducts((l) => l.map((p) => (set.has(p.id) ? holWoClear(p) : p)));
+      setToday((a) => ({ ...a, writeOffs: a.writeOffs + loss }));
+      const recs = list.map((p) => woRecord(p, holWoQty(p), "Prošlé", "Matyáš Tibitanzl", day, clock, "odpis před svátky – prošlo by, než se otevře"));
+      setWriteoffs((l) => [...recs, ...l].slice(0, 3000));
+      addEvent("🔒", "gold", `Odpis před svátky: ${list.length} ${czPlural(list.length, "druh", "druhy", "druhů")}`, `${pcs} ks · ztráta ${money(loss)}`);
+      setNotice(`Odepsáno ${pcs} ks (${list.length} ${czPlural(list.length, "druh", "druhy", "druhů")}), ztráta ${money(loss)}. Protokol je v Zboží → Odpisy.`);
+    },
     // Pečení dávky: jeden pekař dá do pece až 4 druhy najednou (kolik je v peci místa).
     bakeBatch: (ids, workerId) => {
       const isB = (t: StockTask) => isBake(productOf(t.productId) ?? { category: "MOPRO" });
@@ -26092,7 +26169,7 @@ function Game() {
   };
 
   const genProsle = (list: Case[]): Case | null => {
-    if (hour < 8 || hour > 19) return null;
+    if (hour < 8 || hour > 19 || isClosedDay(day)) return null;
     const p = pick(products.filter((x) => x.shelf > 0 && !x.rescue && levelOf(x, day) === "expired" && !list.some((c) => c.type === "prosle" && c.data.pid === x.id && c.day === day)));
     if (!p) return null;
     const fm = activeShifts.flatMap((s) => s.members).find((m) => m.fresh && dutyIds.has(m.employeeId));
@@ -29052,7 +29129,7 @@ function Game() {
     const news: GameEvent[] = [];
     const woNew: WriteOffRec[] = [];
     let promoSeen = cur.promoSent;
-    const nightMsgs: { to: string; text: string; ms: number; stamp: string }[] = []; // shrnutí od vedoucího noční (jen manažerovi)
+    const nightMsgs: { to: string; text: string; ms: number; stamp: string; who?: string }[] = []; // shrnutí od vedoucího noční (jen manažerovi)
     const closeDone: CloseKey[] = []; // co odpolední uklidila před předávkou (smaže se z mapy)
     const closeXp: { pts: number; text: string }[] = [];
     const scoOff: { day: number; traffic: number; att: string | null; others: string[] }[] = []; // samoobsluha v hodinách, kdy hra nebyla otevřená
@@ -29658,7 +29735,7 @@ function Game() {
         // Pečivo tu nepeče nikdo – peče se podle denního plánu pečení (viz „Pečení podle plánu“).
         const todoAway = prods
           .filter((p) => !tasks.some((x) => x.productId === p.id))
-          .filter((p) => !isBake(p) && !p.rescue)
+          .filter((p) => !isBake(p) && !p.rescue && !holNoFill(p, dh, h === 0 ? 24 : h))
           .filter((p) => (p.shelf > 0 && p.expires < d) || nearLow(p))
           .sort((a, b) => LEVELS[levelOf(b, d)].rank - LEVELS[levelOf(a, d)].rank || a.shelf / Math.max(1, a.min) - b.shelf / Math.max(1, b.min));
         let usedFill = 0;
@@ -30096,7 +30173,8 @@ function Game() {
         }
       }
       // Po zavíračce (21:00): pečivo, které dnes končí, se zabalí do tašek na zítřejší ráno; s náplní, co se kazí, se odepíše.
-      if (h === OPEN_TO && !sea?.closed && !O.pecBags?.[String(dh)]) {
+      // Před svátky se nebalí – zítra je zavřeno, tašky by nikdo nekoupil (řeší „Odpis před svátky“ níž).
+      if (h === OPEN_TO && !sea?.closed && !isClosedDay(dh + 1) && !O.pecBags?.[String(dh)]) {
         // Pečené: co dnes končí. Rohlíky od pekaře: všechno, co zbylo (i vzadu) – zítra už jsou ze včera.
         const due = prods.filter((p) => isPecivo(p) && (fromBaker(p) ? p.shelf + p.warehouse > 0 : p.shelf > 0 && p.expires <= d));
         if (due.length) {
@@ -30137,9 +30215,34 @@ function Game() {
         }
       }
 
+      // Odpis před svátky: co projde, než se zase otevře. Když manažer není ve hře, udělá to vedoucí hned po zavíračce;
+      // když ve hře je, má čas si to odepsat sám (Zboží → Zásoby) a směna vezme až zbytek od 22:00.
+      const hEnd = h === 0 ? 24 : h;
+      if (S.holidayWo !== false && isHolEve(dh) && hEnd >= closeHourOn(dh) && (away || hEnd >= 22)) {
+        const due = holWoList(prods, dh);
+        if (due.length) {
+          const inWork = duty.length ? duty.map(({ x }) => x) : planFor(dh).filter((s) => !s.inventory).flatMap((s) => s.members).filter((x) => (attendance[dh]?.[x.employeeId]?.h ?? 0) > 0);
+          const wm = inWork.find((x) => isLeadPos(x.position)) ?? inWork.find((x) => x.fresh) ?? inWork[0];
+          const we = wm ? byId.get(wm.employeeId) : undefined;
+          if (we) {
+            const at = `${pad(hEnd - 1)}:50`;
+            const pcs = due.reduce((n, p) => n + holWoQty(p), 0);
+            const loss = due.reduce((n, p) => n + Math.round(holWoQty(p) * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR), 0);
+            due.forEach((p) => woNew.push(woRecord(p, holWoQty(p), "Prošlé", we.name, dh, at, "odpis před svátky – prošlo by, než se otevře")));
+            acc = { ...acc, writeOffs: acc.writeOffs + loss };
+            const dueIds = new Set(due.map((p) => p.id));
+            prods = prods.map((p) => (dueIds.has(p.id) ? holWoClear(p) : p));
+            const openD = nextOpenDay(dh + 1);
+            ev("🔒", "gold", `Odpis před svátky: ${due.length} ${czPlural(due.length, "druh", "druhy", "druhů")}`, `${we.name} · ${pcs} ks · ztráta ${money(loss)}`, t);
+            nightMsgs.push({ to: LEAD_GROUP, who: we.id, ms: gameMs(dh, hEnd * 60 - 5), stamp: `Den ${dh} · ${at}`,
+              text: `Hele, před svátky jsme prošli regály a odepsali všechno, co by do ${dm(openD)} prošlo: ${due.length} ${czPlural(due.length, "druh", "druhy", "druhů")}, ${pcs} ks (${due.slice(0, 5).map((p) => p.name).join(", ")}${due.length > 5 ? "…" : ""}). Otvíráme ${dm(openD)}, tak ať je ráno z čeho doplnit 🎄` });
+          } else if (hEnd === 22) ev("⚠", "red", "Odpis před svátky nikdo neudělal", `${due.length} ${czPlural(due.length, "druh projde", "druhy projdou", "druhů projde")}, než se otevře – odepiš to v Zboží → Zásoby`, t);
+        }
+      }
+
       // Večerní sleva pečiva: v 19:00 zlevní člověk na čerstvosti pečivo, které dnes končí (zisk aspoň 2 Kč, levné zboží bez ztráty).
-      if (h === EVENING_DISCOUNT_HOUR && S.eveningDiscount !== false) {
-        const due = prods.filter((p) => isPecivo(p) && p.shelf > 0 && (fromBaker(p) || p.expires <= d) && !p.discount && eveningPct(p) > 0);
+      if (h === eveningHourOn(d) && S.eveningDiscount !== false && !isClosedDay(d)) {
+        const due = prods.filter((p) => isPecivo(p) && p.shelf > 0 && (fromBaker(p) || endsBeforeOpen(p, d)) && !p.discount && eveningPct(p) > 0);
         if (due.length) {
           const freshOn = duty.find(({ x }) => x.fresh);
           if (freshOn) {
@@ -30155,7 +30258,7 @@ function Game() {
       }
 
       // Ranní a večerní slevy: člověk na čerstvosti zlevní, co by se do konce trvanlivosti nestihlo prodat – nikdy pod nákupní cenu.
-      const tdRound = TIMED_DISC.find((r) => r.h === h);
+      const tdRound = timedRoundAt(h, d);
       if (tdRound && S.timedDiscount !== false && !sea?.closed) {
         const saleIds = new Set((cur.sale?.items ?? []).filter(saleLive).map((i) => i.productId));
         const cands = prods.filter((p) => canTimedDisc(p, d) && !saleIds.has(p.id)).map((p) => ({ p, s: smartDiscount(p, d, h) })).filter(({ p, s }) => s.pct > discPct(p));
@@ -30167,7 +30270,7 @@ function Game() {
             const found = cands.filter(() => Math.random() < Math.min(1, 0.5 + sk * 0.1));
             const pctOf = new Map(found.map(({ p, s }) => [p.id, s.pct]));
             prods = prods.map((p) => (pctOf.has(p.id) ? { ...p, discount: true, discountPct: pctOf.get(p.id) } : p));
-            found.forEach(({ p, s }, i) => simNew.push(simAct(fe, dh, (h - 1) * 60 + 5 + i * 2, "discount", termProof(fe), { productId: p.id, productName: p.name, qty: s.pct, reason: `${tdRound.label.toLowerCase()} sleva – končí ${p.expires === d ? "dnes" : "zítra"}, navíc ~${s.surplus} ks` })));
+            found.forEach(({ p, s }, i) => simNew.push(simAct(fe, dh, (h - 1) * 60 + 5 + i * 2, "discount", termProof(fe), { productId: p.id, productName: p.name, qty: s.pct, reason: `${tdRound.label.toLowerCase()} sleva – končí ${endText(p, d)}, navíc ~${s.surplus} ks` })));
             const missed = cands.length - found.length;
             if (found.length) ev("%", "green", `${tdRound.label} slevy: ${found.length} ${czPlural(found.length, "položka", "položky", "položek")}`,
               `${fe?.name ?? "Čerstvost"} – ${found.slice(0, 4).map(({ p, s }) => `${p.name} −${s.pct} %`).join(", ")}${found.length > 4 ? "…" : ""} · nic pod nákupní cenou${missed ? ` · ${missed} přehlédl(a)` : ""}`, t);
@@ -30178,7 +30281,7 @@ function Game() {
         }
       }
       // Špatné válcování se najde, až staré kusy vzadu projdou – jdou do odpisu a ví se, kdo doplňoval.
-      if (h === 9) {
+      if (h === 9 && !isClosedDay(d)) {
         const hid = prods.filter((p) => p.fifo && p.fifo.exp < d);
         hid.forEach((p) => {
           const q = Math.min(p.fifo!.qty, p.shelf);
@@ -30590,7 +30693,7 @@ function Game() {
           ev("!", "red", "Vyřazeno prošlé zboží", l.fix(p), t);
           return;
         }
-        const low = mine.find((x) => (levelOf(x, d) === "out" || levelOf(x, d) === "low") && x.warehouse > 0 && !tasks.some((k2) => k2.productId === x.id));
+        const low = mine.find((x) => (levelOf(x, d) === "out" || levelOf(x, d) === "low") && x.warehouse > 0 && !holNoFill(x, dh, h === 0 ? 24 : h) && !tasks.some((k2) => k2.productId === x.id));
         if (low && !tasks.some((k2) => k2.employeeId === l.id) && (!isBake(low) || hasFocus(byId.get(l.id), "Pekárna"))) {
           tasks = [...tasks, {
             id: crypto.randomUUID(), productId: low.id, employeeId: l.id, doneAt: t + 1,
@@ -30698,7 +30801,7 @@ function Game() {
           })
           .sort((a, b) => LEVELS[levelOf(b, d)].rank - LEVELS[levelOf(a, d)].rank);
         // Pečivo peče pekař podle denního plánu pečení (viz „Pečení podle plánu“), tady jen ostatní zboží.
-        const rest = todo.filter((p) => !isBake(p) && !p.rescue);
+        const rest = todo.filter((p) => !isBake(p) && !p.rescue && !holNoFill(p, dh, h === 0 ? 24 : h));
         rest.slice(0, Math.min(2, workers.length)).forEach((p, i) => {
           tasks = [...tasks, {
             id: crypto.randomUUID(), productId: p.id, employeeId: workers[i].employeeId, doneAt: t + 1,
@@ -30990,7 +31093,7 @@ function Game() {
     if (promoSeen !== cur.promoSent) setPromoSent(promoSeen.slice(-600));
     if (Object.keys(labelFix).length) setLabels((l) => ({ ...l, ...labelFix }));
     if (closeDone.length) setMapState((x) => mapCloseClean(x, closeDone));
-    if (nightMsgs.length) setChats((c) => nightMsgs.reduce((a, m) => ({ ...a, [m.to]: [...(a[m.to] ?? []), { id: crypto.randomUUID(), from: "them" as const, text: m.text, stamp: m.stamp, ms: m.ms }].slice(-300) }), c));
+    if (nightMsgs.length) setChats((c) => nightMsgs.reduce((a, m) => ({ ...a, [m.to]: [...(a[m.to] ?? []), { id: crypto.randomUUID(), from: "them" as const, text: m.text, stamp: m.stamp, ms: m.ms, ...(m.who ? { who: m.who } : {}) }].slice(-300) }), c));
     if (closeXp.length) setMgmt((o) => closeXp.reduce((a, x) => mgmtXp(a, x.pts, x.text), o));
     if (scoOff.length) setMapState((x) => scoOff.reduce((a, q) => mapScoOffline(a, q.day, q.traffic, q.att, q.others), x));
     if (haccpNew.length) setMapState((x) => haccpNew.reduce((acc2, n) => haccpAdd(acc2, n.day, n.recs), x));
