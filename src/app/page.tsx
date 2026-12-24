@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
 import { STORE, STORES as STORE_PROFILES, keyFor, isGlobalKey, isActiveStoreKey, ACTIVE_STORE_KEY, syncTakenNames, freshName as uniqueName, WOMEN, MEN, SURNAMES } from "./stores";
@@ -2040,31 +2040,169 @@ const PRINT_CSS = `
 }
 `;
 
-// Zmenšení listu na jednu stránku A4. Počítá se jednou, těsně před tiskem, na skryté kopii –
-// náhled na obrazovce se přitom vůbec nehýbe (dřív se přepočítával každou vteřinu a skákal).
-const PRINT_W = 283, PRINT_H = 194; // plocha A4 na šířku bez okrajů (mm), na výšku s malou rezervou
-const fitSheetsForPrint = (root: HTMLElement) => {
-  const max = (PRINT_H * 96) / 25.4;
-  root.querySelectorAll<HTMLElement>(".plp-sheet").forEach((sheet) => {
-    sheet.classList.remove("plp-tight"); // opakovaný tisk začíná vždycky od původního vzhledu
-    const copy = sheet.cloneNode(true) as HTMLElement;
-    copy.style.cssText = `position:absolute;left:0;top:0;visibility:hidden;width:${PRINT_W}mm;min-height:0;height:auto;margin:0;padding:0;overflow:hidden`;
-    root.appendChild(copy);
-    const inner = copy.firstElementChild as HTMLElement | null;
-    const fits = (z: number) => { inner?.style.setProperty("zoom", String(z)); return copy.offsetHeight <= max; };
-    let z = 1;
-    // Hodně lidí: údaje v řádku se dají vedle sebe místo pod sebe, ať písmo zůstane co největší.
-    if (inner && !fits(0.85)) { copy.classList.add("plp-tight"); sheet.classList.add("plp-tight"); }
-    if (inner && !fits(1)) {
-      let lo = 0.62, hi = 1; // menší písmo už se špatně čte
-      if (!fits(lo)) lo = 0.85; // tolik lidí se na stránku čitelně nevejde – pokračuje na další, mezi řádky
-      else for (let n = 0; n < 8; n++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
-      z = lo;
-    }
-    copy.remove();
-    sheet.style.setProperty("--plp-zoom", String(z));
-  });
+/* ---------- Tisk plánu směn: měsíční plán, rozpis pozic a přehled po lidech ----------
+ * Vždy A4 na šířku. Stránky se skládají předem podle skutečné výšky řádků (řádek člověka ani pozice se nerozdělí),
+ * takže každá má svoje záhlaví, hlavičku tabulky, zápatí a „strana X z Y“. Data jen čte, plán nemění. */
+const PD_CSS = `
+.pd { position: fixed; inset: 0; z-index: 9999; background: #dfe3e8; color: #17202b; font-family: "IBM Plex Sans", "Segoe UI", Arial, sans-serif; display: grid; grid-template-columns: 268px minmax(0, 1fr); --navy: #0b2f5c; --blue: #0050aa; --yel: #ffd800; --red: #b3132b; --red-l: #fdecef; --ok: #1c6b40; --ok-l: #eaf5ee; --we: #eef0f3; --hol: #fff4c2; --pos: #f3f6fa; --line: #cfd6de; --line2: #8b97a5; --mut: #55616f; }
+.pd.bw { --navy: #1c1c1c; --blue: #1c1c1c; --yel: #8a8a8a; --red: #000; --red-l: #fff; --ok: #333; --ok-l: #fff; --we: #e9e9e9; --hol: #d6d6d6; --pos: #f3f3f3; --line: #c4c4c4; --line2: #777; --mut: #444; }
+.pd *, .pd *::before, .pd *::after { box-sizing: border-box; }
+.pd h1, .pd h2, .pd p { margin: 0; color: inherit; letter-spacing: 0; }
+/* nastavení */
+.pd-set { background: #1d232b; color: #e6eaef; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; font-size: 13.5px; }
+.pd-set h2 { font-size: 16px; font-weight: 600; color: #fff; }
+.pd-set fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; min-width: 0; }
+.pd-set legend { padding: 0; margin-bottom: 6px; font-size: 12px; color: #9aa7b5; }
+.pd-set label { display: flex; gap: 9px; align-items: center; cursor: pointer; line-height: 1.3; }
+.pd-set label.f { display: grid; gap: 5px; font-size: 12px; color: #9aa7b5; }
+.pd-set input { width: 16px; height: 16px; accent-color: #4d94e0; flex-shrink: 0; margin: 0; }
+.pd-set select { font: inherit; font-size: 13.5px; color: #17202b; background: #fff; border: 0; border-radius: 7px; padding: 8px 9px; width: 100%; }
+.pd-set button { font: inherit; font-weight: 600; min-height: 40px; border-radius: 7px; border: 1px solid #4a5563; background: transparent; color: #fff; cursor: pointer; }
+.pd-set button.go { background: #0050aa; border-color: #0050aa; } .pd-set button.go:disabled { opacity: .45; cursor: default; }
+.pd-set small { color: #9aa7b5; font-size: 12px; line-height: 1.45; }
+.pd-view { overflow: auto; padding: 20px; }
+.pd-none { background: #fff; border-radius: 10px; padding: 40px; text-align: center; color: var(--mut); }
+.pd-measure { position: absolute; left: -9999px; top: 0; width: 297mm; visibility: hidden; pointer-events: none; }
+/* stránka A4 na šířku */
+.pd-page { width: 297mm; height: 209.6mm; padding: 6.5mm 9mm 5.5mm; margin: 0 auto 18px; background: #fff; position: relative; overflow: hidden; box-shadow: 0 2px 14px rgba(23,32,43,.18); font-size: 8.5pt; line-height: 1.25; display: flex; flex-direction: column; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.pd-measure .pd-page { height: auto; overflow: visible; margin: 0; }
+.pd-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 5mm; align-items: center; padding-bottom: 1.6mm; margin-bottom: 1.8mm; border-bottom: .5mm solid var(--blue); position: relative; flex-shrink: 0; }
+.pd-head::after { content: ""; position: absolute; left: 0; bottom: -.5mm; width: 21mm; height: .5mm; background: var(--yel); }
+.pd-brand { font-weight: 700; font-size: 12pt; letter-spacing: .06em; color: #fff; background: var(--blue); border-radius: 1mm; padding: 1.4mm 3mm; border-bottom: .8mm solid var(--yel); line-height: 1.1; }
+.pd-head small { display: block; font-size: 7.5pt; color: var(--mut); }
+.pd-head h1 { font-size: 13.5pt; font-weight: 700; line-height: 1.2; }
+.pd-meta { display: grid; grid-template-columns: repeat(var(--n, 4), auto); gap: 0 6mm; font-size: 8.5pt; }
+.pd-meta b { display: block; font-weight: 600; white-space: nowrap; }
+.pd-foot { display: grid; grid-template-columns: 1fr auto 1fr; gap: 5mm; margin-top: auto; padding-top: 1.4mm; border-top: .2mm solid var(--line2); font-size: 7.5pt; color: var(--mut); flex-shrink: 0; }
+.pd-foot > :last-child { text-align: right; } .pd-foot b { color: #17202b; font-weight: 600; }
+/* tabulky */
+.pd table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.pd thead { display: table-header-group; }
+.pd tr { break-inside: avoid; page-break-inside: avoid; }
+.pd th, .pd td { border: .2mm solid var(--line); padding: 0 1mm; text-align: left; vertical-align: middle; font-weight: 400; }
+.pd thead th { background: var(--navy); color: #fff; font-weight: 600; font-size: 8.5pt; text-align: center; padding: .8mm .5mm; border-color: #ffffff40; line-height: 1.15; }
+.pd thead th.l { text-align: left; padding-left: 1.6mm; }
+.pd thead th small { display: block; font-size: 7.5pt; font-weight: 400; opacity: .92; }
+.pd thead th.we { background: #48607f; } .pd.bw thead th.we { background: #555; }
+.pd thead th.hol { box-shadow: inset 0 -.8mm 0 var(--yel); }
+.pd td.we { background: var(--we); } .pd td.hol { background: var(--hol); }
+.pd tr.grp td { background: #e3e9f0; color: var(--navy); font-weight: 700; padding: 0 1.6mm; border-color: var(--line2) var(--line); }
+.pd.bw tr.grp td { background: #dcdcdc; }
+/* měsíc */
+.pd-m { font-size: var(--fs, 8.5pt); }
+.pd-m tbody tr { height: var(--rh, 4.6mm); }
+.pd-m tbody td { text-align: center; white-space: nowrap; overflow: hidden; line-height: 1.1; }
+.pd-m tbody td.who { text-align: left; font-weight: 700; padding-left: 1.6mm; text-overflow: ellipsis; }
+.pd-m tbody td.inf { text-align: left; color: var(--ink2, #3d4957); font-size: .92em; text-overflow: ellipsis; }
+.pd-m tr.grp td { text-align: left; }
+.pd-m .s1 { border-left: .5mm solid var(--navy); } .pd-m td.sum { background: #f3f6fa; font-weight: 700; } .pd-m td.sum.x { font-weight: 400; font-size: .92em; }
+.pd-m td.sum.over { color: var(--red); font-weight: 700; } .pd.bw .pd-m td.sum.over { text-decoration: underline; }
+.pd-m td.abs { font-weight: 600; font-style: italic; color: var(--mut); } .pd-m td.free { color: #a5afba; }
+.pd-m td.cov { font-size: .9em; } .pd-m td.cov.low { color: var(--red); font-weight: 700; background: var(--red-l); }
+.pd.bw .pd-m td.cov.low { text-decoration: underline; }
+.pd-c { display: inline-block; min-width: 1.65em; padding: 0 .24em; border-radius: .6mm; font-weight: 700; font-size: 1em; line-height: 1.08; text-align: center; border: .2mm solid transparent; vertical-align: middle; }
+.pd-c.R { background: #ffe88a; border-color: #d2ab00; color: #17202b; } .pd-c.M { background: #fff; border: .2mm dashed #0050aa; color: #0b2f5c; }
+.pd-c.O { background: #1b5fae; border-color: #1b5fae; color: #fff; } .pd-c.X { background: #1d232b; border-color: #1d232b; color: #fff; }
+.pd.bw .pd-c.R { background: #fff; border-color: #333; } .pd.bw .pd-c.M { border-color: #333; color: #000; } .pd.bw .pd-c.O { background: #bdbdbd; border-color: #777; color: #000; } .pd.bw .pd-c.X { background: #1c1c1c; }
+.pd-c i { font-style: normal; font-weight: 600; font-size: .74em; margin-left: .12em; }
+/* rozpis pozic */
+.pd-p td { padding: 1mm 1.2mm; vertical-align: top; }
+.pd-p tr.sec td { background: var(--navy); color: #fff; padding: 1.1mm 1.8mm; font-size: 10pt; font-weight: 700; border-color: var(--navy); }
+.pd-p tr.sec td span { font-weight: 400; font-size: 8.5pt; margin-left: 2.5mm; opacity: .95; }
+.pd-p tr.tot td { background: #e3e9f0; font-size: 8pt; padding: .8mm 1.2mm; } .pd.bw .pd-p tr.tot td { background: #e4e4e4; }
+.pd-p tr.tot td.low { background: var(--red-l); } .pd.bw .pd-p tr.tot td.low { background: #fff; outline: .4mm solid #000; outline-offset: -.4mm; }
+.pd-p tr.tot b { font-weight: 700; } .pd-p tr.tot em { display: block; font-style: normal; color: var(--red); font-weight: 600; font-size: 7.5pt; line-height: 1.2; }
+.pd-p td.pos { background: var(--pos); font-weight: 700; border-right: .4mm solid var(--line2); font-size: 9pt; overflow-wrap: anywhere; }
+.pd-p td.pos small { display: block; font-weight: 400; font-size: 7.5pt; color: var(--mut); margin-top: .3mm; }
+.pd-q { display: flex; flex-wrap: wrap; gap: 0 1.6mm; align-items: baseline; font-size: 7.5pt; color: var(--mut); margin-bottom: .6mm; white-space: nowrap; }
+.pd-q b { color: #17202b; font-weight: 700; } .pd-q .ok { color: var(--ok); font-weight: 700; margin-left: auto; } .pd-q .low { color: var(--red); font-weight: 700; margin-left: auto; }
+.pd-over { display: block; font-size: 7.5pt; font-weight: 600; color: #6b4600; border: .2mm solid #c9a227; border-radius: .6mm; padding: 0 1mm; margin-top: .6mm; } .pd.bw .pd-over { color: #000; border: .2mm dashed #555; }
+.pd-n { font-size: 8.8pt; line-height: 1.25; padding: .35mm 0; border-top: .15mm solid #e1e6ec; overflow-wrap: break-word; } .pd-q + .pd-n, .pd-n:first-child { border-top: 0; }
+.pd-n.lead { font-weight: 700; } .pd-n.out { color: var(--mut); } .pd-n.out > span { text-decoration: line-through; } .pd-n .t { white-space: nowrap; } .pd-n small { font-size: 7.5pt; font-weight: 400; color: var(--mut); } .pd-n i { font-style: normal; font-weight: 700; }
+.pd-gap { display: block; margin-top: .6mm; padding: .5mm 1mm; font-size: 8pt; font-weight: 700; color: var(--red); background: var(--red-l); border: .3mm solid var(--red); border-radius: .6mm; } .pd.bw .pd-gap { border-width: .5mm; }
+.pd-alert { flex-shrink: 0; margin-bottom: 2.2mm; padding: 1.2mm 2mm; font-size: 8.5pt; border: .25mm solid var(--red); border-left-width: 1.2mm; background: var(--red-l); border-radius: .8mm; } .pd-alert b { color: var(--red); } .pd-alert.ok { border-color: var(--ok); background: var(--ok-l); } .pd-alert.ok b { color: var(--ok); }
+.pd-p td.nil { color: #a5afba; text-align: center; vertical-align: middle; }
+/* přehled po lidech */
+.pd-w td { text-align: center; padding: .3mm 1mm; line-height: 1.2; } .pd-w td.who { text-align: left; font-weight: 700; padding-left: 1.6mm; font-size: 9pt; } .pd-w td.who small { display: block; font-weight: 400; font-size: 7.5pt; color: var(--mut); }
+.pd-w tr.grp td { text-align: left; } .pd-w td small { display: block; font-size: 7.5pt; color: var(--mut); } .pd-w td.sum { font-weight: 700; background: #f3f6fa; } .pd-w td.sum.over small { color: var(--red); font-weight: 700; }
+/* legenda a podpis */
+.pd-bot { flex-shrink: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6mm; padding: 1.6mm 0 1.4mm; align-items: end; }
+.pd-leg { display: flex; flex-wrap: wrap; gap: .6mm 3.2mm; font-size: 7.5pt; color: #2f3a46; align-items: center; } .pd-leg > span { white-space: nowrap; } .pd-leg b { font-weight: 700; } .pd-leg .sw { display: inline-block; width: 3.4mm; height: 2.6mm; border: .2mm solid var(--line2); vertical-align: -.3mm; margin-right: 1mm; }
+.pd-sign { display: grid; grid-auto-flow: column; gap: 5mm; font-size: 7.5pt; color: var(--mut); white-space: nowrap; } .pd-sign span { min-width: 25mm; border-top: .2mm solid #17202b; padding-top: .6mm; }
+@media (max-width: 860px) { .pd { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; overflow-y: auto; } .pd-set { overflow: visible; } .pd-view { overflow: visible; padding: 12px; } }
+@media print {
+  @page { size: A4 landscape; margin: 0; }
+  body > *:not(.pd) { display: none !important; }
+  html, body { height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; margin: 0 !important; }
+  .pd { position: static; display: block; background: #fff; overflow: visible; }
+  .pd-set, .pd-measure { display: none !important; }
+  .pd-view { padding: 0; overflow: visible; }
+  .pd-zoom { zoom: 1 !important; }
+  .pd-page { margin: 0; box-shadow: none; break-after: page; page-break-after: always; break-inside: avoid; page-break-inside: avoid; }
+  .pd-page:last-child { break-after: auto; page-break-after: auto; }
+}
+`;
+type PrintRow = { key: string; node: React.ReactNode };
+type PrintGroup = { key: string; head: (cont: boolean) => React.ReactNode; rows: PrintRow[] };
+type PrintDoc = {
+  key: string; kind: "m" | "p" | "w"; title: string; sub: string; period: string; ver: string; cols: React.ReactNode; head: React.ReactNode; groups: PrintGroup[];
+  legend: React.ReactNode; everyLegend?: boolean; alert?: React.ReactNode;
 };
+type PrintSheet = { doc: string; parts: { g: string; cont: boolean; rows: string[] }[]; first: boolean; last: boolean; rh?: number };
+type PrintVer = { v: number; sig: string; at: number };
+// Státní svátky ČR (zavřeno mají prodejny jen v některé z nich – to hlídá isClosedDate).
+const holidayName = (dt: Date | null): string => {
+  if (!dt) return "";
+  const n: Record<string, string> = { "1.1": "Nový rok", "1.5": "Svátek práce", "8.5": "Den vítězství", "5.7": "Cyril a Metoděj", "6.7": "Jan Hus", "28.9": "Den české státnosti", "28.10": "Vznik ČSR", "17.11": "Den boje za svobodu", "24.12": "Štědrý den", "25.12": "1. svátek vánoční", "26.12": "2. svátek vánoční" };
+  const e = daysBetween(dt, easterSunday(dt.getFullYear()));
+  return n[`${dt.getDate()}.${dt.getMonth() + 1}`] ?? (e === -2 ? "Velký pátek" : e === 1 ? "Velikonoční pondělí" : "");
+};
+const MONTH_CZ = ["leden", "únor", "březen", "duben", "květen", "červen", "červenec", "srpen", "září", "říjen", "listopad", "prosinec"];
+const PD_MIN_ROW = 3.95, PD_MAX_ROW = 6.4; // výška řádku měsíčního plánu v mm (menší už by se špatně četla)
+
+// Rozdělí dokument na stránky. h = výška hlavičky skupiny / řádku v px, avail(i, last) = místo pro řádky.
+function paginatePrint(groups: PrintGroup[], h: (key: string) => number, room: (first: boolean) => number, bottom: number, keep: boolean): Omit<PrintSheet, "doc" | "rh">[] {
+  type P = { parts: PrintSheet["parts"]; used: number };
+  const pages: P[] = [{ parts: [], used: 0 }];
+  const cur = () => pages[pages.length - 1];
+  const left = () => room(pages.length === 1) - cur().used;
+  const add = () => pages.push({ parts: [], used: 0 });
+  groups.forEach((g) => {
+    const hh = h(`h:${g.key}`), hs = g.rows.map((r) => h(r.key)), all = hh + hs.reduce((a, b) => a + b, 0);
+    // Skupina, která se nevejde celá, začne na nové stránce, když tam bude pohromadě a tady by vznikl jen kousek.
+    if (all > left() && cur().used > 0 && all <= room(false) && (keep || left() < room(false) * 0.45)) add();
+    let part: PrintSheet["parts"][number] | null = null;
+    g.rows.forEach((r, i) => {
+      // Hlavička sekce nikdy nezůstane dole sama: musí se s ní vejít aspoň dva řádky.
+      const need = part ? hs[i] : hh + hs[i] + (hs[i + 1] ?? 0);
+      if (need > left() + 0.5 && cur().used > 0) { add(); part = null; }
+      if (!part) { part = { g: g.key, cont: i > 0, rows: [] }; cur().parts.push(part); cur().used += hh; }
+      part.rows.push(r.key);
+      cur().used += hs[i];
+    });
+  });
+  // Legenda a podpis patří pod poslední tabulku – když se nevejdou, přejdou na další stránku i s posledními řádky.
+  if (cur().used + bottom > room(pages.length === 1) + 0.5) {
+    const src = cur(), dst: P = { parts: [], used: 0 };
+    let moved = 0;
+    while (src.parts.length && (src.used + bottom > room(pages.length === 1) + 0.5 || moved < 2)) {
+      const p = src.parts[src.parts.length - 1];
+      if (src.parts.length === 1 && p.rows.length <= 2) break;
+      const k = p.rows.pop() as string;
+      moved++;
+      if (dst.parts[0]?.g === p.g) dst.parts[0].rows.unshift(k); else { dst.parts.unshift({ g: p.g, cont: true, rows: [k] }); dst.used += h(`h:${p.g}`); }
+      src.used -= h(k); dst.used += h(k);
+      if (!p.rows.length || (p.rows.length === 1 && !p.cont)) {
+        const rest = p.rows.splice(0);
+        rest.reverse().forEach((x) => { dst.parts[0].rows.unshift(x); src.used -= h(x); dst.used += h(x); });
+        dst.parts[0].cont = p.cont;
+        src.parts.pop(); src.used -= h(`h:${p.g}`);
+      }
+    }
+    if (dst.parts.length) pages.push(dst);
+  }
+  return pages.filter((p) => p.parts.length).map((p, i, l) => ({ parts: p.parts, first: i === 0, last: i === l.length - 1 }));
+}
 
 function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staffOf, allEmployees, dateOf, day, onClose, lastDay, limitOf }: {
   limitOf?: (e: Employee) => ReturnType<typeof brigLimit>; // čerpání limitu DPP / DPČ (odpracováno)
@@ -2080,30 +2218,67 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
   day: number;
   onClose: () => void;
 }) {
-  const [showPeople, setShowPeople] = useState(true);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [want, setWant] = useState({ m: true, p: true, w: false });
+  const [show, setShow] = useState({ legend: true, author: true, created: true, brig: true });
+  const [bw, setBw] = useState(false);
+  const [vers, setVers] = usePersisted<Record<string, PrintVer>>("sms-plan-print-v1", {});
+  const [now, setNow] = useState(() => Date.now() + devOffset());
+  const [sheets, setSheets] = useState<PrintSheet[]>([]);
+  const [zoom, setZoom] = useState(1);
+  const [, setFonts] = useState(0);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const fit = () => { if (rootRef.current) fitSheetsForPrint(rootRef.current); };
-    const back = () => rootRef.current?.querySelectorAll(".plp-tight").forEach((x) => x.classList.remove("plp-tight")); // náhled zůstává beze změny
-    window.addEventListener("beforeprint", fit);
-    window.addEventListener("afterprint", back);
-    return () => { window.removeEventListener("beforeprint", fit); window.removeEventListener("afterprint", back); };
+    const t = window.setInterval(() => setNow(Date.now() + devOffset()), 20000);
+    document.fonts?.ready.then(() => setFonts((n) => n + 1)).catch(() => { /* bez písma se použije systémové */ });
+    const fit = () => { if (viewRef.current) setZoom(Math.max(0.28, Math.min(1.25, (viewRef.current.clientWidth - (window.innerWidth < 860 ? 24 : 44)) / ((297 * 96) / 25.4)))); };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => { window.clearInterval(t); window.removeEventListener("resize", fit); };
   }, []);
-  // Týden = rozpis po směnách a pozicích; Měsíc = rozpis po lidech na celý měsíc (řádky lidé, sloupce dny).
-  const [mode, setMode] = useState<"week" | "month">("week");
-  const monthDays = Array.from({ length: Math.max(1, Math.min(31, lastDay - start + 1)) }, (_, i) => start + i);
-  const days = mode === "month" ? monthDays : weekDays;
-  const byIdAll = new Map(allEmployees.map((e) => [e.id, e]));
-  const names: string[] = [];
-  days.forEach((d) => planOf(d).forEach((s) => { if (!names.includes(s.name)) names.push(s.name); }));
-  const shiftTime = (name: string) => {
-    const s = days.map((d) => planOf(d).find((x) => x.name === name)).find(Boolean);
-    return s ? `${s.start}–${s.end}` : "";
-  };
-  const isWeekend = (d: number) => weekdayIndex(d) >= 5;
-  const code = (name: string) => (name.toLowerCase().startsWith("ran") ? "R" : name.toLowerCase().startsWith("mezi") ? "M" : name.toLowerCase().startsWith("odp") ? "O" : "X");
-  const short = (n: string) => { const [f, ...r] = n.split(" "); return `${r.join(" ")} ${f.charAt(0)}.`; };
 
+  /* ---- období ---- */
+  // Kalendářní měsíce, na které už (nebo ještě) existuje plán. Starší plány než 14 dní hra nedrží, dál než lastDay se neplánuje.
+  const oldest = Math.max(1, day - 14);
+  const months: { key: string; name: string; from: number; to: number; note: string }[] = [];
+  for (let d = oldest; d <= lastDay; d++) {
+    const dt = gameDate(d);
+    if (!dt) break;
+    const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+    const cur = months.find((x) => x.key === key);
+    if (cur) cur.to = d; else months.push({ key, name: `${MONTH_CZ[dt.getMonth()]} ${dt.getFullYear()}`, from: d, to: d, note: "" });
+  }
+  months.forEach((x) => {
+    const a = gameDate(x.from) as Date, b = gameDate(x.to) as Date, len = new Date(b.getFullYear(), b.getMonth() + 1, 0).getDate();
+    x.note = a.getDate() > 1 ? `od ${dateOf(x.from)}` : b.getDate() < len ? `do ${dateOf(x.to)}` : "";
+  });
+  const [monthKey, setMonthKey] = useState(() => {
+    const dt = gameDate(start), k = dt ? `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}` : "";
+    const i = months.findIndex((x) => x.key === k);
+    // Od půlky měsíce se obvykle tiskne už ten další.
+    return (start === day && dt && dt.getDate() > 15 && months[i + 1] ? months[i + 1] : months[i])?.key ?? "31";
+  });
+  const rolling = { key: "31", name: "", from: start, to: Math.min(lastDay, start + 30), note: "" };
+  const month = months.find((x) => x.key === monthKey) ?? rolling;
+  const monthDays = Array.from({ length: Math.max(1, month.to - month.from + 1) }, (_, i) => month.from + i);
+  const dayNo = (d: number) => gameDate(d)?.getDate() ?? d;
+  // Půlky: dny 1–16 a 17–konec měsíce (u 31 dní od zvoleného dne prvních 16 a zbytek).
+  const half1 = month.key === "31" ? monthDays.slice(0, 16) : monthDays.filter((d) => dayNo(d) <= 16);
+  const halves = [half1, monthDays.filter((d) => !half1.includes(d))].filter((x) => x.length);
+  const longDate = (d: number) => { const dt = gameDate(d); return dt ? `${dt.getDate()}. ${dt.getMonth() + 1}. ${dt.getFullYear()}` : dateOf(d); };
+  const sd = (d: number) => dm(d); // „2. 1.“
+  const span = (l: number[]) => `${sd(l[0])} – ${longDate(l[l.length - 1])}`;
+
+  /* ---- společné pomůcky ---- */
+  const byIdAll = new Map(allEmployees.map((e) => [e.id, e]));
+  const author = byIdAll.get(MANAGER_ID)?.name ?? "Matyáš Tibitanzl";
+  const code = (name: string) => (name.toLowerCase().startsWith("ran") ? "R" : name.toLowerCase().startsWith("mezi") ? "M" : name.toLowerCase().startsWith("odp") ? "O" : "X");
+  const letter = (name: string) => (code(name) === "X" ? name.trim().charAt(0).toUpperCase() || "X" : code(name));
+  const short = (n: string) => { const [f, ...r] = n.split(" "); return `${r.join(" ")} ${f.charAt(0)}.`; };
+  const hol = (d: number) => holidayName(gameDate(d));
+  const tone = (d: number) => (hol(d) ? "hol" : weekdayIndex(d) >= 5 ? "we" : "");
+  const namesOf = (l: number[]) => { const out: string[] = []; l.forEach((d) => planOf(d).forEach((s) => { if (!out.includes(s.name)) out.push(s.name); })); return out; };
+  const shiftTime = (name: string, l: number[]) => { const s = l.map((d) => planOf(d).find((x) => x.name === name)).find((x) => x && !x.adj) ?? l.map((d) => planOf(d).find((x) => x.name === name)).find(Boolean); return s ? `${s.start}–${s.end}` : ""; };
   // Poznámka u jména: čerstvost, pokladny 2–4, zaučení, půjčený.
   const marks = (e: Employee, m: Member, d: number, row = false) => { // row = tabulka po lidech: prodejna / praxe už je u jména
     const out: string[] = [];
@@ -2120,277 +2295,344 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     if (e.external) out.push("EXT"); else if (isInternId(e.id)) out.push("praxe"); else if (e.guestOf) out.push(`⇄ ${e.guestOf.replace("Prodejna ", "")}`);
     return out.join(" ");
   };
-
-  // Lidé, kteří se v týdnu objeví (kmenoví + brigádníci + půjčení).
-  const people = allEmployees
-    // Vedení prodejny (manažer a zástupci) je v tisku vždy, i když zrovna nemá směnu.
-    .filter((e) => !e.guestOf || days.some((d) => planOf(d).some((s) => s.members.some((m) => m.employeeId === e.id))));
-  const groups: { label: string; list: Employee[] }[] = [
-    { label: "Vedení", list: people.filter((e) => !!e.role && !e.guestOf) },
-    { label: "Kmenoví zaměstnanci (HPP)", list: people.filter((e) => !e.role && !e.guestOf && !isBrigadnik(e)) },
-    { label: "Brigádníci (DPP / DPČ)", list: people.filter((e) => !e.role && !e.guestOf && isBrigadnik(e)) },
-    { label: "Půjčení z jiných prodejen", list: people.filter((e) => !!e.guestOf && !e.external && !isInternId(e.id)) },
-    { label: "Praktikanti ze školy", list: people.filter((e) => isInternId(e.id)) },
-    { label: "Externisté", list: people.filter((e) => !!e.external) },
-  ].map((g) => ({ ...g, list: [...g.list].sort((a, b) => {
+  const peopleGroups = (l: number[]) => {
+    const people = allEmployees
+      // Vedení prodejny (manažer a zástupci) je v tisku vždy, i když zrovna nemá směnu.
+      .filter((e) => !e.guestOf || l.some((d) => planOf(d).some((s) => s.members.some((m) => m.employeeId === e.id))));
+    const groups: { label: string; own: boolean; list: Employee[] }[] = [
+      { label: "Vedení", own: true, list: people.filter((e) => !!e.role && !e.guestOf) },
+      { label: "Kmenoví zaměstnanci (HPP)", own: true, list: people.filter((e) => !e.role && !e.guestOf && !isBrigadnik(e)) },
+      { label: "Brigádníci (DPP / DPČ)", own: false, list: people.filter((e) => !e.role && !e.guestOf && isBrigadnik(e)) },
+      { label: "Půjčení z jiných prodejen", own: false, list: people.filter((e) => !!e.guestOf && !e.external && !isInternId(e.id)) },
+      { label: "Praktikanti ze školy", own: false, list: people.filter((e) => isInternId(e.id)) },
+      { label: "Externisté", own: false, list: people.filter((e) => !!e.external) },
+    ];
     // Podle pozice: nejdřív funkce (manažer → zástupkyně → vedoucí → zástupci), pak pracovní pozice, nakonec příjmení.
     const ROLE_RANK: Record<string, number> = { "Manažer prodejny": 0, "Zástupce manažera": 1, "Vedoucí směny": 2, "Zástupce vedoucího": 3, "Oblastní manažer": 4 };
     const rr = (e: Employee) => (e.role ? ROLE_RANK[e.role] ?? 5 : 6);
     const pr = (e: Employee) => { const i = e.position ? positionOrder(e.position) : -1; return i < 0 ? 99 : i; };
     const sur = (n: string) => n.trim().split(" ").slice(-1)[0];
-    return rr(a) - rr(b) || pr(a) - pr(b) || sur(a.name).localeCompare(sur(b.name), "cs") || a.name.localeCompare(b.name, "cs");
-  }) })).filter((g) => g.list.length);
-  // Tisk po lidech je na dvou stránkách: 1) vedení a HPP, 2) brigádníci, půjčení a externisté. Prázdná stránka se netiskne.
-  const isOwn = (g: { label: string }) => g.label === "Vedení" || g.label.startsWith("Kmenoví");
-  const sheets = [
-    { title: "vedení a kmenoví (HPP)", own: true, groups: groups.filter(isOwn) },
-    { title: "brigádníci a půjčení", own: false, groups: groups.filter((g) => !isOwn(g)) },
-  ].filter((x) => x.groups.length);
+    return groups.map((g) => ({ ...g, list: [...g.list].sort((a, b) => rr(a) - rr(b) || pr(a) - pr(b) || sur(a.name).localeCompare(sur(b.name), "cs") || a.name.localeCompare(b.name, "cs")) })).filter((g) => g.list.length);
+  };
+  const jobOf = (e: Employee) => (e.external ? "externista" : isInternId(e.id) ? "praxe" : e.role ? `${roleAbbr(e) || e.role}${isBaker(e) ? ` · ${bakerWord(e)}` : ""}` : isBaker(e) ? bakerWord(e) : e.position ? posMeta(e.position).short : "–");
+  const loadOf = (e: Employee) => (e.external ? "EXT" : isInternId(e.id) ? "praxe" : e.contract === "HPP" && !e.guestOf ? `${uvazekOf(e)} h/týd.` : `${e.contract}${e.guestOf ? ` ⇄ ${e.guestOf.replace("Prodejna ", "")}` : ""}`);
+  const chip = (name: string, extra?: React.ReactNode) => <span className={`pd-c ${code(name)}`}>{letter(name)}{extra}</span>;
+  const roleLegend = <><span><b>MP</b> manažer prodejny</span><span><b>ZMP</b> zástupce manažera</span><span><b>VS</b> vedoucí směny</span><span><b>ZVS</b> zástupce vedoucího</span></>;
+  const dayLegend = <><span><i className="sw" style={{ background: "var(--we)" }} />víkend</span><span><i className="sw" style={{ background: "var(--hol)" }} />svátek</span></>;
+  const sigOf = (l: number[]) => { // otisk plánu: když se změní, dostane tisk další verzi
+    let h = 5381;
+    const eat = (s: string) => { for (let i = 0; i < s.length; i++) h = (Math.imul(h, 33) ^ s.charCodeAt(i)) >>> 0; };
+    l.forEach((d) => {
+      const st = new Map(staffOf(d).map((e) => [e.id, e.status]));
+      planOf(d).forEach((s) => eat(`${d}|${s.name}|${s.start}|${s.end}|${s.members.map((m) => `${m.employeeId},${m.position},${m.from ?? ""},${m.to ?? ""},${m.coversCash ? 1 : 0},${m.fresh ? 1 : 0},${d > day ? st.get(m.employeeId) ?? "" : ""}`).sort().join(";")}`));
+    });
+    return h.toString(36);
+  };
 
-  const range = `${dateOf(days[0])} – ${dateOf(days[days.length - 1])}`;
-  const Head = ({ title, pageNo }: { title: string; pageNo?: string }) => (
-    <div className="plp-head">
-      <div>
-        <h1>{title}</h1>
-        <div className="sub">Prodejna {MY_STORE} · období {range}</div>
+  const docs: PrintDoc[] = [];
+  const sigs: Record<string, string> = {};
+
+  /* ---- 1) měsíční plán směn: řádky lidé, sloupce dny ---- */
+  if (want.m) {
+    const ver = `m-${month.key === "31" ? `31-${month.from}` : month.key}`;
+    sigs[ver] = sigOf(monthDays);
+    // R/M/O… = směna, D = dovolená, Š = školení, N = nemoc, V = výpomoc, – = volno
+    const cell = (e: Employee, d: number): { t: string; ab?: boolean; sh?: Shift; m?: Member; h: number } => {
+      const st = staffOf(d).find((x) => x.id === e.id) ?? e;
+      const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
+      const m = sh?.members.find((x) => x.employeeId === e.id);
+      if (st.status === "Dovolená") return { t: "D", ab: true, h: 0 };
+      if (st.status === "Školení" && !sh) return { t: "Š", ab: true, h: 0 };
+      if (st.status === "Nemoc") return { t: "N", ab: true, h: 0 };
+      if (st.status === "Výpomoc") return { t: "V", ab: true, h: 0 };
+      if (!sh || !m) return { t: "", h: 0 };
+      if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", h: 0 };
+      return { t: letter(sh.name), sh, m, h: memberHours(sh, m) };
+    };
+    const groups = peopleGroups(monthDays), names = namesOf(monthDays);
+    const cells = new Map(groups.flatMap((g) => g.list).map((e) => [e.id, new Map(monthDays.map((d) => [d, cell(e, d)]))]));
+    const weeksM = Math.max(1, monthDays.length / 7);
+    const parts = [{ id: "own", title: "vedení a kmenoví (HPP)", list: groups.filter((g) => g.own) }, { id: "brig", title: "brigádníci a půjčení", list: groups.filter((g) => !g.own) }].filter((x) => x.list.length && (x.id === "own" || show.brig));
+    parts.forEach((pt, pi) => halves.forEach((hd, hi) => {
+      const own = pt.id === "own", k = `m-${pt.id}-${hi}`, span2 = hd.length + 6;
+      const row = (e: Employee): PrintRow => {
+        const all = monthDays.map((d) => ({ d, ...(cells.get(e.id)?.get(d) ?? { t: "", h: 0 }) }));
+        const tot = all.reduce((n, c) => n + c.h, 0);
+        const fond = e.contract === "HPP" && !e.external && !e.guestOf ? Math.round((uvazekOf(e) * monthDays.length) / 7) : null;
+        // Brigádníci: odpracováno + naplánováno v tomto rozpisu → kolik to bude vůči zákonnému limitu.
+        const lim = isBrigadnik(e) && !e.guestOf && limitOf ? limitOf(e) : null;
+        const planned = Math.round(all.reduce((n, c) => n + (c.d > day ? c.h : 0), 0)), avg = Math.round((tot / weeksM) * 10) / 10;
+        const proj = lim ? (lim.kind === "DPP" ? { v: lim.used + planned, txt: `${lim.used}+${planned} = ${lim.used + planned}/${lim.limit} h` } : { v: avg, txt: `⌀ ${String(avg).replace(".", ",")}/${lim.limit} h týdně` }) : null;
+        const pct = proj && lim ? Math.round((proj.v / lim.limit) * 100) : 0;
+        return { key: `${k}:${e.id}`, node: (
+          <tr key={e.id}>
+            <td className="who" title={e.name}>{short(e.name)}</td><td className="inf">{jobOf(e)}</td><td className="inf">{loadOf(e)}</td>
+            {hd.map((d) => {
+              const c = cells.get(e.id)?.get(d) ?? { t: "", h: 0 };
+              return <td key={d} className={`${tone(d)}${c.ab ? " abs" : c.sh ? "" : " free"}`}>{c.sh && c.m ? chip(c.sh.name, <i>{c.m.fresh ? "❦" : ""}{c.m.coversCash && c.m.position !== "Hlavní pokladní" ? "₭" : ""}{hasOwnTime(c.m) ? "*" : ""}</i>) : c.t || "–"}</td>;
+            })}
+            <td className="sum s1">{all.filter((c) => c.h > 0).length}</td><td className="sum">{Math.round(tot)}</td>
+            {own ? <td className={`sum x${fond != null && tot > fond ? " over" : ""}`}>{fond ?? "–"}</td> : <td className={`sum x${pct >= LIMIT_WARN ? " over" : ""}`}>{proj ? `${pct > 100 ? "⛔ " : pct >= LIMIT_WARN ? "⚠ " : ""}${proj.txt}` : "–"}</td>}
+          </tr>) };
+      };
+      const gs: PrintGroup[] = pt.list.map((g) => ({ key: `${k}:${g.label}`, head: (cont) => <tr className="grp" key={g.label}><td colSpan={span2}>{g.label}{cont ? " – pokračování" : ""}</td></tr>, rows: g.list.map(row) }));
+      // Obsazení směn je za všechny lidi dohromady – patří na konec poslední části.
+      if (pi === parts.length - 1) gs.push({
+        key: `${k}:cov`, head: () => <tr className="grp" key="cov"><td colSpan={span2}>Obsazení směn – všichni dohromady (přítomno / potřeba)</td></tr>,
+        rows: names.map((name) => ({ key: `${k}:cov:${name}`, node: (
+          <tr key={name}>
+            <td className="who">{name}</td><td className="inf" colSpan={2}>{shiftTime(name, monthDays)}</td>
+            {hd.map((d) => {
+              const sh = planOf(d).find((s) => s.name === name);
+              if (!sh || sh.adj?.off) return <td key={d} className={`${tone(d)} free`}>–</td>;
+              const cov = coverageOf(sh.members, staffOf(d), needsOf(sh));
+              return <td key={d} className={`${tone(d)} cov${cov.missing.length ? " low" : ""}`}>{filledTotal(cov)}/{needTotal(cov)}</td>;
+            })}
+            <td className="sum s1" colSpan={3} />
+          </tr>) })),
+      });
+      docs.push({
+        key: k, kind: "m", ver, title: `Plán směn na měsíc – ${pt.title}`, sub: `${month.name ? `${month.name.charAt(0).toUpperCase()}${month.name.slice(1)}${month.note ? ` (${month.note})` : ""} · ` : ""}dny ${sd(hd[0])} – ${sd(hd[hd.length - 1])} · součty za celé období`,
+        period: span(monthDays), everyLegend: true, groups: gs,
+        cols: <colgroup><col style={{ width: "31mm" }} /><col style={{ width: "22mm" }} /><col style={{ width: own ? "16.5mm" : "19mm" }} />{hd.map((d) => <col key={d} />)}<col style={{ width: "9.5mm" }} /><col style={{ width: "10.5mm" }} /><col style={{ width: own ? "10mm" : "36mm" }} /></colgroup>,
+        head: <tr><th className="l">Zaměstnanec</th><th className="l">Pozice</th><th className="l">Úvazek</th>{hd.map((d) => <th key={d} className={`${tone(d)}`} title={hol(d)}>{dayNo(d)}<small>{DAY_SHORT[weekdayIndex(d)]}{hol(d) ? " ✶" : ""}</small></th>)}<th className="s1">Směn<small>měsíc</small></th><th>Hodin<small>měsíc</small></th><th>{own ? "Fond" : "Limit dohody"}<small>{own ? "hodin" : "odprac. + plán"}</small></th></tr>,
+        legend: <>
+          {names.map((n) => <span key={n}>{chip(n)} {n} {shiftTime(n, monthDays)}</span>)}
+          <span><b><i>D</i></b> dovolená</span><span><b><i>Š</i></b> školení na LC</span><span><b><i>N</i></b> nemoc</span><span><b><i>V</i></b> výpomoc jinde</span><span><b>–</b> volno</span>
+          <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>*</b> vlastní čas</span>{roleLegend}<span><i className="sw" style={{ background: "var(--we)" }} />víkend</span><span><i className="sw" style={{ background: "var(--hol)" }} /><b>✶</b> svátek</span>
+          {own ? <span><b>Fond</b> úvazek × týdny (červeně = nad úvazek)</span> : <span><b>⚠</b> blízko limitu <b>⛔</b> nad limitem dohody</span>}
+        </>,
+      });
+    }));
+  }
+
+  /* ---- 2) rozpis pozic na týden ---- */
+  const dayHead = (d: number) => <th key={d} className={tone(d)}>{WEEKDAYS[weekdayIndex(d)]} {sd(d)}{hol(d) || isClosedDay(d) ? <small>{hol(d) || "svátek"}{isClosedDay(d) ? " · zavřeno" : ""}</small> : null}</th>;
+  if (want.p) {
+    const days = weekDays, ver = `p-${days[0]}`, names = namesOf(days);
+    sigs[ver] = sigOf(days);
+    const gaps: { name: string; n: number; what: Map<string, number> }[] = [];
+    const groups: PrintGroup[] = names.map((name) => {
+      const per = days.map((d) => ({ d, sh: planOf(d).find((x) => x.name === name) }));
+      const sample = (per.find((x) => x.sh && !x.sh.adj) ?? per.find((x) => x.sh))?.sh as Shift;
+      const mid = isFlexShift(sample), base = shiftTime(name, days), key = `p:${name}`;
+      const covs = new Map(per.filter((x) => x.sh).map(({ d, sh }) => [d, coverageOf((sh as Shift).members, staffOf(d), needsOf(sh as Shift))]));
+      const gap = { name, n: 0, what: new Map<string, number>() };
+      covs.forEach((c) => c.missing.forEach((x) => { gap.n += x.count; gap.what.set(x.label, (gap.what.get(x.label) ?? 0) + x.count); }));
+      if (gap.n) gaps.push(gap);
+      const posList = POSITIONS.filter((p) => per.some(({ sh }) => sh && (needOf(needsOf(sh), p.name) > 0 || sh.members.some((m) => m.position === p.name))));
+      const rows: PrintRow[] = [{ key: `${key}:tot`, node: (
+        <tr className="tot" key="tot"><td className="pos">Obsazení směny</td>{per.map(({ d, sh }) => {
+          const c = covs.get(d);
+          if (!sh || !c) return <td key={d} className="nil">–</td>;
+          if (sh.adj?.off) return <td key={d}>zrušeno – {sh.adj.why}</td>;
+          return <td key={d} className={c.missing.length ? "low" : ""}><b>{filledTotal(c)}/{needTotal(c)}</b>{`${sh.start}–${sh.end}` !== base ? ` · ${sh.start}–${sh.end}` : ""}{sh.promo ? ` · ${sh.promo}` : ""}{!c.missing.length && c.totalNeed > 0 && c.present > c.totalNeed ? ` · +${c.present - c.totalNeed} navíc` : ""}{c.missing.length ? <em>chybí {missingText(c)}</em> : null}</td>;
+        })}</tr>) }];
+      (mid ? [null] : posList).forEach((p) => {
+        const needs = per.filter((x) => x.sh && !x.sh.adj?.off).map((x) => (p ? needOf(needsOf(x.sh as Shift), p.name) : needsOf(x.sh as Shift).total)), lo = Math.min(...needs), hi = Math.max(...needs);
+        rows.push({ key: `${key}:${p?.name ?? "mid"}`, node: (
+          <tr key={p?.name ?? "mid"}>
+            <td className="pos">{p ? p.name : isMidShift(sample) ? "Na mezisměně" : "Na směně"}<small>{needs.length && hi > 0 ? `požadavek ${lo === hi ? hi : `${lo}–${hi}`}× denně` : "bez pevného počtu"}</small></td>
+            {per.map(({ d, sh }) => {
+              if (!sh || sh.adj?.off) return <td key={d} className={`nil ${tone(d)}`}>–</td>;
+              const st = new Map(staffOf(d).map((e) => [e.id, e]));
+              const list = sh.members.filter((m) => (p ? m.position === p.name : true)).sort((a, b) => positionOrder(a.position) - positionOrder(b.position));
+              const need = p ? needOf(needsOf(sh), p.name) : needsOf(sh).total;
+              const here = list.filter((m) => isPresent(st.get(m.employeeId))).length;
+              // Manažer a zástupkyně se počítají jako vedení směny (stejně jako všude ve hře).
+              const boss = p?.name === "Vedení směny" ? sh.members.filter((m) => m.position === "Manažer prodejny" && isPresent(st.get(m.employeeId))).length : 0;
+              const got = here + boss, miss = Math.max(0, need - got), over = need > 0 ? Math.max(0, got - need) : 0;
+              return (
+                <td key={d} className={tone(d)}>
+                  {(need > 0 || got > 0) && <div className="pd-q">{need > 0 && <span>Potřeba <b>{need}</b></span>}<span>Obsazeno <b>{got}</b></span>{need > 0 && (miss ? <span className="low">✕</span> : <span className="ok">✓</span>)}</div>}
+                  {list.map((m) => {
+                    const e = st.get(m.employeeId) ?? byIdAll.get(m.employeeId);
+                    if (!e) return null;
+                    const out = !isPresent(e), mk = marks(e, m, d);
+                    return (
+                      <div key={m.employeeId} className={`pd-n${out ? " out" : ""}${e.role || m.position === "Vedení směny" || m.position === "Manažer prodejny" || m.position === "Inventura vedení" ? " lead" : ""}`} title={e.name}>
+                        <span className="t">{short(e.name)}</span>{isBrigadnik(e) && !e.guestOf ? <small> (B)</small> : null}{mk && <i>{`\u00a0${mk}`}</i>}{isBaker(e, m) ? <small> – {bakerWord(e)}</small> : mid ? <small> – {posMeta(m.position).short}</small> : null}
+                        {hasOwnTime(m) ? <>{" "}<small className="t">{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</small></> : null}{out ? <small> – {e.status.toLowerCase()}</small> : null}
+                      </div>
+                    );
+                  })}
+                  {boss > 0 && <div className="pd-n"><small>+ {boss}× manažer prodejny (viz výš)</small></div>}
+                  {miss > 0 && <span className="pd-gap">☐ chybí {miss}×</span>}
+                  {over > 0 && <span className="pd-over">+{over} nad požadavek</span>}
+                </td>
+              );
+            })}
+          </tr>) });
+      });
+      return { key, rows, head: (cont) => <tr className="sec" key={name}><td colSpan={days.length + 1}>{name}<span>{base}{mid ? ` · ${needsOf(sample).total} ${needsOf(sample).total === 1 ? "člověk" : "lidé"}` : ""}{cont ? " · pokračování" : ""}</span></td></tr> };
+    });
+    const total = gaps.reduce((n, g) => n + g.n, 0);
+    docs.push({
+      key: "p", kind: "p", ver, title: "Plán směn – rozpis pozic", sub: "požadavek a skutečné obsazení po směnách", period: span(days), groups,
+      cols: <colgroup><col style={{ width: "33mm" }} />{days.map((d) => <col key={d} />)}</colgroup>,
+      head: <tr><th className="l">Pozice</th>{days.map(dayHead)}</tr>,
+      alert: total ? <div className="pd-alert"><b>Neobsazená místa v období: {total}</b> · {gaps.map((g) => `${g.name}: ${Array.from(g.what).map(([l, n]) => `${n}× ${l}`).join(", ")}`).join(" · ")}</div> : <div className="pd-alert ok"><b>✓ Všechny směny jsou obsazené podle požadavku.</b></div>,
+      legend: <>
+        <span><b>❦</b> specialista čerstvosti</span><span><b>₭</b> odbíhá na pokladny 2–4</span><span><b>◎ jméno</b> v zaučení (u koho)</span><span><b>T</b> trenér – ten den zaučuje</span><span><b>(B)</b> brigádník</span>
+        <span><b>⇄</b> půjčený z jiné prodejny</span><span>🧨 smí doplňovat pyrotechniku</span><span><b>EXT</b> externista</span><span><b>☐ chybí</b> neobsazené místo</span><span><s>přeškrtnuté</s> nepřítomen (dovolená, nemoc…)</span><span><b>tučně</b> vedení směny</span>{dayLegend}
+      </>,
+    });
+  }
+
+  /* ---- 3) přehled po lidech na týden ---- */
+  if (want.w) {
+    const days = weekDays, ver = `p-${days[0]}`;
+    sigs[ver] = sigOf(days);
+    const all = peopleGroups(days);
+    [{ id: "own", title: "vedení a kmenoví (HPP)", list: all.filter((g) => g.own) }, { id: "brig", title: "brigádníci a půjčení", list: all.filter((g) => !g.own) }].filter((x) => x.list.length && (x.id === "own" || show.brig)).forEach((pt) => {
+      const k = `w-${pt.id}`;
+      docs.push({
+        key: k, kind: "w", ver, title: `Plán směn po lidech – ${pt.title}`, sub: "kdo má kdy směnu", period: span(days),
+        cols: <colgroup><col style={{ width: "52mm" }} />{days.map((d) => <col key={d} />)}<col style={{ width: "17mm" }} /></colgroup>,
+        head: <tr><th className="l">Zaměstnanec</th>{days.map(dayHead)}<th>Hodin</th></tr>,
+        groups: pt.list.map((g) => ({ key: `${k}:${g.label}`, head: (cont) => <tr className="grp" key={g.label}><td colSpan={days.length + 2}>{g.label}{cont ? " – pokračování" : ""}</td></tr>, rows: g.list.map((e) => {
+          let hours = 0;
+          const tds = days.map((d) => {
+            const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id)), st = staffOf(d).find((x) => x.id === e.id) ?? e;
+            if (sh && isPresent(st)) {
+              const m = sh.members.find((x) => x.employeeId === e.id) as Member, mk = marks(e, m, d, true), t = memberTimes(sh, m);
+              hours += memberHours(sh, m);
+              return <td key={d} className={tone(d)}><span style={{ whiteSpace: "nowrap" }}>{chip(sh.name)} {hasOwnTime(m) ? <b>{t.start}–{t.end}</b> : `${t.start}–${t.end}`}</span><small>{isBaker(e, m) ? bakerWord(e) : posMeta(m.position).short}{mk ? ` · ${mk}` : ""}</small></td>;
+            }
+            const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
+            return <td key={d} className={tone(d)}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
+          });
+          const f = e.contract === "HPP" && !e.external && !e.guestOf ? uvazekOf(e) : null;
+          return { key: `${k}:${e.id}`, node: <tr key={e.id}><td className="who">{e.name}<small>{jobOf(e)} · {f != null ? `úvazek ${f} h` : loadOf(e)}</small></td>{tds}<td className={`sum${f != null && hours > f ? " over" : ""}`}>{hours ? `${String(Math.round(hours * 10) / 10).replace(".", ",")} h` : "–"}{f != null && <small>z {f} h</small>}</td></tr> };
+        }) })),
+        legend: <>{namesOf(days).map((n) => <span key={n}>{chip(n)} {n} {shiftTime(n, days)}</span>)}<span><b>–</b> volno</span><span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>◎ jméno</b> v zaučení</span><span><b>T</b> trenér</span>{roleLegend}{dayLegend}<span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span></>,
+      });
+    });
+  }
+
+  /* ---- verze: číslo se zvedne, když se plán od posledního tisku změnil ---- */
+  const verOf = (k: string): PrintVer => { const o = vers[k]; return o && o.sig === sigs[k] ? o : { v: (o?.v ?? 0) + 1, sig: sigs[k], at: now }; };
+  const stamp = (ms: number, time = false) => { const x = new Date(ms); return `${x.getDate()}. ${x.getMonth() + 1}. ${x.getFullYear()}${time ? ` ${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}` : ""}`; };
+  const saveVers = () => setVers((o) => { const n = { ...o }; Object.keys(sigs).forEach((k) => { n[k] = verOf(k); }); return Object.fromEntries(Object.entries(n).sort((a, b) => b[1].at - a[1].at).slice(0, 60)); });
+  const saveRef = useRef(saveVers);
+  saveRef.current = saveVers;
+  useEffect(() => {
+    const f = () => saveRef.current(); // i když se tiskne přes Ctrl+P
+    window.addEventListener("beforeprint", f);
+    return () => window.removeEventListener("beforeprint", f);
+  }, []);
+
+  /* ---- skládání stránek ---- */
+  const headOf = (x: PrintDoc) => {
+    const v = verOf(x.ver), n = 2 + (show.created ? 1 : 0) + (show.author ? 1 : 0);
+    return (
+      <div className="pd-head">
+        <div className="pd-brand">LIDL</div>
+        <div><small>Interní provozní dokumentace · prodejna {MY_STORE}</small><h1>{x.title}</h1><small>{x.sub}</small></div>
+        <div className="pd-meta" style={{ "--n": n } as React.CSSProperties}>
+          <div><small>Plánovací období</small><b>{x.period}</b></div>
+          {show.created && <div><small>Vytvořeno</small><b>{stamp(v.at)}</b></div>}
+          {show.author && <div><small>Autor plánu</small><b>{author}</b></div>}
+          <div><small>Verze</small><b>{v.v}</b></div>
+        </div>
       </div>
-      <div className="right"><b>{range}{pageNo ? ` · strana ${pageNo}` : ""}</b>Vytištěno {dateOf(day)} · manažer Matyáš Tibitanzl</div>
-    </div>
+    );
+  };
+  const footOf = (x: PrintDoc, i: number, n: number) => (
+    <div className="pd-foot"><span>Vytištěno {stamp(now, true)}{show.author ? <> · manažer <b>{author}</b></> : null}</span><span>Interní dokument – jen pro potřeby prodejny · Store Manager Simulator</span><span>Verze {verOf(x.ver).v} · strana <b>{i}</b> z <b>{n}</b></span></div>
   );
+  const botOf = (x: PrintDoc) => (
+    <div className="pd-bot"><div className="pd-leg">{show.legend ? x.legend : null}</div><div className="pd-sign"><span>{show.author ? `Schválil: ${author}` : "Schválil"}{x.kind === "m" ? " · datum a podpis" : ""}</span>{x.kind !== "m" && <span>Vyvěšeno dne</span>}</div></div>
+  );
+  const cls = (x: PrintDoc) => `pd-${x.kind}`;
+  useLayoutEffect(() => {
+    const root = measureRef.current;
+    if (!root) return;
+    const mm = 96 / 25.4, inner = (209.6 - 12) * mm, out: PrintSheet[] = [];
+    docs.forEach((x) => {
+      const el = Array.from(root.children).find((c) => (c as HTMLElement).dataset.doc === x.key) as HTMLElement | undefined;
+      if (!el) return;
+      const H = (sel: string) => { const n = el.querySelector<HTMLElement>(sel); if (!n) return 0; const s = getComputedStyle(n); return n.getBoundingClientRect().height + parseFloat(s.marginTop || "0") * (sel === ".pd-foot" ? 0 : 1) + parseFloat(s.marginBottom || "0"); };
+      const fixed = H(".pd-head") + H(".pd-foot") + H("thead") + 3, bottom = H(".pd-bot"), alert = H(".pd-alert");
+      const hs = new Map<string, number>();
+      const trs = Array.from(el.querySelectorAll<HTMLElement>("tbody > tr"));
+      let i = 0;
+      x.groups.forEach((g) => { hs.set(`h:${g.key}`, trs[i++]?.getBoundingClientRect().height ?? 0); g.rows.forEach((r) => hs.set(r.key, trs[i++]?.getBoundingClientRect().height ?? 0)); });
+      const room = (first: boolean) => inner - fixed - (first ? alert : 0) - (x.everyLegend ? bottom : 0);
+      let rh: number | undefined;
+      let pages: ReturnType<typeof paginatePrint> = [];
+      if (x.kind === "m") {
+        // Měsíc: řádky jsou stejně vysoké. Když se na stránku vejdou, roztáhnou se co nejvíc; jinak se dělí po skupinách.
+        const n = x.groups.reduce((a, g) => a + 1 + g.rows.length, 0), fit = room(true) / mm / n;
+        rh = fit >= PD_MIN_ROW ? Math.min(PD_MAX_ROW, Math.floor(fit * 100) / 100) : 4.6;
+        const px = rh * mm;
+        pages = paginatePrint(x.groups, () => px, room, 0, true);
+      } else pages = paginatePrint(x.groups, (k) => hs.get(k) ?? 0, room, bottom, x.kind === "w");
+      // Když je měsíc na víc stránek, každá využije svoje místo (míň lidí = vyšší řádky).
+      pages.forEach((p) => out.push({ ...p, doc: x.key, rh: rh && pages.length > 1 ? Math.min(PD_MAX_ROW, Math.floor((room(true) / mm / p.parts.reduce((a, q) => a + 1 + q.rows.length, 0)) * 100) / 100) : rh }));
+    });
+    setSheets((old) => (JSON.stringify(old) === JSON.stringify(out) ? old : out));
+  });
+  const tableOf = (x: PrintDoc, parts: PrintSheet["parts"]) => (
+    <table className={cls(x)}>{x.cols}<thead>{x.head}</thead><tbody>{parts.flatMap((p) => { const g = x.groups.find((y) => y.key === p.g); return g ? [<Fragment key={`${p.g}-h`}>{g.head(p.cont)}</Fragment>, ...g.rows.filter((r) => p.rows.includes(r.key)).map((r) => <Fragment key={r.key}>{r.node}</Fragment>)] : []; })}</tbody></table>
+  );
+  const pages = sheets.map((s) => ({ s, x: docs.find((d) => d.key === s.doc) })).filter((p): p is { s: PrintSheet; x: PrintDoc } => !!p.x);
 
   if (typeof document === "undefined") return null;
+  const tick = (label: string, on: boolean, set: (v: boolean) => void) => <label><input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />{label}</label>;
   return createPortal(
-    <div className="plp" ref={rootRef}>
-      <style>{PRINT_CSS}</style>
-      <div className="plp-toolbar">
-        <strong>🖨 Tisk plánu směn <small style={{ fontWeight: 400, color: "#12b76a" }} title="Změny z této i jiných otevřených karet se propisují hned">● živě</small></strong>
-        <label>Od dne
-          <select value={start} onChange={(e) => setStart(Number(e.target.value))}>
+    <div className={`pd${bw ? " bw" : ""}`} role="dialog" aria-label="Tisk plánu směn">
+      <style>{PD_CSS}</style>
+      <div className="pd-set">
+        <h2>Tisk plánu směn</h2>
+        <fieldset><legend>Co vytisknout</legend>
+          {tick("Měsíční plán směn", want.m, (v) => setWant((w) => ({ ...w, m: v })))}
+          {tick("Rozpis pozic (týden)", want.p, (v) => setWant((w) => ({ ...w, p: v })))}
+          {tick("Přehled po lidech (týden)", want.w, (v) => setWant((w) => ({ ...w, w: v })))}
+        </fieldset>
+        <fieldset><legend>Období</legend>
+          {want.m && <label className="f">Měsíční plán<select value={month.key} onChange={(e) => setMonthKey(e.target.value)}>
+            {months.map((x) => <option key={x.key} value={x.key}>{x.name}{x.note ? ` (${x.note})` : ""}</option>)}
+            <option value="31">31 dní od {dateOf(start)}</option>
+          </select></label>}
+          {(want.p || want.w || month.key === "31") && <label className="f">Týden od<select value={start} onChange={(e) => setStart(Number(e.target.value))}>
             {startOptions.map((d) => <option key={d} value={d}>{DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{d === day ? " (dnes)" : ""}</option>)}
-          </select>
-        </label>
-        <label>Rozsah
-          <select value={mode} onChange={(e) => setMode(e.target.value as "week" | "month")}>
-            <option value="week">Týden (7 dní)</option>
-            <option value="month">Měsíc ({monthDays.length} dní)</option>
-          </select>
-        </label>
-        {mode === "week" && <label><input type="checkbox" checked={showPeople} onChange={(e) => setShowPeople(e.target.checked)} /> i přehled po lidech (HPP a brigádníci zvlášť)</label>}
-        <button className="go" onClick={() => window.print()}>Tisknout</button>
-        <button onClick={onClose}>Zavřít</button>
-      </div>
-
-      {mode === "month" && (() => {
-        // Měsíční rozpis: kdo kdy jde na jakou směnu (R/M/O… = směna, D = dovolená, N = nemoc, V = výpomoc, prázdné = volno).
-        const cell = (e: Employee, d: number) => {
-          const st = staffOf(d).find((x) => x.id === e.id) ?? e;
-          const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
-          const m = sh?.members.find((x) => x.employeeId === e.id);
-          if (st.status === "Dovolená") return { t: "D", cls: "off", h: 0 };
-          if (st.status === "Školení" && !sh) return { t: "Š", cls: "off", h: 0 };
-          if (st.status === "Nemoc") return { t: "N", cls: "off", h: 0 };
-          if (st.status === "Výpomoc") return { t: "V", cls: "off", h: 0 };
-          if (!sh || !m) return { t: "", cls: "", h: 0 };
-          if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", cls: "", h: 0 };
-          const c = code(sh.name);
-          return { t: `${c === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : c}${m.fresh ? "❦" : ""}${m.coversCash && m.position !== "Hlavní pokladní" ? "₭" : ""}`, cls: `code ${c}`, h: memberHours(sh, m), own: hasOwnTime(m) ? `${memberTimes(sh, m).start}–${memberTimes(sh, m).end}` : "" };
-        };
-        const shiftNames: string[] = [];
-        monthDays.forEach((d) => planOf(d).forEach((s) => { if (!shiftNames.includes(s.name)) shiftNames.push(s.name); }));
-        return sheets.map((pg, pi) => (
-          <div className="plp-sheet" key={pg.title}><div className="plp-in">
-            <Head title={`Plán směn na měsíc – ${pg.title}`} pageNo={sheets.length > 1 ? `${pi + 1}/${sheets.length}` : undefined} />
-            <table className="ppl month">
-              <thead>
-                <tr>
-                  <th style={{ width: "44mm" }}>Zaměstnanec</th>
-                  {monthDays.map((d) => <th key={d} className={isWeekend(d) ? "we" : ""}>{dateOf(d).split(".")[0]}<small>{DAY_SHORT[weekdayIndex(d)]}</small></th>)}
-                  <th style={{ width: "9mm" }}>Směn</th>
-                  <th style={{ width: "10mm" }}>Hodin</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pg.groups.map((g) => (
-                  <Fragment key={g.label}>
-                    <tr className="group"><td colSpan={monthDays.length + 3}>{g.label}</td></tr>
-                    {g.list.map((e) => {
-                      const cells = monthDays.map((d) => cell(e, d));
-                      // Brigádníci: odpracováno + naplánováno v tomto rozpisu → kolik to bude vůči zákonnému limitu.
-                      const lim = isBrigadnik(e) && !e.guestOf && limitOf ? limitOf(e) : null;
-                      const planned = Math.round(cells.reduce((n, c, i) => n + (monthDays[i] > day ? c.h : 0), 0));
-                      const weeksM = Math.max(1, monthDays.length / 7);
-                      const proj = lim ? (lim.kind === "DPP" ? { v: lim.used + planned, max: lim.limit, txt: `${lim.used}+${planned} = ${lim.used + planned}/${lim.limit} h` } : { v: Math.round((cells.reduce((n, c) => n + c.h, 0) / weeksM) * 10) / 10, max: lim.limit, txt: `⌀ ${Math.round((cells.reduce((n, c) => n + c.h, 0) / weeksM) * 10) / 10}/${lim.limit} h týdně` }) : null;
-                      const projPct = proj ? Math.round((proj.v / proj.max) * 100) : 0;
-                      return (
-                        <tr key={e.id}>
-                          <td className="who">{short(e.name)}<small>{isInternId(e.id) ? "praxe" : isBrigadnik(e) ? e.contract : e.role ? roleAbbr(e) : "HPP"}{e.guestOf && !e.external && !isInternId(e.id) ? ` · ${e.guestOf.replace("Prodejna ", "")}` : ""}{e.contract === "HPP" && !e.external && !e.guestOf ? `${e.role && !roleAbbr(e) ? "" : " · "}${uvazekOf(e)} h/týd.` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small>
-                            {proj && <small style={{ display: "block", fontWeight: projPct >= LIMIT_WARN ? 700 : 400, color: projPct > 100 ? "#b42318" : projPct >= LIMIT_WARN ? "#b54708" : "#667085" }}>{projPct > 100 ? "⛔ " : projPct >= LIMIT_WARN ? "⚠ " : ""}{proj.txt}</small>}
-                          </td>
-                          {cells.map((c, i) => <td key={i} className={`${c.cls === "off" ? "off" : ""} ${isWeekend(monthDays[i]) ? "wkd" : ""}`}>{c.t && c.cls !== "off" ? <span className={c.cls} title={"own" in c && c.own ? `Vlastní čas ${c.own}` : undefined}>{c.t}{"own" in c && c.own ? "*" : ""}</span> : c.t}</td>)}
-                          <td className="sum">{cells.filter((c) => c.h > 0).length}</td>
-                          <td className="sum">{Math.round(cells.reduce((n, c) => n + c.h, 0))}{e.contract === "HPP" && !e.external && !e.guestOf && (() => { const fond = Math.round(uvazekOf(e) * monthDays.length / 7); const tot = cells.reduce((n, c) => n + c.h, 0); return <small style={{ display: "block", fontSize: 7, color: tot > fond ? "#b42318" : "#6b7280", fontWeight: tot > fond ? 700 : 400 }}>z {fond}</small>; })()}</td>
-                        </tr>
-                      );
-                    })}
-                  </Fragment>
-                ))}
-                {pi === 0 && <tr className="group"><td colSpan={monthDays.length + 3}>Obsazení směn – všichni dohromady (přítomno / potřeba)</td></tr>}
-                {pi === 0 && shiftNames.map((name) => (
-                  <tr key={name}>
-                    <td className="who">{name}<small>{shiftTime(name)}</small></td>
-                    {monthDays.map((d) => {
-                      const sh = planOf(d).find((s) => s.name === name);
-                      if (!sh) return <td key={d} className="off">–</td>;
-                      const cov = coverageOf(sh.members, staffOf(d), needsOf(sh));
-                      const need = needTotal(cov);
-                      const ok = !cov.missing.length;
-                      return <td key={d} style={{ fontSize: 8, fontWeight: 700, color: ok ? "#374151" : "#b91c1c" }}>{filledTotal(cov)}/{need}</td>;
-                    })}
-                    <td colSpan={2} />
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="legend">
-              {shiftNames.map((n) => <span key={n}><span className={`code ${code(n)}`}>{code(n) === "X" ? n.trim().charAt(0).toUpperCase() : code(n)}</span> {n} {shiftTime(n)}</span>)}
-              <span><b>D</b> dovolená</span><span><b>Š</b> školení na LC</span><span><b>N</b> nemoc</span><span><b>V</b> výpomoc jinde</span><span>prázdné = volno</span>
-              <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>*</b> vlastní čas</span><span><b>MP</b> manažer prodejny · <b>ZMP</b> zástupce manažera · <b>VS</b> vedoucí směny · <b>ZVS</b> zástupce vedoucího</span><span><b>z …</b> u hodin = fond podle úvazku (úvazek × týdny v měsíci), červeně = nad úvazek</span>
-            </div>
-            <div className="sign"><div>Vypracoval: Matyáš Tibitanzl, manažer prodejny</div><div>Datum</div><div>Podpis</div></div>
-          </div></div>
-        ));
-      })()}
-      {mode === "week" && (
-        <>
-      {/* Strana 1: rozpis po směnách a pozicích */}
-      <div className="plp-sheet"><div className="plp-in">
-        <Head title="Plán směn – rozpis pozic" />
-        <table>
-          <thead>
-            <tr>
-              <th style={{ width: "30mm" }}>Pozice</th>
-              {days.map((d) => <th key={d} className={isWeekend(d) ? "we" : ""}>{WEEKDAYS[weekdayIndex(d)]}<small>{dateOf(d)}{d === day ? " · dnes" : ""}</small></th>)}
-            </tr>
-          </thead>
-          <tbody>
-            {names.map((name) => {
-              const sample = days.map((d) => planOf(d).find((x) => x.name === name)).find(Boolean) as Shift;
-              const mid = isFlexShift(sample);
-              const midLabel = isMidShift(sample) ? "Na mezisměně" : "Na směně";
-              const posList = POSITIONS.filter((p) => days.some((d) => {
-                const sh = planOf(d).find((x) => x.name === name);
-                return sh && (needOf(needsOf(sh), p.name) > 0 || sh.members.some((m) => m.position === p.name));
-              }));
-              const rows = mid ? [null] : posList;
-              return [
-                <tr key={`${name}-h`} className="shiftrow"><td colSpan={days.length + 1}>{name}<span>{shiftTime(name)}{mid ? ` · ${needsOf(sample).total} ${needsOf(sample).total === 1 ? "člověk" : "lidé"}` : ""}</span></td></tr>,
-                ...rows.map((p) => (
-                  <tr key={`${name}-${p?.name ?? "mid"}`}>
-                    <td className="pos">{p ? p.name : midLabel}{p && needOf(needsOf(sample), p.name) > 0 && <small>potřeba {needOf(needsOf(sample), p.name)}×</small>}</td>
-                    {days.map((d) => {
-                      const sh = planOf(d).find((x) => x.name === name);
-                      if (!sh) return <td key={d} />;
-                      const st = new Map(staffOf(d).map((e) => [e.id, e]));
-                      const list = sh.members.filter((m) => (p ? m.position === p.name : true))
-                        .sort((a, b) => positionOrder(a.position) - positionOrder(b.position));
-                      const need = p ? needOf(needsOf(sh), p.name) : needsOf(sh).total;
-                      const present = list.filter((m) => isPresent(st.get(m.employeeId))).length;
-                      return (
-                        <td key={d} className={d === day ? "today" : ""}>
-                          {need > 0 && <span className={`cnt ${present < need ? "low" : ""}`}>{present}/{need}</span>}
-                          {list.map((m) => {
-                            const e = st.get(m.employeeId) ?? byIdAll.get(m.employeeId);
-                            if (!e) return null;
-                            const out = !isPresent(e);
-                            const mk = marks(e, m, d);
-                            return (
-                              <span key={m.employeeId} className={`nm ${out ? "out" : ""}`} title={e.name}>
-                                {short(e.name)}{isBrigadnik(e) && !e.guestOf ? " (B)" : ""}{isBaker(e, m) ? ` – ${bakerWord(e)}` : mid ? ` – ${posMeta(m.position).short}` : ""}{hasOwnTime(m) ? ` ${m.from ?? ""}–${m.to ?? ""}` : ""}
-                                {mk && <i> {mk}</i>}{out ? ` – ${e.status.toLowerCase()}` : ""}
-                              </span>
-                            );
-                          })}
-                          {Array.from({ length: Math.max(0, need - present) }, (_, i) => <span key={`g${i}`} className="gap">chybí</span>)}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                )),
-              ];
-            })}
-          </tbody>
-        </table>
-        <div className="legend">
-          <span><b>❦</b> specialista čerstvosti</span>
-          <span><b>₭</b> odbíhá na pokladny 2–4</span>
-          <span><b>◎ jméno</b> v zaučení (u koho)</span>
-          <span><b>T</b> trenér – ten den zaučuje</span>
-          <span><b>(B)</b> brigádník</span>
-          <span><b>⇄</b> půjčený z jiné prodejny</span>
-          <span>🧨 smí doplňovat pyrotechniku</span>
-          <span><b>EXT</b> externista</span>
-          <span><b>☐ chybí</b> neobsazené místo</span>
-          <span><s>přeškrtnuté</s> nepřítomen (dovolená, nemoc…)</span>
+          </select></label>}
+          {want.m && month.note && <small>Měsíc není celý: {month.note.startsWith("od") ? "starší plány než 14 dní hra neukládá" : "dál se zatím neplánuje"}. Součty platí za dny, které jsou v tisku.</small>}
+        </fieldset>
+        <fieldset><legend>Vzhled</legend>
+          <label><input type="radio" name="pd-col" checked={!bw} onChange={() => setBw(false)} />Barevně</label>
+          <label><input type="radio" name="pd-col" checked={bw} onChange={() => setBw(true)} />Černobíle</label>
+        </fieldset>
+        <fieldset><legend>Zobrazit</legend>
+          {tick("Legendu zkratek", show.legend, (v) => setShow((s) => ({ ...s, legend: v })))}
+          {tick("Autora plánu", show.author, (v) => setShow((s) => ({ ...s, author: v })))}
+          {tick("Datum vytvoření", show.created, (v) => setShow((s) => ({ ...s, created: v })))}
+          {(want.m || want.w) && tick("I brigádníky a půjčené", show.brig, (v) => setShow((s) => ({ ...s, brig: v })))}
+        </fieldset>
+        <div style={{ display: "grid", gap: 8 }}>
+          <button className="go" disabled={!pages.length} onClick={() => { setNow(Date.now() + devOffset()); saveVers(); window.setTimeout(() => window.print(), 80); }}>Vytisknout / uložit PDF</button>
+          <button onClick={onClose}>Zavřít</button>
+          <small>A4 na šířku · {pages.length} {pages.length === 1 ? "strana" : pages.length > 1 && pages.length < 5 ? "strany" : "stran"}. Náhled ukazuje přesně to, co vyjede z tiskárny, a mění se podle aktuálního plánu.</small>
         </div>
-        <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
-      </div></div>
-
-      {/* Další strany: kdo kdy jde – zvlášť vedení a HPP, zvlášť brigádníci a půjčení */}
-      {showPeople && sheets.map((pg) => (
-        <div className="plp-sheet" key={pg.title}><div className="plp-in">
-          <Head title={`Plán směn po lidech – ${pg.title}`} />
-          <table className="ppl">
-            <thead>
-              <tr>
-                <th style={{ width: "48mm" }}>Zaměstnanec</th>
-                {days.map((d) => <th key={d} className={isWeekend(d) ? "we" : ""}>{DAY_SHORT[weekdayIndex(d)]}<small>{dateOf(d)}</small></th>)}
-                <th style={{ width: "16mm" }}>Hodin</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pg.groups.map((g) => [
-                <tr key={g.label} className="group"><td colSpan={days.length + 2}>{g.label}</td></tr>,
-                ...g.list.map((e) => {
-                  let hours = 0;
-                  return (
-                    <tr key={e.id}>
-                      <td className="who">{e.name}<small>{e.external ? "externista · oblastní manažer" : isInternId(e.id) ? "praxe ze školy" : e.guestOf ? `${e.contract} · ${e.guestOf.replace("Prodejna ", "")}` : roleAbbr(e) || e.role || e.contract}{e.contract === "HPP" && !e.external && !e.guestOf ? ` · úvazek ${uvazekOf(e)} h` : ""}{isBaker(e) ? ` · ${bakerWord(e)}` : ""}</small></td>
-                      {days.map((d) => {
-                        const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
-                        const st = staffOf(d).find((x) => x.id === e.id) ?? e;
-                        if (sh && isPresent(st)) {
-                          const m = sh.members.find((x) => x.employeeId === e.id) as Member;
-                          hours += memberHours(sh, m);
-                          return (
-                            <td key={d} className={d === day ? "today" : ""}>
-                              <span style={{ whiteSpace: "nowrap" }}><span className={`code ${code(sh.name)}`}>{code(sh.name) === "X" ? sh.name.trim().charAt(0).toUpperCase() || "X" : code(sh.name)}</span>{" "}{hasOwnTime(m) ? <b>{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</b> : `${sh.start}–${sh.end}`}</span>
-                              {" "}<div style={{ fontSize: 8.5, color: "#4b5563", whiteSpace: "nowrap" }}>{isBaker(e, m) ? bakerWord(e) : posMeta(m.position).short}{marks(e, m, d, true) ? ` · ${marks(e, m, d, true)}` : ""}</div>
-                            </td>
-                          );
-                        }
-                        const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
-                        return <td key={d} className={`off ${d === day ? "today" : ""}`}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
-                      })}
-                      <td className="sum">{hours ? `${Math.round(hours * 10) / 10} h` : "–"}{e.contract === "HPP" && !e.external && !e.guestOf && <small style={{ display: "block", fontSize: 8, color: hours > uvazekOf(e) ? "#b42318" : "#6b7280", fontWeight: hours > uvazekOf(e) ? 700 : 400 }}>z {uvazekOf(e)} h</small>}</td>
-                    </tr>
-                  );
-                }),
-              ])}
-            </tbody>
-          </table>
-          <div className="legend">
-            <span><span className="code R">R</span> ranní</span>
-            <span><span className="code M">M</span> mezisměna</span>
-            <span><span className="code O">O</span> odpolední</span>
-            <span><b>–</b> volno</span>
-            <span><b>MP</b> manažer prodejny · <b>ZMP</b> zástupce manažera · <b>VS</b> vedoucí směny · <b>ZVS</b> zástupce vedoucího</span>
-            <span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span>
-          </div>
-          <div className="sign"><div>Sestavil(a)</div><div>Schválil: Matyáš Tibitanzl, manažer prodejny</div><div>Vyvěšeno dne</div></div>
-        </div></div>
-      ))}
-        </>
-      )}
+      </div>
+      <div className="pd-view" ref={viewRef}>
+        <div className="pd-zoom" style={{ zoom } as React.CSSProperties}>
+          {pages.map(({ s, x }, i) => (
+            <div className="pd-page" key={`${s.doc}-${i}`}>
+              {headOf(x)}
+              {s.first && x.alert}
+              <div style={s.rh ? ({ "--rh": `${s.rh}mm`, "--fs": `${Math.min(9.2, Math.max(8, s.rh * 1.95)).toFixed(2)}pt` } as React.CSSProperties) : undefined}>{tableOf(x, s.parts)}</div>
+              {(x.everyLegend || s.last) && botOf(x)}
+              {footOf(x, i + 1, pages.length)}
+            </div>
+          ))}
+        </div>
+        {!docs.length && <div className="pd-none">Vyber vlevo, co chceš vytisknout.</div>}
+      </div>
+      <div className="pd-measure" ref={measureRef} aria-hidden="true">
+        {docs.map((x) => <div className="pd-page" key={x.key} data-doc={x.key}>{headOf(x)}{x.alert}{tableOf(x, x.groups.map((g) => ({ g: g.key, cont: false, rows: g.rows.map((r) => r.key) })))}{botOf(x)}{footOf(x, 1, 1)}</div>)}
+      </div>
     </div>,
     document.body,
   );
