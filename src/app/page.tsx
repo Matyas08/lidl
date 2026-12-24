@@ -34,8 +34,8 @@ import { DS_CSS, DesignHost, Sidebar, Topbar, SearchBox, DataTable, RowMenu, Pag
 import type { Alert, Hit } from "./design";
 import type { RzTab, RzState, RzPhotos, RzCtx, RzHint, RzProfileUi, ProfileTab } from "./rizeni";
 import { coDiffPlans, coApplyItem, coPatchOf, coPatchApply, coPatchText, CO_SKIP, CO_LABELS } from "./lide";
-import { OblastPage, oblTick, EMPTY_OBL, isObl } from "./oblast";
-import type { Obl, OblCtx } from "./oblast";
+import { OblastPage, oblTick, oblReplies, oblBadge, EMPTY_OBL, isObl } from "./oblast";
+import type { Obl, OblCtx, OblTab } from "./oblast";
 import { readMessage, planReplies, say, promptFor, replyFits, knows, isSocial, wakeDelay, findPeople, GROUP_INFO } from "./chat";
 import type { Read, Grp, Man, Line } from "./chat";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./lide";
@@ -20691,7 +20691,9 @@ const NAV_GROUPS: NavGroup[] = [
   { sec: "Komunikace", icon: "▤", ic: "report", label: "Reporty", tabs: [rzTabOf("Reporty nadřízeným"), { label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše")] },
   { sec: "Komunikace", icon: "✎", ic: "office", label: "Kancelář", tabs: [{ label: "Dokumenty", page: "Dokumenty" }, ofTab("Výkazy k podpisu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše")] },
 ];
-if (STORE.id === "kohinoor") NAV_GROUPS[0].tabs.splice(NAV_GROUPS[0].tabs.findIndex((t) => t.page === "Kariéra") + 1, 0, { label: "Oblast", page: "Oblast" });
+const OBL_SEC = "Oblastní manažer"; // vlastní oddíl menu, ukáže se po povýšení
+const OBL_PAGES: Record<string, OblTab> = { "Prodejny a kontroly": "prodejny", "Manažeři prodejen": "manazeri", "Zástup za Tomáše": "zastup" };
+if (STORE.id === "kohinoor") NAV_GROUPS.splice(1, 0, ...([["Prodejny a kontroly", "check"], ["Manažeři prodejen", "people"], ["Zástup za Tomáše", "plan"]] as const).map(([p, ic]): NavGroup => ({ sec: OBL_SEC, icon: "◎", ic, label: p, tabs: [{ label: p, page: p }] })));
 if (STORE.id === "vltava") NAV_GROUPS[0].tabs.unshift({ label: "Dohled", page: "Dohled" });
 // Ikony menu (čárové SVG, barva podle textu).
 const NAV_SVG: Record<string, string> = {
@@ -21524,6 +21526,7 @@ function Game() {
       case "Zásoby a zboží": return gearOf(palOf(ops)).asks?.length ?? 0;
       case "Případy": return casesBadgeRef.current;
       case "Spoluhráč": return (co.proposals ?? []).filter((x) => x.state === "Čeká").length;
+      case "Prodejny a kontroly": case "Manažeři prodejen": case "Zástup za Tomáše": return oblOn ? oblBadge(obl, OBL_PAGES[t.page]) : 0;
       case "Kariéra": return !career.promoted && career.xp >= RANKS[RANKS.length - 1].xp ? 1 : 0;
       case "Přecenění": return (office.reprices ?? []).filter((r) => r.state === "Nové" && day >= r.from).length;
       case "Dokumenty": return papersBadge;
@@ -26679,18 +26682,32 @@ function Game() {
     setCash((x) => x + 30000);
     setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "boss" as const, text: "Výborně, vítej v týmu oblasti! 🎉 Posílám prodejně 30 000 Kč jako odměnu pro tým. Prodejna ti zůstává a k tomu můžeš jezdit na kontroly do okolních prodejen a zaskočit za mě, když budu pryč.", stamp, ms: Date.now() + devOffset(), topic: "Kariéra" }].slice(-400));
     addEvent("🎉", "green", "Povýšení: zástupce oblastního manažera", "Odměna 30 000 Kč pro prodejnu");
-    setNotice("🎉 Gratuluju! Jsi zástupce oblastního manažera. Kontroly prodejen a zástup za Tomáše najdeš v Kariéra → Oblast.");
+    setNotice("🎉 Gratuluju! Jsi zástupce oblastního manažera. Kontroly prodejen a zástup za Tomáše najdeš v levém menu pod Oblastní manažer.");
   };
 
-  /* --- Oblast: zástupce oblastního manažera (kontroly prodejen, zástup za Tomáše) --- */
+  /* --- Oblastní manažer: kontroly prodejen, manažeři prodejen a střídání služby s Tomášem --- */
   const [obl, setObl, oblReady] = usePersisted<Obl>("sms-oblast-v1", EMPTY_OBL, isObl);
+  const oblOn = STORE.id === "kohinoor" && !!career.promoted;
   const oblRows = useMemo(() => regionRows(mondayOf(day), { plneni: 100, wo: 1.5, wait: 3, sick: 4 }), [day]);
+  const oblBusy = useRef<Set<string>>(new Set());
   const oblCtx = (): OblCtx => ({
-    day, hour, absHour, stores: Object.keys(STORE_KM), km: (s) => STORE_KM[s] ?? 0, mgr: mgrName, dateOf, dayName: (d) => weekdayOf(d).toLowerCase(), closed: isClosedDay,
+    day, hour, absHour, nowMs: nowMs ?? Date.now() + devOffset(), stores: Object.keys(STORE_KM), km: (s) => STORE_KM[s] ?? 0, mgr: mgrName, mood: (s) => STORE_MGR[s]?.style ?? "věcný", dateOf, dayName: (d) => weekdayOf(d).toLowerCase(), wd: weekdayIndex, closed: isClosedDay,
     mine: STORE.name, deputy: nameOf(DEPUTY_IDS.find((id) => chatOnDuty(id)) ?? DEPUTY_IDS.find((id) => employees.some((e) => e.id === id)) ?? ""), row: (s) => oblRows.find((r) => r.store === s),
+    people: (d) => expectedForDay(employees, leaves, d, loans).filter((e) => isPresent(e) && !e.guestOf && !e.external && !e.role && e.id !== MANAGER_ID && (!isBrigadnik(e) || workDaysOf(e).includes(weekdayIndex(d))))
+      .map((e) => { const sh = planOfDay(d).find((s) => s.members.some((m) => m.employeeId === e.id)); return { id: e.id, name: e.name, note: sh ? `má u nás ${sh.name.toLowerCase()}` : "má volno", free: !sh }; }).sort((a, b) => Number(b.free) - Number(a.free) || a.name.localeCompare(b.name, "cs")),
+    lend: (ids, d, store) => {
+      setLoans((l) => [...l.filter((x) => x.day >= day - 30), ...ids.map((id) => ({ employeeId: id, day: d, store }))]);
+      setDayPlans((dp) => ({ ...dp, [String(d)]: (dp[String(d)] ?? plan).map((s) => ({ ...s, members: s.members.filter((x) => !ids.includes(x.employeeId)) })) }));
+      ids.forEach((id) => logFor(id, {}, `Výpomoc na prodejně ${store} (${dateOf(d)})`));
+      addEvent("♙", "green", `Výpomoc: ${store}`, `${dateOf(d)} jede ${ids.map(nameOf).join(", ")}`);
+      return ids.map(nameOf).join(", ");
+    },
+    print: (title, sub, body) => printHtml(paperHtml(title, sub, body, "Kontrolu provedl: Matyáš Tibitanzl, zástupce oblastního manažera")),
+    boss: (me, reply) => { const ms = Date.now() + devOffset(); setBossMsgs((l) => [...l, { id: crypto.randomUUID(), from: "me" as const, text: me, stamp, ms, topic: "Oblast" }, { id: crypto.randomUUID(), from: "boss" as const, text: reply, stamp, ms: ms + 1, topic: "Oblast" }].slice(-400)); setNotice(`Tomáš: ${reply}`); },
+    ai: async (man, read, hist, must, facts, used) => { const t = await askAI(promptFor(man, read, "dm", "Matyáš", hist, must, facts), [{ role: "user", content: read.src }]); return replyFits(t, read, used) ? t!.trim().replace(/^["„“]+|["„“]+$/g, "") : null; },
   });
   useEffect(() => {
-    if (STORE.id !== "kohinoor" || !career.promoted || !clockReady || !oblReady || !careerReady || obl.last === absHour) return;
+    if (!oblOn || !clockReady || !oblReady || !careerReady || !staffReady || (obl.last === absHour && obl.duty)) return;
     const { s, news } = oblTick(obl, oblCtx());
     setObl(s);
     news.forEach((n) => {
@@ -26699,7 +26716,12 @@ function Game() {
       if (n.xp) setMgmt((o) => mgmtXp(o, n.xp as number, n.title));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [absHour, clockReady, oblReady, careerReady, career.promoted]);
+  }, [absHour, clockReady, oblReady, careerReady, staffReady, oblOn]);
+  useEffect(() => {
+    if (!oblOn || !clockReady || !oblReady || nowMs === null || !(obl.out ?? []).length) return;
+    oblReplies(obl, oblCtx(), oblBusy.current, (fn) => setObl(fn));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, oblOn, clockReady, oblReady, (obl.out ?? []).length]);
 
   /* --- Lidé (etapa 3): rozhovory s volbami, vztahy, učení prací, životní situace, příběhy a telefon --- */
   const [crisisHid, setCrisisHid] = useState(""); // událost, kterou manažer nechal na vedoucím směny (okno se zavře)
@@ -32947,7 +32969,7 @@ function Game() {
     ...(bossUnread + chatUnread ? [{ key: "wa", text: `Nové zprávy na WhatsAppu: ${bossUnread + chatUnread}`, tone: "info" as const, run: () => setActivePage("WhatsApp") }] : []),
   ];
   const searchHits = (): Hit[] => [
-    ...NAV_GROUPS.flatMap((g) => g.tabs.map((t) => ({ group: "Stránky", label: t.label, sub: g.label, run: () => openTab(t) }))),
+    ...NAV_GROUPS.filter((g) => g.sec !== OBL_SEC || oblOn).flatMap((g) => g.tabs.map((t) => ({ group: "Stránky", label: t.label, sub: g.label, run: () => openTab(t) }))),
     { group: "Stránky", label: "Nastavení", run: () => setActivePage("Nastavení") },
     ...employees.map((e) => ({ group: "Zaměstnanci", label: e.name, sub: `${e.role ?? e.position ?? "bez zařazení"} · ${e.contract}`, run: () => { setJump((j) => ({ n: j.n + 1, emp: e.id })); setActivePage("Zaměstnanci"); } })),
     ...products.filter((p) => !p.rescue).map((p) => ({ group: "Zboží", label: p.name, sub: `${p.shelf} ks na prodejně · ${p.warehouse} ks sklad`, run: () => { setJump((j) => ({ n: j.n + 1, goods: p.name })); setActivePage("Zásoby a zboží"); } })),
@@ -33003,7 +33025,7 @@ function Game() {
       )}
       <button type="button" className="ds-scrim" aria-label="Zavřít menu" tabIndex={navOpen ? 0 : -1} onClick={() => setNavOpen(false)} />
       <Sidebar onNav={() => setNavOpen(false)}
-        groups={[...new Set(NAV_GROUPS.map((g) => g.sec ?? ""))].map((cap) => ({ cap, items: NAV_GROUPS.filter((g) => (g.sec ?? "") === cap).map((g) => ({ key: g.label, label: g.label, icon: g.ic ?? "info", n: groupBadge(g), hot: g.label === "Technické závady", on: activeGroup.label === g.label, run: () => openTab(g.tabs[0]) })) }))}
+        groups={[...new Set(NAV_GROUPS.map((g) => g.sec ?? ""))].filter((x) => x !== OBL_SEC || oblOn).map((cap) => ({ cap, items: NAV_GROUPS.filter((g) => (g.sec ?? "") === cap).map((g) => ({ key: g.label, label: g.label, icon: g.ic ?? "info", n: groupBadge(g), hot: g.label === "Technické závady", on: activeGroup.label === g.label, run: () => openTab(g.tabs[0]) })) }))}
         foot={[{ key: "zebra", label: "Terminál Zebra", icon: "phone", href: "/terminal", n: tempMiss ? 1 : 0, hot: true, title: tempMiss ? "Chybí zápis teploty – otevřít terminál v novém okně" : "Terminál zaměstnanců – otevře se v novém okně" },
           { key: "nast", label: "Nastavení", icon: "gear", on: activePage === "Nastavení", run: () => setActivePage("Nastavení") }]} />
 
@@ -33401,8 +33423,8 @@ function Game() {
                   ? "Zprávy z jiných prodejen a od centrály. Odpovídej, přiděluj úkoly a archivuj vyřešené."
                   : activePage === "Můj den"
                   ? "Ranní briefing: co dnes hoří, kdo chybí, co dochází, termíny a zprávy – a tlačítka, která tě pošlou to vyřešit."
-                  : activePage === "Oblast"
-                  ? "Kontroly okolních prodejen a zástup za Tomáše. Tvoje prodejna ti zůstává."
+                  : OBL_PAGES[activePage]
+                  ? { prodejny: "Jezdi na kontroly, uděluj body a sleduj, jak si prodejny stojí.", manazeri: "Zprávy, výpomoc, porady a úkoly pro manažery prodejen.", zastup: "Kdy máš oblast na starosti ty a kdy Tomáš, a co se rozhodlo." }[OBL_PAGES[activePage]]
                   : activePage === "Dohled"
                   ? "Prodejnu vede manažer Vltavy. Ty se díváš, jak se jí daří, a radíš mu."
                   : activePage === "Kariéra"
@@ -33535,8 +33557,8 @@ function Game() {
               ) : activePage === "Prodejna" ? (
                 <ShopPage regulars={regulars} st={shop} day={day} forecast={forecast} nights={nightRows} mods={shop.mods}
                   onAddNight={addNight} onAcceptMod={acceptMod} onRejectMod={rejectMod} nameDay={(d) => `${weekdayOf(d)} ${dateOf(d)}`} />
-              ) : activePage === "Oblast" ? (
-                career.promoted ? <OblastPage st={obl} set={(fn) => setObl(fn)} c={oblCtx()} near={NEAR_STORE} onOpen={career.moved ? () => switchStore(otherStore) : undefined} onXp={(n, t) => setMgmt((o) => mgmtXp(o, n, t))} /> : <div className="panel subpage-panel"><div className="empty-employees">Oblast se otevře po povýšení na zástupce oblastního manažera (Kariéra, 2 500 XP).</div></div>
+              ) : OBL_PAGES[activePage] ? (
+                oblOn ? <OblastPage key={activePage} tab={OBL_PAGES[activePage]} st={obl} set={(fn) => setObl(fn)} c={oblCtx()} near={NEAR_STORE} onOpen={career.moved ? () => switchStore(otherStore) : undefined} onXp={(n, t) => setMgmt((o) => mgmtXp(o, n, t))} /> : <div className="panel subpage-panel"><div className="empty-employees">Tahle část se otevře po povýšení na zástupce oblastního manažera.</div></div>
               ) : activePage === "Dohled" ? (
                 <OversightPage over={over} on={overOn} day={day} dateOf={dateOf} hour={hour} mgr={staff.find((e) => e.id === OV_MGR_ID)} stats={ovStats} deliveries={ovDeliveries} onAdvice={ovAdvise} onStart={() => setOvAsk(true)} go={setActivePage} />
               ) : activePage === "Kariéra" ? (
