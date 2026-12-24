@@ -68,18 +68,18 @@ export function ShopPage({ regulars, st, day, forecast, nights, mods, onAddNight
       {sec("Předpověď na týden", "Počasí, výplaty a svátky hýbou tržbou. Podle toho plánuj lidi i objednávky.",
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(118px, 1fr))", gap: 8 }}>
           {forecast.map((f) => (
-            <div key={f.d} style={{ ...card, padding: 10, textAlign: "center", borderColor: f.f >= 1.1 ? "#fdb022" : f.f <= 0.92 ? "#b2ddff" : "#e4e8ef", background: f.d === day ? "#f5f8ff" : "#fff" }}>
+            <div key={f.d} style={{ ...card, padding: 10, textAlign: "center", borderColor: f.f >= 1.1 ? "#fdb022" : f.f <= 0.92 ? "#b2ddff" : "#e4e8ef", background: f.d === day ? "#f5f8fc" : "#fff" }}>
               <div style={{ fontSize: 12, fontWeight: 800, color: "#667085" }}>{f.d === day ? "DNES" : f.label}</div>
               <div style={{ fontSize: 30 }} aria-hidden="true">{f.icon}</div>
               <div style={{ fontSize: 12.5 }}>{f.weather}</div>
-              <div style={{ fontSize: 15, fontWeight: 800, color: f.f >= 1.05 ? "#b54708" : f.f <= 0.95 ? "#175cd3" : "#344054" }}>{pct(f.f)}</div>
+              <div style={{ fontSize: 15, fontWeight: 800, color: f.f >= 1.05 ? "#b54708" : f.f <= 0.95 ? "#0050aa" : "#344054" }}>{pct(f.f)}</div>
               {f.tags.map((t) => <div key={t} style={{ fontSize: 11, color: "#475467" }}>{t}</div>)}
             </div>
           ))}
         </div>)}
       {offers.length > 0 && sec("Modernizace od centrály", "Centrála nabízí vylepšení prodejny. Montáž proběhne přes noc, platí centrála.",
         <div style={{ display: "grid", gap: 10 }}>{offers.map((m) => (
-          <div key={m.id} style={{ ...card, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", borderColor: "#c7d7fe", background: "#f5f8ff" }}>
+          <div key={m.id} style={{ ...card, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", borderColor: "#b3cbe4", background: "#f5f8fc" }}>
             <span style={{ fontSize: 30 }} aria-hidden="true">{MODS[m.id].icon}</span>
             <div style={{ flex: "1 1 300px" }}><b>{MODS[m.id].name}</b><div style={{ fontSize: 13, color: "#475467" }}>{MODS[m.id].text}</div><div style={{ fontSize: 12.5, color: "#067647", fontWeight: 600 }}>{MODS[m.id].effect}</div></div>
             <button className="start-button" onClick={() => onAcceptMod(m.id)}>Objednat montáž (dnes v noci)</button>
@@ -120,7 +120,7 @@ export function ShopPage({ regulars, st, day, forecast, nights, mods, onAddNight
 export type SaleProd = { id: string; name: string; category: string; price: number; stock: number; fresh: boolean; way: number };
 type Hist = Record<string, Record<string, number>>;
 type Metric = "ks" | "kc";
-const BLUE = "#2463eb", SOFT = "#a9c3f8";
+const BLUE = "#0050aa", SOFT = "#a9c3e0";
 const nf = (n: number) => Math.round(n).toLocaleString("cs-CZ");
 const smallP = { fontSize: 12.5, color: "#667085" } as const;
 const days1 = (n: number) => {
@@ -185,7 +185,7 @@ export function GoodsSales({ hist, products, day, dateOf, closed, factor }: {
       <div style={smallP}>{label}</div><div style={{ fontSize: 21, fontWeight: 700, color: "#101828" }}>{value}</div>{note && <div style={smallP}>{note}</div>}
     </div>
   );
-  const link = (p: SaleProd) => <button onClick={() => pick(p.id)} style={{ border: 0, background: "none", padding: 0, font: "inherit", fontWeight: 600, color: "#1d4ed8", cursor: "pointer", textAlign: "left" }}>{p.name}</button>;
+  const link = (p: SaleProd) => <button onClick={() => pick(p.id)} style={{ border: 0, background: "none", padding: 0, font: "inherit", fontWeight: 600, color: "#0050aa", cursor: "pointer", textAlign: "left" }}>{p.name}</button>;
   const label = (d: number) => dateOf(d).replace(/\s*\d{4}$/, "");
   const every = Math.ceil(bars.length / 10);
   const list = (title: string, text: string, items: typeof rows, note: (r: (typeof rows)[number]) => string) => (
@@ -201,7 +201,7 @@ export function GoodsSales({ hist, products, day, dateOf, closed, factor }: {
   return (
     <div style={{ marginTop: 14, display: "grid", gap: 14 }}>
       <div className="panel subpage-panel" style={{ margin: 0 }}>
-        <div className="panel-heading"><div><h2>📈 Prodej {sel ? `– ${sel.name}` : cat !== "Vše" ? `– ${cat}` : "zboží"}</h2><p>{label(days[0])} – {label(day)}{days.length < len ? ` · data jsou zatím jen za ${days.length} dní` : ""}</p></div></div>
+        <div className="panel-heading"><div><h2>Prodej {sel ? `– ${sel.name}` : cat !== "Vše" ? `– ${cat}` : "zboží"}</h2><p>{label(days[0])} – {label(day)}{days.length < len ? ` · data jsou zatím jen za ${days.length} dní` : ""}</p></div></div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           {[[1, "Dnes"], [7, "7 dní"], [14, "14 dní"], [30, "30 dní"]].map(([n, t]) => chip(len === n, String(t), () => { setLen(Number(n)); setTip(null); }))}
           <span style={{ width: 8 }} />
@@ -246,8 +246,8 @@ export function GoodsSales({ hist, products, day, dateOf, closed, factor }: {
       )}
 
       {!sel && <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: 14 }}>
-        {list("⚡ Brzy dojde", "Při tomhle prodeji vydrží míň než 2 dny (bez čerstvého).", soon, (r) => `${nf(r.p.stock)} ks · ${r.p.stock ? `vydrží ${days1(r.cover)}` : "vyprodáno"}${r.p.way ? ` · ${nf(r.p.way)} ks na cestě` : ""}`)}
-        {list("🐌 Leží", openDays.length < 3 ? "Ukáže se, až budou data aspoň za 3 celé dny (zkus delší období)." : "Zásoba vydrží 14 dní a víc. Neobjednávej, spíš zlevni.", slow, (r) => `${nf(r.p.stock)} ks · ${r.perDay > 0 ? `vydrží ${days1(r.cover)}` : "neprodává se"}`)}
+        {list("Brzy dojde", "Při tomhle prodeji vydrží míň než 2 dny (bez čerstvého).", soon, (r) => `${nf(r.p.stock)} ks · ${r.p.stock ? `vydrží ${days1(r.cover)}` : "vyprodáno"}${r.p.way ? ` · ${nf(r.p.way)} ks na cestě` : ""}`)}
+        {list("Leží", openDays.length < 3 ? "Ukáže se, až budou data aspoň za 3 celé dny (zkus delší období)." : "Zásoba vydrží 14 dní a víc. Neobjednávej, spíš zlevni.", slow, (r) => `${nf(r.p.stock)} ks · ${r.perDay > 0 ? `vydrží ${days1(r.cover)}` : "neprodává se"}`)}
       </div>}
 
       <div className="panel subpage-panel" style={{ margin: 0 }}>
@@ -259,7 +259,7 @@ export function GoodsSales({ hist, products, day, dateOf, closed, factor }: {
         <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5, fontVariantNumeric: "tabular-nums" }}>
           <thead><tr style={{ textAlign: "right", color: "#667085", fontSize: 12.5 }}><th style={{ textAlign: "left", padding: "6px 8px 6px 0" }}>Zboží</th><th style={{ padding: 6 }}>Prodáno</th><th style={{ padding: 6 }}>Za den</th><th style={{ padding: 6 }}>Zásoba</th><th style={{ padding: "6px 0 6px 6px" }}>Vydrží</th></tr></thead>
           <tbody>{shown.map((r) => (
-            <tr key={r.p.id} style={{ borderTop: "1px solid #edf0f4", textAlign: "right", background: one === r.p.id ? "#eff4ff" : undefined }}>
+            <tr key={r.p.id} style={{ borderTop: "1px solid #edf0f4", textAlign: "right", background: one === r.p.id ? "#e8f0f9" : undefined }}>
               <td style={{ textAlign: "left", padding: "7px 8px 7px 0" }}>{link(r.p)}<div style={{ fontSize: 12, color: "#667085" }}>{r.p.category}</div></td>
               <td style={{ padding: 6, whiteSpace: "nowrap" }}>{fmt(r.v)}</td><td style={{ padding: 6, whiteSpace: "nowrap" }}>{openDays.length ? `${r.perDay.toLocaleString("cs-CZ", { maximumFractionDigits: 1 })} ks` : "–"}</td>
               <td style={{ padding: 6, whiteSpace: "nowrap" }}>{nf(r.p.stock)} ks</td><td style={{ padding: "6px 0 6px 6px", whiteSpace: "nowrap" }}>{!r.p.stock ? "vyprodáno" : !openDays.length ? "–" : r.perDay ? days1(r.cover) : "neprodává se"}</td>
@@ -557,7 +557,7 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
 
   const unit = (u: GearUnit) => {
     const info = GEAR_INFO[u.kind], r = u.repair, c = Math.round(u.cond);
-    const st = u.lent?.out ? pillOf("Půjčené pryč", "#fff4e5", "#b54708") : r?.out ? pillOf("V opravě", "#eff4ff", "#1d4ed8") : u.broken ? pillOf("Nefunguje", "#fef3f2", "#b42318") : ui.inUse.has(u.id) ? pillOf("Používá se", "#eff4ff", "#1d4ed8") : pillOf("V pořádku", "#ecfdf3", "#067647");
+    const st = u.lent?.out ? pillOf("Půjčené pryč", "#fff4e5", "#b54708") : r?.out ? pillOf("V opravě", "#e8f0f9", "#0050aa") : u.broken ? pillOf("Nefunguje", "#fef3f2", "#b42318") : ui.inUse.has(u.id) ? pillOf("Používá se", "#e8f0f9", "#0050aa") : pillOf("V pořádku", "#ecfdf3", "#067647");
     return (
       <div key={u.id} style={{ ...box, borderColor: u.broken && !r ? "#fda29b" : u.loan ? "#fedf89" : "#e4e7ec" }}>
         <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
@@ -616,7 +616,7 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
     <div style={{ marginTop: 14, display: "grid", gap: 14 }}>
       <div className="panel subpage-panel">
         <div className="panel-heading"><div>
-          <h2>🔧 Vybavení</h2>
+          <h2>Vybavení</h2>
           <p>Nové věci, opravy i půjčky jezdí ranním závozem. Co zadáš teď, pojede <strong>{ui.when(T)}</strong> (uzávěrka je ve 22:00 den předem).</p>
         </div></div>
         <div className="time-controls" style={{ margin: 0, flexWrap: "wrap" }}>
@@ -629,7 +629,7 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
           const list = [...lendable(gear, a.kind)].sort((x, y) => y.cond - x.cond), it = GEAR_INFO[a.kind];
           return (
             <div key={a.id} className="panel subpage-panel">
-              <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>✉ {ui.stores.find((s) => s.id === a.store)?.who ?? sName(a.store)} si chce půjčit: {it.name.toLowerCase()}</h2>
+              <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>{ui.stores.find((s) => s.id === a.store)?.who ?? sName(a.store)} si chce půjčit: {it.name.toLowerCase()}</h2>
                 <p>„Ahoj, nemáte to na {daysText(a.days)} volné? Nám to vypadlo.“ Odvezl by to závoz {ui.when(T)}, zpátky {ui.when(ui.cal.open(T + a.days * 24))}. Odpověz do 22:00. Když pomůžeš, příště spíš půjčí i oni.</p></div></div>
               {list.length < 2 && <p style={{ fontSize: 13, color: "#b54708", margin: "0 0 8px" }}>{list.length ? "Máš to jen jednou, na tu dobu budeš bez toho." : "Teď nemáš žádný volný kus."}</p>}
               <div style={{ ...row, marginTop: 0 }}>
@@ -641,7 +641,7 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
         })}
         {gear.orders.length > 0 && (
           <div className="panel subpage-panel">
-            <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>🚚 Na cestě</h2></div></div>
+            <div className="panel-heading"><div><h2 style={{ fontSize: 16 }}>Na cestě</h2></div></div>
             <div style={grid}>{gear.orders.map((o) => (
               <div key={o.id} style={box}>
                 <strong style={{ fontSize: 14 }}>{GEAR_INFO[o.kind].icon} {GEAR_INFO[o.kind].name}</strong>
@@ -737,7 +737,7 @@ export function GearPage({ ui, day, absHour, cash }: { ui: GearUi; day: number; 
           <p style={{ fontSize: 13.5, color: "#344054", margin: "8px 0 0" }}>Přijede <strong>{ui.when(T)}</strong>, zpátky odjede ranním závozem <strong>{ui.when(ui.cal.open(T + lendDays * 24))}</strong>.</p>
           {ans && (
             <div style={{ marginTop: 12, display: "grid", gap: 6, maxWidth: 520 }}>
-              <div style={{ justifySelf: "end", background: "#2463eb", color: "#fff", borderRadius: "14px 14px 4px 14px", padding: "8px 12px", fontSize: 13.5 }}>Ahoj, měli byste na půjčení: {info.name.toLowerCase()}? Potřebuju to na {daysText(days)}.</div>
+              <div style={{ justifySelf: "end", background: "#0050aa", color: "#fff", borderRadius: "14px 14px 4px 14px", padding: "8px 12px", fontSize: 13.5 }}>Ahoj, měli byste na půjčení: {info.name.toLowerCase()}? Potřebuju to na {daysText(days)}.</div>
               <div style={{ justifySelf: "start", background: "#f2f4f7", color: "#101828", borderRadius: "14px 14px 14px 4px", padding: "8px 12px", fontSize: 13.5 }}>
                 <strong style={{ display: "block", fontSize: 12 }}>{store?.who}</strong>
                 {!ans.ok ? ans.text : ans.days >= days ? "Jo, máme. Dám ti to na ranní závoz, vrať to pak stejně." : `Máme, ale můžu ti to dát jen na ${daysText(ans.days)}, pak to potřebujeme zpátky.`}
@@ -1098,15 +1098,15 @@ export function osySeed<T extends OsaProduct>(d: number, hour: number, cal: OsyC
 
 const CSS = `
 .osy { display: grid; gap: 16px; margin-top: 22px; }
-.osy-top { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 16px 18px; border-radius: 14px; background: #0f2f5c; color: #fff; }
-.osy-top h2 { margin: 0; font-size: 19px; color: #fff; }
-.osy-top p { margin: 4px 0 0; font-size: 13px; color: #cfe0f7; max-width: 640px; line-height: 1.45; }
-.osy-next { margin-left: auto; background: #ffd21f; color: #7a0c10; border-radius: 10px; padding: 9px 14px; font-size: 13px; font-weight: 700; }
+.osy-top { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 16px 18px; border-radius: 10px; background: #fff; border: 1px solid #dfe4ea; }
+.osy-top h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.osy-top p { margin: 4px 0 0; font-size: 13px; color: #626f7e; max-width: 640px; line-height: 1.45; }
+.osy-next { margin-left: auto; background: #ffd800; color: #17202b; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 700; }
 .osy-next b { display: block; font-size: 17px; }
 .osy-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); gap: 16px; }
-.osy-card { border: 1px solid #dfe3e8; border-radius: 14px; background: #fff; overflow: hidden; min-width: 0; }
+.osy-card { border: 1px solid #dfe4ea; border-radius: 10px; background: #fff; overflow: hidden; min-width: 0; }
 .osy-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; }
-.osy-h h3 { margin: 0; font-size: 16px; color: #101828; }
+.osy-h h3 { margin: 0; font-size: 15px; font-weight: 600; color: #17202b; }
 .osy-h small { color: #667085; font-size: 12.5px; }
 .osy-pill { margin-left: auto; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 20px; }
 .osy-shelf { display: flex; gap: 0; padding: 0 12px 12px; }
@@ -1124,8 +1124,8 @@ const CSS = `
 .osy-it { position: relative; background: #fff; border: 1px solid #e4e7ec; border-radius: 9px; padding: 8px; font-size: 12px; min-width: 0; color: #101828; }
 .osy-it.low { border-color: #fda29b; }
 .osy-it .nm { font-weight: 600; line-height: 1.25; min-height: 30px; overflow-wrap: anywhere; }
-.osy-tag { display: inline-block; font-size: 10.5px; font-weight: 800; padding: 1px 6px; border-radius: 4px; margin-bottom: 4px; background: #e30613; color: #fff; }
-.osy-tag.xxl { background: #ffd21f; color: #7a0c10; }
+.osy-tag { display: inline-block; font-size: 10.5px; font-weight: 800; padding: 1px 6px; border-radius: 4px; margin-bottom: 4px; background: #c8102e; color: #fff; }
+.osy-tag.xxl { background: #ffd800; color: #17202b; }
 .osy-pr { white-space: nowrap; display: flex; align-items: baseline; gap: 6px; margin-top: 4px; }
 .osy-pr b { font-size: 15.5px; color: #c8102e; letter-spacing: -.02em; }
 .osy-pr s { color: #667085; font-size: 11.5px; }
@@ -1135,9 +1135,9 @@ const CSS = `
 .osy-act { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .osy-act button, .osy-lv button { border: 1px solid #d0d5dd; background: #fff; color: #344054; border-radius: 6px; font: inherit; font-size: 11.5px; font-weight: 600; padding: 3px 7px; cursor: pointer; }
 .osy-act button:hover, .osy-lv button:hover { background: #f2f4f7; }
-.osy-lv button.on { background: #0f2f5c; border-color: #0f2f5c; color: #fff; }
+.osy-lv button.on { background: #0050aa; border-color: #0050aa; color: #fff; }
 .osy-empty { font-size: 12.5px; color: #475467; padding: 6px 0; }
-.osy-pend { margin: 0 12px 12px; border: 1px solid #f5c518; background: #fffbeb; border-radius: 10px; padding: 12px; }
+.osy-pend { margin: 0 12px 12px; border: 1px solid #ecd68a; background: #fffcf0; border-radius: 8px; padding: 12px; }
 .osy-pend h4 { margin: 0 0 3px; font-size: 14px; color: #101828; }
 .osy-pend p { margin: 0 0 9px; font-size: 12.5px; color: #475467; line-height: 1.45; }
 .osy-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 7px 0; border-top: 1px solid #f3e3a5; font-size: 12.5px; color: #101828; }
@@ -1159,10 +1159,10 @@ const CSS = `
 }
 `;
 const LOOK: Record<OsaAxis, { bg: string[]; line: string }> = {
-  mopro: { bg: ["#dceefb", "#eef5fa"], line: "#a9cde6" },
-  maso: { bg: ["#fbe3e3", "#faf1f1"], line: "#e5b5b5" },
-  pekarna: { bg: ["#f6e2c3", "#f8ead4", "#faf1e2", "#fbf6ee"], line: "#dcbd90" },
-  troso: { bg: ["#e2e8f0", "#eaeef4", "#f1f4f8", "#f6f8fa"], line: "#bcc6d3" },
+  mopro: { bg: ["#eef4fa", "#f7f9fb"], line: "#d5e0ea" },
+  maso: { bg: ["#eef4fa", "#f7f9fb"], line: "#d5e0ea" },
+  pekarna: { bg: ["#eef4fa", "#f2f6fa", "#f7f9fb", "#fafbfc"], line: "#d5e0ea" },
+  troso: { bg: ["#eef4fa", "#f2f6fa", "#f7f9fb", "#fafbfc"], line: "#d5e0ea" },
 };
 const kc2 = (n: number) => `${n.toLocaleString("cs-CZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Kč`;
 const kusu = (n: number) => `${n} ks`;
@@ -1196,7 +1196,7 @@ export function OsyPage({ osy, products, day, cal, dayText, busy, onBuild, onDis
         <div className="osy-q"><span>{p.shelf === 0 ? "prázdné" : `na ose ${kusu(p.shelf)}`}</span>{p.warehouse > 0 && <span>sklad {p.warehouse}</span>}</div>
         {p.shelfLife <= 60 && <div className="osy-q"><span style={left <= 1 ? { color: "#b42318", fontWeight: 700 } : undefined}>{left <= 0 ? "poslední den" : `spotřeba ${dayText(p.expires)}`}</span></div>}
         <div className="osy-act">
-          {p.warehouse > 0 && p.shelf < p.max && (busy.has(p.id) ? <span style={{ fontSize: 11.5, color: "#2456b8" }}>doplňuje se…</span> : <button onClick={() => onRestock(p.id)}>Doplnit</button>)}
+          {p.warehouse > 0 && p.shelf < p.max && (busy.has(p.id) ? <span style={{ fontSize: 11.5, color: "#0050aa" }}>doplňuje se…</span> : <button onClick={() => onRestock(p.id)}>Doplnit</button>)}
           {i > 0 && q > 0 && [30, 50].filter((x) => x > pc).map((x) => <button key={x} onClick={() => onDiscount(p.id, x)}>−{x} %</button>)}
           {i > 0 && pc > 0 && !last && <button onClick={() => onDiscount(p.id, null)}>bez slevy</button>}
         </div>
@@ -1214,13 +1214,13 @@ export function OsyPage({ osy, products, day, cal, dayText, busy, onBuild, onDis
     return (
       <section key={axis} className="osy-card">
         <div className="osy-h">
-          <h3>{info.icon} Akční osa {info.name}</h3><small>{info.where}</small>
+          <h3>Akční osa {info.name}</h3><small>{info.where}</small>
           {pend ? <span className="osy-pill" style={{ background: "#fef0c7", color: "#93370d" }}>Čeká nová akce</span>
             : b ? <span className="osy-pill" style={{ background: b.score >= 75 ? "#e8f7ed" : "#fff6d6", color: b.score >= 75 ? "#16743a" : "#93370d" }} title="Podle toho, jak je osa postavená">Postaveno na {b.score} % · prodej {f >= 0 ? "+" : "−"}{Math.abs(f)} %</span> : null}
         </div>
         {pend && sc && (
           <div className="osy-pend">
-            <h4>📦 Nová akce na paletě – platí od {dayText(pend.from)}</h4>
+            <h4>Nová akce na paletě – platí od {dayText(pend.from)}</h4>
             <p>
               {stay.length ? (axis === "pekarna" ? `Starší akce (${druhu(stay.length)}, ${kusu(sum(stay))}) se posunou o patro níž. ` : axis === "troso" ? `Starší akce (${druhu(stay.length)}, ${kusu(sum(stay))}) se posunou o pole dál. ` : `Stará akce (${druhu(stay.length)}, ${kusu(sum(stay))}) se posune na kraj a prodává se dál. `) : ""}
               {goes.length ? `Z osy se stáhne ${druhu(goes.length)}, ${kusu(sum(goes))} – ${axis === "troso" ? `vrátí se centrále (${sum(goes) * OSA_RETURN} Kč doprava)` : "jde do odpisu"}. ` : ""}

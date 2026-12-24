@@ -7,6 +7,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import type { OsaAxis, OsaProduct, OsaTag, OsyState } from "./zbozi";
 import type { CSSProperties, ReactNode } from "react";
 import * as THREE from "three";
+import { askConfirm } from "./design";
 import * as BGU from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 /* ======================= StoreMap ======================= */
@@ -616,7 +617,7 @@ function Box({ x, y, w, d, h, z = 0, color, rot, tilt, label, selected, dim, str
       <div style={{ ...face, left: 0, top: -h, width: w, height: h, transformOrigin: "bottom", transform: "rotateX(-90deg)", background: side(0.86), boxShadow: sel }} />
       <div style={{ ...face, left: -h, top: 0, width: h, height: d, transformOrigin: "right", transform: "rotateY(90deg)", background: side(0.7), boxShadow: sel }} />
       <div style={{ ...face, left: w, top: 0, width: h, height: d, transformOrigin: "left", transform: "rotateY(-90deg)", background: side(0.92), boxShadow: sel }} />
-      <div style={{ ...face, inset: 0, width: w, height: d, transform: `translateZ(${h}px)`, background: stripes ? pattern : color, boxShadow: selected ? "0 0 0 3px #2463eb inset" : undefined, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+      <div style={{ ...face, inset: 0, width: w, height: d, transform: `translateZ(${h}px)`, background: stripes ? pattern : color, boxShadow: selected ? "0 0 0 3px #0050aa inset" : undefined, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
         {top}
         {label && (
           <span style={{ transform: `rotate(${-rot}deg)`, fontSize: 10, fontWeight: 700, color: "#1d2939", whiteSpace: "nowrap", pointerEvents: "none", textShadow: "0 0 3px rgba(255,255,255,.9)" }}>{label}</span>
@@ -637,7 +638,7 @@ function Billboard({ x, y, z, rot, tilt, children }: { x: number; y: number; z: 
 }
 
 const Pin = ({ tone, text }: { tone: "red" | "amber" | "blue" | "green"; text: string }) => {
-  const c = { red: "#d92d20", amber: "#dc8a07", blue: "#2463eb", green: "#16a34a" }[tone];
+  const c = { red: "#d92d20", amber: "#dc8a07", blue: "#0050aa", green: "#16a34a" }[tone];
   return <span style={{ display: "inline-block", background: c, color: "#fff", fontSize: 11, fontWeight: 800, padding: "2px 7px", borderRadius: 10, boxShadow: "0 2px 6px rgba(0,0,0,.25)" }}>{text}</span>;
 };
 
@@ -678,7 +679,7 @@ type Drag = { kind: "pan"; sx: number; sy: number; px: number; py: number; moved
   | { kind: "move"; what: "room" | "fixture"; id: string; gx: number; gy: number; moved: boolean } | null;
 
 const BTN: CSSProperties = { border: "1px solid #d0d5dd", background: "#fff", color: "#344054", borderRadius: 8, padding: "6px 11px", font: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer" };
-const BTN_PRI: CSSProperties = { ...BTN, background: "#2463eb", borderColor: "#2463eb", color: "#fff" };
+const BTN_PRI: CSSProperties = { ...BTN, background: "#0050aa", borderColor: "#0050aa", color: "#fff" };
 const BTN_SM: CSSProperties = { ...BTN, padding: "3px 8px", fontSize: 12 };
 const INPUT: CSSProperties = { border: "1px solid #d0d5dd", borderRadius: 7, padding: "5px 8px", font: "inherit", fontSize: 13, width: "100%", boxSizing: "border-box" };
 
@@ -955,7 +956,7 @@ export default function StoreMap(props: StoreMapProps) {
       <div style={{
         position: "absolute", left: (-W * CELL) / 2, top: (-D * CELL) / 2, width: W * CELL, height: D * CELL,
         transform: `rotateX(${tilt}deg) rotateZ(${rot}deg)`, transformStyle: "preserve-3d",
-        background: build ? `repeating-linear-gradient(0deg, rgba(36,99,235,.10) 0 1px, transparent 1px ${CELL}px), repeating-linear-gradient(90deg, rgba(36,99,235,.10) 0 1px, transparent 1px ${CELL}px), #f7f9fc` : "#e9edf2",
+        background: build ? `repeating-linear-gradient(0deg, rgba(0,80,170,.10) 0 1px, transparent 1px ${CELL}px), repeating-linear-gradient(90deg, rgba(0,80,170,.10) 0 1px, transparent 1px ${CELL}px), #f7f9fc` : "#e9edf2",
         boxShadow: "0 0 0 1px #cfd6df",
       }}>
         {layout.rooms.map((r, i) => {
@@ -967,7 +968,7 @@ export default function StoreMap(props: StoreMapProps) {
               style={{
                 position: "absolute", left: r.x * CELL, top: r.y * CELL, width: r.w * CELL, height: r.d * CELL, transformStyle: "preserve-3d",
                 transform: `translateZ(${roomZ(i)}px)`, background: info.color, cursor: build && selected ? "move" : "pointer",
-                outline: selected ? "3px solid #2463eb" : info.wall ? "2px solid #8a94a3" : "1px dashed #8a94a3", outlineOffset: -1,
+                outline: selected ? "3px solid #0050aa" : info.wall ? "2px solid #8a94a3" : "1px dashed #8a94a3", outlineOffset: -1,
               }}>
               {info.wall && <Walls w={r.w * CELL} d={r.d * CELL} />}
               <Billboard x={(r.w * CELL) / 2} y={r.kind === "plocha" ? CELL * 2 : (r.d * CELL) / 2} z={r.kind === "plocha" ? 60 : 44} rot={rot} tilt={tilt}>
@@ -989,7 +990,7 @@ export default function StoreMap(props: StoreMapProps) {
                 transform: `translateZ(${roomZ(Math.max(0, room)) + 1}px)`, cursor: "pointer",
               }}>
               {/* barva zvlášť – průhlednost na rodiči by „zplacatila“ 3D značku nad skvrnou */}
-              <div style={{ position: "absolute", inset: 0, borderRadius: "50%", background: DIRT_INFO[d.kind].color, opacity: 0.85, outline: selected ? "3px solid #2463eb" : undefined }} />
+              <div style={{ position: "absolute", inset: 0, borderRadius: "50%", background: DIRT_INFO[d.kind].color, opacity: 0.85, outline: selected ? "3px solid #0050aa" : undefined }} />
               <Billboard x={18} y={12} z={6} rot={rot} tilt={tilt}><Pin tone={job ? "blue" : d.kind === "rozbité" || d.kind === "rozlité" ? "red" : "amber"} text={job ? `${props.nameOf(job.employeeId).split(" ")[0]} uklízí` : d.kind === "bláto" ? "bláto" : d.kind === "obaly" ? "obaly" : d.kind === "rozbité" ? "rozbité" : "rozlité"} /></Billboard>
             </div>
           );
@@ -1023,7 +1024,7 @@ export default function StoreMap(props: StoreMapProps) {
   const panel = build ? (
     <BuildPanel layout={layout} sel={sel} selFixture={selFixture} selRoom={selRoom} products={products} assigned={assigned} newGoods={props.newGoods ?? []} onPickFixture={(id) => setSel({ type: "fixture", id })}
       patchFix={patchFix} patchRoom={patchRoom} onRotate={rotateSel} onDelete={deleteSel} onAddFixture={addFixture} onAddRoom={addRoom}
-      onReset={() => { if (window.confirm("Vrátit rozložení prodejny do výchozího stavu podle náčrtu?")) { setLayout(() => defaultLayout()); setSel(null); } }} />
+      onReset={async () => { if (await askConfirm("Vrátit rozložení prodejny do výchozího stavu podle náčrtu?")) { setLayout(() => defaultLayout()); setSel(null); } }} />
   ) : (
     <InfoPanel {...props} sel={sel} setSel={setSel} productsOf={productsOf} equipOf={equipOf} freeWorkers={freeWorkers}
       now={now} taskOf={taskOf} jobOn={jobOn} startJob={startJob} puckaReady={puckaReady} charging={charging} recvDue={recvDue} />
@@ -1035,7 +1036,7 @@ export default function StoreMap(props: StoreMapProps) {
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
         <div style={{ display: "inline-flex", border: "1px solid #d0d5dd", borderRadius: 9, overflow: "hidden" }}>
           {([["Prohlížení", false], ["Stavěcí režim", true]] as const).map(([t, b]) => (
-            <button key={t} onClick={() => { setBuild(b); setSel(null); }} style={{ ...BTN, border: 0, borderRadius: 0, background: build === b ? "#2463eb" : "#fff", color: build === b ? "#fff" : "#344054" }}>{t}</button>
+            <button key={t} onClick={() => { setBuild(b); setSel(null); }} style={{ ...BTN, border: 0, borderRadius: 0, background: build === b ? "#0050aa" : "#fff", color: build === b ? "#fff" : "#344054" }}>{t}</button>
           ))}
         </div>
         <button style={BTN} onClick={() => setRot((r) => r - 45)} title="Otočit pohled (Q)">⟲</button>
@@ -1159,7 +1160,7 @@ function Progress({ job, now, label }: { job: MapJob | MapTask; now: number; lab
   return (
     <div style={{ fontSize: 12, color: "#1a3a8a", marginTop: 4 }}>
       {label} · zbývá {mmss(start + dur - now)}
-      <div style={{ height: 5, background: "#e4e7ec", borderRadius: 3, marginTop: 3 }}><div style={{ width: `${pct}%`, height: 5, background: "#2463eb", borderRadius: 3 }} /></div>
+      <div style={{ height: 5, background: "#e4e7ec", borderRadius: 3, marginTop: 3 }}><div style={{ width: `${pct}%`, height: 5, background: "#0050aa", borderRadius: 3 }} /></div>
     </div>
   );
 }
@@ -1887,7 +1888,7 @@ function BuildPanel({ layout, sel, selFixture, selRoom, products, assigned, newG
                   {dl.ids.map((id) => {
                     const pr = products.find((x) => x.id === id);
                     return (
-                      <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#eef4ff", color: "#1a3a8a", fontSize: 11.5, padding: "2px 4px 2px 8px", borderRadius: 12 }}>
+                      <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#e8f0f9", color: "#1a3a8a", fontSize: 11.5, padding: "2px 4px 2px 8px", borderRadius: 12 }}>
                         {pr?.name ?? nameOfId(id)}
                         <button aria-label="Odebrat" onClick={() => setDily((f.dily ?? []).map((x, j) => (j === i ? { ...x, ids: x.ids.filter((y) => y !== id) } : x)))}
                           style={{ border: 0, background: "transparent", cursor: "pointer", color: "#1a3a8a", fontSize: 13, lineHeight: 1 }}>×</button>

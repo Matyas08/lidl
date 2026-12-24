@@ -3,6 +3,7 @@
 // Vzniklo spojením souborů: people, pripady, fun, cohrac, minigames, tym.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import { askConfirm } from "./design";
 
 /* ======================= people ======================= */
 // Lidé, etapa 3: rozhovory s volbami, kdo s kým může, učení prací, životní situace, příběhové linky a telefon.
@@ -175,11 +176,11 @@ export function careerTalk(s: Story, e: Person, day: number, at: number): Talk |
 
 const card = (extra?: React.CSSProperties): React.CSSProperties => ({ background: "#fff", border: "1px solid #e4e8ef", borderRadius: 14, padding: 14, ...extra });
 const btn = (tone?: "good" | "bad", extra?: React.CSSProperties): React.CSSProperties => ({
-  border: `1px solid ${tone === "good" ? "#16a34a" : tone === "bad" ? "#fda29b" : "#d0d5dd"}`, background: tone === "good" ? "#16a34a" : "#fff",
+  border: `1px solid ${tone === "good" ? "#0050aa" : tone === "bad" ? "#fda29b" : "#d0d5dd"}`, background: tone === "good" ? "#0050aa" : "#fff",
   color: tone === "good" ? "#fff" : tone === "bad" ? "#b42318" : "#344054", borderRadius: 10, padding: "10px 14px", font: "inherit", fontSize: 14, fontWeight: 700, cursor: "pointer", minHeight: 44, textAlign: "left", ...extra,
 });
 const Avatar = ({ t, big }: { t: Talk; big?: boolean }) => (
-  <span aria-hidden="true" style={{ display: "grid", placeItems: "center", width: big ? 56 : 40, height: big ? 56 : 40, flex: `0 0 ${big ? 56 : 40}px`, borderRadius: "50%", background: t.channel === "phone" ? "#e0f2fe" : "#eef2ff", color: "#1e3a8a", fontWeight: 800, fontSize: big ? 20 : 14 }}>{t.avatar}</span>
+  <span aria-hidden="true" style={{ display: "grid", placeItems: "center", width: big ? 56 : 40, height: big ? 56 : 40, flex: `0 0 ${big ? 56 : 40}px`, borderRadius: "50%", background: t.channel === "phone" ? "#e8f0f9" : "#e8f0f9", color: "#0050aa", fontWeight: 800, fontSize: big ? 20 : 14 }}>{t.avatar}</span>
 );
 
 // Rozhovor / hovor: text a volby.
@@ -252,7 +253,7 @@ export function PeoplePage({ st, staff, nameOf, day, dateOf, together, onOpen, o
           <div key={t.id} style={{ ...card({ display: "flex", gap: 12, alignItems: "center" }) }}><Avatar t={t} /><span style={{ flex: 1 }}><b>{t.who}</b> · {t.title}<br /><span style={{ fontSize: 12, color: "#667085" }}>{dateOf(t.day)} {new Date(t.at).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}</span></span><button className="start-button" onClick={() => onCallBack(t.id)}>📞 Zavolat zpět</button></div>))}</div>)}
       {sec("Příběhy", "Delší linky na několik dní – sleduj stopy a rozhoduj.",
         stories.length ? <div style={{ display: "grid", gap: 12 }}>{stories.map((s) => (
-          <div key={s.id} style={{ ...card({ borderColor: s.kind === "manko" ? "#fecdca" : "#c7d7fe", background: s.kind === "manko" ? "#fffbfa" : "#f5f8ff" }) }}>
+          <div key={s.id} style={{ ...card({ borderColor: s.kind === "manko" ? "#fecdca" : "#b3cbe4", background: s.kind === "manko" ? "#fffbfa" : "#f5f8fc" }) }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
               <b style={{ fontSize: 16 }}>{s.kind === "manko" ? "🕵 Případ: manko na kase č. 3" : `⭐ Cesta nahoru: ${nameOf(s.empId ?? "")}`}</b>
               <span style={{ fontSize: 12.5, fontWeight: 700, color: s.state === "běží" ? "#b54708" : s.state === "vyřešeno" ? "#067647" : "#b42318" }}>{s.state === "běží" ? `běží ${day - s.start + 1}. den` : s.state}{s.kind === "manko" && s.lost ? ` · ztráta ${s.lost.toLocaleString("cs-CZ")} Kč` : ""}</span>
@@ -262,7 +263,7 @@ export function PeoplePage({ st, staff, nameOf, day, dateOf, together, onOpen, o
               <div><div style={{ fontSize: 12, fontWeight: 800, color: "#667085", margin: "6px 0" }}>PODEZŘELÍ – KDO TO JE?</div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{(s.suspects ?? []).map((id) => (
                   <button key={id} style={btn((s.accused ?? []).includes(id) ? undefined : "bad", { opacity: (s.accused ?? []).includes(id) ? 0.5 : 1 })} disabled={(s.accused ?? []).includes(id)}
-                    onClick={() => { if (window.confirm(`Opravdu obvinit ${nameOf(id)}? Když to nebude on/ona, hodně to naštve.`)) onAccuse(s.id, id); }}>Obvinit: {nameOf(id)}</button>))}</div>
+                    onClick={async () => { if (await askConfirm(`Opravdu obvinit ${nameOf(id)}? Když to nebude on/ona, hodně to naštve.`)) onAccuse(s.id, id); }}>Obvinit: {nameOf(id)}</button>))}</div>
                 <div style={{ fontSize: 12, color: "#667085", marginTop: 6 }}>Každý den přibude stopa. Čím dřív to vyřešíš, tím míň peněz zmizí – ale špatné obvinění poškodí vztahy.</div>
               </div>)}
           </div>))}</div> : <div className="empty-employees">Zatím se nic neděje. Příběhy přicházejí samy, zhruba jednou za pár týdnů.</div>)}
@@ -294,13 +295,13 @@ export function PeoplePage({ st, staff, nameOf, day, dateOf, together, onOpen, o
 }
 
 export const PEOPLE_CSS = `
-.phone-ring{position:fixed;left:276px;bottom:18px;z-index:2400;display:flex;align-items:center;gap:10px;width:min(380px,calc(100vw - 24px));padding:12px 14px;border-radius:16px;background:#0f172a;color:#fff;box-shadow:0 16px 40px rgb(0 0 0/.35);animation:ringin .3s ease}
+.phone-ring{position:fixed;left:256px;bottom:92px;z-index:2400;display:flex;align-items:center;gap:10px;width:min(380px,calc(100vw - 24px));padding:12px 14px;border-radius:16px;background:#1d232b;color:#fff;box-shadow:0 16px 40px rgb(0 0 0/.35);animation:ringin .3s ease}
 .phone-ring-icon{font-size:26px;animation:ringshake 1s infinite}
 @keyframes ringshake{0%,100%{transform:rotate(0)}10%,30%{transform:rotate(-14deg)}20%,40%{transform:rotate(14deg)}50%{transform:rotate(0)}}
 @keyframes ringin{from{transform:translateY(30px);opacity:0}}
 .phone-btn{border:0;border-radius:10px;padding:10px 12px;font:inherit;font-weight:800;cursor:pointer;min-height:44px}
-.phone-btn.ok{background:#16a34a;color:#fff}.phone-btn.no{background:#dc2626;color:#fff;min-width:44px}
-@media (max-width:900px){.phone-ring{left:12px}}
+.phone-btn.ok{background:#1c7a46;color:#fff}.phone-btn.no{background:#c8102e;color:#fff;min-width:44px}
+@media (max-width:900px){.phone-ring{left:12px;top:70px;bottom:auto}}
 `;
 
 /* ======================= pripady ======================= */
@@ -346,7 +347,7 @@ export const isCases = (x: unknown): boolean => {
 };
 
 export const KIND_META: Record<CaseKind, { icon: string; label: string; color: string; bg: string }> = {
-  lide: { icon: "♙", label: "Lidé", color: "#3538cd", bg: "#eef4ff" },
+  lide: { icon: "♙", label: "Lidé", color: "#0050aa", bg: "#e8f0f9" },
   zakaznik: { icon: "☹", label: "Zákazníci", color: "#b42318", bg: "#fef3f2" },
   zbozi: { icon: "▣", label: "Zboží", color: "#b54708", bg: "#fffaeb" },
   akce: { icon: "🏷", label: "Akční dny", color: "#067647", bg: "#ecfdf3" },
@@ -358,8 +359,8 @@ export const CASES_CSS = `
 .cs-stat b { display: block; font-size: 20px; }
 .cs-stat span { font-size: 12px; color: #667085; }
 .cs-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.cs-filters button { border: 1px solid #d0d5dd; background: #fff; border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer; color: #344054; }
-.cs-filters button.on { background: #101828; color: #fff; border-color: #101828; }
+.cs-filters button { border: 1px solid #c9d1da; background: #fff; border-radius: 7px; padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer; color: #344054; }
+.cs-filters button.on { background: #e8f0f9; color: #0050aa; border-color: #0050aa; font-weight: 600; }
 .cs-card { border: 1px solid #eaecf0; border-radius: 12px; background: #fff; padding: 14px; margin-bottom: 12px; }
 .cs-card.urgent { border-color: #fda29b; box-shadow: 0 0 0 3px #fef3f2; }
 .cs-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
@@ -442,7 +443,7 @@ export function CasesPage(props: {
             {c.dueAbs != null && <span className="cs-due">⏱ {c.dueText ?? ""} · {left(c.dueAbs)}</span>}
           </div>
           <div className="cs-meta">{meta(c)}</div>
-          <div className="cs-text">„{c.text}“</div>
+          <div className="cs-text">{/^[„"]/.test(c.text) ? c.text : `„${c.text}“`}</div>
           {c.clues.length > 0 && <>
             <div className="cs-sub">Stopy – co víš</div>
             <ul className="cs-clues">
@@ -572,11 +573,11 @@ export function FunPage({ st, day, nameDay, onStartShift, shiftRunning, mgPlays 
               </div>);
           })}
         </section>
-        <section className="panel" style={{ background: "linear-gradient(135deg, #0f172a, #1e3a8a)", color: "#fff", border: 0 }}>
+        <section className="panel" style={{ background: "#1d232b", color: "#fff", border: 0 }}>
           <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".08em", opacity: 0.8 }}>ŠICHTA</div>
           <h2 style={{ color: "#fff", margin: "4px 0" }}>15 minut naplno</h2>
           <p style={{ color: "rgb(255 255 255 / 80%)" }}>Dostaneš seznam toho, co teď na prodejně hoří – prázdné regály, fronta, ovoce, palety, lidi, telefon. Stihni co nejvíc, než doběhne čas. Na konci známka a XP.</p>
-          <button className="start-button" style={{ background: "#fff", color: "#1d4ed8" }} disabled={shiftRunning} onClick={onStartShift}>{shiftRunning ? "Šichta běží…" : "Začít šichtu"}</button>
+          <button className="start-button" style={{ background: "#fff", color: "#0050aa" }} disabled={shiftRunning} onClick={onStartShift}>{shiftRunning ? "Šichta běží…" : "Začít šichtu"}</button>
           {st.shifts.length > 0 && <div style={{ marginTop: 10, fontSize: 13, opacity: 0.85 }}>Nejlepší šichta: {Math.max(...st.shifts.map((s) => s.score))} b. · odehráno {st.shifts.length}×</div>}
         </section>
       </div>
@@ -630,13 +631,13 @@ export function ShiftBar({ startedAt, tasks, onEnd }: { startedAt: number; tasks
 }
 
 export const FUN_CSS = `
-.shift-bar{position:fixed;right:96px;bottom:18px;z-index:2300;width:min(360px,calc(100vw - 24px));border-radius:16px;overflow:hidden;background:#0f172a;color:#fff;box-shadow:0 16px 40px rgb(0 0 0/.35)}
-.shift-head{display:flex;gap:10px;align-items:center;padding:12px 14px;cursor:pointer;background:linear-gradient(90deg,#1d4ed8,#7c3aed)}
+.shift-bar{position:fixed;right:96px;bottom:18px;z-index:2300;width:min(360px,calc(100vw - 24px));border-radius:16px;overflow:hidden;background:#1d232b;color:#fff;box-shadow:0 16px 40px rgb(0 0 0/.35)}
+.shift-head{display:flex;gap:10px;align-items:center;padding:12px 14px;cursor:pointer;background:#0050aa}
 .shift-head b{flex:1}.shift-clock{font-variant-numeric:tabular-nums;font-weight:900;font-size:18px}
 .shift-list{display:flex;flex-direction:column;gap:6px;padding:10px;max-height:50vh;overflow:auto}
 .shift-task{display:flex;gap:8px;align-items:center;font-size:13px;padding:8px;border-radius:10px;background:rgb(255 255 255/.06)}
 .shift-task.done{opacity:.55;text-decoration:line-through}
-.shift-task button{border:0;border-radius:8px;padding:6px 10px;font:inherit;font-weight:700;background:#fff;color:#1d4ed8;cursor:pointer;min-height:36px}
+.shift-task button{border:0;border-radius:8px;padding:6px 10px;font:inherit;font-weight:700;background:#fff;color:#0050aa;cursor:pointer;min-height:36px}
 .shift-stop{margin-top:4px;border:1px solid rgb(255 255 255/.3);background:transparent;color:#fff;border-radius:10px;padding:8px;font:inherit;cursor:pointer}
 `;
 
@@ -800,7 +801,7 @@ export function CoPanel(p: {
       </section>
 
       <section className="co-card">
-        <h4>Zadat úkol pro {p.first.endsWith("e") ? p.first.replace(/e$/, "i") : p.first}</h4>
+        <h4>Zadat úkol pro {p.first.replace(/e$/, "i").replace(/a$/, "u")}</h4>
         <form className="co-row" onSubmit={(e) => { e.preventDefault(); if (text.trim().length < 3) return; p.onAdd(text.trim(), due); setText(""); }}>
           <input className="co-in grow" value={text} placeholder="např. Projdi MOPRO a vyřaď prošlé, udělej rozpis na příští týden…" onChange={(e) => setText(e.target.value)} />
           <select className="co-in" value={due} onChange={(e) => setDue(Number(e.target.value))}>
@@ -843,25 +844,25 @@ export const CO_CSS = `
 .co-wrap{display:grid;gap:14px;max-width:900px}
 .co-card{background:#fff;border:1px solid #e4e7ec;border-radius:14px;padding:16px 18px}
 .co-card h4{margin:0 0 10px;font-size:15px}.co-card h5{margin:14px 0 6px;font-size:13px;color:#667085}
-.co-hero{display:flex;gap:16px;align-items:flex-start;background:linear-gradient(135deg,#ecfdf8,#fff)}
+.co-hero{display:flex;gap:16px;align-items:flex-start;background:#fff}
 .co-hero h3{margin:0 0 6px;font-size:18px}.co-hero p{margin:0 0 10px;color:#475467;font-size:14px;line-height:1.5}
-.co-av{width:52px;height:52px;border-radius:50%;background:#0f766e;color:#fff;display:grid;place-items:center;font-weight:700;font-size:22px;flex:none}
+.co-av{width:52px;height:52px;border-radius:50%;background:#0050aa;color:#fff;display:grid;place-items:center;font-weight:700;font-size:22px;flex:none}
 .co-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:14px}
 .co-in{border:1px solid #d0d5dd;border-radius:9px;padding:8px 10px;font:inherit;min-width:0;background:#fff}
 .co-in.grow,.grow{flex:1}.co-in.pin{width:110px;letter-spacing:3px}
-.co-btn{background:#0f766e;color:#fff;border:0;border-radius:9px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
-.co-btn:disabled{opacity:.45;cursor:default}.co-btn.ghost{background:#fff;color:#0f766e;border:1px solid #99d5cc}
+.co-btn{background:#0050aa;color:#fff;border:0;border-radius:9px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+.co-btn:disabled{opacity:.45;cursor:default}.co-btn.ghost{background:#fff;color:#0050aa;border:1px solid #b3cbe4}
 .co-switch{display:inline-flex;align-items:center;gap:8px;font-weight:600;cursor:pointer}
 .co-switch input{display:none}.co-switch span{width:40px;height:22px;border-radius:20px;background:#d0d5dd;position:relative;transition:.2s}
 .co-switch span:after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.2s}
-.co-switch input:checked+span{background:#0f766e}.co-switch input:checked+span:after{left:21px}
+.co-switch input:checked+span{background:#0050aa}.co-switch input:checked+span:after{left:21px}
 .co-dot{font-size:13px;color:#667085}.co-dot:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#98a2b3;margin-right:6px}
 .co-dot.on{color:#067647}.co-dot.on:before{background:#17b26a}
-.co-pts{margin-left:auto;font-weight:700;color:#b54708}
+.co-pts{margin-left:auto;font-weight:600;color:#8a5a00}
 .co-warn{background:#fffaeb;border:1px solid #fedf89;color:#93370d;border-radius:12px;padding:12px 14px;font-size:14px}
 .co-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
 .co-list li{display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid #eaecf0;border-radius:10px;font-size:14px}
-.co-tag{font-size:12px;font-weight:600;padding:2px 8px;border-radius:20px;background:#eff8ff;color:#175cd3;white-space:nowrap}
+.co-tag{font-size:12px;font-weight:600;padding:2px 8px;border-radius:20px;background:#e8f0f9;color:#0050aa;white-space:nowrap}
 .co-tag.ok{background:#ecfdf3;color:#067647}.co-tag.bad{background:#fef3f2;color:#b42318}
 .co-x{border:0;background:none;font-size:18px;color:#98a2b3;cursor:pointer}.co-mute{color:#98a2b3;font-size:14px;margin:4px 0}
 .co-time{color:#98a2b3;white-space:nowrap}
@@ -965,7 +966,7 @@ export const MG_INFO: Record<MgKind, { title: string; icon: string; text: string
 /* ---------- společné ---------- */
 
 const C = {
-  ink: "#101828", muted: "#667085", line: "#e4e8ef", blue: "#2563eb", green: "#16a34a", amber: "#d97706", red: "#dc2626",
+  ink: "#101828", muted: "#667085", line: "#e4e8ef", blue: "#0050aa", green: "#16a34a", amber: "#d97706", red: "#dc2626",
 };
 const mgBtn = (primary = false, extra?: CSSProperties): CSSProperties => ({
   border: `1px solid ${primary ? C.blue : "#d0d5dd"}`, background: primary ? C.blue : "#fff", color: primary ? "#fff" : "#344054",
@@ -1502,7 +1503,7 @@ export function SortGame({ products, onDone, onClose }: { products: MgProduct[];
 export const MG_CSS = `
 .mg-backdrop{position:fixed;inset:0;z-index:3000;display:flex;align-items:center;justify-content:center;padding:12px;background:rgb(8 12 20/.62);backdrop-filter:blur(3px)}
 .mg-window{width:min(980px,100%);max-height:94vh;display:flex;flex-direction:column;overflow:hidden;border-radius:18px;background:#f8fafc;box-shadow:0 30px 70px rgb(0 0 0/.35);font-family:inherit;color:#101828}
-.mg-head{display:flex;align-items:center;gap:12px;padding:14px 16px;background:linear-gradient(120deg,#0f2a5c,#2563eb);color:#fff}
+.mg-head{display:flex;align-items:center;gap:12px;padding:14px 16px;background:#1d232b;color:#fff}
 .mg-icon{font-size:30px}.mg-title{font-size:18px;font-weight:800}.mg-sub{font-size:12.5px;opacity:.85}
 .mg-clock{font-variant-numeric:tabular-nums;font-size:22px;font-weight:800;background:rgb(255 255 255/.15);padding:4px 12px;border-radius:10px}
 .mg-clock.warn{background:#dc2626;animation:mgpulse 1s infinite}
@@ -1528,8 +1529,8 @@ export const MG_CSS = `
 .mg-cell{min-height:64px;border-radius:10px;border:2px dashed #b9c2cd;background:rgb(255 255 255/.5);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;font:inherit;touch-action:manipulation}
 .mg-cell small{font-size:10.5px;color:#475467;font-weight:600}
 .mg-cell.old{border:2px solid #f79009;background:#fff6e6}.mg-cell.new{border:2px solid #17b26a;background:#ecfdf3}
-.mg-cell.sel{outline:3px solid #2563eb;outline-offset:1px;transform:translateY(-2px)}
-.mg-pack{width:26px;height:30px;border-radius:5px;background:linear-gradient(160deg,#60a5fa,#1d4ed8);box-shadow:inset 0 -4px 0 rgb(0 0 0/.18)}
+.mg-cell.sel{outline:3px solid #0050aa;outline-offset:1px;transform:translateY(-2px)}
+.mg-pack{width:26px;height:30px;border-radius:5px;background:linear-gradient(160deg,#60a5fa,#0050aa);box-shadow:inset 0 -4px 0 rgb(0 0 0/.18)}
 .mg-cell.old .mg-pack{background:linear-gradient(160deg,#fdba74,#ea580c)}.mg-cell.new .mg-pack{background:linear-gradient(160deg,#6ee7b7,#059669)}
 .mg-aisle{text-align:center;font-size:11.5px;color:#475467;font-weight:700}
 .mg-side{flex:0 1 280px;min-width:240px;background:#fff;border:1px solid #e4e8ef;border-radius:14px;padding:12px}
@@ -1540,11 +1541,11 @@ export const MG_CSS = `
 .mg-box{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px;border-radius:10px;border:2px solid transparent;font:inherit;cursor:pointer;text-align:left;min-height:44px}
 .mg-box small{font-size:11px;font-weight:700;opacity:.8}
 .w3{background:#c08552;color:#fff}.w2{background:#d9b48a;color:#3b2a14}.w1{background:#f3e2c7;color:#5b4423}
-.mg-box.sel{border-color:#2563eb;box-shadow:0 0 0 3px rgb(37 99 235/.25)}
+.mg-box.sel{border-color:#0050aa;box-shadow:0 0 0 3px rgb(37 99 235/.25)}
 .mg-pal-area{flex:1 1 420px}
 .mg-pal-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 .mg-pal-col{display:flex;flex-direction:column;gap:4px;padding:6px;border-radius:10px;border:2px dashed #b9c2cd;background:#fff;cursor:pointer;font:inherit}
-.mg-pal-col:hover:not(:disabled){border-color:#2563eb;background:#eff4ff}
+.mg-pal-col:hover:not(:disabled){border-color:#0050aa;background:#e8f0f9}
 .mg-slot{height:58px;border-radius:7px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;padding:2px;background:#f2f4f7}
 .mg-pallet-base{height:16px;margin-top:4px;border-radius:4px;background:repeating-linear-gradient(90deg,#b8925a 0 40px,#8b6a3e 40px 52px)}
 /* pokladna */
@@ -1559,7 +1560,7 @@ export const MG_CSS = `
 .mg-code{font-size:28px;font-weight:800;text-align:center;letter-spacing:.2em;padding:6px;border-radius:10px;background:#f2f4f7}
 .mg-keypad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .mg-cheat{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;font-size:12px;color:#475467}
-.mg-id{padding:12px;border-radius:10px;background:#eef4ff;font-size:14px;line-height:1.5}
+.mg-id{padding:12px;border-radius:10px;background:#e8f0f9;font-size:14px;line-height:1.5}
 .mg-label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600}
 .mg-label input{font:inherit;font-size:20px;padding:8px 10px;border:1px solid #d0d5dd;border-radius:10px}
 /* ovoce */
@@ -1860,7 +1861,7 @@ function InternView({ ui }: { ui: TeamUi }) {
         const n = i.empId ? ui.planned(i.empId, i.days) : 0;
         return (
           <div key={i.id} style={box}>
-            <div style={{ display: "flex", gap: 8 }}><strong style={{ flex: 1, fontSize: 14 }}>{i.name}</strong>{pill(ui.day < i.start ? `začíná ${ui.when(i.start)}` : `do ${ui.when(i.end)}`, "#eff4ff", "#1d4ed8")}</div>
+            <div style={{ display: "flex", gap: 8 }}><strong style={{ flex: 1, fontSize: 14 }}>{i.name}</strong>{pill(ui.day < i.start ? `začíná ${ui.when(i.start)}` : `do ${ui.when(i.end)}`, "#e8f0f9", "#0050aa")}</div>
             <Bar v={i.points} /><div style={{ ...small, marginTop: 4 }}>Naučeno {i.points} ze 100 · ve směnách {n} z {i.days.length} dnů</div>
             <div style={row}>{sel(i, (id) => id && ui.setMentor(i.id, id), i.mentorId)}<button className={n < 3 ? "start-button" : "speed-button"} onClick={() => ui.planIntern(i.id)}>Zapsat do směn s mentorem</button></div>
             {i.log.slice(0, 3).map((l, k) => <div key={k} style={{ ...small, marginTop: 6 }}>{ui.when(l.day)}: {l.text}</div>)}
@@ -1901,7 +1902,7 @@ function PartyView({ ui }: { ui: TeamUi }) {
   return <>
     {p?.state === "hotovo" && <Panel title={`Naposledy: ${PARTY[p.kind].name}, ${ui.when(p.day)}`} text={p.result} />}
     <Panel title="Naplánovat akci pro tým" text="Spokojenější lidé pracují líp a méně podávají výpověď.">
-      <div style={grid}>{(Object.keys(PARTY) as PartyKind[]).map((k) => <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)} style={{ ...box, textAlign: "left", cursor: "pointer", font: "inherit", color: "#101828", borderColor: kind === k ? "#2463eb" : "#e4e7ec", background: kind === k ? "#eff4ff" : "#fff" }}>
+      <div style={grid}>{(Object.keys(PARTY) as PartyKind[]).map((k) => <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)} style={{ ...box, textAlign: "left", cursor: "pointer", font: "inherit", color: "#101828", borderColor: kind === k ? "#0050aa" : "#e4e7ec", background: kind === k ? "#e8f0f9" : "#fff" }}>
         <strong style={{ fontSize: 14 }}>{PARTY[k].icon} {PARTY[k].name} · {kcT(PARTY[k].per)} na osobu</strong><div style={small}>{PARTY[k].text}</div></button>)}</div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 10, marginTop: 12 }}>
         <label style={lab}>Kdy<DaySelect ui={ui} from={ui.day + 1} to={ui.day + 28} value={d} onChange={setD} /></label>
@@ -1944,7 +1945,7 @@ function OpenView({ ui }: { ui: TeamUi }) {
       <div style={{ ...grid, maxHeight: 420, overflowY: "auto" }}>{ui.men.map((m) => {
         const on = ids.includes(m.id);
         return (
-          <label key={m.id} style={{ ...box, display: "flex", gap: 9, alignItems: "flex-start", cursor: "pointer", borderColor: on ? "#2463eb" : "#e4e7ec", background: on ? "#eff4ff" : "#fff" }}>
+          <label key={m.id} style={{ ...box, display: "flex", gap: 9, alignItems: "flex-start", cursor: "pointer", borderColor: on ? "#0050aa" : "#e4e7ec", background: on ? "#e8f0f9" : "#fff" }}>
             <input type="checkbox" checked={on} disabled={!on && ids.length >= o.need} onChange={() => setSel((l) => (on ? l.filter((x) => x !== m.id) : [...ids, m.id]))} />
             <span style={{ minWidth: 0 }}><strong style={{ fontSize: 13.5 }}>{m.name}{m.lead ? " ★" : ""}</strong><span style={{ ...small, display: "block" }}>{m.contract} · {m.position} · výkon {m.performance} %<br />v těch dnech má {pl(m.shifts, "směnu", "směny", "směn")}</span></span>
           </label>

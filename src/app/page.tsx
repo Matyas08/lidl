@@ -25892,6 +25892,7 @@ function Game() {
   };
 
   /* --- Lidé (etapa 3): rozhovory s volbami, vztahy, učení prací, životní situace, příběhy a telefon --- */
+  const [crisisHid, setCrisisHid] = useState(""); // událost, kterou manažer nechal na vedoucím směny (okno se zavře)
   const [ppl, setPpl, pplReady] = usePersisted<PeopleState>("sms-people-v1", EMPTY_PEOPLE, isPeople);
   const moodRef = useRef<Record<string, number>>({});
   moodRef.current = ppl.mood;
@@ -31968,9 +31969,9 @@ function Game() {
       <style>{CASES_CSS}</style>
       <style>{FUN_CSS}</style>
       {ringing && !talkNow && <PhoneRing key={ringing.id} call={ringing} onAnswer={() => { setTalk(ringing.id, { state: "open" }); setTalkOpen(ringing.id); }} onMiss={() => setTalk(ringing.id, { state: "missed" })} />}
-      {ops.crisis && !ops.crisis.done && (
+      {ops.crisis && !ops.crisis.done && ops.crisis.id !== crisisHid && (
         <CrisisModal crisis={ops.crisis} when={`${dateOf(ops.crisis.day)} ${pad(ops.crisis.at % 24)}:00`}
-          onPick={(k) => resolveCrisis(k)} onLater={() => setNotice("Dobře, nech to na vedoucím směny. Vyřeší to podle předpisu.")} />
+          onPick={(k) => resolveCrisis(k)} onLater={() => { setCrisisHid(ops.crisis?.id ?? ""); setNotice("Dobře, nech to na vedoucím směny. Vyřeší to podle předpisu."); }} />
       )}
       {showNews && <UpdateNews onClose={() => { setShowNews(false); try { localStorage.setItem("sms-seen-update", UPDATE_ID); } catch { /* bez úložiště */ } }} />}
       {talkNow && talkNow.state !== "done" && <TalkModal talk={talkNow} onPick={(k) => resolveTalk(talkNow.id, k)} onClose={() => { if (talkNow.channel === "phone") setTalk(talkNow.id, { state: "missed" }); setTalkOpen(null); }} />}

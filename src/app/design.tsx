@@ -14,7 +14,7 @@ export const DS_CSS = `/* ---- základ a proměnné ---- */
 .ds.ds *, .ds.ds *::before, .ds.ds *::after { box-sizing: border-box; }
 body:has(> .ds), body:has(.ds.app-shell) { margin: 0; background: #f2f4f6; }
 :where(.ds) button { font: inherit; text-transform: none; letter-spacing: 0; }
-:where(.ds) :is(h1,h2,h3,h4) { color: var(--ink); line-height: 1.25; letter-spacing: 0; }
+:where(.ds) :is(h1,h2,h3,h4) { font-weight: 600; } :where(.ds) :is(h1,h2,h3,h4) { color: var(--ink); line-height: 1.25; letter-spacing: 0; }
 :where(.ds) a { color: var(--blue); }
 :where(.ds) input:where(:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color])), :where(.ds) select, :where(.ds) textarea, .ds.ds :is(.toolbar, .employee-form, .add-row, .coverage-item, .panel-heading, .dt-b, .crew-block) :is(input:where(:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color])), select, textarea) { font: inherit; font-size: 13.5px; color: var(--ink); background: #fff; border: 1px solid #c9d1da; border-radius: var(--rs); padding: 7px 10px; min-height: 36px; max-width: 100%; }
 .ds.ds :is(.toolbar, .dt-b) > :is(input, select) { height: auto; }
@@ -65,7 +65,7 @@ body:has(> .ds), body:has(.ds.app-shell) { margin: 0; background: #f2f4f6; }
 .ds.ds .ds-pi { display: flex; gap: 11px; align-items: flex-start; width: 100%; border: 0; background: none; border-radius: 8px; padding: 9px 10px; text-align: left; cursor: pointer; color: var(--ink); font-size: 13px; text-decoration: none; } .ds.ds .ds-pi:hover, .ds.ds .ds-pi.on { background: var(--bg); } .ds.ds .ds-pi small { display: block; color: var(--mut); font-size: 12px; } .ds.ds .ds-pi > i { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--blue); flex-shrink: 0; } .ds.ds .ds-pi > i.bad { background: var(--red); } .ds.ds .ds-pi > i.warn { background: #e0a800; } .ds.ds .ds-pi > i.off { background: #c3ccd6; } .ds.ds .ds-pi > svg { color: var(--mut); margin-top: 1px; flex-shrink: 0; } .ds.ds .ds-pi time { margin-left: auto; color: var(--mut); font-size: 12px; white-space: nowrap; }
 @keyframes ds-in { from { opacity: 0; transform: translateY(-4px); } }
 .ds.ds .page-content { flex: 1; padding: 20px 22px 40px; width: 100%; max-width: 1680px; }
-.ds.ds .page-description { color: var(--mut); font-size: 13.5px; margin: 0 0 4px; max-width: 90ch; }
+.ds.ds .page-description { color: var(--mut); font-size: 13.5px; margin: 0 0 10px; max-width: 90ch; }
 .ds.ds .subpage { display: block; }
 .ds.ds .seg-tabs { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--line); margin: -8px 0 14px; scrollbar-width: none; } .ds.ds .seg-tabs::-webkit-scrollbar { display: none; }
 .ds.ds .seg-tab { border: 0; background: none; padding: 11px 13px 10px; font-size: 13.5px; font-weight: 500; color: var(--mut); cursor: pointer; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; display: inline-flex; gap: 7px; align-items: center; border-radius: 0; } .ds.ds .seg-tab:hover { color: var(--ink); } .ds.ds .seg-tab.on { color: var(--blue); border-bottom-color: var(--blue); font-weight: 600; }
@@ -175,7 +175,12 @@ body:has(> .ds), body:has(.ds.app-shell) { margin: 0; background: #f2f4f6; }
   .ds.ds :is(input:not([type=checkbox]):not([type=radio]), select, textarea) { font-size: 16px !important; }
 }
 @media (prefers-reduced-motion: reduce) { .ds.ds *, .ds-ov, .ds-dlg, .ds-menu { animation: none !important; transition: none !important; } }
-@media print { .ds.ds .ds-side, .ds.ds .ds-top, .ds.ds .notice-bar { display: none !important; } .ds.ds.app-shell { display: block; } .ds.ds.sms-dark > .ds-work { filter: none; } }`;
+@media print { .ds.ds .ds-side, .ds.ds .ds-top, .ds.ds .notice-bar { display: none !important; } .ds.ds.app-shell { display: block; } .ds.ds.sms-dark > .ds-work { filter: none; } }
+
+/* ---- zbytky starého globals.css, které by jinak prosákly ---- */
+.ds.ds .panel-heading h2::before { content: none; }
+.ds.ds .ds-work .seg-tabs .seg-tab span { background: var(--red) !important; }
+.ds.ds.sms-dark > div > :is([role=dialog], [role=alertdialog]):not([class]) { filter: invert(.9) hue-rotate(180deg); box-shadow: none !important; }`;
 
 /* ---------- Ikony (čárové, jednotná tloušťka) ---------- */
 const P: Record<string, string> = {
