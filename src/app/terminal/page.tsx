@@ -255,7 +255,7 @@ const roleOf = (e: Employee): RoleKey => {
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const pad = (n: number) => String(n).padStart(2, "0");
 const hm = (ms: number) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-const kc = (n: number) => `${(Math.round(n * 100) / 100).toLocaleString("cs-CZ", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })} Kč`;
+const kc = (n: number) => `${(Math.round(n * 100) / 100).toLocaleString("cs-CZ", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}\u00a0Kč`; // pevná mezera, ať se cena neláme
 const arr = <T,>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : []);
 const clampInt = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(Number.isFinite(n) ? n : 0)));
 const devOffset = () => { try { return Number(localStorage.getItem("sms-dev-offset") || 0) || 0; } catch { return 0; } };
@@ -623,22 +623,22 @@ function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClo
 /* ================================================================== */
 /*  Vzhled – 5" displej, velká tlačítka                                 */
 /* ================================================================== */
-const C = { bg: "#eef1f5", ink: "#0f172a", sub: "#475569", line: "#d5dbe5", blue: "#1d4ed8", green: "#15803d", red: "#b91c1c", amber: "#b45309", card: "#ffffff" };
+const C = { bg: "#f2f4f6", ink: "#17202b", sub: "#566373", line: "#dfe4ea", blue: "#0050aa", green: "#1c7a46", red: "#c8102e", amber: "#8a5a00", card: "#ffffff", side: "#1d232b", yel: "#ffd800" };
 const S: Record<string, CSSProperties> = {
   body: { padding: 10, display: "flex", flexDirection: "column", gap: 10 },
   card: { background: C.card, border: `1px solid ${C.line}`, borderRadius: 10, padding: 12 },
-  btn: { minHeight: 52, borderRadius: 10, border: "none", background: C.blue, color: "#fff", fontSize: 17, fontWeight: 700, padding: "0 14px", cursor: "pointer", fontFamily: "inherit" },
-  btn2: { minHeight: 52, borderRadius: 10, border: `2px solid ${C.line}`, background: "#fff", color: C.ink, fontSize: 16, fontWeight: 700, padding: "0 14px", cursor: "pointer", fontFamily: "inherit" },
-  input: { minHeight: 50, borderRadius: 10, border: `2px solid ${C.line}`, background: "#fff", fontSize: 18, padding: "0 12px", width: "100%", boxSizing: "border-box", fontFamily: "inherit", color: C.ink },
-  label: { fontSize: 13, fontWeight: 700, color: C.sub, marginBottom: 4, display: "block" },
-  h2: { fontSize: 17, fontWeight: 800, margin: 0 },
+  btn: { minHeight: 52, borderRadius: 8, border: "none", background: C.blue, color: "#fff", fontSize: 17, fontWeight: 600, padding: "0 14px", cursor: "pointer", fontFamily: "inherit" },
+  btn2: { minHeight: 52, borderRadius: 8, border: "1px solid #c9d1da", background: "#fff", color: C.ink, fontSize: 16, fontWeight: 600, padding: "0 14px", cursor: "pointer", fontFamily: "inherit" },
+  input: { minHeight: 50, borderRadius: 8, border: "1px solid #c9d1da", background: "#fff", fontSize: 18, padding: "0 12px", width: "100%", boxSizing: "border-box", fontFamily: "inherit", color: C.ink },
+  label: { fontSize: 13, fontWeight: 600, color: C.sub, marginBottom: 4, display: "block" },
+  h2: { fontSize: 17, fontWeight: 700, margin: 0 },
   small: { fontSize: 13, color: C.sub },
 };
 const PROOF_INFO: Record<Proof, { text: string; bg: string; fg: string }> = {
-  scan: { text: "PROVEDENO · sken", bg: "#dcfce7", fg: "#14532d" },
-  count: { text: "PROVEDENO · počet", bg: "#dcfce7", fg: "#14532d" },
-  photo: { text: "PROVEDENO · foto", bg: "#dcfce7", fg: "#14532d" },
-  none: { text: "JEN POTVRZENO", bg: "#ffedd5", fg: "#7c2d12" },
+  scan: { text: "PROVEDENO · sken", bg: "#e6f4ec", fg: "#14603a" },
+  count: { text: "PROVEDENO · počet", bg: "#e6f4ec", fg: "#14603a" },
+  photo: { text: "PROVEDENO · foto", bg: "#e6f4ec", fg: "#14603a" },
+  none: { text: "JEN POTVRZENO", bg: "#fff6d6", fg: "#6b4600" },
 };
 
 function Pill({ text, bg, fg }: { text: string; bg: string; fg: string }) {
@@ -817,7 +817,7 @@ function ProductFinder({ ctx, onPick, filter }: { ctx: Ctx; onPick: (p: Product,
         <button onClick={() => { if (cameraSupported()) setCam(true); else ctx.toast("Tenhle prohlížeč nepustí stránku ke kameře. Použij čtečku nebo napiš kód.", "bad"); }} style={{ ...S.btn2, width: 60, fontSize: 22 }} aria-label="Skenovat kamerou">📷</button>
       </div>
       {unknown && (
-        <div style={{ marginTop: 10, border: `2px solid ${C.amber}`, borderRadius: 10, padding: 10, background: "#fff7ed" }}>
+        <div style={{ marginTop: 10, border: `2px solid ${C.amber}`, borderRadius: 10, padding: 10, background: "#fffcf0" }}>
           <div style={{ fontWeight: 800 }}>Neznámý kód {unknown}</div>
           <div style={{ ...S.small, marginBottom: 8 }}>Je to kód z opravdového obalu? Přiřaď ho ke zboží ve hře – příště ho Zebra pozná.</div>
           <TextIn value={assignQ} onChange={setAssignQ} placeholder="Napiš název zboží…" />
@@ -855,11 +855,11 @@ function ProductCard({ p, day, showCode }: { p: Product; day: number; showCode?:
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 8 }}>
         <span style={{ fontSize: 28, fontWeight: 800, color: pct ? C.red : C.ink }}>{kc(priceNow(p))}</span>
         {pct > 0 && <span style={{ fontSize: 15, color: C.sub, textDecoration: "line-through" }}>{kc(p.price)}</span>}
-        {pct > 0 && <Pill text={`AKCE −${pct} %`} bg="#fee2e2" fg="#7f1d1d" />}
+        {pct > 0 && <Pill text={`AKCE −${pct} %`} bg="#fdecef" fg="#8f0c21" />}
       </div>
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
         {[["Regál", `${p.shelf} / ${p.max}`, p.shelf === 0 ? C.red : p.shelf <= p.min ? C.amber : C.ink], ["Sklad", String(p.warehouse), p.warehouse === 0 ? C.red : C.ink], ["Na cestě", String(p.ordered || 0), C.ink]].map(([l, v, col]) => (
-          <div key={l} style={{ flex: 1, background: "#f4f6f9", borderRadius: 8, padding: "6px 8px" }}>
+          <div key={l} style={{ flex: 1, background: "#f2f4f6", borderRadius: 8, padding: "6px 8px" }}>
             <div style={{ fontSize: 12, color: C.sub }}>{l}</div>
             <div style={{ fontSize: 18, fontWeight: 800, color: col }}>{v}</div>
           </div>
@@ -892,7 +892,7 @@ function useVerify(ctx: Ctx, p: Product | null, via: Via | null) {
 }
 function VerifyNote({ ok }: { ok: boolean }) {
   return (
-    <div style={{ ...S.card, background: ok ? "#dcfce7" : "#fff7ed", borderColor: ok ? "#86efac" : "#fdba74", fontSize: 14, fontWeight: 700, color: ok ? "#14532d" : "#7c2d12" }}>
+    <div style={{ ...S.card, background: ok ? "#e6f4ec" : "#fffcf0", borderColor: ok ? "#9fd4b5" : "#ecd68a", fontSize: 14, fontWeight: 700, color: ok ? "#14603a" : "#6b4600" }}>
       {ok ? "✓ Ověřeno skenem – uloží se jako PROVEDENO" : "Naskenuj kód zboží čtečkou. Bez skenu se úkon uloží jen jako POTVRZENO."}
     </div>
   );
@@ -911,7 +911,7 @@ function AptBox({ ctx, p }: { ctx: Ctx; p: Product }) {
   const a = aptOf(ctx.snap, p.id);
   if (!a.total) return null;
   return (
-    <div style={{ ...S.card, borderColor: "#fbbf24", background: "#fffbeb" }}>
+    <div style={{ ...S.card, borderColor: "#ecd68a", background: "#fffcf0" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
         <div style={S.h2}>▣ Na aptzasu</div>
         <span style={{ fontSize: 22, fontWeight: 900 }}>{a.total} ks</span>
@@ -1027,7 +1027,7 @@ function PriceScreen({ ctx }: { ctx: Ctx }) {
           <div style={S.h2}>Akční ceny k překontrolování ({promo.filter((x) => checkedToday.has(x.id)).length}/{promo.length})</div>
           {promo.length === 0 && <div style={S.small}>Dnes není nic v akci.</div>}
           {promo.map((x) => (
-            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center", fontWeight: 600 }}>
+            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", gap: 10, justifyContent: "space-between", alignItems: "center", fontWeight: 600 }}>
               <span>{checkedToday.has(x.id) ? "✓ " : ""}{x.name}</span>
               <span style={{ color: C.red, fontWeight: 800 }}>{kc(priceNow(x))}</span>
             </button>
@@ -1076,7 +1076,7 @@ function LabelsScreen({ ctx }: { ctx: Ctx }) {
             <div style={S.h2}>Nová cenovka: {kc(tagPrice(p))}</div>
             <div style={S.small}>{issue(p) ?? "Cenovka je aktuální – není potřeba měnit."}</div>
             {printed && (
-              <div style={{ marginTop: 10, border: "2px dashed #94a3b8", borderRadius: 8, padding: 10, background: discPct(p) || p.promo ? "#fef9c3" : "#fff" }}>
+              <div style={{ marginTop: 10, border: "2px dashed #9aa7b5", borderRadius: 8, padding: 10, background: discPct(p) || p.promo ? "#fef9c3" : "#fff" }}>
                 <div style={{ fontWeight: 800, fontSize: 15 }}>{p.name}</div>
                 <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
                   <span style={{ fontSize: 30, fontWeight: 900, color: discPct(p) ? C.red : C.ink }}>{kc(tagPrice(p))}</span>
@@ -1151,7 +1151,7 @@ function RestockScreen({ ctx }: { ctx: Ctx }) {
     <>
       <ProductFinder ctx={ctx} onPick={(x, via) => setSel({ id: x.id, via })} />
       {onApt.length > 0 && (
-        <div style={{ ...S.card, borderColor: "#fbbf24" }}>
+        <div style={{ ...S.card, borderColor: "#ecd68a" }}>
           <div style={S.h2}>▣ Na aptzasu – doplnit na krám ({onApt.length})</div>
           <div style={S.small}>Kolik je na aptzasu a kolik na krámě.{isLead(ctx.role) ? " Klikni a pošli někoho doplnit." : ""}</div>
           {onApt.slice(0, 40).map(({ x, a }) => (
@@ -1166,7 +1166,7 @@ function RestockScreen({ ctx }: { ctx: Ctx }) {
         <div style={S.h2}>K doplnění ze skladu ({need.length})</div>
         {need.length === 0 && <div style={S.small}>Regály jsou plné.</div>}
         {need.slice(0, 40).map((x) => (
-          <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
+          <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between", fontWeight: 600 }}>
             <span>{x.name}{aptOf(ctx.snap, x.id).total ? <span style={{ display: "block", fontSize: 12, color: C.amber, fontWeight: 700 }}>▣ aptzas {aptOf(ctx.snap, x.id).total} ks</span> : null}</span><span style={{ color: x.shelf === 0 ? C.red : C.amber, fontWeight: 800 }}>{x.shelf}/{x.max}</span>
           </button>
         ))}
@@ -1175,7 +1175,7 @@ function RestockScreen({ ctx }: { ctx: Ctx }) {
         <div style={S.h2}>Chybí i ve skladu ({gone.length})</div>
         {gone.length === 0 && <div style={S.small}>Nic nechybí.</div>}
         {gone.slice(0, 40).map((x) => (
-          <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
+          <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between", fontWeight: 600 }}>
             <span>{x.name}</span><span style={{ color: reported.has(x.id) ? C.green : C.red, fontWeight: 800 }}>{reported.has(x.id) ? "nahlášeno" : x.ordered ? "na cestě" : "nahlásit"}</span>
           </button>
         ))}
@@ -1222,7 +1222,7 @@ function InventoryScreen({ ctx }: { ctx: Ctx }) {
   return (
     <>
       {last && (
-        <div style={{ ...S.card, background: last.diff === 0 ? "#dcfce7" : "#fee2e2", fontWeight: 700 }}>
+        <div style={{ ...S.card, background: last.diff === 0 ? "#e6f4ec" : "#fdecef", fontWeight: 700 }}>
           {last.name}: {last.diff === 0 ? "sedí se systémem ✓" : `rozdíl ${last.diff > 0 ? "+" : ""}${last.diff} ks ${last.diff < 0 ? "(manko)" : "(přebytek)"}`}
         </div>
       )}
@@ -1233,7 +1233,7 @@ function InventoryScreen({ ctx }: { ctx: Ctx }) {
         {list.map((x) => {
           const a = counted.get(x.id);
           return (
-            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600, background: a ? "#f0fdf4" : "#fff" }}>
+            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between", fontWeight: 600, background: a ? "#f1f9f4" : "#fff" }}>
               <span>{a ? "✓ " : ""}{x.name}</span>
               <span style={{ color: C.sub }}>{a ? `${(a.qty ?? 0) + (a.qty2 ?? 0)} ks` : "spočítat"}</span>
             </button>
@@ -1302,7 +1302,7 @@ function WriteOffScreen({ ctx }: { ctx: Ctx }) {
           <div key={a.id} style={{ borderTop: `1px solid ${C.line}`, padding: "8px 0", marginTop: 8 }}>
             <div style={{ fontWeight: 700 }}>{a.productName} · {a.qty} ks</div>
             <div style={S.small}>{a.reason}{a.note ? ` · ${a.note}` : ""} · {a.byName} {hm(a.at)}</div>
-            <ProofPill proof={a.proof} />{a.ref === "central" && <> <Pill text="ZA CENTRÁLOU" bg="#dbeafe" fg="#1e3a8a" /></>}
+            <ProofPill proof={a.proof} />{a.ref === "central" && <> <Pill text="ZA CENTRÁLOU" bg="#e8f0f9" fg="#0050aa" /></>}
           </div>
         ))}
       </div>
@@ -1364,7 +1364,7 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
         )}
         {!pr && left >= 0 && <Btn color={C.green} onClick={() => { ctx.act("expiry", ok ? "scan" : "none", { ...pInfo(p), reason: "Zkontrolováno – v pořádku", qty: left }); ctx.toast("Zapsáno", "ok"); setSel(null); }}>✓ Zkontrolováno, v pořádku</Btn>}
         {!pr && p.category === "Ovoce a zelenina" && p.shelf > 0 && (
-          <div style={{ ...S.card, borderColor: "#86efac" }}>
+          <div style={{ ...S.card, borderColor: "#9fd4b5" }}>
             <div style={S.h2}>🥕 Do tašek s ovocem a zeleninou</div>
             <div style={{ ...S.small, marginBottom: 8 }}>Co nevypadá dobře, ale jde sníst, dej do tašek (4 ks = 1 taška). Neodepisuje se.</div>
             <Qty label={`Kolik kusů – max. ${p.shelf}`} value={bagQty} onChange={setBagQty} max={p.shelf} />
@@ -1447,7 +1447,7 @@ function ExpiryScreen({ ctx }: { ctx: Ctx }) {
         {list.map((x) => {
           const left = daysLeft(x, ctx.day);
           return (
-            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", justifyContent: "space-between", fontWeight: 600, background: x.discount ? "#fefce8" : "#fff" }}>
+            <button key={x.id} onClick={() => setSel({ id: x.id, via: "manual" })} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between", fontWeight: 600, background: x.discount ? "#fefce8" : "#fff" }}>
               <span>{checked.has(x.id) ? "✓ " : ""}{x.name} <span style={{ color: C.sub, fontWeight: 400 }}>· {x.shelf} ks</span></span>
               <span style={{ fontWeight: 800, color: left < 0 ? C.red : C.amber, textAlign: "right" }}>{left < 0 ? "PROŠLÉ" : left === 0 ? "dnes" : `${left} d`}{x.discount ? ` · −${discPct(x)} %` : ""}{left >= 0 && left <= 1 && sd(x).pct > discPct(x) ? <span style={{ display: "block", fontSize: 12, color: C.green }}>zlevnit −{sd(x).pct} %</span> : null}</span>
             </button>
@@ -1566,7 +1566,7 @@ function BakeryScreen({ ctx }: { ctx: Ctx }) {
       ) : (
         <>
           <VerifyNote ok={ok} />
-          {nowMin >= 16 * 60 && <div style={{ ...S.card, background: "#fff7ed", borderColor: "#fdba74", fontSize: 14, fontWeight: 700, color: "#7c2d12" }}>Odpoledne peč po málu – do zavíračky se prodá asi {lateNeed(p) + p.shelf} ks, v regálu je {p.shelf}. {minus2 ? "Teď je −2: nejvýš jeden plech." : ""}</div>}
+          {nowMin >= 16 * 60 && <div style={{ ...S.card, background: "#fffcf0", borderColor: "#ecd68a", fontSize: 14, fontWeight: 700, color: "#6b4600" }}>Odpoledne peč po málu – do zavíračky se prodá asi {lateNeed(p) + p.shelf} ks, v regálu je {p.shelf}. {minus2 ? "Teď je −2: nejvýš jeden plech." : ""}</div>}
           <div style={S.card}><Qty label={`Upečeno a vystaveno (ks) – max. ${room}`} value={qty} onChange={setQty} max={room} /></div>
           <Btn disabled={qty <= 0} onClick={() => { ctx.act("bake", ok ? "scan" : "count", { ...pInfo(p), qty }); ctx.toast(`Zapsáno: upečeno ${qty} ks`, "ok"); setSel(null); }}>Zapsat pečení</Btn>
         </>
@@ -1652,12 +1652,12 @@ function CleanScreen({ ctx }: { ctx: Ctx }) {
           <div key={l.key} style={S.card}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div style={S.h2}>{l.title}</div>
-              <Pill text={`${n}/${l.items.length}`} bg={n === l.items.length ? "#dcfce7" : "#e2e8f0"} fg={n === l.items.length ? "#14532d" : C.ink} />
+              <Pill text={`${n}/${l.items.length}`} bg={n === l.items.length ? "#e6f4ec" : "#e5e9ee"} fg={n === l.items.length ? "#14603a" : C.ink} />
             </div>
             {l.items.map((it) => {
               const a = done.get(it.id);
               return (
-                <button key={it.id} onClick={() => tick(it)} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", gap: 10, alignItems: "center", fontWeight: 600, background: a ? "#f0fdf4" : "#fff", minHeight: 56 }}>
+                <button key={it.id} onClick={() => tick(it)} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", gap: 10, alignItems: "center", fontWeight: 600, background: a ? "#f1f9f4" : "#fff", minHeight: 56 }}>
                   <span style={{ width: 28, height: 28, borderRadius: 6, border: `2px solid ${a ? C.green : C.line}`, background: a ? C.green : "#fff", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{a ? "✓" : ""}</span>
                   <span style={{ flex: 1 }}>
                     {it.text}{it.measure ? " 🌡" : ""}
@@ -1703,7 +1703,7 @@ function InspectScreen({ ctx }: { ctx: Ctx }) {
         const a = lastOf(ar);
         const badOne = a && a.ref === "nedostatek";
         return (
-          <button key={ar} onClick={() => { setArea(ar); setText(""); setPhoto(""); }} style={{ ...S.btn2, textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center", background: a ? (badOne ? "#fef2f2" : "#f0fdf4") : "#fff" }}>
+          <button key={ar} onClick={() => { setArea(ar); setText(""); setPhoto(""); }} style={{ ...S.btn2, textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center", background: a ? (badOne ? "#fdf4f5" : "#f1f9f4") : "#fff" }}>
             <span>{ar}</span>
             {a ? <span style={{ fontSize: 13, color: badOne ? C.red : C.green }}>{badOne ? "nedostatek" : "v pořádku"} · {hm(a.at)}</span> : <span style={{ fontSize: 13, color: C.sub }}>zkontrolovat</span>}
           </button>
@@ -1813,7 +1813,7 @@ function ChatScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
       {shown.map((m) => {
         const me = m.from === ctx.user.id;
         return (
-          <div key={m.id} style={{ alignSelf: me ? "flex-end" : "flex-start", maxWidth: "86%", background: me ? "#dbeafe" : "#fff", border: `1px solid ${C.line}`, borderRadius: 12, padding: "8px 12px" }}>
+          <div key={m.id} style={{ alignSelf: me ? "flex-end" : "flex-start", maxWidth: "86%", background: me ? "#e8f0f9" : "#fff", border: `1px solid ${C.line}`, borderRadius: 12, padding: "8px 12px" }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: C.sub }}>{m.thread === "all" ? "📣 " : ""}{me ? "Já" : m.fromName} · {hm(m.at)}</div>
             <div style={{ fontSize: 16, whiteSpace: "pre-wrap" }}>{m.text}</div>
           </div>
@@ -1832,9 +1832,9 @@ function ChatScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
 /*  14  Úkoly – přidělení a potvrzení                                  */
 /* ================================================================== */
 const TASK_STATE: Record<TTask["state"], { text: string; bg: string; fg: string }> = {
-  open: { text: "ČEKÁ", bg: "#e2e8f0", fg: "#0f172a" },
-  confirmed: { text: "JEN POTVRZENO", bg: "#ffedd5", fg: "#7c2d12" },
-  done: { text: "PROVEDENO", bg: "#dcfce7", fg: "#14532d" },
+  open: { text: "ČEKÁ", bg: "#e5e9ee", fg: "#17202b" },
+  confirmed: { text: "JEN POTVRZENO", bg: "#fff6d6", fg: "#6b4600" },
+  done: { text: "PROVEDENO", bg: "#e6f4ec", fg: "#14603a" },
 };
 function TasksScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
   const lead = isLead(ctx.role);
@@ -2039,11 +2039,11 @@ function ResultsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
       <div key={id} style={S.card}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <div style={S.h2}>{nameOf(id)}</div>
-          <Pill text={`${s.share} % doloženo`} bg={s.share >= 70 ? "#dcfce7" : s.share >= 40 ? "#ffedd5" : "#fee2e2"} fg={s.share >= 70 ? "#14532d" : s.share >= 40 ? "#7c2d12" : "#7f1d1d"} />
+          <Pill text={`${s.share} % doloženo`} bg={s.share >= 70 ? "#e6f4ec" : s.share >= 40 ? "#fff6d6" : "#fdecef"} fg={s.share >= 70 ? "#14603a" : s.share >= 40 ? "#6b4600" : "#8f0c21"} />
         </div>
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
           {[["Úkonů", s.total, C.ink], ["Provedeno", s.proven, C.green], ["Jen potvrzeno", s.confirmed, C.amber]].map(([l, v, col]) => (
-            <div key={String(l)} style={{ flex: 1, background: "#f4f6f9", borderRadius: 8, padding: "6px 8px" }}>
+            <div key={String(l)} style={{ flex: 1, background: "#f2f4f6", borderRadius: 8, padding: "6px 8px" }}>
               <div style={{ fontSize: 12, color: C.sub }}>{l}</div>
               <div style={{ fontSize: 20, fontWeight: 800, color: String(col) }}>{v}</div>
             </div>
@@ -2183,7 +2183,7 @@ function MiniMap({ l, hi, hi2 }: { l: MLayout; hi?: string; hi2?: string }) {
   const D = Math.max(30, ...l.rooms.map((r) => r.y + r.d), ...l.fixtures.map((f) => f.y + f.d)) + 1;
   return (
     <svg viewBox={`-0.5 -0.5 ${W} ${D}`} style={{ width: "100%", background: "#fff", borderRadius: 8, border: `1px solid ${C.line}`, display: "block" }} role="img" aria-label="Mapa prodejny">
-      {l.rooms.map((r) => <rect key={r.id} x={r.x} y={r.y} width={r.w} height={r.d} fill={ROOM_COL[r.kind] || "#eee"} stroke="#94a3b8" strokeWidth={0.15} />)}
+      {l.rooms.map((r) => <rect key={r.id} x={r.x} y={r.y} width={r.w} height={r.d} fill={ROOM_COL[r.kind] || "#eee"} stroke="#9aa7b5" strokeWidth={0.15} />)}
       {l.fixtures.filter((f) => f.kind !== "kamion").map((f) => {
         const on = f.id === hi, on2 = f.id === hi2;
         return <rect key={f.id} x={f.x} y={f.y} width={Math.max(0.4, f.w)} height={Math.max(0.4, f.d)} fill={on ? C.red : on2 ? C.blue : "#b8bfca"} stroke={on || on2 ? "#000" : "none"} strokeWidth={0.25} />;
@@ -2207,13 +2207,13 @@ function WhereScreen({ ctx }: { ctx: Ctx }) {
             <div style={{ fontSize: 19, fontWeight: 800 }}>{p.name}</div>
             <div style={S.small}>{p.category}</div>
             <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              <div style={{ flex: 1, background: "#fee2e2", borderRadius: 8, padding: "6px 8px" }}>
-                <div style={{ fontSize: 12, color: "#7f1d1d" }}>■ Na prodejně</div>
+              <div style={{ flex: 1, background: "#fdecef", borderRadius: 8, padding: "6px 8px" }}>
+                <div style={{ fontSize: 12, color: "#8f0c21" }}>■ Na prodejně</div>
                 <div style={{ fontSize: 15, fontWeight: 800 }}>{loc?.shelf ? `${loc.shelf.fix.name}${loc.shelf.dil ? ` · ${loc.shelf.dil}` : ""}` : "nezařazeno"}</div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: p.shelf === 0 ? C.red : C.ink }}>{p.shelf} ks</div>
               </div>
-              <div style={{ flex: 1, background: "#dbeafe", borderRadius: 8, padding: "6px 8px" }}>
-                <div style={{ fontSize: 12, color: "#1e3a8a" }}>■ Zásoba</div>
+              <div style={{ flex: 1, background: "#e8f0f9", borderRadius: 8, padding: "6px 8px" }}>
+                <div style={{ fontSize: 12, color: "#0050aa" }}>■ Zásoba</div>
                 <div style={{ fontSize: 15, fontWeight: 800 }}>{loc?.store ? loc.store.fix.name : "sklad"}</div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: p.warehouse === 0 ? C.red : C.ink }}>{p.warehouse} ks{p.ordered ? ` · na cestě ${p.ordered}` : ""}</div>
               </div>
@@ -2264,7 +2264,7 @@ function GapsScreen({ ctx }: { ctx: Ctx }) {
           const state = working.has(x.id) ? "doplňuje se" : sentToday.has(x.id) ? "nahlášeno" : x.shelf === 0 ? "PRÁZDNÉ" : x.shelf <= x.min ? "dochází" : "ok";
           const col = state === "PRÁZDNÉ" ? C.red : state === "dochází" ? C.amber : state === "ok" ? C.green : C.blue;
           return (
-            <button key={x.id} onClick={() => toggle(x.id)} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", gap: 10, alignItems: "center", fontWeight: 600, background: on ? "#eff6ff" : "#fff", borderColor: on ? C.blue : C.line }}>
+            <button key={x.id} onClick={() => toggle(x.id)} style={{ ...S.btn2, width: "100%", marginTop: 8, textAlign: "left", display: "flex", gap: 10, alignItems: "center", fontWeight: 600, background: on ? "#e8f0f9" : "#fff", borderColor: on ? C.blue : C.line }}>
               <span style={{ width: 26, height: 26, borderRadius: 6, border: `2px solid ${on ? C.blue : C.line}`, background: on ? C.blue : "#fff", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{on ? "✓" : ""}</span>
               <span style={{ flex: 1 }}>{x.name}<span style={{ display: "block", fontSize: 12, color: C.sub, fontWeight: 400 }}>regál {x.shelf}/{x.max} · sklad {x.warehouse}</span></span>
               <span style={{ fontSize: 13, fontWeight: 800, color: col }}>{state}</span>
@@ -2313,7 +2313,7 @@ function HistoryScreen({ ctx }: { ctx: Ctx }) {
               {days.map((d, i) => (
                 <div key={d} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
                   <span style={{ fontSize: 11, fontWeight: 700 }}>{sold[i] || ""}</span>
-                  <div style={{ width: "100%", height: Math.max(2, Math.round((sold[i] / max) * 60)), background: d === ctx.day ? "#93c5fd" : C.blue, borderRadius: 3 }} />
+                  <div style={{ width: "100%", height: Math.max(2, Math.round((sold[i] / max) * 60)), background: d === ctx.day ? "#a9c3e0" : C.blue, borderRadius: 3 }} />
                   <span style={{ fontSize: 10, color: C.sub }}>{d === ctx.day ? "dnes" : dateOfDay(ctx.start, d).split(" ")[0]}</span>
                 </div>
               ))}
@@ -2332,7 +2332,7 @@ function HistoryScreen({ ctx }: { ctx: Ctx }) {
               </div>
             ))}
           </div>
-          <div style={{ ...S.card, borderColor: rec ? C.amber : "#86efac", background: rec ? "#fff7ed" : "#f0fdf4" }}>
+          <div style={{ ...S.card, borderColor: rec ? C.amber : "#9fd4b5", background: rec ? "#fffcf0" : "#f1f9f4" }}>
             <div style={S.h2}>{p.promo ? "Akční zboží – neobjednává se" : rec ? `Doporučeno objednat: ${rec} ks` : "Objednávat není potřeba"}</div>
             <div style={S.small}>{p.promo ? `Akce ${p.promo.name} se doprodává.` : `Na 3 dny prodeje + minimum na regále (${p.min} ks), po odečtení zásoby a zboží na cestě.${wasted ? ` Minulý týden se odepsalo ${wasted} ks prošlého / zkaženého – návrh je o to menší.` : woQty > avg ? " Hodně se odepisuje – objednávej spíš míň." : ""}`}</div>
           </div>
@@ -2388,7 +2388,7 @@ function HaccpScreen({ ctx }: { ctx: Ctx }) {
           <Field label="Naměřená teplota (jde přepsat)"><TextIn value={measure.val} onChange={(v) => setMeasure({ ...measure, val: v })} numeric /></Field>
         </div>
         {bad && (
-          <div style={{ ...S.card, background: "#fee2e2", borderColor: "#fca5a5", color: "#7f1d1d", fontWeight: 700 }}>
+          <div style={{ ...S.card, background: "#fdecef", borderColor: "#efb4be", color: "#8f0c21", fontWeight: 700 }}>
             ⚠ Teplota mimo normu! Zkontroluj zboží a zavřené dveře chlazení.{eq?.broken ? (eq.fixAt != null ? ` Oprava běží (${eq.fixBy || "servis"}).` : " Po zápisu hra automaticky objedná servis.") : " Za hodinu přeměř."}
           </div>
         )}
@@ -2407,7 +2407,7 @@ function HaccpScreen({ ctx }: { ctx: Ctx }) {
   }
   return (
     <>
-      <div style={{ ...S.card, borderColor: missing ? C.amber : "#86efac" }}>
+      <div style={{ ...S.card, borderColor: missing ? C.amber : "#9fd4b5" }}>
         <div style={S.h2}>Deník teplot · {dateOfDay(ctx.start, ctx.day)}</div>
         <div style={S.small}>{missing ? `Pro zápis „${slot}“ chybí ${missing} ${missing === 1 ? "měření" : missing < 5 ? "měření" : "měření"}.` : `Zápis „${slot}“ je kompletní ✓`} Ranní zápis do 12:00, večerní do 21:00.</div>
       </div>
@@ -2422,7 +2422,7 @@ function HaccpScreen({ ctx }: { ctx: Ctx }) {
             </div>
             <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
               {([["Ráno", r1], ["Večer", r2]] as [string, { value: number; by: string; time: string } | null][]).map(([l, r]) => (
-                <div key={l} style={{ flex: 1, background: r ? (okVal(u, r.value) ? "#dcfce7" : "#fee2e2") : "#f4f6f9", borderRadius: 8, padding: "6px 8px" }}>
+                <div key={l} style={{ flex: 1, background: r ? (okVal(u, r.value) ? "#e6f4ec" : "#fdecef") : "#f2f4f6", borderRadius: 8, padding: "6px 8px" }}>
                   <div style={{ fontSize: 12, color: C.sub }}>{l}</div>
                   <div style={{ fontSize: 18, fontWeight: 800, color: r ? (okVal(u, r.value) ? C.green : C.red) : C.sub }}>{r ? `${r.value.toLocaleString("cs-CZ")} °C` : "—"}</div>
                   {r && <div style={{ fontSize: 11, color: C.sub }}>{r.by} · {r.time}</div>}
@@ -2486,10 +2486,10 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
   const lastCheck = (pal.checks || [])[0];
   const pendingCheck = ctx.actions.some((a) => (a.type === "aptzas" || a.type === "aptcount") && !a.sim && !applied.has(a.id));
   const checkBanner = pendingCheck ? (
-    <div style={{ ...S.card, borderColor: C.amber, background: "#fff7ed", fontWeight: 700, color: "#7c2d12" }}>Kontroluji aptzas… výsledek za chvilku</div>
+    <div style={{ ...S.card, borderColor: C.amber, background: "#fffcf0", fontWeight: 700, color: "#6b4600" }}>Kontroluji aptzas… výsledek za chvilku</div>
   ) : lastCheck && lastCheck.day >= ctx.day - 1 ? (
-    <div style={{ ...S.card, borderColor: lastCheck.ok ? "#86efac" : "#fca5a5", background: lastCheck.ok ? "#dcfce7" : "#fee2e2" }}>
-      <div style={{ fontSize: 18, fontWeight: 900, color: lastCheck.ok ? "#14532d" : "#7f1d1d" }}>{lastCheck.ok ? "✓ Aptzas sedí" : `⚠ Nesedí ${lastCheck.bad.length} z ${lastCheck.total}`}</div>
+    <div style={{ ...S.card, borderColor: lastCheck.ok ? "#9fd4b5" : "#efb4be", background: lastCheck.ok ? "#e6f4ec" : "#fdecef" }}>
+      <div style={{ fontSize: 18, fontWeight: 900, color: lastCheck.ok ? "#14603a" : "#8f0c21" }}>{lastCheck.ok ? "✓ Aptzas sedí" : `⚠ Nesedí ${lastCheck.bad.length} z ${lastCheck.total}`}</div>
       <div style={S.small}>{lastCheck.what} · {lastCheck.by} · {dateOfDay(ctx.start, lastCheck.day)} {hm(lastCheck.at)}</div>
       {!lastCheck.ok && lastCheck.bad.slice(0, 6).map((b, i) => <div key={i} style={{ fontSize: 14, marginTop: 4 }}><b>{b.name}</b>: v systému {b.booked}, napočítáno {b.counted} ks</div>)}
     </div>
@@ -2552,7 +2552,7 @@ function PalletsScreen({ ctx }: { ctx: Ctx }) {
       <div key={pl.id} style={{ ...S.card, borderColor: j ? C.blue : pl.stage === "aptzas" ? C.amber : C.line }}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
           <div style={{ fontSize: 16, fontWeight: 800 }}>{tPalIcon(pl)} {tPalName(pl)}</div>
-          {pl.day < ctx.day && <Pill text="ZE VČERA" bg="#fee2e2" fg="#7f1d1d" />}
+          {pl.day < ctx.day && <Pill text="ZE VČERA" bg="#fdecef" fg="#8f0c21" />}
         </div>
         <div style={S.small}>{dateOfDay(ctx.start, pl.day)} · {tPalWhere(pl)} · {pl.items.length} druhů · {pcs} ks{pl.pm ? " · odpoledne provezeno" : ""}</div>
         {pl.stage === "aptzas" && pl.kind === "APTZAS" ? (
@@ -2631,7 +2631,7 @@ function Login({ staff, onPick, loaded, state }: { staff: Employee[]; onPick: (e
   const list = staff.filter((e) => e.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <div style={{ flex: 1, overflowY: "auto", background: C.bg }}>
-      <div style={{ background: C.ink, color: "#fff", padding: "14px 14px 16px" }}>
+      <div style={{ background: C.side, borderBottom: `3px solid ${C.yel}`, color: "#fff", padding: "14px 14px 16px" }}>
         <div style={{ fontSize: 22, fontWeight: 800 }}>Kdo bere Zebru?</div>
         <div style={{ fontSize: 13, opacity: 0.8 }}>{STORE_LABEL}</div>
       </div>
@@ -2656,7 +2656,7 @@ function Login({ staff, onPick, loaded, state }: { staff: Employee[]; onPick: (e
 // Na počítači je vidět celé zařízení (odolný ruční terminál), na skutečné Zebře nebo mobilu jen displej přes celou obrazovku.
 const PHONE_CSS = `
 html, body { margin: 0; background: #20252d; }
-.zp { position: fixed; top: 0; left: 0; right: 0; bottom: 0; font-family: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; color: ${C.ink}; -webkit-tap-highlight-color: transparent; }
+.zp { position: fixed; top: 0; left: 0; right: 0; bottom: 0; font-family: "IBM Plex Sans", Roboto, system-ui, -apple-system, "Segoe UI", sans-serif; color: ${C.ink}; -webkit-tap-highlight-color: transparent; }
 .zp button { -webkit-tap-highlight-color: transparent; }
 .zp-dev, .zp-scr { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
 /* transform = vyskakovací okna (position: fixed) zůstanou uvnitř displeje */
@@ -2668,12 +2668,12 @@ html, body { margin: 0; background: #20252d; }
 .zp-pages > div { flex: 0 0 100%; scroll-snap-align: start; box-sizing: border-box; }
 .zp-app { background: none; border: 0; padding: 0; font: inherit; color: #fff; cursor: pointer; display: flex; flex-direction: column; align-items: center; min-width: 0; position: relative; }
 .zp-app:active .zp-ic { transform: scale(.92); }
-.zp-ic { width: 54px; height: 54px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 800; color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.35); }
-.zp-app small { margin-top: 5px; font-size: 11.5px; line-height: 1.15; text-align: center; text-shadow: 0 1px 3px rgba(0,0,0,.7); max-width: 80px; }
-.zp-bdg { position: absolute; top: -5px; right: 50%; margin-right: -34px; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 10px; background: #dc2626; color: #fff; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+.zp-ic { width: 54px; height: 54px; border-radius: 14px; display: flex; align-items: center; justify-content: center; font-size: 25px; font-weight: 700; color: #fff; border: 1px solid rgba(255,255,255,.08); box-sizing: border-box; }
+.zp-app small { margin-top: 6px; font-size: 11.5px; line-height: 1.15; text-align: center; color: #d5dbe2; max-width: 80px; }
+.zp-bdg { position: absolute; top: -5px; right: 50%; margin-right: -34px; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 10px; background: #c8102e; color: #fff; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
 .zp-nav { display: flex; background: #05080f; height: 48px; flex: 0 0 48px; position: relative; z-index: 75; }
 .zp-nav button { flex: 1; background: none; border: 0; color: #e5e7eb; font-size: 19px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-@keyframes zpAlarm { 0%, 100% { background: #b91c1c; } 50% { background: #dc2626; } }
+@keyframes zpAlarm { 0%, 100% { background: #a50d25; } 50% { background: #c8102e; } }
 .zp-alarm { animation: zpAlarm 1.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .zp-alarm { animation: none; } }
 @media (min-width: 560px) and (min-height: 480px) {
@@ -2683,14 +2683,15 @@ html, body { margin: 0; background: #20252d; }
   .zp-hw { display: block; position: absolute; }
 }
 `;
+const LOOK_BG = "#2d3743"; // ikony mají jednu barvu, modrá = hlavní akce, červená = výstraha
 const APP_LOOK: Partial<Record<ModuleKey, [string, string]>> = {
-  scan: ["▥", "#1d4ed8"], recall: ["⚠", "#b91c1c"], where: ["📍", "#0f766e"], history: ["↺", "#475569"], price: ["Kč", "#15803d"], labels: ["🏷", "#a16207"],
-  restock: ["▤", "#c2410c"], gaps: ["▦", "#be185d"], pallets: ["📦", "#92400e"], inventory: ["📋", "#4338ca"], expiry: ["◷", "#b45309"], haccp: ["🌡", "#0369a1"],
-  writeoff: ["🗑", "#991b1b"], receive: ["🚚", "#1e40af"], tasks: ["✓", "#047857"], chat: ["💬", "#16a34a"], fault: ["🔧", "#57534e"], bakery: ["🥐", "#9a5b13"],
-  clean: ["🧽", "#0891b2"], inspect: ["🔍", "#6d28d9"], shifts: ["📅", "#1d4ed8"], results: ["📈", "#7c3aed"], activity: ["☰", "#334155"], codes: ["║", "#111827"], games: ["🎮", "#a21caf"],
+  scan: ["▥", "#0050aa"], recall: ["⚠", "#c8102e"], where: ["📍", LOOK_BG], history: ["↺", LOOK_BG], price: ["Kč", LOOK_BG], labels: ["🏷", LOOK_BG],
+  restock: ["▤", LOOK_BG], gaps: ["▦", LOOK_BG], pallets: ["📦", LOOK_BG], inventory: ["📋", LOOK_BG], expiry: ["◷", LOOK_BG], haccp: ["🌡", LOOK_BG],
+  writeoff: ["🗑", LOOK_BG], receive: ["🚚", LOOK_BG], tasks: ["✓", LOOK_BG], chat: ["💬", LOOK_BG], fault: ["🔧", LOOK_BG], bakery: ["🥐", LOOK_BG],
+  clean: ["🧽", LOOK_BG], inspect: ["🔍", LOOK_BG], shifts: ["📅", LOOK_BG], results: ["📈", LOOK_BG], activity: ["☰", LOOK_BG], codes: ["║", LOOK_BG], games: ["🎮", LOOK_BG],
 };
 const DOCK: ModuleKey[] = ["scan", "restock", "tasks", "chat"];
-const WALL = "radial-gradient(circle at 20% 15%, #2563eb 0%, rgba(37,99,235,0) 45%), radial-gradient(circle at 85% 70%, #0e7490 0%, rgba(14,116,144,0) 50%), linear-gradient(160deg, #0b1a3a, #08101f)";
+const WALL = "#1d232b";
 const CLOSE_HM = 22;
 
 type Note = { key: string; icon: string; title: string; text: string; tone: "red" | "amber" | "blue"; go: ModuleKey };
@@ -2876,7 +2877,7 @@ export default function TerminalPage() {
   if (cheap) notes.push({ key: "cheap", icon: "◷", title: `K zlevnění: ${cheap}`, text: "Končí dnes nebo zítra – sleva bez ztráty", tone: "amber", go: "expiry" });
   if (myTasks) notes.push({ key: "tasks", icon: "✓", title: `Úkoly: ${myTasks}`, text: "Čekají na tebe v Moje úkoly", tone: "blue", go: "tasks" });
   const seen = user ? notes.filter((n) => can(role, n.go)) : notes.filter((n) => n.tone === "red");
-  const NOTE_C = { red: "#dc2626", amber: "#d97706", blue: "#2563eb" };
+  const NOTE_C = { red: "#c8102e", amber: "#b87700", blue: "#0050aa" };
   const noteCards = (dark: boolean) => seen.map((n) => (
     <button key={n.key} onClick={() => { setLocked(false); setShade(false); if (user) open(n.go); else if (n.go === "haccp") setWantTemps(true); }} style={{ display: "flex", gap: 10, alignItems: "center", width: "100%", textAlign: "left", border: 0, borderRadius: 14, padding: "10px 12px", marginBottom: 8, fontFamily: "inherit", cursor: "pointer", background: dark ? "rgba(255,255,255,.14)" : "#fff", color: dark ? "#fff" : C.ink }}>
       <span style={{ width: 34, height: 34, borderRadius: 17, background: NOTE_C[n.tone], color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, flexShrink: 0 }}>{n.icon}</span>
@@ -2903,8 +2904,8 @@ export default function TerminalPage() {
           style={{ top: 14, right: 62, width: 26, height: 26, borderRadius: 13, border: "2px solid #4b525c", background: "#1b1e22", color: "#cbd2dc", fontSize: 13, cursor: "pointer", padding: 0 }}>⏻</button>
         <span className="zp-hw" style={{ bottom: 22, left: 158, width: 120, height: 14, background: "repeating-linear-gradient(90deg, #0a0b0d 0 5px, #33383f 5px 9px)", borderRadius: 4 }} />
         <div className="zp-scr">
-          <button onClick={() => { if (user && !locked) setShade((v) => !v); }} aria-label="Stavový řádek – oznámení" style={{ flex: "0 0 28px", height: 28, display: "flex", alignItems: "center", justifyContent: "space-between", border: 0, padding: "0 12px", background: opts.dark ? "rgba(0,0,0,.25)" : C.ink, color: "#fff", fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer", position: "relative", zIndex: 74 }}>
-            <span style={{ display: "flex", alignItems: "center" }}>{now == null ? "" : hm(clock)}{seen.slice(0, 4).map((n) => <span key={n.key} style={{ marginLeft: 7, fontSize: 12, color: n.tone === "red" ? "#fca5a5" : "#fff" }}>{n.icon}</span>)}</span>
+          <button onClick={() => { if (user && !locked) setShade((v) => !v); }} aria-label="Stavový řádek – oznámení" style={{ flex: "0 0 28px", height: 28, display: "flex", alignItems: "center", justifyContent: "space-between", border: 0, padding: "0 12px", background: opts.dark ? "transparent" : C.side, color: "#fff", fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer", position: "relative", zIndex: 74 }}>
+            <span style={{ display: "flex", alignItems: "center" }}>{now == null ? "" : hm(clock)}{seen.slice(0, 4).map((n) => <span key={n.key} style={{ marginLeft: 7, fontSize: 12, color: n.tone === "red" ? "#efb4be" : "#fff" }}>{n.icon}</span>)}</span>
             <span style={{ display: "flex", alignItems: "center" }}>
               <span style={{ width: 8, height: 8, borderRadius: 8, background: syncColor, marginRight: 6 }} />
               <svg width="15" height="12" viewBox="0 0 16 12" aria-hidden="true" style={{ marginRight: 7, opacity: state === "offline" ? 0.35 : 1 }}><path d="M8 12L0 3.2A12 12 0 0 1 16 3.2z" fill="#fff" /></svg>
@@ -2916,7 +2917,7 @@ export default function TerminalPage() {
 
           {shade && user && (
             <div onClick={() => setShade(false)} style={{ position: "absolute", top: 28, left: 0, right: 0, bottom: 48, background: "rgba(2,6,15,.55)", zIndex: 66 }}>
-              <div onClick={(ev) => ev.stopPropagation()} style={{ background: "#111a2c", color: "#fff", padding: 12, borderRadius: "0 0 20px 20px", maxHeight: "86%", overflowY: "auto" }}>
+              <div onClick={(ev) => ev.stopPropagation()} style={{ background: "#28303a", color: "#fff", padding: 12, borderRadius: "0 0 20px 20px", maxHeight: "86%", overflowY: "auto" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
                   <span><b style={{ display: "block", fontSize: 16 }}>{user.name}</b><span style={{ fontSize: 12.5, opacity: 0.75 }}>{ROLE_LABEL[role]} · {STORE_LABEL}</span></span>
                   <button onClick={logout} style={{ background: "rgba(255,255,255,.14)", border: 0, color: "#fff", borderRadius: 20, minHeight: 38, padding: "0 14px", fontSize: 13.5, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>Odhlásit</button>
@@ -2932,7 +2933,7 @@ export default function TerminalPage() {
               {recents.length ? recents.map((k) => {
                 const m = MODULES.find((x) => x.key === k) as (typeof MODULES)[number], look = APP_LOOK[k] || [m.icon, "#334155"];
                 return (
-                  <button key={k} onClick={(ev) => { ev.stopPropagation(); open(k); }} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", background: "#1c2740", border: 0, borderRadius: 16, padding: 12, marginBottom: 10, color: "#fff", fontFamily: "inherit", fontSize: 17, fontWeight: 700, cursor: "pointer", textAlign: "left" }}>
+                  <button key={k} onClick={(ev) => { ev.stopPropagation(); open(k); }} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", background: "#2d3743", border: 0, borderRadius: 16, padding: 12, marginBottom: 10, color: "#fff", fontFamily: "inherit", fontSize: 17, fontWeight: 700, cursor: "pointer", textAlign: "left" }}>
                     <span className="zp-ic" style={{ background: look[1], width: 42, height: 42, fontSize: 20, borderRadius: 12 }}>{look[0]}</span>{m.label}
                   </button>
                 );
@@ -2948,7 +2949,7 @@ export default function TerminalPage() {
               <div style={{ margin: "16px 0", width: "100%", maxWidth: 340 }}>
                 {(hot.length ? hot : temps.units).map((u) => <div key={u.id} style={{ background: "rgba(0,0,0,.22)", borderRadius: 10, padding: "9px 12px", marginBottom: 6, fontSize: 16, fontWeight: 700 }}>🌡 {u.name}</div>)}
               </div>
-              <button onClick={toTemps} style={{ ...S.btn, background: "#fff", color: "#991b1b", width: "100%", maxWidth: 340, minHeight: 58, fontSize: 19, fontWeight: 900, flexShrink: 0 }}>Zapsat teploty</button>
+              <button onClick={toTemps} style={{ ...S.btn, background: "#fff", color: C.red, width: "100%", maxWidth: 340, minHeight: 58, fontSize: 19, fontWeight: 900, flexShrink: 0 }}>Zapsat teploty</button>
               <button onClick={() => setSnooze((x) => ({ ...x, [alarmKey]: nowMs() + 10 * 60000 }))} style={{ background: "none", border: "2px solid rgba(255,255,255,.6)", color: "#fff", borderRadius: 10, minHeight: 46, width: "100%", maxWidth: 340, marginTop: 10, fontSize: 15, fontWeight: 700, fontFamily: "inherit", cursor: "pointer", flexShrink: 0 }}>Připomenout za 10 minut</button>
             </div>
           )}
@@ -3002,9 +3003,9 @@ export default function TerminalPage() {
   return phone(
     <>
         {screen !== "home" && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, background: (APP_LOOK[screen] || ["", C.ink])[1], color: "#fff", padding: "6px 8px", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, background: screen === "recall" ? C.red : C.side, borderBottom: `3px solid ${C.yel}`, color: "#fff", padding: "5px 8px", flexShrink: 0 }}>
             <button onClick={() => open("home")} aria-label="Zpět na plochu" style={{ background: "none", border: "none", color: "#fff", minWidth: 44, minHeight: 44, fontSize: 26, fontFamily: "inherit", cursor: "pointer" }}>‹</button>
-            <div style={{ fontSize: 19, fontWeight: 800 }}>{mod ? mod.label : ""}</div>
+            <div style={{ fontSize: 18, fontWeight: 600 }}>{mod ? mod.label : ""}</div>
           </div>
         )}
         {screen === "home" && (
@@ -3025,23 +3026,23 @@ export default function TerminalPage() {
                           <div style={{ fontSize: 46, fontWeight: 300, lineHeight: 1 }}>{hm(clock)}</div>
                           <div style={{ fontSize: 14, marginTop: 4 }}>{longDate}</div>
                         </div>
-                        <button onClick={() => open("shifts")} style={{ display: "block", width: "100%", textAlign: "left", border: 0, borderRadius: 18, padding: 12, marginBottom: 12, background: "rgba(255,255,255,.93)", color: C.ink, fontFamily: "inherit", cursor: "pointer" }}>
+                        <button onClick={() => open("shifts")} style={{ display: "block", width: "100%", textAlign: "left", border: 0, borderRadius: 12, padding: 12, marginBottom: 12, background: "#fff", color: C.ink, fontFamily: "inherit", cursor: "pointer" }}>
                           <div style={{ fontSize: 12, fontWeight: 800, color: C.blue }}>MOJE SMĚNA DNES</div>
                           {mine.length === 0 ? <div style={{ fontSize: 15, marginTop: 3 }}>Dnes nemáš směnu.</div> : mine.map(({ s, m }) => (
                             <div key={s.id} style={{ marginTop: 3, fontSize: 15 }}>
                               <strong>{s.name} {m.from || s.start}–{m.to || s.end}</strong> · {m.position}
                               <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 5 }}>
-                                {m.coversCash && m.position !== "Hlavní pokladní" && <Pill text="₭ ODBÍHÁŠ NA POKLADNU" bg="#dbeafe" fg="#1e3a8a" />}
-                                {m.fresh && <Pill text="❦ ČERSTVOST" bg="#dcfce7" fg="#14532d" />}
-                                {inf?.brk && <Pill text={`PAUZA ${inf.brk}`} bg="#e2e8f0" fg={C.ink} />}
-                                {tillNow && <Pill text="TEĎ JSI NA POKLADNĚ" bg="#fee2e2" fg="#7f1d1d" />}
+                                {m.coversCash && m.position !== "Hlavní pokladní" && <Pill text="₭ ODBÍHÁŠ NA POKLADNU" bg="#e8f0f9" fg="#0050aa" />}
+                                {m.fresh && <Pill text="❦ ČERSTVOST" bg="#e6f4ec" fg="#14603a" />}
+                                {inf?.brk && <Pill text={`PAUZA ${inf.brk}`} bg="#e5e9ee" fg={C.ink} />}
+                                {tillNow && <Pill text="TEĎ JSI NA POKLADNĚ" bg="#fdecef" fg="#8f0c21" />}
                               </div>
                             </div>
                           ))}
                           {myStock.length > 0 && <div style={{ fontSize: 13, marginTop: 5, color: C.blue, fontWeight: 700 }}>Právě děláš: {myStock.map((t) => products.find((p) => p.id === t.productId)?.name || "zboží").join(", ")}</div>}
                           <div style={{ fontSize: 12.5, color: C.sub, marginTop: 5 }}>Dnes {work.length} úkonů · {work.filter((a) => a.proof !== "none").length} doložených</div>
                         </button>
-                        {seen.filter((n) => n.tone !== "blue").length > 0 && <button onClick={() => setShade(true)} style={{ width: "100%", border: 0, borderRadius: 14, padding: "9px 12px", marginBottom: 12, background: seen.some((n) => n.tone === "red") ? "#dc2626" : "#d97706", color: "#fff", fontFamily: "inherit", fontSize: 14.5, fontWeight: 800, textAlign: "left", cursor: "pointer" }}>{seen[0].icon} {seen[0].title}{seen.length > 1 ? ` a další (${seen.length - 1})` : ""}</button>}
+                        {seen.filter((n) => n.tone !== "blue").length > 0 && <button onClick={() => setShade(true)} style={{ width: "100%", border: 0, borderRadius: 14, padding: "9px 12px", marginBottom: 12, background: seen.some((n) => n.tone === "red") ? "#c8102e" : "#8a5a00", color: "#fff", fontFamily: "inherit", fontSize: 14.5, fontWeight: 800, textAlign: "left", cursor: "pointer" }}>{seen[0].icon} {seen[0].title}{seen.length > 1 ? ` a další (${seen.length - 1})` : ""}</button>}
                       </>
                     );
                   })()}
@@ -3054,7 +3055,7 @@ export default function TerminalPage() {
             <div style={{ display: "flex", justifyContent: "center", height: 26, alignItems: "center" }}>
               {pages.map((_, i) => <button key={i} aria-label={`Stránka ${i + 1}`} onClick={() => { const el = pagesRef.current; if (el) el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" }); }} style={{ width: 30, height: 26, padding: 0, border: 0, background: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}><span style={{ width: i === page ? 20 : 8, height: 8, borderRadius: 4, background: i === page ? "#fff" : "rgba(255,255,255,.45)" }} /></button>)}
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, dock.length)}, 1fr)`, background: "rgba(255,255,255,.14)", margin: "0 10px 10px", borderRadius: 24, padding: "10px 4px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, dock.length)}, 1fr)`, background: "#28303a", margin: "0 10px 10px", borderRadius: 18, padding: "10px 4px" }}>
               {dock.map((m) => <AppIcon key={m.key} m={m} badge={badgeOf(m.key)} onOpen={() => open(m.key)} label={false} />)}
             </div>
           </div>

@@ -1572,7 +1572,7 @@ export const MG_CSS = `
 .mg-look{font-size:13px;font-weight:700;padding:2px 10px;border-radius:20px;background:#f2f4f7;color:#344054}
 .fly-good{transform:translateX(160px) rotate(12deg)!important;opacity:0;transition:all .18s}.fly-rot{transform:translateX(-160px) rotate(-12deg)!important;opacity:0;transition:all .18s}.fly-bag{transform:translateY(140px)!important;opacity:0;transition:all .18s}
 .mg-sort-btns{display:flex;gap:8px;width:min(560px,100%)}
-@media (max-width:640px){.mg-sub{display:none}.mg-row-label{width:56px;font-size:10px}.mg-cell{min-height:54px}.mg-slot{height:46px;font-size:10px}}
+@media (max-width:640px){.mg-sub{display:none}.mg-head{gap:8px;padding:10px 12px}.mg-icon{font-size:22px}.mg-title{font-size:15px;line-height:1.2}.mg-clock{font-size:17px;padding:4px 8px}.mg-tag{padding:3px 8px;font-size:11.5px}.mg-x{width:36px;height:36px;flex-shrink:0}.mg-row-label{width:56px;font-size:10px}.mg-cell{min-height:54px}.mg-slot{height:46px;font-size:10px}}
 `;
 
 /* ======================= tym ======================= */
