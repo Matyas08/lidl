@@ -29,6 +29,8 @@ import { TeamPage, EMPTY_TEAM, isTeam, isInternId, teamBadge, teamLog, makeFairA
 import type { TeamState, TeamUi, TeamCal, PartyMan, Intern } from "./lide";
 import type { OsaAxis, OsaLevels, OsaOut, OsaTag, OsyCal, OsyState } from "./zbozi";
 import { coReadMany, coAppendAction } from "./lucie/sync";
+import { RizeniPage, ManagerOverview, KpiPanel, ProfileHead, ProfileShifts, ProfileNotes, EMPTY_RZ, isRz, rzTick, rzSyncFaults, rzBadge } from "./rizeni";
+import type { RzTab, RzState, RzPhotos, RzCtx, RzHint, RzProfileUi, ProfileTab } from "./rizeni";
 import { coDiffPlans, coApplyItem, coPatchOf, coPatchApply, coPatchText, CO_SKIP, CO_LABELS } from "./lide";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./lide";
 
@@ -6091,7 +6093,8 @@ function SalesPage({ sale, products, day, dateOf, rackOk, workers, onAddCat, onU
   );
 }
 
-function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence, fireOptsOf, onFire, onOrgAsk, onUnfire }: {
+function EmployeesPage({ rzUi, employees, former, setEmployees, plan, plannedIds, setNotice, trainings, setTrainings, results, stats, stamp, day, att, candidates, onOffer, onReject, onAdvertise, ivSlots, onInterview, onOpenInterview, onPrintInterview, nowMin, onTerminate, onUpdate, onDuty, sessions, onSendTraining, onDiscipline, dateOf, onPersuade, onAcceptResign, reviewStart, onReview, onAbsence, fireOptsOf, onFire, onOrgAsk, onUnfire }: {
+  rzUi: RzProfileUi;
   fireOptsOf: (e: Employee) => FireOpt[];
   onFire: (id: string, kind: FireKind, deal?: FireDeal) => void;
   onOrgAsk: (id: string) => void;
@@ -6132,6 +6135,7 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
   onUpdate: (id: string, change: Partial<Employee>, note: string) => void;
 }) {
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [profTab, setProfTab] = useState<ProfileTab>("Přehled"); // záložka profilu zůstane i při přepnutí na dalšího člověka
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("Vše");
   const [typeTab, setTypeTab] = useState<"Vše" | "Kmenoví" | "Brigádníci">("Vše");
@@ -6192,7 +6196,13 @@ function EmployeesPage({ employees, former, setEmployees, plan, plannedIds, setN
     return (
       <>
       {fireDialog}
+      <ProfileHead key={profile.id} ui={rzUi} id={profile.id} name={profile.name} hired={profile.hiredDay ?? 1} tab={profTab} setTab={setProfTab} go={setProfileId}
+        ids={[...employees].sort((a, b) => a.name.localeCompare(b.name, "cs")).map((e) => ({ id: e.id, name: e.name }))} />
+      {profTab === "Směny a absence" && <ProfileShifts ui={rzUi} id={profile.id} att={att} />}
+      {profTab === "Poznámky a historie" && <ProfileNotes key={`n-${profile.id}`} ui={rzUi} id={profile.id} />}
       <EmployeeProfile
+        key={`p-${profile.id}`}
+        tab={profTab}
         employee={profile}
         plan={plan}
         trainings={trainings}
@@ -7228,7 +7238,8 @@ function DisciplinePanel({ employee, day, dateOf, onGive }: {
   );
 }
 
-function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining, onDiscipline, dateOf, reviewStart, onReview, onAbsence }: {
+function EmployeeProfile({ tab, employee, plan, trainings, results, stats, onBack, onDismiss, onStatus, onUpdate, day, att, onShift, session, onSendTraining, onDiscipline, dateOf, reviewStart, onReview, onAbsence }: {
+  tab: ProfileTab;
   onAbsence: (kind: "Nemoc" | "Dovolená", from: number, to: number) => void;
   reviewStart: number;
   onReview: (r: { rating: number; goal?: string; note?: string; raise: number }) => void;
@@ -7294,8 +7305,8 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
   };
 
   return (
-    <div style={{ marginTop: 22 }}>
-      <div className="panel subpage-panel">
+    <div style={{ marginTop: 14 }}>
+      {tab === "Přehled" && <div className="panel subpage-panel">
         <div className="panel-heading">
           <div className="employee-name">
             <div className="employee-avatar avatar-0">{initials(employee.name)}</div>
@@ -7361,9 +7372,9 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
           <div className="coverage-item"><span>Úkol na směně</span><strong>{member?.position ?? "—"}</strong><span>{member?.coversCash && member.position !== "Hlavní pokladní" ? "Odbíhá na pokladnu" : ""}</span></div>
           <div className="coverage-item"><span>Smlouva</span><strong>{employee.contract}</strong><span>{wageLabel(employee)}</span></div>
         </div>
-      </div>
+      </div>}
 
-      {(() => {
+      {tab === "Smlouva a mzda" && (() => {
         const end = contractEndOf(employee);
         if (end == null) return null;
         const rn = renewalOf(employee);
@@ -7396,7 +7407,7 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
         );
       })()}
 
-      <div className="panel subpage-panel">
+      {tab === "Smlouva a mzda" && <div className="panel subpage-panel">
         <div className="panel-heading"><div><h2>Mzda a docházka – {monthName(monthOf(day))}</h2><p>Počítá se automaticky ze skutečně odpracovaných směn</p></div></div>
         <div className="coverage">
           <div className="coverage-item"><span>Typ úvazku</span><strong>{typeLabel(employee)}</strong><span>{isBrigadnik(employee) ? "Chodí jen v domluvené dny" : "Stálé směny podle plánu"}</span></div>
@@ -7482,12 +7493,14 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
             ))}
           </>
         )}
-      </div>
+      </div>}
 
-      {employee.id !== MANAGER_ID ? <DisciplinePanel employee={employee} day={day} dateOf={dateOf} onGive={onDiscipline} /> : null}
-      {canReview(employee) ? <ReviewPanel employee={employee} day={day} dateOf={dateOf} start={reviewStart} att={att} trainings={trainings} results={results} onReview={onReview} /> : null}
+      {tab === "Hodnocení" && employee.id !== MANAGER_ID ? <DisciplinePanel employee={employee} day={day} dateOf={dateOf} onGive={onDiscipline} /> : null}
+      {tab === "Hodnocení" && canReview(employee) ? <ReviewPanel employee={employee} day={day} dateOf={dateOf} start={reviewStart} att={att} trainings={trainings} results={results} onReview={onReview} /> : null}
 
-      <div className="panel subpage-panel">
+      {tab === "Hodnocení" && employee.id === MANAGER_ID && <div className="panel subpage-panel"><div className="empty-employees">Sebe nehodnotíš, tvoje výsledky řeší Tomáš.</div></div>}
+
+      {tab === "Školení" && <div className="panel subpage-panel">
         <div className="panel-heading"><div><h2>Školení</h2><p>Jak si vede ve školeních, která jsi vytvořil(a)</p></div></div>
         <div className="employee-table crew">
           <div className="table-header"><span>ŠKOLENÍ</span><span>STAV</span><span>PRŮBĚH</span><span>VÝSLEDEK</span><span>POKUSY</span></div>
@@ -7525,13 +7538,13 @@ function EmployeeProfile({ employee, plan, trainings, results, stats, onBack, on
             );
           })}
         </div>
-      </div>
+      </div>}
 
-      <div className="panel subpage-panel">
+      {tab === "Poznámky a historie" && <div className="panel subpage-panel">
         <div className="panel-heading"><div><h2>Historie</h2><p>Přesuny, úkoly a školení</p></div></div>
         {stats.log.length === 0 && <div className="empty-employees">Zatím žádné záznamy.</div>}
         {stats.log.map((h, i) => <div key={i} style={{ fontSize: 13, color: "#475467", padding: "4px 0" }}>{h}</div>)}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -20150,15 +20163,17 @@ function AssistantPage({ jobs, day, hour, nowMs, dateOf, aiNote, onAssign, onOpe
   );
 }
 
-// Hlavní menu: 7 skupin, každá má své záložky (stránky). Terminál a Nastavení jsou pod menu v jednom řádku.
-type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab; mg?: MgmtTab };
+// Hlavní menu: 8 skupin, každá má své záložky (stránky). Terminál a Nastavení jsou pod menu v jednom řádku.
+type NavTab = { label: string; page: string; ops?: OpsTab; office?: OfficeTab; mg?: MgmtTab; rz?: RzTab };
 type NavGroup = { icon: string; label: string; tabs: NavTab[] };
 const mgTab = (t: MgmtTab, label: string = t): NavTab => ({ label, page: "Řízení", mg: t });
 const ofTab = (t: OfficeTab, label: string = t): NavTab => ({ label, page: "Kancelář", office: t });
+const rzTabOf = (t: RzTab): NavTab => ({ label: t, page: "Řízení prodejny", rz: t });
 const NAV_GROUPS: NavGroup[] = [
   { icon: "▦", label: "Přehled", tabs: [{ label: "Můj den", page: "Můj den" }, { label: "Případy", page: "Případy" }, { label: "Přehled", page: "Přehled" }, { label: "Statistiky a finance", page: "Statistiky" }, { label: "Kariéra", page: "Kariéra" }] },
   { icon: "⌂", label: "Obchod", tabs: [{ label: "Mapa prodejny", page: "Obchod" }, { label: "Akční osy", page: "Akční osy" }, { label: "Prodejna a zákazníci", page: "Prodejna" }, { label: "Pokladny a fronty", page: "Provoz", ops: "Pokladny a fronty" }, { label: "Doběh na SCO", page: "Provoz", ops: "Doběh na SCO" }, mgTab("Kontrola pokladních"), { label: "Předávka směny", page: "Provoz", ops: "Předávka směny" }, { label: "Kontroly", page: "Provoz", ops: "Kontroly" }, { label: "Přestavba", page: "Přestavba" }] },
   { icon: "♙", label: "Lidé", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Dění v týmu", page: "Dění v týmu" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
+  { icon: "◎", label: "Řízení", tabs: (["Úkoly", "Kontroly prodejny", "Závady", "Oznámení", "Reporty nadřízeným", "Cvičné situace"] as RzTab[]).map(rzTabOf) },
   { icon: "◷", label: "Docházka", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }] },
   { icon: "▣", label: "Zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, { label: "Slevy", page: "Slevy" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění")] },
   { icon: "✎", label: "Kancelář", tabs: [{ label: "Asistentka", page: "Asistentka" }, { label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše"), ofTab("Výkazy k podpisu"), { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }, ofTab("Porada vedoucích"), ofTab("Převody zboží"), mgTab("Žebříček regionu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše"), { label: "Dokumenty", page: "Dokumenty" }] },
@@ -20192,6 +20207,12 @@ function NavIcon({ name, fallback }: { name: string; fallback?: string }) {
 }
 // Krátký popis pod nadpisem pro záložky, které sdílejí jednu stránku.
 const TAB_DESC: Record<string, string> = {
+  "Úkoly": "Zadej práci konkrétnímu člověku, sleduj stav a po kontrole ji uzavři.",
+  "Kontroly prodejny": "Pravidelné vnitřní kontroly s kontrolním seznamem, fotkami a hodnocením.",
+  "Závady": "Evidence technických problémů od nahlášení po opravu.",
+  "Oznámení": "Oznámení a pokyny pro tým s potvrzením, kdo je četl.",
+  "Reporty nadřízeným": "Reporty z dat prodejny: uprav, zkontroluj v náhledu a ulož do PDF.",
+  "Cvičné situace": "Simulované situace na procvičení rozhodování. Skutečná data prodejny nemění.",
   "Žebříček regionu": "Jak si stojíš proti ostatním prodejnám regionu Jih.",
   "Prognóza": "Odhad prodeje na příští týden podle historie a akcí.",
   "Akce z letáku": "Příprava a vyhodnocení akcí z letáku.",
@@ -20628,6 +20649,11 @@ function Game() {
   const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
   const [mgmt, setMgmt, mgmtReady] = usePersisted<MgmtState>("sms-mgmt-v1", EMPTY_MGMT, isRecord);
   const [mgmtTab, setMgmtTab] = useState<MgmtTab>("Žebříček regionu");
+  // Řízení prodejny (rizeni.tsx): úkoly, kontroly, závady, oznámení, reporty, plán obratu, poznámky k lidem. Fotky zvlášť.
+  const [rz, setRz, rzReady] = usePersisted<RzState>("sms-rizeni-v1", EMPTY_RZ, isRz);
+  const [rzPhotos, setRzPhotos] = usePersisted<RzPhotos>("sms-rizeni-foto-v1", {}, isRecord);
+  const [rzTab, setRzTab] = useState<RzTab>("Úkoly");
+  const [rzNew, setRzNew] = useState<string | undefined>(undefined);
   PROMO_PLAN = mgmt.promoPlan ?? {};
   MGMT_LIVE = mgmt;
   const [officeTab, setOfficeTab] = useState<OfficeTab>("Výkazy k podpisu");
@@ -20694,8 +20720,6 @@ function Game() {
   useEffect(() => {
     if (candidatesReady && storedCandidates === null) setStoredCandidates(Array.from({ length: 6 }, () => makeCandidate(1)));
   }, [candidatesReady, storedCandidates, setStoredCandidates]);
-  const revenue = today.revenue;
-  const customers = today.customers;
 
   // Nové části: školení, statistiky lidí, zásoby, žádosti o volno, události.
   const [trainings, setTrainings] = usePersisted<Training[]>("sms-trainings-v1", initialTrainings, Array.isArray);
@@ -20867,7 +20891,6 @@ function Game() {
   );
   // Směny, ze kterých jde teď vybírat lidi na práci – i ti, kdo přes vlastní čas zasahují z jiné směny (přesah).
   const workShifts = [...activeShifts, ...shiftsAtMin(safePlan, nowMin).filter((s) => !shiftCovers(s, nowMin))];
-  const workingCount = dutyIds.size;
   const openFixes = attFixes.filter((x) => x.state === "Čeká").length;
   // Provoz: fronta teď, nepotvrzené předávky, uzávěrka měsíce.
   const tillLive = ops.till && ops.till.day === day && ops.till.h === hour ? ops.till : null;
@@ -20932,15 +20955,16 @@ function Game() {
   }, [day, lastSim, clockReady, attReady, leavesReady, staffReady]);
   const prevMonthOpen = curMonth > 1 && day <= firstDayOf(curMonth) + 6 && !(ops.months ?? []).some((x) => x.month === curMonth - 1) && payrolls.some((x) => x.month === curMonth - 1);
   // Menu: aktivní skupina a záložka, odznaky po záložkách.
-  const tabMatch = (t: NavTab) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab) && (!t.mg || t.mg === mgmtTab);
+  const tabMatch = (t: NavTab) => t.page === activePage && (!t.ops || t.ops === opsTab) && (!t.office || t.office === officeTab) && (!t.mg || t.mg === mgmtTab) && (!t.rz || t.rz === rzTab);
   const activeGroup = NAV_GROUPS.find((g) => g.tabs.some(tabMatch)) ?? groupOfPage(activePage);
   const activeTab = activeGroup.tabs.find(tabMatch) ?? activeGroup.tabs.find((t) => t.page === activePage);
-  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); setActivePage(t.page); };
+  const openTab = (t: NavTab) => { if (t.ops) setOpsTab(t.ops); if (t.office) setOfficeTab(t.office); if (t.mg) setMgmtTab(t.mg); if (t.rz) { setRzTab(t.rz); setRzNew(undefined); } setActivePage(t.page); };
   const pplBadgeRef = useRef(0);
   const casesBadgeRef = useRef(0);
   const asBadgeRef = useRef(0);
   const navBadge = (t: NavTab): number => {
     if (t.mg) return mgmtBadge(t.mg);
+    if (t.rz) return rzBadge(rz, t.rz, day);
     switch (t.office ?? t.ops ?? t.page) {
       case "Výkazy k podpisu": return (office.sheets ?? []).filter((x) => x.state === "Rozporováno").length + (day > lastDayOf(curMonth) - MONTH_CLOSE_FROM && !(office.sheets ?? []).some((x) => x.month === curMonth) ? 1 : 0);
       case "Report pro Tomáše": return weekdayIndex(day) <= 1 && mondayOf(day) > (office.start ?? day) && !(office.reports ?? []).some((r) => r.week === mondayOf(day)) ? 1 : 0;
@@ -24305,6 +24329,113 @@ function Game() {
     addEvent("⚙", "gold", `${TECH.first} opravuje: ${e.name}`, e.fault ?? "");
     setNotice(`${TECH.first} jde opravit ${e.name}. Hotovo kolem ${pad((absHour + 1) % 24)}:00.`);
   };
+
+  /* --- Řízení prodejny: propojení s hrou --- */
+  // Co hra právě vidí špatně – z toho vychází vnitřní kontroly (oblast, číslo bodu v seznamu).
+  const rzHints = (): RzHint[] => {
+    const out: RzHint[] = [];
+    const add = (area: string, item: number, bad: boolean, text: string) => { if (bad) out.push({ area, item, text }); };
+    const open = isOpenHour(hour) && !isClosedDay(day);
+    const exp = (f: (p: Product) => boolean) => products.filter((p) => f(p) && levelOf(p, day) === "expired").length;
+    const gone = (f: (p: Product) => boolean) => (open ? products.filter((p) => f(p) && !p.rescue && !p.promo && p.shelf === 0).length : 0);
+    const broken = (k: EquipKind) => equipment.some((e) => e.kind === k && e.broken);
+    const isFresh = (p: Product) => !!CATEGORIES.find((x) => x.name === p.category)?.fresh && !isPecivo(p);
+    const pc = gone(isPecivo), ez = exp(isFresh), oz = (p: Product) => p.category === "Ovoce a zelenina", cold = (p: Product) => p.category === "MOPRO" || p.category === "MASO", tiko = (p: Product) => p.category === "TIKO";
+    const soon = products.filter((p) => isFresh(p) && !p.rescue && levelOf(p, day) === "soon").length;
+    const pal = palOf(ops), newPal = pal.pallets.filter((x) => x.stage === "nová").length, badRack = pal.rack.filter((x) => x.booked !== x.qty).length;
+    add("Pekárna", 0, pc > 0, `prázdná místa v pekárně: ${pc}`);
+    add("Pekárna", 1, (ops.bakeMess ?? []).length > 0, "nepořádek v pekárně");
+    add("Pekárna", 2, broken("pec"), "pec nefunguje");
+    add("Pekárna", 3, exp(isPecivo) > 0, "staré pečivo v regálu");
+    add("Čerstvé zboží", 0, ez > 0, `prošlé zboží v regálu: ${ez}`);
+    add("Čerstvé zboží", 1, soon > 0, `nezlevněné zboží před koncem data: ${soon}`);
+    add("Čerstvé zboží", 3, gone(isFresh) > 0, `prázdná místa v čerstvém: ${gone(isFresh)}`);
+    add("Ovoce a zelenina", 0, exp(oz) > 0, "prošlé ovoce nebo zelenina");
+    add("Ovoce a zelenina", 1, gone(oz) > 0, "prázdné bedny");
+    add("Ovoce a zelenina", 2, broken("váha"), "váha nefunguje");
+    add("Chlazené zboží", 0, broken("chlazení"), "porucha chlazení");
+    add("Chlazené zboží", 1, tempMiss, "chybí zápis teploty");
+    add("Chlazené zboží", 2, gone(cold) > 0, `prázdná místa v MOPRU a mase: ${gone(cold)}`);
+    add("Mrazicí boxy", 0, broken("mrazák"), "mrazák nefunguje");
+    add("Mrazicí boxy", 2, gone(tiko) > 0, `chybí mražené zboží: ${gone(tiko)}`);
+    add("Čistota prodejny", 0, closeBad(mapState, "podlaha"), "špinavá podlaha");
+    add("Čistota prodejny", 1, closeBad(mapState, "vestibul"), "neuklizený vestibul");
+    add("Čistota prodejny", 2, closeBad(mapState, "lahve"), "výkup lahví potřebuje uklidit");
+    add("Sklad", 0, newPal > 0, `nerozvezené palety: ${newPal}`);
+    add("Sklad", 1, badRack > 0, `aptzas nesedí u ${badRack} položek`);
+    add("Pokladny", 0, tillMissing > 0, `chybí otevřené pokladny: ${tillMissing}`);
+    add("Pokladny", 1, broken("kasa"), "pokladna nefunguje");
+    return out;
+  };
+  const rzTodayWages = useMemo(() => dayWages(staff, day, att), [staff, day, att]);
+  const rzCtx = (): RzCtx => {
+    const cov = coverageOf(activeShifts.flatMap((sh) => sh.members), employees, sumNeeds(activeShifts));
+    const hints = rzHints();
+    const exp = products.filter((p) => levelOf(p, day) === "expired").length, out = products.filter((p) => !p.promo && levelOf(p, day) === "out").length;
+    const lateMails = mails.filter((m) => !m.sent && !m.archived && m.status !== "Vyřešený" && m.dueAt != null && m.dueAt < absHour).length;
+    const from = firstDayOf(monthOf(day)), own = employees.filter((e) => !e.guestOf && !e.external);
+    return {
+      day, hour, absHour, clock, me: MANAGER_ID, store: `Prodejna ${MY_STORE}`,
+      people: employees.filter((e) => !e.external).map((e) => ({ id: e.id, name: e.name, role: e.role ?? "", contract: e.contract, perf: e.performance, duty: dutyIds.has(e.id), present: isPresent(e), tech: e.id === "lead-pechanek" })),
+      dateOf, money, monthOf, firstDayOf, lastDayOf, monthName, weekday: weekdayIndex, closed: isClosedDay,
+      weight: (d) => (openHoursOn(d) / OPEN_HOURS) * (CATEGORIES.reduce((n, x) => n + dayDemand(d, x.name), 0) / CATEGORIES.length),
+      recs: [...days.filter((x) => x.day < day), { day, revenue: today.day === day ? today.revenue : 0, customers: today.day === day ? today.customers : 0, income: today.day === day ? today.income : 0, costs: dailyCosts(costs, day), wages: rzTodayWages, purchases: today.day === day ? today.purchases : 0, extra: today.day === day ? today.extra : 0, writeOffs: today.day === day ? today.writeOffs : 0, hours: Object.values(att[day] ?? {}).reduce((n, a) => n + a.h, 0) }].sort((a, b) => a.day - b.day),
+      losses: writeoffs.map((w) => ({ day: w.day, value: w.storeValue, reason: w.reason, own: !w.central })),
+      hints,
+      issues: [
+        ...(cov.missing.length && activeShifts.length ? [{ text: `Na směně chybí ${missingText(cov)}`, tone: "bad" as const, go: "Plán směn" }] : []),
+        ...(tillMissing ? [{ text: `Fronty: chybí otevřít ${tillMissing} ${czPlural(tillMissing, "pokladnu", "pokladny", "pokladen")}`, tone: "bad" as const, go: "Provoz" }] : []),
+        ...(exp ? [{ text: `Prošlé zboží v regálu: ${exp} ${czPlural(exp, "druh", "druhy", "druhů")}`, tone: "bad" as const, go: "Zásoby a zboží" }] : []),
+        ...(tempMiss ? [{ text: "Chybí zápis teploty chlazení (Zebra)", tone: "bad" as const }] : []),
+        ...(lateMails ? [{ text: `E-maily po termínu: ${lateMails}`, tone: "bad" as const, go: "Komunikace" }] : []),
+        ...(out ? [{ text: `Prázdná místa v regálech: ${out}`, tone: "warn" as const, go: "Zásoby a zboží" }] : []),
+        ...(openFixes ? [{ text: `Korektury docházky čekají: ${openFixes}`, tone: "warn" as const, go: "Plán směn" }] : []),
+        ...(openHelp ? [{ text: `Žádosti o výpomoc: ${openHelp}`, tone: "warn" as const, go: "Výpomoc" }] : []),
+      ],
+      planned: activeShifts.reduce((n, sh) => n + sh.members.length, 0),
+      staffRows: own.map((e) => { let h = 0; for (let d = from; d <= day; d++) h += att[d]?.[e.id]?.h ?? 0; return { name: e.name, role: e.role ?? e.position ?? "bez zařazení", contract: e.contract, hours: h, perf: e.performance, status: e.status }; }),
+      print: (title, sub, body) => printHtml(paperHtml(title, sub, body)),
+      go: (pg) => { if (pg === "Provoz") setOpsTab("Pokladny a fronty"); setActivePage(pg); }, notice: setNotice, event: addEvent,
+    };
+  };
+  const rzSet = (fn: (x: RzState) => RzState) => setRz(fn);
+  const rzOpen = (t: RzTab, who?: string) => { setRzTab(t); setRzNew(who); setActivePage("Řízení prodejny"); };
+  const rzEquip = () => equipment.map((e) => ({ ...e, cost: EQUIP_INFO[e.kind].service, tech: EQUIP_INFO[e.kind].martin }));
+  const rzProfile = (): RzProfileUi => ({ c: rzCtx(), st: rz, set: rzSet, photos: rzPhotos, setPhotos: (fn) => setRzPhotos(fn), onTask: (id) => rzOpen("Úkoly", id), leaves });
+  const rzPay = (n: number, text: string) => {
+    pushTx("Výdaj", "Servis a opravy", n, text);
+    setCash((c) => c - n);
+    setToday((a) => ({ ...a, extra: a.extra + n }));
+    setNotice(`Servis objednán (${money(n)}): ${text}.`);
+  };
+  // Poruchy vybavení se samy zapisují do evidence závad.
+  useEffect(() => {
+    if (CO_MODE || !clockReady || !rzReady || !equipReady || !staffReady) return;
+    const lead = activeShifts.flatMap((sh) => sh.members).find((m) => isLeadPos(m.position) && dutyIds.has(m.employeeId));
+    setRz((x) => rzSyncFaults(x, equipment, { day, clock, dateOf }, lead ? nameOf(lead.employeeId) : "Systém prodejny"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [equipment, clockReady, rzReady, equipReady, staffReady]);
+  // Každou hodinu: lidé na směně pracují na zadaných úkolech a závadách a čtou oznámení (i za dobu, kdy hra neběžela).
+  useEffect(() => {
+    if (CO_MODE || !clockReady || !rzReady || !staffReady || !planReady || !dayPlansReady || !attReady || lastSim !== absHour) return;
+    if (rz.last == null || rz.last > absHour) { setRz((x) => ({ ...x, last: absHour })); return; }
+    if (rz.last === absHour) return;
+    const ppl2 = new Map(staff.map((e) => [e.id, e]));
+    const res = rzTick(rz, {
+      from: rz.last, to: absHour, me: MANAGER_ID, dateOf, hints: rzHints(), nameOf: (id) => ppl2.get(id)?.name ?? "Zaměstnanec",
+      perf: (id) => ppl2.get(id)?.performance ?? 60, tech: (id) => id === "lead-pechanek",
+      workedAt: (t) => {
+        const dh = Math.floor((t - 1) / 24) + 1, mid = ((t - 1) % 24) * 60 + 30;
+        const sh = [...shiftsAtMin(planOfDay(dh), mid).filter((x) => !(isOvernight(x) && mid < toMin(x.end))).map((x) => ({ x, d: dh })), ...(dh > 1 ? planOfDay(dh - 1).filter((x) => isOvernight(x) && mid < toMin(x.end)).map((x) => ({ x, d: dh })) : [])];
+        return new Set(sh.flatMap(({ x, d }) => x.members.map((m) => m.employeeId).filter((id) => (att[d]?.[id]?.h ?? 0) > 0)));
+      },
+    });
+    setRz(res.s);
+    res.done.forEach((x) => logFor(x.who, { tasks: 1 }, x.text));
+    if (res.done.length) addEvent("☑", "green", `Hotovo ke kontrole: ${res.done.length}`, res.done.slice(0, 3).map((x) => `${nameOf(x.who)} – ${x.text}`).join(" · "));
+    res.news.slice(0, 3).forEach((x) => addEvent("⚙", "gold", "Technické závady", x));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, lastSim, clockReady, rzReady, staffReady, planReady, dayPlansReady, attReady]);
 
   // Co lidé doplnili, když nebyla hra otevřená, se jim započítá samo (záložka „Doplněno bez tebe“ je zrušená).
   const confirmAway = (ids: string[]) => {
@@ -31389,7 +31520,6 @@ function Game() {
   }, [activePage, bossMsgs.length]);
 
 
-  const yesterdayRec = days.find((r) => r.day === day - 1);
   const wagesToday = useMemo(() => dayWages(staff, day, att), [staff, day, att]);
 
   const resetAll = async () => {
@@ -31914,43 +32044,12 @@ function Game() {
               <div className="section-heading">
                 <div>
                   <h2>Provozní přehled</h2>
-                  <p>Klíčové ukazatele tvé prodejny za dnešní den.</p>
+                  <p>Klíčové ukazatele tvé prodejny za den, týden a měsíc.</p>
                 </div>
                 <span className="status-pill"><span /> PROVOZ AKTIVNÍ</span>
               </div>
 
-              <div className="stats-grid">
-                <div className="stat-card">
-                  <div className="stat-top"><span>Tržby dnes</span><span className="stat-icon green">↗</span></div>
-                  <div className="stat-value">{money(revenue)}</div>
-                  <div className={`stat-foot ${yesterdayRec && revenue < yesterdayRec.revenue ? "muted" : "positive"}`}>{yesterdayRec ? money(yesterdayRec.revenue) : "—"} <span>včera celkem</span></div>
-                  <div className="mini-chart">
-                    {[32, 46, 38, 62, 51, 76, 65, 90, 72, 100].map((height, i) => (<i key={i} style={{ height: `${height}%` }} />))}
-                  </div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-top"><span>Stav pokladny</span><span className="stat-icon gold">Kč</span></div>
-                  <div className="stat-value">{money(cash)}</div>
-                  <div className="stat-foot muted">Disponibilní prostředky</div>
-                  <div className="stat-bottom-line"><span style={{ width: "72%" }} /></div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-top"><span>Zákazníci dnes</span><span className="stat-icon blue">♙</span></div>
-                  <div className="stat-value">{customers}</div>
-                  <div className={`stat-foot ${yesterdayRec && customers < yesterdayRec.customers ? "muted" : "positive"}`}>{yesterdayRec ? yesterdayRec.customers : "—"} <span>včera celkem</span></div>
-                  <div className="customer-bars">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}</div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-top"><span>Personální obsazení</span><span className="stat-icon orange">♧</span></div>
-                  <div className="stat-value">{workingCount}<small> / {employees.length}</small></div>
-                  <div className="stat-foot muted">Lidé právě na směně</div>
-                  <div className="staff-dots">
-                    {employees.map((e) => (
-                      <span key={e.id} className={dutyIds.has(e.id) ? "on" : e.status === "Nemoc" ? "sick" : ""} title={e.name} />
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <ManagerOverview c={rzCtx()} st={rz} set={rzSet} onTab={(t) => rzOpen(t)} cash={cash} />
 
               {(() => {
                 const nowS = seasonOf(day);
@@ -32338,6 +32437,8 @@ function Game() {
                   ? "Přestavba prodejny podle nového planogramu od centrály: noční party a změny ve stavěcím režimu mapy."
                   : activePage === "Řízení"
                   ? (TAB_DESC[mgmtTab] ?? "")
+                  : activePage === "Řízení prodejny"
+                  ? (TAB_DESC[rzTab] ?? "")
                   : activePage === "Kancelář"
                   ? (TAB_DESC[officeTab] ?? "")
                   : activePage === "Provoz"
@@ -32379,7 +32480,7 @@ function Game() {
                   onDuty={dutyIds} sessions={sessions} onSendTraining={sendToTraining}
                   onTerminate={terminateEmployee} onUpdate={updateEmployee}  onDiscipline={giveDiscipline} dateOf={dateOf}  onPersuade={persuade} onAcceptResign={acceptResign}
                   reviewStart={reviewStart ?? day} onReview={giveReview} onAbsence={setAbsence}
-                  fireOptsOf={fireOptsOf} onFire={fireEmployee} onOrgAsk={orgAsk} onUnfire={unfire} />
+                  fireOptsOf={fireOptsOf} onFire={fireEmployee} onOrgAsk={orgAsk} onUnfire={unfire} rzUi={rzProfile()} />
               ) : activePage === "Plán směn" ? (
                 <>
                   <ShiftViewBar view={shiftView} setView={setShiftView} openFixes={openFixes} />
@@ -32514,6 +32615,10 @@ function Game() {
                   onOpenFixes={() => { setActivePage("Plán směn"); setShiftView("fix"); }}
                   onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }}
                   tab={opsTab === "Uzávěrka měsíce" ? "Pokladny a fronty" : opsTab} setTab={setOpsTab} hideTabs />
+              ) : activePage === "Řízení prodejny" ? (
+                <RizeniPage tab={rzTab} c={rzCtx()} st={rz} set={rzSet} photos={rzPhotos} setPhotos={(fn) => setRzPhotos(fn)}
+                  equip={rzEquip()} techOnDuty={martinOnDuty} techName={TECH.full} onService={callService} onTech={sendMartin} onPay={rzPay}
+                  onBoss={(text) => sendToBoss(text)} onPraise={(who, title) => logFor(who, {}, `Manažer potvrdil a pochválil: ${title}`)} newFor={rzNew} onNewUsed={() => setRzNew(undefined)} />
               ) : activePage === "Uzávěrka měsíce" ? (
                 <OpsPage ops={ops} day={day} hour={hour} dateOf={dateOf} rowsFor={monthRows} openFixesIn={fixesInMonth}
                   onNote={handNote} onAck={handAck} onCloseMonth={closeMonth}
@@ -32577,9 +32682,12 @@ function Game() {
                 <HelpPage helpMails={mails.filter((m) => m.help)} day={day} dateOf={dateOf} helpEmployees={helpEmployees}
                   planOf={planOfDay} onSendHelp={sendHelp} shifts={plan} extraShifts={helpExtraShifts} onBorrow={borrowPeople} guests={guests} onCancelGuest={cancelGuest} />
               ) : activePage === "Statistiky" ? (
+                <>
+                <KpiPanel c={rzCtx()} st={rz} set={rzSet} />
                 <FinancePage day={day} cash={cash} today={today} days={days} payrolls={payrolls} txs={txs} costs={costs} setCosts={setCosts}
                   staff={staff} employees={employees} att={att} activeShifts={activeShifts} plan={safePlan}
                   onAddTx={addManualTx} onUpdate={updateEmployee} writeoffs={writeoffs} dateOf={dateOf} />
+                </>
               ) : activePage === "Komunikace" ? (
                 <MailPage onTrain={trainPlace} mails={mails} setMails={setMails} employees={employees} stamp={stamp} setNotice={setNotice}
                   helpEmployees={helpEmployees} planOf={planOfDay} onSendHelp={sendHelp} dateOf={dateOf} onSent={scheduleReply}
@@ -32648,7 +32756,7 @@ function CoModeBar(p: { name: string; first: string; dayPlans: Record<string, Sh
         if (!pt) return;
         CO_HOLD.add(k);
         const raw = k.replace(/^sms-(@[a-z]+\/)?/, "");
-        out.push({ key: k, label: CO_LABELS[raw] ?? (raw === "assistant-v1" ? "Asistentka" : raw), patch: pt });
+        out.push({ key: k, label: CO_LABELS[raw] ?? (raw === "assistant-v1" ? "Asistentka" : raw === "rizeni-v1" ? "Řízení prodejny" : raw === "rizeni-foto-v1" ? "Fotky" : raw), patch: pt });
       });
       setPatches((old) => (JSON.stringify(old) === JSON.stringify(out) ? old : out));
     };
