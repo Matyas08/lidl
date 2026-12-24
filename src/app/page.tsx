@@ -8996,6 +8996,15 @@ const nextDeliveryFor = (c: Category, abs: number) => {
   for (let i = 0; i < 21 && !deliversOn(c, Math.floor(t / 24) + 1); i++) t += 24;
   return t;
 };
+// Manažer si může den závozu vybrat sám (d = herní den): kterýkoli otevřený den, na který se ještě stíhá uzávěrka ve 22:00.
+// Když vybraný den už nejde (uzávěrka utekla, zavřeno), platí zase nejbližší závoz sortimentu.
+const PICK_DAYS = 10;
+const canDeliverOn = (d: number, abs: number) => !isClosedDay(d) && (d - 1) * 24 + DELIVERY_H >= nextDelivery(abs);
+const deliveryAt = (c: Category, abs: number, d?: number | null) => (d != null && canDeliverOn(d, abs) ? (d - 1) * 24 + DELIVERY_H : nextDeliveryFor(c, abs));
+const pickableDays = (abs: number) => {
+  const first = Math.floor(nextDelivery(abs) / 24) + 1;
+  return Array.from({ length: PICK_DAYS }, (_, i) => first + i).filter((d) => !isClosedDay(d));
+};
 // Co by podle staré objednávky mělo přijet ve svátek, kdy je zavřeno, přijede až první otevřený den ve stejnou hodinu.
 const openArrival = (at: number) => { const d = Math.floor(at / 24) + 1; return isClosedDay(d) ? at + (nextOpenDay(d) - d) * 24 : at; };
 const inboundOf = (p: Product): Inbound[] => {
@@ -9095,7 +9104,7 @@ const orderWarnings = (p: Product, qty: number, abs: number, day: number, at: nu
   const r = asBaseRate(p, day);
   const perDay = r * OPEN_HOURS;
   const st = salesStat(p, day);
-  const rec = recommendQty(p, abs, day);
+  const rec = recommendQty(p, abs, day, at % 24 === DELIVERY_H && at >= nextDelivery(abs) ? at : undefined);
   const pack = packOf(p);
   // zásoba v okamžiku závozu (co se do té doby prodá)
   const atArrival = Math.max(0, usableStock(p, day) + inboundOf(p).filter((x) => x.at <= at).reduce((n, x) => n + x.qty, 0) - r * demandBetween(abs, at, p.category));
@@ -9130,9 +9139,9 @@ const orderWhy = (p: Product, abs: number, day: number) => {
   return `${sale} · zásoba na ${daysLeft(p, day).toFixed(1).replace(".", ",")} dne${shutT}`;
 };
 // Doporučené množství: pokrýt prodej do dalšího závozu po tom nejbližším (podle závozových dnů sortimentu) + minimum na regálu.
-const recommendQty = (p: Product, abs: number, day: number) => {
+const recommendQty = (p: Product, abs: number, day: number, at?: number) => { // at = vybraný závoz (jinak nejbližší podle sortimentu)
   if (p.promo || p.rescue) return 0; // akční zboží posílá jen centrála, tašky s ovocem a zeleninou vznikají na prodejně
-  const T = nextDeliveryFor(p.category, abs);
+  const T = at ?? nextDeliveryFor(p.category, abs);
   const T2 = nextDeliveryFor(p.category, T - (24 + DELIVERY_H - ORDER_CUTOFF_H));
   const r = asBaseRate(p, day); // skutečný prodej posledních dní (smíchaný s průměrem), očištěný o to, jak silné dny to byly
   // Zásoba ve chvíli závozu: co se do té doby prodá, je pryč, a co mezitím v regálu projde (třeba přes zavřené dny), nepočítáme.
@@ -9258,7 +9267,7 @@ type StockActions = {
   writeOff: (id: string) => void;
   writeOffHoliday: (ids: string[]) => void; // odpis před svátky (najednou)
   order: (id: string) => void;
-  placeOrder: (lines: { id: string; qty: number }[], express: boolean) => void;
+  placeOrder: (lines: { id: string; qty: number; d?: number }[], express: boolean) => void;
   writeOffCustom: (id: string, qty: number, reason: WoReason, note?: string) => void;
   bakeBatch: (ids: string[], workerId: string) => void;
   restock: (id: string, workerId?: string) => void;
@@ -10152,7 +10161,7 @@ function buildReport(l: Leader, emps: Employee[], prods: Product[], wos: WriteOf
 
 /* ---------- Objednávkový list ---------- */
 // Košík: id zboží → množství a kdo ho tam dal ("sys" = návrh systému, id vedoucího = jeho návrh, nic = ty).
-type OrderDraft = Record<string, { qty: number; by?: string }>;
+type OrderDraft = Record<string, { qty: number; by?: string; d?: number }>; // d = den závozu, který si vybral manažer
 // Návrh objednávky úseku od vedoucího na směně – ty ho převezmeš do košíku (a upravíš), nebo zamítneš.
 type OrderProposal = {
   id: string; by: string; byName: string; day: number; at: number; cats: Category[];
@@ -10220,6 +10229,11 @@ const ORD_CSS = `
 .ord-stock-l { font-size: 11px; color: #667085; display: flex; gap: 8px; flex-wrap: wrap; }
 .ord-stock-l span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 4px; background: var(--c); }
 .ord-deliv { font-size: 11px; color: #475467; background: #f8fafc; border-radius: 8px; padding: 4px 7px; }
+.ord-day { max-width: 100%; border: 1px solid #d0d5dd; border-radius: 8px; padding: 3px 6px; font: inherit; font-size: 11.5px; background: #fff; color: #344054; cursor: pointer; }
+.ord-line .ord-day { display: block; margin-top: 3px; }
+.ord-cal-d.pick { border-color: #12b76a; box-shadow: 0 0 0 2px #a6f4c5; background: #ecfdf3; }
+.ord-pick { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; font-size: 13px; color: #344054; margin-bottom: 10px; }
+.ord-pick .ord-day { font-size: 13px; padding: 6px 8px; }
 .ord-deliv.later { background: #fffaeb; color: #93370d; }
 .ord-tile-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; padding-top: 4px; }
 .ord-rec { border: 1px dashed #b2ccff; background: #f5f8ff; color: #1d4ed8; border-radius: 8px; padding: 4px 7px; font: inherit; font-size: 11px; font-weight: 800; cursor: pointer; white-space: nowrap; }
@@ -10288,7 +10302,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
   absHour: number;
   cash: number;
   dateOf: (d: number) => string;
-  onSend: (lines: { id: string; qty: number }[], express: boolean) => void;
+  onSend: (lines: { id: string; qty: number; d?: number }[], express: boolean) => void;
 }) {
   const [express, setExpress] = useState(false);
   const [cat, setCat] = useState<Category | "Vše" | "Dochází" | "Košík">("Dochází");
@@ -10298,6 +10312,11 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
   const [openProp, setOpenProp] = useState<string | null>(null);
   const [info, setInfo] = useState("");
   const cartRef = useRef<HTMLDivElement | null>(null);
+  // Den závozu pro zboží, které teď přidáváš (null = automaticky podle sortimentu). U každé položky jde ještě změnit zvlášť.
+  const [pickRaw, setPick] = useState<number | null>(null);
+  const pick = pickRaw != null && canDeliverOn(pickRaw, absHour) ? pickRaw : null;
+  const days = pickableDays(absHour);
+  const dayText = (d: number) => `${d === day + 1 ? "zítra" : DAY_SHORT[weekdayIndex(d)].toLowerCase()} ${dm(d)}`;
   const T = nextDelivery(absHour);
   const cutoffIn = T - (24 + DELIVERY_H - ORDER_CUTOFF_H) - absHour; // hodin do uzávěrky (22:00)
   const room = (p: Product) => Math.max(0, whCap(p) - p.warehouse - p.ordered);
@@ -10307,10 +10326,27 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
   const set = (p: Product, n: number, by?: string) => setDraft((d) => {
     const v = clampQ(p, n);
     const next = { ...d };
-    if (v <= 0) delete next[p.id]; else next[p.id] = { qty: v, by };
+    const dd = next[p.id] ? next[p.id].d : pick ?? undefined; // co už v košíku je, si svůj den nechá
+    if (v <= 0) delete next[p.id]; else next[p.id] = { qty: v, by, ...(dd != null ? { d: dd } : {}) };
     return next;
   });
-  const atOf = (p: Product) => (express ? absHour + EXPRESS_HOURS : nextDeliveryFor(p.category, absHour));
+  const setLineDay = (ids: string[], d: number | null) => setDraft((cur) => {
+    const next = { ...cur };
+    ids.forEach((id) => { const x = next[id]; if (x) next[id] = { qty: x.qty, by: x.by, ...(d != null ? { d } : {}) }; });
+    return next;
+  });
+  const dayOf = (p: Product) => (draft[p.id] ? draft[p.id].d ?? null : pick);
+  const atOf = (p: Product) => (express ? absHour + EXPRESS_HOURS : deliveryAt(p.category, absHour, dayOf(p)));
+  const recOf = (p: Product) => recommendQty(p, absHour, day, express ? undefined : atOf(p));
+  const daySelect = (p: Product) => {
+    const v = draft[p.id]?.d;
+    return (
+      <select className="ord-day" aria-label={`Den závozu: ${p.name}`} value={v != null && canDeliverOn(v, absHour) ? v : ""} onChange={(e) => setLineDay([p.id], e.target.value ? Number(e.target.value) : null)}>
+        <option value="">🚚 auto: {dayText(Math.floor(nextDeliveryFor(p.category, absHour) / 24) + 1)}</option>
+        {days.map((d) => <option key={d} value={d}>🚚 {dayText(d)}{deliversOn(p.category, d) ? " ✓" : ""}</option>)}
+      </select>
+    );
+  };
   const urgent = (p: Product) => orderable(p) && daysLeft(p, day) < 1.5 && room(p) > 0;
   const productOf = (id: string) => products.find((p) => p.id === id);
 
@@ -10324,15 +10360,16 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
   // Návrh systému: doporučené množství všeho, co jede nejbližším závozem (co už máš v košíku sám, nepřepisuje).
   const prepare = () => {
     const next = { ...draft };
+    const target = pick != null ? (pick - 1) * 24 + DELIVERY_H : T;
     let n = 0;
     products.forEach((p) => {
       if (!orderable(p) || (next[p.id] && next[p.id].by !== "sys")) return;
-      if (nextDeliveryFor(p.category, absHour) !== T) return;
-      const r = recommendQty(p, absHour, day);
-      if (r > 0) { next[p.id] = { qty: r, by: "sys" }; n++; }
+      if (pick == null && nextDeliveryFor(p.category, absHour) !== T) return;
+      const r = recommendQty(p, absHour, day, target);
+      if (r > 0) { next[p.id] = { qty: r, by: "sys", ...(pick != null ? { d: pick } : {}) }; n++; }
     });
     setDraft(next);
-    setInfo(n ? `✨ Návrh hotový: ${n} položek na závoz ${hourLabel(T, day)}. Projdi košík a uprav, co je potřeba.` : "✓ Na nejbližší závoz není potřeba nic objednávat.");
+    setInfo(n ? `✨ Návrh hotový: ${n} položek na závoz ${hourLabel(target, day)}. Projdi košík a uprav, co je potřeba.` : `✓ Na závoz ${hourLabel(target, day)} není potřeba nic objednávat.`);
     if (n) setCat("Košík");
   };
   const clear = () => { setDraft({}); setInfo(""); };
@@ -10341,7 +10378,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
     const bad = lines.filter((x) => x.w.some((w) => w.bad));
     if (bad.length && !window.confirm(`U ${bad.length} ${czPlural(bad.length, "položky", "položek", "položek")} to nevypadá rozumně:\n${bad.slice(0, 6).map((x) => `• ${x.p.name}: ${x.w.filter((w) => w.bad).map((w) => w.t).join(", ")}`).join("\n")}${bad.length > 6 ? "\n…" : ""}\n\nPřesto odeslat?`)) return;
     if (total > cash && !window.confirm(`Objednávka (${money(total)}) je vyšší než peníze na účtu (${money(cash)}). Účet půjde do mínusu. Odeslat?`)) return;
-    onSend(lines.map((x) => ({ id: x.p.id, qty: x.q })), express);
+    onSend(lines.map((x) => ({ id: x.p.id, qty: x.q, d: draft[x.p.id]?.d })), express);
     setInfo("");
   };
 
@@ -10396,10 +10433,11 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
       )}
 
       <div className="ord-cal">
-        <h3>🚚 Závozy na příští týden <span style={{ fontWeight: 500, color: "#667085" }}>· čerstvé chodí denně, ostatní jen v závozové dny – objednávej do 22:00 den předem</span></h3>
+        <h3>🚚 Závozy na příští týden <span style={{ fontWeight: 500, color: "#667085" }}>· ikony = co ten den jezdí samo. Klikni na den a zboží, které přidáš, přijede právě tehdy. Objednávej do 22:00 den předem.</span></h3>
         <div className="ord-cal-row">
           {calendar.map((c) => (
-            <div key={c.d} className={`ord-cal-d ${c.d === firstDay ? "next" : ""}`}>
+            <div key={c.d} className={`ord-cal-d ${c.d === firstDay ? "next" : ""} ${c.d === pick ? "pick" : ""}`} style={canDeliverOn(c.d, absHour) ? { cursor: "pointer" } : undefined}
+              onClick={() => { if (canDeliverOn(c.d, absHour)) setPick(c.d === pick ? null : c.d); }}>
               <b>{c.d === day ? "Dnes" : c.d === day + 1 ? "Zítra" : WEEKDAYS[weekdayIndex(c.d)]}</b>
               <small>{DAY_SHORT[weekdayIndex(c.d)]} {dateOf(c.d)}{c.closed ? "" : " · 6:00"}</small>
               {c.closed && <small style={{ color: "#b42318", fontWeight: 700 }}>🔒 zavřeno, závoz nejede</small>}
@@ -10459,6 +10497,19 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="🔍 Hledat zboží…" />
             <button className="ord-btn primary" onClick={prepare}>✨ Připravit návrh objednávky</button>
           </div>
+          {!express && (
+            <div className="ord-pick">
+              <label>🚚 Přidávám na závoz{" "}
+                <select className="ord-day" value={pick ?? ""} onChange={(e) => setPick(e.target.value ? Number(e.target.value) : null)}>
+                  <option value="">automaticky podle sortimentu</option>
+                  {days.map((d) => <option key={d} value={d}>{dayText(d)} 6:00</option>)}
+                </select>
+              </label>
+              {lines.some((x) => (draft[x.p.id]?.d ?? null) !== pick) && (
+                <button className="ord-btn" onClick={() => setLineDay(lines.map((x) => x.p.id), pick)}>{pick != null ? `Celý košík na ${dayText(pick)}` : "Celý košík zpátky na automatiku"}</button>
+              )}
+            </div>
+          )}
           {info && <div style={{ fontSize: 13, color: "#344054", background: "#f5f8ff", border: "1px solid #d1e0ff", borderRadius: 10, padding: "8px 12px", marginBottom: 10 }}>{info}</div>}
           <div className="ord-cats">
             <button className={cat === "Dochází" ? "on" : ""} onClick={() => setCat("Dochází")}>⚠ Brzy dojde{products.some(urgent) && <i>{products.filter(urgent).length}</i>}</button>
@@ -10474,7 +10525,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
             <div className="ord-grid">
               {list.map((p) => {
                 const dl = daysLeft(p, day);
-                const rec = recommendQty(p, absHour, day);
+                const rec = recOf(p);
                 const qn = qtyOf(p);
                 const pack = packOf(p);
                 const capAll = p.max + whCap(p);
@@ -10503,9 +10554,9 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                       <span style={{ ["--c" as string]: "#2563eb" } as React.CSSProperties}>sklad {p.warehouse}</span>
                       {p.ordered > 0 && <span style={{ ["--c" as string]: "#93c5fd" } as React.CSSProperties}>cesta {p.ordered}</span>}
                     </div>
-                    <div className={`ord-deliv ${later ? "later" : ""}`}>
-                      {express ? `⚡ expres ${hourLabel(at, day)}` : `🚚 ${hourLabel(at, day)}`}{later ? ` · závoz ${deliveryDaysText(p.category)}` : ""}
-                    </div>
+                    {qn > 0 && !express ? daySelect(p) : <div className={`ord-deliv ${later ? "later" : ""}`}>
+                      {express ? `⚡ expres ${hourLabel(at, day)}` : `🚚 ${hourLabel(at, day)}`}{later && dayOf(p) == null ? ` · jezdí ${deliveryDaysText(p.category)}` : ""}
+                    </div>}
                     {(() => { const o = runOutAt(p, absHour, day); return o != null && o < at && qn === 0 ? <div className="ord-run">⚠ dojde {Math.floor(o / 24) + 1 === day ? "dnes" : Math.floor(o / 24) + 1 === day + 1 ? "zítra" : `za ${Math.floor(o / 24) + 1 - day} d`} kolem {pad(o % 24)}:00 – dřív než závoz</div> : null; })()}
                     {qn > 0 && orderWarnings(p, qn, absHour, day, at).map((w, i) => <div key={i} className={`ord-warn ${w.bad ? "bad" : ""}`}>⚠ {w.t}</div>)}
                     <div className="ord-tile-foot">
@@ -10552,6 +10603,7 @@ function OrderPanel({ products, day, absHour, cash, dateOf, onSend, draft, setDr
                     <div style={{ minWidth: 0 }}>
                       <strong title={x.p.name}>{x.p.name}</strong>
                       <small>{x.q} ks · {byLabel(x.by).t}</small>
+                      {!express && daySelect(x.p)}
                       {x.w.map((w, i) => <span key={i} className={`ow ${w.bad ? "bad" : ""}`}>⚠ {w.t}</span>)}
                     </div>
                     <span className="pr">{money(orderCost(x.p, x.q))}</span>
@@ -24184,21 +24236,21 @@ function Game() {
     void bake;
   };
   // Odeslání objednávky: zaplatí se hned, běžná přijde v 6:00 (uzávěrka 22:00), expres do 2 h za příplatek.
-  const placeOrder = (lines: { id: string; qty: number }[], express: boolean) => {
+  const placeOrder = (lines: { id: string; qty: number; d?: number }[], express: boolean) => {
     const shutNow = express ? expressShut(absHour) : "";
     if (shutNow) return setNotice(shutNow);
-    // Běžná objednávka: každé zboží přijede nejbližším závozem svého sortimentu (čerstvé denně, ostatní v závozové dny).
-    const atOf = (p: Product) => (express ? absHour + EXPRESS_HOURS : nextDeliveryFor(p.category, absHour));
+    // Běžná objednávka: zboží přijede v den, který si manažer vybral, jinak nejbližším závozem svého sortimentu.
+    const atOf = (p: Product, d?: number) => (express ? absHour + EXPRESS_HOURS : deliveryAt(p.category, absHour, d));
     const done: { p: Product; qty: number; at: number }[] = [];
     const cut: string[] = [];
-    lines.forEach(({ id, qty }) => {
+    lines.forEach(({ id, qty, d }) => {
       const p = productOf(id);
       if (!p || qty <= 0) return;
       if (p.promo || p.rescue) { cut.push(`${p.name} (${p.rescue ? "tašky vznikají na prodejně" : "akční zboží nejde doobjednat"})`); return; }
       const room = Math.max(0, whCap(p) - p.warehouse - p.ordered);
       const q = Math.min(qty, room);
       if (q < qty) cut.push(`${p.name} (jen ${q} ks – sklad)`);
-      if (q > 0) done.push({ p, qty: q, at: atOf(p) });
+      if (q > 0) done.push({ p, qty: q, at: atOf(p, d) });
     });
     if (!done.length) return setNotice(cut.length ? `Nic se neobjednalo – sklad je plný: ${cut.join(", ")}.` : "Objednávka je prázdná.");
     const goods = Math.round(done.reduce((n, x) => n + orderCost(x.p, x.qty), 0));
