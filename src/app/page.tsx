@@ -199,7 +199,7 @@ type Position =
 // Manažer prodejny se do směny dává na vlastní pozici – počítá se jako vedení směny (když tam není, nic nechybí).
 const isLeadPos = (p: string) => p === "Vedení směny" || p === "Manažer prodejny";
 // Na pozici Manažer prodejny smí jen vedení prodejny: Matyáš a zástupkyně manažera Lenka a Markéta.
-const isStoreMgrId = (id?: string) => id === MANAGER_ID || id === LENKA_ID || id === MARKETA_ID;
+const isStoreMgrId = (id?: string) => id === MANAGER_ID || id === OV_MGR_ID || id === LENKA_ID || id === MARKETA_ID;
 // Pozice, které jde na směně vybrat, a kolik jich je potřeba na ranní / odpolední.
 // „Odbíhá na pokladnu“ (pokladny 2–4) a „Specialista čerstvosti“ (jeden z vedení) se volí zaškrtnutím u člověka.
 const POSITIONS: { name: Position; need: number; short: string; icon: string; hint: string }[] = [
@@ -1196,6 +1196,25 @@ async function restoreBackup(text: string): Promise<string | null> {
   storageLocked = true; // po obnovení stránky se načte záloha
   location.reload();
   return null;
+}
+// Nový začátek jedné prodejny: přepíše jen její vlastní klíče. Co je společné pro obě prodejny (klíč se u nich neliší), se nechá být.
+async function rewriteStore(fresh: Record<string, unknown>) {
+  if (CO_MODE || storageLocked) return;
+  importing = true;
+  pendingSaves.clear();
+  const open = unsyncedKeys();
+  Object.entries(fresh).forEach(([raw, v]) => {
+    const k = keyFor(raw);
+    if (k === raw || v === undefined) return;
+    writeLocalBig(k, v);
+    lastQueued.set(k, v);
+    if (supabase) { pendingSaves.set(k, v); open.add(k); markUnsynced(k); }
+  });
+  writeUnsynced();
+  await new Promise((ok) => setTimeout(ok, 400)); // dopsat velké úložiště
+  if (supabase) await flushSaves();
+  storageLocked = true;
+  location.reload();
 }
 async function storageReport() {
   let local = 0;
@@ -9007,7 +9026,7 @@ const isAwayRestocks = (x: unknown) => Array.isArray(x) && x.every((r) => r && t
 const nearLow = (p: { shelf: number; min: number }) => p.shelf <= Math.max(p.min, Math.ceil(p.min * 1.5));
 const AWAY_PER_WORKER = 3; // kolik druhů zboží stihne jeden člověk doplnit za hodinu, když nejsi přihlášený
 // Objednávka na cestě: běžná (závoz v 6:00) nebo expres (do 2 h).
-type Inbound = { qty: number; at: number; express?: boolean };
+type Inbound = { qty: number; at: number; express?: boolean; fill?: boolean }; // fill = domluvený rozjezdový závoz: jede i ve svátek a rovnou se zaskladní do regálů
 
 const P = (
   id: string, name: string, category: Category, price: number, shelf: number, min: number, max: number,
@@ -9278,7 +9297,7 @@ const pickableDays = (abs: number) => {
 const openArrival = (at: number) => { const d = Math.floor(at / 24) + 1; return isClosedDay(d) ? at + (nextOpenDay(d) - d) * 24 : at; };
 const inboundOf = (p: Product): Inbound[] => {
   const list = p.inbound ?? (p.ordered > 0 && p.orderAt != null ? [{ qty: p.ordered, at: p.orderAt }] : []);
-  return list.some((x) => openArrival(x.at) !== x.at) ? list.map((x) => ({ ...x, at: openArrival(x.at) })) : list;
+  return list.some((x) => !x.fill && openArrival(x.at) !== x.at) ? list.map((x) => (x.fill ? x : { ...x, at: openArrival(x.at) })) : list;
 };
 const withInbound = (p: Product, list: Inbound[]): Product => ({
   ...p, inbound: list, ordered: list.reduce((n, x) => n + x.qty, 0), orderAt: list.length ? Math.min(...list.map((x) => x.at)) : null,
@@ -18867,7 +18886,7 @@ function OfficePage({ people, crewOf, tab, office, day, dateOf, products, leader
 
 /* ---------- Kariéra manažera: zkušenosti, hodnosti s výhodami, odznaky a povýšení ---------- */
 type CareerLog = { day: number; text: string; xp: number };
-type Career = { start?: number; xp: number; log: CareerLog[]; badges: Record<string, number>; seen: string[]; cleanStreak?: number; staffStreak?: number; lastRank?: number; offered?: boolean; promoted?: number; moved?: boolean; back?: boolean }; // moved = manažer přestoupil Kohinoor → Vltava, back = vrátil se a Kohinoor zase vede on
+type Career = { start?: number; xp: number; log: CareerLog[]; badges: Record<string, number>; seen: string[]; cleanStreak?: number; staffStreak?: number; lastRank?: number; offered?: boolean; promoted?: number; moved?: boolean; back?: boolean; vltMgr?: string }; // moved = manažer přestoupil Kohinoor → Vltava, back = vrátil se a Kohinoor zase vede on
 const EMPTY_CAREER: Career = { xp: 0, log: [], badges: {}, seen: [] };
 const RANKS: { name: string; xp: number; perk: string }[] = [
   { name: "Manažer prodejny", xp: 0, perk: "Začátek kariéry – ukaž, co umíš." },
@@ -18935,8 +18954,185 @@ function MinigamesPage({ stats, restock, pallets, fruit, onPlay }: {
   );
 }
 
+/* ---------- Dohled nad Vltavou ----------
+ * Vltavu vede dosazený manažer (rozpis, objednávky, doplňování, opravy). Hráč je dohlížející manažer: vidí stav prodejny a radí.
+ * Rady mají skutečný účinek (doplnění, slevy, úklid, servis, víc lidí na víkend, větší / menší objednávky). */
+type AdviceKind = "regaly" | "vic" | "min" | "slevy" | "lidi" | "uklid" | "servis" | "pochvala" | "vlastni";
+type OvLog = { day: number; text: string; who: "me" | "mgr" };
+type Oversight = { on: boolean; day: number; order: number; more: boolean; last: Partial<Record<AdviceKind, number>>; log: OvLog[] };
+const EMPTY_OVER: Oversight = { on: false, day: 1, order: 1, more: false, last: {}, log: [] };
+const OV_MGR_ID = "mgr-vltava-manazer";
+const OV_MGR_NAME = "Ondřej Kubeš";
+// Co si dosazený manažer řeší sám – hráči kvůli tomu na Vltavě nic nechodí.
+const OV_AUTO: Partial<AutoSettings> = { autoRestock: true, awayRestock: true, autoOrder: true, autoLabels: true, mapAuto: true, deputyAuto: true, selfTraining: true, eveningDiscount: true, timedDiscount: true, holidayWo: true,
+  mails: false, leaves: false, candidates: false, resignations: false, chatIncoming: false, briefing: false, intensity: 1 };
+const ADVICE: { key: AdviceKind; name: string; text: string }[] = [
+  { key: "regaly", name: "Doplňte regály", text: "Ze skladu se dorovnají regály, které jsou nejvíc prázdné." },
+  { key: "slevy", name: "Zlevněte, co končí", text: "Čerstvé zboží s datem dnes nebo zítra půjde do slevy 30 %." },
+  { key: "uklid", name: "Pořádně ukliďte", text: "Plocha, výkup lahví, vozíky a koše před prodejnou." },
+  { key: "servis", name: "Zavolejte servis", text: "Opraví se všechno rozbité. Servis se platí." },
+  { key: "vic", name: "Objednávejte víc", text: "Večerní objednávky budou o 15 % větší." },
+  { key: "min", name: "Objednávejte míň", text: "Večerní objednávky budou o 15 % menší, ať se míň vyhazuje." },
+  { key: "lidi", name: "Přidejte lidi na pátek a sobotu", text: "V rozpisu přibude na ranní i odpolední jeden člověk navíc na doplňování." },
+  { key: "pochvala", name: "Pochvalte tým", text: "Zvedne to výkon lidí. Funguje to jednou za týden." },
+];
+// Vlastní rada: podle slov se pozná, čeho se týká.
+const adviceFromText = (t: string): AdviceKind => {
+  const x = normCz(t);
+  if (/slev|zlevn|prosl|datum|trvanliv/.test(x)) return "slevy";
+  if (/uklid|uklizej|uklid|spin|poradek|vozik|lahv/.test(x)) return "uklid";
+  if (/servis|oprav|rozbit|porouch|nefunguj/.test(x)) return "servis";
+  if (/(min|mene)\w* (objedn|zboz)|objedn\w* (min|mene)/.test(x)) return "min";
+  if (/objedn|vic zboz/.test(x)) return "vic";
+  if (/regal|dopln/.test(x)) return "regaly";
+  if (/lidi|smen|patek|sobot|vikend|brigad/.test(x)) return "lidi";
+  if (/pochval|motiv|podek/.test(x)) return "pochvala";
+  return "vlastni";
+};
+const ovKeeps = (e: Employee) => e.terminatedDay == null && !e.guestOf && !e.external && !e.traineeFrom;
+
+// Rozpis od manažera Vltavy. Pravidla: 11 h odpočinku, nejvýš 5 směn za 7 dní (brigádník 2 a jen ve své dny), volno a nemoc,
+// pozice jen pro toho, kdo ji smí dělat. Už zapsané dny nechává být.
+function makeRoster(staff: Employee[], leaves: LeaveRequest[], plans: Record<string, Shift[]>, from: number, to: number, opt: { more?: boolean; crewDays?: number[] } = {}): Record<string, Shift[]> {
+  const out: Record<string, Shift[]> = {};
+  const team = staff.filter((e) => ovKeeps(e) && e.id !== MANAGER_ID);
+  const ids = new Set(team.map((e) => e.id));
+  const planOn = (d: number): Shift[] => out[String(d)] ?? plans[String(d)] ?? [];
+  const count = new Map<string, number>();
+  const worked = (id: string, d: number) => planOn(d).some((s) => s.members.some((m) => m.employeeId === id));
+  for (let d = Math.max(1, from); d <= to; d++) {
+    if (plans[String(d)]) continue;
+    const sea = seasonOf(d), crew = (opt.crewDays ?? []).includes(d);
+    let list: Shift[] = defaultPlan().map((s) => ({ ...s, members: [] }));
+    if (sea?.closed && !crew) { out[String(d)] = list; continue; }
+    if (sea?.closed) list = list.filter((s) => s.name === "Ranní").map((s) => ({ ...s, needs: { pos: { "Vedení směny": 1, "Krabicování / doplňování": 4 }, cash: 0, total: 5, fresh: 0 } }));
+    else if (sea?.closeAt != null) list = list.map((s) => (toMin(s.end) > (sea.closeAt! + 3) * 60 ? { ...s, adj: { why: sea.name, start: s.start, end: s.end, off: true } } : s));
+    out[String(d)] = list;
+    const st = expectedForDay(team, leaves, d);
+    const labels = new Map(cleanPlan(list, ids, d).map((s) => [s.id, s]));
+    const add = (sid: string, pos: Position): boolean => {
+      const s = list.find((x) => x.id === sid)!;
+      const best = st.filter((e) => isPresent(e) && !worked(e.id, d))
+        .filter((e) => (pos === "Vedení směny" ? canLead(e) && !hasFocus(e, "Pekárna") : pos === "Pekař" ? true : !e.role))
+        .filter((e) => (pos === "Brigádník") === isBrigadnik(e) || (pos === "Krabicování / doplňování" && isBrigadnik(e)))
+        .filter((e) => positionsFor(e, undefined, s).some((p) => p.name === pos))
+        .filter((e) => !isBrigadnik(e) || workDaysOf(e).includes(weekdayIndex(d)))
+        .filter((e) => { for (let a = d - 6; a <= d; a++) { let n = 0; for (let k = a; k < a + 7; k++) if (k !== d && worked(e.id, k)) n++; if (n >= (isBrigadnik(e) ? 2 : Math.round(uvazekOf(e) / 8))) return false; } return true; })
+        .filter((e) => !restIssueFor(e.id, d, { ...s, members: [...s.members, { employeeId: e.id, position: pos, coversCash: false }] }, planOn))
+        .map((e) => ({ e, v: (count.get(e.id) ?? 0) + (e.position === pos ? 0 : 1.5) + (isBrigadnik(e) && pos !== "Brigádník" ? 4 : 0) + (isDeputy(e.id) && !onDeputyShift(e.id, s.name) ? 2 : 0) }))
+        .sort((a, b) => a.v - b.v)[0]?.e;
+      if (!best) return false;
+      count.set(best.id, (count.get(best.id) ?? 0) + 1);
+      list = list.map((x) => (x.id === sid ? { ...x, members: [...x.members, { employeeId: best.id, position: pos, coversCash: autoCash(pos, s), ...(hasFocus(best, "Čerstvost") && pos !== "Hlavní pokladní" && !isMidShift(s) ? { fresh: true } : {}) }] } : x));
+      out[String(d)] = list;
+      return true;
+    };
+    const live = list.filter((s) => !s.adj?.off);
+    // Manažer je na prodejně ve všední dny ráno.
+    if (weekdayIndex(d) < 5 && live[0] && st.some((e) => e.id === OV_MGR_ID && isPresent(e))) {
+      list = list.map((x) => (x.id === live[0].id ? { ...x, members: [{ employeeId: OV_MGR_ID, position: "Manažer prodejny" as Position, coversCash: false }] } : x));
+      out[String(d)] = list;
+    }
+    (["Vedení směny", "Pekař", "Hlavní pokladní", "Krabicování / doplňování", "Attendant"] as Position[]).forEach((pos) => live.filter((s) => !isMidShift(s)).forEach((s) => {
+      const extra = pos === "Krabicování / doplňování" && opt.more && !sea?.closed && [4, 5].includes(weekdayIndex(d)) ? 1 : 0;
+      const need = needOf(needsOf(labels.get(s.id) ?? s), pos) + extra;
+      const has = () => list.find((x) => x.id === s.id)!.members.filter((m) => m.position === pos || (pos === "Vedení směny" && m.position === "Manažer prodejny")).length;
+      for (let g = 0; g < 12 && has() < need; g++) if (!add(s.id, pos)) break;
+    }));
+    if (!sea?.closed) live.forEach((s) => { add(s.id, isMidShift(s) ? "Attendant" : "Brigádník"); });
+  }
+  return out;
+}
+
+type OvStat = { key: string; name: string; value: string; note: string; bad: boolean; tip?: AdviceKind };
+type OvDelivery = { at: number; day: number; hour: number; kinds: number; qty: number; cats: string };
+const OV_CSS = `
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.ov-stat { border: 1px solid var(--line); border-radius: var(--rs); padding: 11px 13px; }
+.ov-stat span { font-size: 12.5px; color: var(--mut); } .ov-stat b { display: block; font-size: 21px; font-weight: 600; color: var(--ink); margin: 2px 0; font-variant-numeric: tabular-nums; }
+.ov-stat small { font-size: 12.5px; color: var(--ink2); } .ov-stat.bad { border-color: var(--warn); } .ov-stat.bad b { color: var(--warn); }
+.ov-adv { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; }
+.ov-adv button { text-align: left; font: inherit; cursor: pointer; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: var(--rs); padding: 10px 13px; min-height: 44px; }
+.ov-adv button:hover:not(:disabled) { border-color: var(--blue); } .ov-adv button:disabled { opacity: .55; cursor: default; }
+.ov-adv button.tip { border-color: var(--warn); } .ov-adv b { font-size: 14px; font-weight: 600; } .ov-adv small { display: block; font-size: 12.5px; color: var(--mut); margin-top: 2px; }
+.ov-own { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; } .ov-own input { flex: 1 1 240px; min-width: 0; }
+.ov-row { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line2); font-size: 13.5px; color: var(--ink2); } .ov-row:first-of-type { border-top: 0; }
+.ov-row time { flex: 0 0 52px; color: var(--mut); font-variant-numeric: tabular-nums; } .ov-row strong { color: var(--ink); font-weight: 600; }
+.ov-modal { position: fixed; inset: 0; z-index: 2700; background: rgb(8 12 20 / 62%); display: flex; align-items: center; justify-content: center; padding: 14px; }
+.ov-modal .panel { width: min(560px, 100%) !important; max-width: 560px; max-height: 90vh; overflow-y: auto; padding: 22px; } .ov-modal h2 { margin: 0 0 8px; font-size: 20px; color: var(--ink); } .ov-modal li { margin: 5px 0; } .ov-modal ul { margin: 8px 0 14px; padding-left: 20px; list-style: disc; } .ov-modal p, .ov-modal li { font-size: 14px; color: var(--ink2); line-height: 1.5; }`;
+
+function OversightStart({ people, dates, busy, onBackup, onGo, onClose }: { people: number; dates: string[]; busy: boolean; onBackup: () => void; onGo: () => void; onClose: () => void }) {
+  return (
+    <div className="ov-modal">
+      <style>{OV_CSS}</style>
+      <div className="panel" role="dialog" aria-label="Nový začátek Vltavy">
+        <h2>Začít Vltavu znovu?</h2>
+        <p style={{ margin: 0 }}>Smaže se všechno, co se na Vltavě nasbíralo: hodiny, směny, zboží, peníze, zprávy, úkoly i historie. Kohinooru se to nedotkne.</p>
+        <ul>
+          <li>Zůstanou lidé ({people}), jejich smlouvy a školení, a taky rozestavění regálů.</li>
+          <li>Prodejnu povede nový manažer {OV_MGR_NAME}. Rozpis směn, objednávky i doplňování má na starost on.</li>
+          <li>Přijedou dva ranní závozy, {dates.join(" a ")}, a parta je hned zaskladní do regálů.</li>
+          <li>Ty budeš dohlížející manažer: uvidíš, jak se prodejně daří, a budeš radit.</li>
+        </ul>
+        <p>Zpátky to vrátit nejde, jen ze zálohy. Radši si ji nejdřív stáhni.</p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
+          <button className="start-button" disabled={busy} onClick={onGo}>{busy ? "Zakládám prodejnu…" : "Smazat a začít znovu"}</button>
+          <button className="skip-button" disabled={busy} onClick={onBackup}>Stáhnout zálohu</button>
+          <button className="skip-button" disabled={busy} onClick={onClose}>Teď ne</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OversightPage({ over, on, day, hour, dateOf, mgr, stats, deliveries, onAdvice, onStart, go }: {
+  over: Oversight; on: boolean; day: number; hour: number; dateOf: (d: number) => string; mgr?: Employee; stats: OvStat[]; deliveries: OvDelivery[];
+  onAdvice: (k: AdviceKind, text?: string) => void; onStart: () => void; go: (page: string) => void;
+}) {
+  const [own, setOwn] = useState("");
+  const tips = new Set(stats.filter((x) => x.bad && x.tip).map((x) => x.tip));
+  const send = () => { const t = own.trim(); if (!t) return; onAdvice(adviceFromText(t), t); setOwn(""); };
+  if (!on) return (
+    <div className="panel subpage-panel">
+      <style>{OV_CSS}</style>
+      <div className="panel-heading"><div><h2>Vltavu teď nikdo nevede</h2><p>Můžeš ji založit znovu, dosadit na ni manažera a jen dohlížet.</p></div></div>
+      <button className="start-button" onClick={onStart}>Začít Vltavu znovu</button>
+    </div>
+  );
+  return (
+    <>
+      <style>{OV_CSS}</style>
+      <section className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Prodejnu vede {mgr?.name ?? OV_MGR_NAME}</h2><p>{mgr?.personality ?? "Manažer prodejny"}. Vede ji od {dateOf(over.day)}, rozpis píše na tři týdny a víc dopředu.</p></div>
+          <button className="skip-button" onClick={() => go("Plán směn")}>Podívat se na rozpis</button></div>
+        <div className="ov-grid">{stats.map((x) => <div key={x.key} className={`ov-stat${x.bad ? " bad" : ""}`}><span>{x.name}</span><b>{x.value}</b><small>{x.note}</small></div>)}</div>
+      </section>
+      <section className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Poradit manažerovi</h2><p>Každou věc mu jde poradit jednou denně. Žlutě orámované by teď prodejně pomohly nejvíc.</p></div></div>
+        <div className="ov-adv">{ADVICE.map((a) => {
+          const used = over.last[a.key] === day;
+          return <button key={a.key} className={tips.has(a.key) && !used ? "tip" : ""} disabled={used} onClick={() => onAdvice(a.key)}><b>{a.name}</b><small>{used ? "Dnes už jsi to radil" : a.text}</small></button>;
+        })}</div>
+        <div className="ov-own">
+          <input value={own} maxLength={200} onChange={(e) => setOwn(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") send(); }} aria-label="Vlastní rada" placeholder="Nebo mu to napiš po svém, třeba: zlevněte jogurty, ať se nevyhodí" />
+          <button className="start-button" disabled={!own.trim()} onClick={send}>Poslat radu</button>
+        </div>
+      </section>
+      <section className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Závozy na cestě</h2></div><button className="skip-button" onClick={() => go("Zásoby a zboží")}>Zásoby a zboží</button></div>
+        {deliveries.length ? deliveries.map((x) => <div key={x.at} className="ov-row"><time>{dateOf(x.day)}</time><span><strong>{x.day === day ? "Dnes" : x.day === day + 1 ? "Zítra" : dateOf(x.day)} v {x.hour}:00</strong> – {x.kinds} druhů, {x.qty} ks ({x.cats})</span></div>)
+          : <div className="empty-employees">Teď nic nejede. Manažer objednává ve 21:00{hour >= 21 ? ", další objednávka bude zítra" : ""}.</div>}
+      </section>
+      <section className="panel subpage-panel">
+        <div className="panel-heading"><div><h2>Co se dělo</h2></div></div>
+        {over.log.length ? over.log.slice(0, 25).map((x, i) => <div key={i} className="ov-row"><time>{dateOf(x.day)}</time><span><strong>{x.who === "me" ? "Ty" : (mgr?.name ?? OV_MGR_NAME).split(" ")[0]}:</strong> {x.text}</span></div>) : <div className="empty-employees">Zatím nic.</div>}
+      </section>
+    </>
+  );
+}
+
 // Přestup manažera na jinou prodejnu (Kariéra). Na Kohinooru nabídka od Tomáše, potom přepínání mezi prodejnami.
-function TransferCard({ moved, back, onAccept, onSwitch, onReturn }: { moved: boolean; back: boolean; onAccept: () => void; onSwitch: () => void; onReturn: () => void }) {
+function TransferCard({ mgr, moved, back, onAccept, onSwitch, onReturn }: { mgr?: string; moved: boolean; back: boolean; onAccept: () => void; onSwitch: () => void; onReturn: () => void }) {
   const vl = STORE_PROFILES.vltava, ko = STORE_PROFILES.kohinoor;
   const box: React.CSSProperties = { display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap", padding: 20, marginBottom: 18, borderRadius: 16 };
   if (STORE.id === "kohinoor" && !moved) {
@@ -18958,8 +19154,10 @@ function TransferCard({ moved, back, onAccept, onSwitch, onReturn }: { moved: bo
         <div style={{ fontSize: 34 }}>{STORE.id === "kohinoor" ? "🏠" : "🗂"}</div>
         <div style={{ flex: "1 1 320px", minWidth: 0 }}>
           <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", color: "#667085" }}>MOJE PRODEJNY</div>
-          <h2 style={{ margin: "4px 0" }}>{STORE.id === "kohinoor" ? `Zpátky doma: ${ko.name}` : `${vl.name} – archiv`}</h2>
-          <p style={{ margin: 0 }}>{STORE.id === "kohinoor"
+          <h2 style={{ margin: "4px 0" }}>{STORE.id === "kohinoor" ? `Zpátky doma: ${ko.name}` : mgr ? `${vl.name} – dohlížíš` : `${vl.name} – archiv`}</h2>
+          <p style={{ margin: 0 }}>{mgr ? (STORE.id === "kohinoor"
+            ? `Kohinoor vedeš ty. ${vl.name} vede ${mgr}, ty na ni dohlížíš a radíš.`
+            : `Prodejnu vede ${mgr}. Ty dohlížíš a radíš – najdeš to v Přehledu → Dohled.`) : STORE.id === "kohinoor"
             ? `Kohinoor zase vedeš ty. ${vl.name} převzala ${vl.dep1.full} – můžeš se tam kdykoli podívat jako do archivu.`
             : `Vltavu teď vede ${vl.dep1.full}. Ty jsi zpátky na ${ko.name.replace("ČB – ", "Kohinooru")} – tady je jen archiv.`}</p>
         </div>
@@ -20439,6 +20637,7 @@ const NAV_GROUPS: NavGroup[] = [
   { sec: "Komunikace", icon: "▤", ic: "report", label: "Reporty", tabs: [rzTabOf("Reporty nadřízeným"), { label: "Denní report", page: "Reporty" }, ofTab("Report pro Tomáše")] },
   { sec: "Komunikace", icon: "✎", ic: "office", label: "Kancelář", tabs: [{ label: "Dokumenty", page: "Dokumenty" }, ofTab("Výkazy k podpisu"), mgTab("Porada manažerů"), mgTab("Návštěva Tomáše")] },
 ];
+if (STORE.id === "vltava") NAV_GROUPS[0].tabs.unshift({ label: "Dohled", page: "Dohled" });
 // Ikony menu (čárové SVG, barva podle textu).
 const NAV_SVG: Record<string, string> = {
   "Přehled": "M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z",
@@ -20978,7 +21177,11 @@ function Game() {
   const [aiStatus, setAiStatus] = useState<string | null>(null); // proč AI neodpovídá (null = funguje)
   const [sessions, setSessions, sessionsReady] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
   const [lenkaQueue, setLenkaQueue] = usePersisted<string[]>("sms-lenka-queue-v1", [], Array.isArray);
-  const [autoSettings, setAutoSettings] = usePersisted<AutoSettings>("sms-auto-v1", DEFAULT_AUTO, isRecord);
+  const [autoRaw, setAutoSettings] = usePersisted<AutoSettings>("sms-auto-v1", DEFAULT_AUTO, isRecord);
+  // Dohled nad Vltavou: prodejnu vede dosazený manažer, hráč jen radí (Přehled → Dohled).
+  const [over, setOver, overReady] = usePersisted<Oversight>("sms-dohled-v1", EMPTY_OVER, isRecord);
+  const overOn = STORE.id === "vltava" && over.on;
+  const autoSettings = useMemo<AutoSettings>(() => (overOn ? { ...DEFAULT_AUTO, ...autoRaw, ...OV_AUTO } : autoRaw), [overOn, autoRaw]);
   // Uchazeči se poprvé vytvoří až po načtení stránky (při sestavení nesmí být v kódu náhoda).
   const [storedCandidates, setStoredCandidates, candidatesReady] = usePersisted<Candidate[] | null>(
     "sms-candidates-v1", null, (x) => x === null || isCandidates(x)
@@ -26049,7 +26252,7 @@ function Game() {
   careerRaiseBoost = careerRank >= 1;
   const careerSeenRef = useRef(0);
   useEffect(() => {
-    if (!clockReady || !careerReady || !staffReady || !officeReady) return;
+    if (!clockReady || !careerReady || !staffReady || !officeReady || !overReady || overOn) return; // na Vltavě pod dohledem se XP nesbírá ani neztrácí
     let c: Career = career.start == null ? { ...career, start: day } : career;
     const seen = new Set(c.seen);
     const gains: CareerLog[] = [];
@@ -27207,7 +27410,7 @@ function Game() {
 
   // Jednou za herní hodinu: termíny, sledované opravy a nové případy.
   useEffect(() => {
-    if (!clockReady || !casesReady || !staffReady || !productsReady || !pplReady) return;
+    if (!clockReady || !casesReady || !staffReady || !productsReady || !pplReady || !overReady || overOn) return; // případy pod dohledem řeší manažer prodejny
     const key = `h${absHour}`;
     if (cases.seen.includes(key)) return;
     const list = cases.list;
@@ -27980,6 +28183,162 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [career.back, clockReady, careerReady, migReady, staffReady, chatsReady]);
 
+  /* --- Dohled nad Vltavou: nový začátek, stav prodejny a rady --- */
+  const [ovAsk, setOvAsk] = useState(false);
+  const [ovBusy, setOvBusy] = useState(false);
+  useEffect(() => {
+    if (STORE.id !== "vltava" || !clockReady || !overReady || !staffReady) return;
+    if (over.on) setActivePage("Dohled"); else setOvAsk(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockReady, overReady, staffReady]);
+  const ovLog = (...rows: OvLog[]) => setOver((o) => ({ ...o, log: [...rows.reverse(), ...o.log].slice(0, 80) }));
+  const ovRestart = async () => {
+    if (STORE.id !== "vltava" || ovBusy) return;
+    setOvBusy(true);
+    // Lidé zůstanou (i jejich smlouvy a školení), jen bez nemocí, výpovědí a starých záznamů.
+    const people = staff.filter((e) => ovKeeps(e) && e.id !== OV_MGR_ID).map((e): Employee => ({
+      ...e, status: "Aktivní", hiredDay: Math.min(e.hiredDay ?? 1, day), awaitStart: undefined, sickFrom: undefined, sickUntil: undefined, sickWhy: undefined, resign: undefined, dealTry: undefined,
+      discipline: undefined, bonuses: undefined, reviews: undefined, onboarding: undefined, renewal: undefined, history: [{ day, text: "Nový začátek prodejny ČB Vltava" }],
+      ...(e.id === MANAGER_ID ? { area: "Dohlížející manažer – radí, prodejnu vede manažer Vltavy" } : {}),
+    }));
+    const boss: Employee = {
+      id: OV_MGR_ID, name: OV_MGR_NAME, contract: "HPP", salary: 55000, status: "Aktivní", performance: 88, position: "Vedení směny", hiredDay: day, role: "Manažer prodejny", area: "Celá prodejna",
+      personality: "Klidný praktik, radši něco zkusí, než aby o tom mluvil", skills: { pokladna: 4, cerstvost: 4, sklad: 4, pekarna: 2, spolehlivost: 5 }, history: [{ day, text: "Dosazen jako manažer prodejny ČB Vltava" }],
+    };
+    const team = [boss, ...people];
+    // Zítra trvanlivé, nápoje, drogerie, mražené a polotovary pečiva, pozítří všechno čerstvé – ať má při otevření co nejdelší datum.
+    const at = (n: number) => (day + n - 1) * 24 + DELIVERY_H;
+    const goods = products.filter((p) => !p.promo && !p.osa && !p.rescue).map((p): Product => {
+      const dry = isBake(p) || p.shelfLife > 30, pack = packOf(p);
+      const qty = Math.min(whCap(p), Math.ceil((p.max * (dry ? 2 : p.shelfLife <= 7 ? 1.3 : 1.7)) / pack) * pack);
+      return withInbound({ ...p, shelf: 0, warehouse: 0, expires: day + p.shelfLife, discount: false, discountPct: undefined, fifo: undefined, novinka: undefined }, [{ qty, at: at(dry ? 1 : 2), fill: true }]);
+    });
+    const crewDays = [day + 1, day + 2];
+    const plans = makeRoster(team, [], {}, hour < 12 ? day : day + 1, day + 35, { crewDays });
+    const hello = `Ahoj Matyáši,\n\nbereme to na Vltavě od začátku. Regály i sklad jsou prázdné, zítra ráno přijede první závoz (trvanlivé, nápoje, drogerie, mražené) a pozítří druhý s čerstvým. Partu na zaskladnění mám domluvenou a rozpis směn je hotový na pět týdnů dopředu.\n\nKdyž uvidíš něco, co jde dělat líp, napiš mi to do Dohledu.\n\n${OV_MGR_NAME}`;
+    const next: Oversight = { ...EMPTY_OVER, on: true, day, log: [
+      { day, who: "mgr", text: `Přebírám prodejnu. Rozpis je hotový do ${dateOf(day + 35)}, závozy přijedou ${dateOf(day + 1)} a ${dateOf(day + 2)} v ${DELIVERY_H}:00.` },
+      { day, who: "me", text: "Začínáme na Vltavě znovu. Vedeš ji ty, já budu dohlížet a radit." }] };
+    // Kariéra je společná pro obě prodejny, proto se ukládá běžnou cestou, ne přepsáním.
+    setCareer((c) => ({ ...c, moved: true, back: true, vltMgr: OV_MGR_NAME, log: [...c.log, { day, text: "Dohlížející manažer ČB Vltava", xp: 0 }].slice(-80) }));
+    await new Promise((ok) => setTimeout(ok, 900));
+    flushNow();
+    await new Promise((ok) => setTimeout(ok, 900));
+    await rewriteStore({
+      [STORAGE_KEY]: team, [PLAN_KEY]: defaultPlan().map((x) => ({ ...x, members: [] })), "sms-dayplans-v1": plans, "sms-stock-v1": goods, "sms-dohled-v1": next, "sms-last-hour-v1": absHour,
+      [MAIL_KEY]: [{ ...newMail(crypto.randomUUID(), MY_STORE, "Vltava od začátku", "Provozní problém", stamp, "Normální", "Vyřešený", hello), from: `${OV_MGR_NAME} (manažer prodejny)`, needsAction: false }],
+      "sms-cash-v1": 184500, "sms-today-v1": emptyAcc(day), "sms-days-v1": [], "sms-payrolls-v1": [], "sms-transactions-v1": [], "sms-costs-v1": DEFAULT_COSTS, "sms-attendance-v1": {}, "sms-att-fixes-v1": [],
+      "sms-bake-stats-v1": {}, "sms-bake-plan-v1": {}, "sms-ops-v1": EMPTY_OPS, "sms-office-v1": EMPTY_OFFICE, "sms-mgmt-v1": EMPTY_MGMT, "sms-rizeni-v1": EMPTY_RZ, "sms-rizeni-foto-v1": {},
+      "sms-remodel-v1": [], "sms-new-goods-v1": { seeded: [], items: [] }, "sms-brief-day-v1": day, "sms-tym-v1": EMPTY_TEAM, "sms-loans-v1": [], "sms-trainer-apps-v1": [], "sms-ext-train-v1": [], "sms-sick-v1": [],
+      "sms-pending-replies-v1": [], "sms-boss-chat-v1": [], "sms-review-start-v1": day, "sms-boss-pending-v1": [], "sms-boss-seen-v1": 0, "sms-chats-v1": {}, "sms-chat-pending-v1": [], "sms-chat-list-v1": [], "sms-chat-seen-v1": {},
+      "sms-chat-auto-v1": {}, "sms-ideas-v1": [], "sms-sale-cats-v1": SALE_DEFAULT, "sms-group-pending-v1": [], "sms-lead-group-v1": { joined: [] }, "sms-lead-pending-v1": [], "sms-shift-log-v1": [], "sms-deputy-v1": { acts: [], keys: {} },
+      "sms-training-sessions-v1": [], "sms-lenka-queue-v1": [], "sms-stats-v1": {}, [LABELS_KEY]: {}, "sms-stock-tasks-v1": [], "sms-restock-pal-v1": [], "sms-order-draft-v1": {}, "sms-order-props-v1": [], "sms-away-restock-v1": [],
+      "sms-equipment-v1": defaultEquip(), "sms-store-map-v1": emptyMapState(), "sms-writeoffs-v1": [], "sms-promo-sent-v1": [], "sms-osy-v1": EMPTY_OSY, "sms-reports-v1": [], "sms-report-reqs-v1": [], "sms-leaves-v1": [], "sms-tasks-done-v1": {},
+      "sms-interviews-v1": [], "sms-assistant-v1": [], "sms-people-v1": EMPTY_PEOPLE, "sms-cases-v1": EMPTY_CASES, "sms-shop-v1": EMPTY_SHOP, "sms-fun-v1": EMPTY_FUN, [TERM_SIM_KEY]: [], [PROD_SALES_KEY]: {}, "sms-papers-v1": EMPTY_PAPERS,
+      "sms-plan-print-v1": {},
+    });
+  };
+  // Úklid po provozu, který jinak čeká na manažera (hráče): pod dohledem to vyřídí manažer Vltavy.
+  useEffect(() => {
+    if (!overOn || !clockReady || lastSim !== absHour) return;
+    const bad = equipment.filter((e) => e.broken && e.fixAt == null && absHour - (e.since ?? absHour) >= 6);
+    if (bad.length) {
+      const ids = new Set(bad.map((e) => e.id)), cost = bad.reduce((n, e) => n + EQUIP_INFO[e.kind].service, 0);
+      setEquipment((l) => l.map((e) => (ids.has(e.id) ? { ...e, broken: false, since: undefined, fault: undefined } : e)));
+      setCash((c) => c - cost);
+      ovLog({ day, who: "mgr", text: `Nechal jsem opravit: ${bad.map((e) => e.name).join(", ")} (${money(cost)}).` });
+    }
+    if (mails.some((m) => !m.sent && m.status !== "Vyřešený")) setMails((l) => l.map((m) => (m.sent || m.status === "Vyřešený" ? m : { ...m, status: "Vyřešený", read: true, needsAction: false })));
+    if (awayRestocks.length) setAwayRestocks([]);
+    if (attFixes.some((x) => x.state === "Čeká")) setAttFixes((l) => l.filter((x) => x.state !== "Čeká"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overOn, clockReady, lastSim, absHour]);
+  const ovGoods = overOn ? products.filter((p) => !p.rescue && !p.promo && !p.osa) : [];
+  const ovEnds = ovGoods.filter((p) => p.shelf > 0 && !p.discount && !isPecivo(p) && p.shelfLife <= 30 && p.expires <= day + 1);
+  const ovHoles = overOn ? Array.from({ length: 7 }, (_, i) => day + 1 + i).filter((d) => !isClosedDay(d)).reduce((n, d) => {
+    const st = expectedForDay(staff, leaves, d, loans);
+    return n + planOfDay(d).filter((s) => !s.inventory && !isMidShift(s)).reduce((a, s) => a + missingCount(coverageOf(s.members, st, needsOf(s))), 0);
+  }, 0) : 0;
+  const ovMess = mapState.dirt.length + Number(mapState.bottles > 75) + Number((mapState.carts ?? 0) >= 12) + Number((mapState.bins ?? 0) >= 75);
+  const ovStats: OvStat[] = !overOn ? [] : (() => {
+    const fill = Math.round((ovGoods.reduce((n, p) => n + Math.min(1, p.shelf / Math.max(1, p.max)), 0) / Math.max(1, ovGoods.length)) * 100);
+    const empty = ovGoods.filter((p) => p.shelf === 0).length, canFill = ovGoods.filter((p) => !isBake(p) && p.warehouse > 0 && p.shelf < p.max * 0.5).length;
+    const coming = ovGoods.some((p) => inboundOf(p).some((x) => x.fill));
+    const broken = equipment.filter((e) => e.broken), last = days[days.length - 1];
+    return [
+      { key: "f", name: "Regály", value: `${fill} %`, note: empty && coming ? "čeká se na ranní závoz" : empty ? `${empty} druhů v regálu chybí` : "nic v regálu nechybí", bad: canFill > 0 || (empty > 15 && !coming && !isClosedDay(day)), tip: canFill ? "regaly" as const : "vic" as const },
+      { key: "e", name: "Brzy končí", value: String(ovEnds.length), note: ovEnds.length ? "druhů má datum do zítřka a není ve slevě" : "nic není potřeba zlevnit", bad: ovEnds.length > 0, tip: "slevy" as const },
+      { key: "p", name: "Rozpis na 7 dní", value: ovHoles ? `chybí ${ovHoles}` : "plný", note: ovHoles ? "míst ve směnách není obsazeno" : "všechny směny jsou obsazené", bad: ovHoles > 3 },
+      { key: "m", name: "Pořádek", value: ovMess ? `${ovMess}×` : "v pořádku", note: ovMess ? "věcí čeká na úklid" : "není co uklízet", bad: ovMess > 1, tip: "uklid" as const },
+      { key: "z", name: "Vybavení", value: broken.length ? `${broken.length}× rozbité` : "funguje", note: broken.length ? broken.map((e) => e.name).join(", ") : "všechno jede", bad: broken.length > 0, tip: "servis" as const },
+      { key: "t", name: "Včerejší tržba", value: last && last.day === day - 1 ? money(Math.round(last.revenue)) : "–", note: last && last.day === day - 1 ? (last.revenue ? `${last.customers} zákazníků` : "bylo zavřeno") : "zatím žádný celý den", bad: false },
+    ];
+  })();
+  const ovDeliveries: OvDelivery[] = (() => {
+    const m = new Map<number, { kinds: number; qty: number; cats: Set<string> }>();
+    ovGoods.forEach((p) => inboundOf(p).forEach((x) => { const r = m.get(x.at) ?? { kinds: 0, qty: 0, cats: new Set<string>() }; r.kinds++; r.qty += x.qty; r.cats.add(p.category); m.set(x.at, r); }));
+    return Array.from(m.entries()).sort((a, b) => a[0] - b[0]).map(([at, r]) => ({ at, day: Math.floor(at / 24) + 1, hour: at % 24, kinds: r.kinds, qty: r.qty, cats: Array.from(r.cats).join(", ").toLowerCase().replace("mopro", "MOPRO").replace("tiko", "TIKO") }));
+  })();
+  const ovAdvise = (kind: AdviceKind, text?: string) => {
+    if (!overOn) return;
+    const label = text ?? `${ADVICE.find((a) => a.key === kind)?.name}.`;
+    const answer = (t: string, used = true) => {
+      ovLog({ day, who: "me", text: label }, { day, who: "mgr", text: t });
+      if (used) setOver((o) => ({ ...o, last: { ...o.last, [kind]: day } }));
+      setNotice(`${OV_MGR_NAME.split(" ")[0]}: ${t}`);
+    };
+    if (kind !== "vlastni" && over.last[kind] === day) return answer("To už dneska řešíme. Zítra se na to podívám znovu.", false);
+    if (kind === "regaly") {
+      const list = ovGoods.filter((p) => !isBake(p) && p.warehouse > 0 && p.shelf < p.max * 0.8 && !(p.shelf > 0 && p.expires < day));
+      if (!list.length) return answer(ovGoods.some((p) => p.shelf < p.max * 0.5) ? "Ve skladu na to teď nic nemám, musíme počkat na závoz." : "Regály jsou plné, teď není co doplňovat.", false);
+      const ids = new Set(list.map((p) => p.id));
+      setProducts((l) => l.map((p) => { if (!ids.has(p.id)) return p; const up = Math.min(p.max - p.shelf, p.warehouse); return { ...p, shelf: p.shelf + up, warehouse: p.warehouse - up, expires: p.shelf === 0 ? day + p.shelfLife : p.expires }; }));
+      return answer(`Hotovo, dorovnali jsme ${list.length} ${czPlural(list.length, "druh", "druhy", "druhů")} zboží.`);
+    }
+    if (kind === "slevy") {
+      if (!ovEnds.length) return answer("Koukal jsem na data a nic do zítřka nekončí. Zlevňovat není co.", false);
+      const ids = new Set(ovEnds.map((p) => p.id));
+      setProducts((l) => l.map((p) => (ids.has(p.id) ? { ...p, discount: true, discountPct: 30 } : p)));
+      return answer(`Dobrý nápad. Do slevy 30 % šlo ${ovEnds.length} ${czPlural(ovEnds.length, "druh", "druhy", "druhů")}: ${ovEnds.slice(0, 4).map((p) => p.name).join(", ")}${ovEnds.length > 4 ? "…" : ""}`);
+    }
+    if (kind === "uklid") {
+      if (!ovMess) return answer("Prošel jsem to a je tu čisto.", false);
+      setMapState((x) => ({ ...x, dirt: [], jobs: [], bottles: Math.min(x.bottles, 10), mat: 10, carts: 2, bins: 10, snow: 0 }));
+      return answer("Uklidili jsme plochu, vyvezli lahve a koše a svezli vozíky.");
+    }
+    if (kind === "servis") {
+      const bad = equipment.filter((e) => e.broken);
+      if (!bad.length) return answer("Nic rozbitého tu nemáme.", false);
+      const cost = bad.reduce((n, e) => n + EQUIP_INFO[e.kind].service, 0);
+      setEquipment((l) => l.map((e) => (e.broken ? { ...e, broken: false, since: undefined, fixAt: undefined, fixBy: undefined, fault: undefined } : e)));
+      setCash((c) => c - cost);
+      return answer(`Servis tu byl, opravil ${bad.map((e) => e.name).join(", ")}. Stálo to ${money(cost)}.`);
+    }
+    if (kind === "vic" || kind === "min") {
+      const to = Math.round(Math.max(0.7, Math.min(1.3, over.order + (kind === "vic" ? 0.15 : -0.15))) * 100) / 100;
+      if (to === over.order) return answer(kind === "vic" ? "Víc už bych neobjednával, nemáme to kam dát." : "Míň už ne, měli bychom prázdné regály.", false);
+      setOver((o) => ({ ...o, order: to }));
+      return answer(`Platí od večerní objednávky. Budu brát ${Math.round(to * 100)} % toho, co vychází z prodeje.`);
+    }
+    if (kind === "lidi") {
+      if (over.more) return answer("Pátky a soboty už mám posílené.", false);
+      // Dny od pozítří se přepíšou i s posílením.
+      const keep = Object.fromEntries(Object.entries(dayPlans).filter(([k]) => Number(k) <= day + 2));
+      const made = makeRoster(staff, leaves, keep, day + 3, day + 35, { more: true });
+      const n = (p: Record<string, Shift[]>) => Object.entries(p).filter(([k]) => Number(k) > day + 2 && [4, 5].includes(weekdayIndex(Number(k)))).reduce((a, [, l]) => a + l.reduce((b, s) => b + s.members.length, 0), 0);
+      const more = n(made) - n(dayPlans);
+      setDayPlans(() => ({ ...keep, ...made }));
+      setOver((o) => ({ ...o, more: true }));
+      return answer(more > 0 ? `Přepsal jsem rozpis od ${dateOf(day + 3)} Na pátcích a sobotách je dohromady o ${more} ${czPlural(more, "člověka", "lidi", "lidí")} víc.` : "Rozpis jsem zkusil přepsat, ale víc volných lidí na pátky a soboty nemám.");
+    }
+    if (kind === "pochvala") {
+      if (over.last.pochvala != null && day - over.last.pochvala < 7) return answer("Tenhle týden už pochvala byla. Nechal bych to na příští týden, ať to něco znamená.", false);
+      setStaff((l) => l.map((e) => (ovKeeps(e) && e.id !== MANAGER_ID ? { ...e, performance: Math.min(100, e.performance + 1) } : e)));
+      return answer("Vyřídil jsem to na ranní poradě a potěšilo je to.");
+    }
+    return answer("Díky, zapsal jsem si to. S tímhle ale sám nic nepřenastavím, vezmu to jako poznámku.", false);
+  };
+
   /* --- Přestavba prodejny --- */
   // Po dokončené přestavbě přijde nové zboží. Čeká bokem, dokud ho nerozložíš do dílů regálu (NOVÉ ZBOŽÍ 📦).
   useEffect(() => {
@@ -28080,7 +28439,7 @@ function Game() {
   /* --- Můj den: otevře se po prvním přihlášení dne --- */
   useEffect(() => {
     if (!clockReady || !briefReady || ({ ...DEFAULT_AUTO, ...autoSettings }).briefing === false) return;
-    if (briefDay !== day) { setBriefDay(day); setActivePage("Můj den"); }
+    if (briefDay !== day) { setBriefDay(day); if (STORE.id !== "vltava") setActivePage("Můj den"); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clockReady, briefReady, day]);
 
@@ -29530,7 +29889,7 @@ function Game() {
   const lastTick = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!clockReady || !lastSimReady) return;
+    if (!clockReady || !lastSimReady || !overReady) return;
     if (lastTick.current === null) lastTick.current = lastSim ?? absHour;
     if (absHour <= lastTick.current) {
       if (absHour < lastTick.current || lastSim === null) { lastTick.current = absHour; setLastSim(absHour); }
@@ -29541,7 +29900,8 @@ function Game() {
     const from = Math.max(lastTick.current, absHour - 24 * 60);
     // Hra běží dál i bez přihlášení – maily, žádosti o volno, nemoci atd. chodí normálně.
     // Jen při nepřítomnosti delší než OFFLINE_SIM_DAYS se starší hodiny přeskočí v klidu (výkon).
-    const quietUntil = absHour - 24 * OFFLINE_SIM_DAYS;
+    const quietUntil = absHour - 24 * (overOn ? 21 : OFFLINE_SIM_DAYS); // Vltavu pod dohledem otevíráš jen občas, dohraje se víc dní
+    let quietKeep: { money: number; txs: Tx[] } | null = null; // dny v klidu nic neprodají, tak ať pod dohledem ani nic nestojí
     let quietHours = 0;
     let offlineHours = 0;
     // Dohání se víc než 2 h = manažer nebyl přihlášený.
@@ -29549,6 +29909,13 @@ function Game() {
     const awayNew: AwayRestock[] = [];
     lastTick.current = absHour;
     setLastSim(absHour);
+    // Pod dohledem píše rozpis manažer prodejny: vždycky aspoň tři týdny dopředu, i za dny, kdy hra na Vltavě nebyla otevřená.
+    if (overOn && !live.current.dayPlans[String(day + 21)]) {
+      const from0 = Math.max(over.day, Math.floor(from / 24) + 1);
+      const made = makeRoster(live.current.staff, live.current.leaves, live.current.dayPlans, from0, day + 35, { more: over.more });
+      live.current.dayPlans = { ...made, ...live.current.dayPlans };
+      setDayPlans((dp) => ({ ...made, ...dp }));
+    }
 
     const cur = live.current;
     let prods = cur.products;
@@ -29584,6 +29951,7 @@ function Game() {
     const news: GameEvent[] = [];
     const woNew: WriteOffRec[] = [];
     let promoSeen = cur.promoSent;
+    const ovNew: { day: number; text: string }[] = []; // zápisy manažera Vltavy do Dohledu
     const nightMsgs: { to: string; text: string; ms: number; stamp: string; who?: string }[] = []; // shrnutí od vedoucího noční (jen manažerovi)
     const closeDone: CloseKey[] = []; // co odpolední uklidila před předávkou (smaže se z mapy)
     const closeXp: { pts: number; text: string }[] = [];
@@ -29620,6 +29988,8 @@ function Game() {
       txList = [{ id: crypto.randomUUID(), day: d, time, kind, category, amount: Math.round(amount), note }, ...txList].slice(0, 1500);
     };
     for (let t = from + 1; t <= absHour; t++) {
+      if (quietKeep) { money_ = quietKeep.money; txList = quietKeep.txs; }
+      quietKeep = overOn && t <= quietUntil ? { money: money_, txs: txList } : null;
       const h = t % 24;
       const d = Math.floor(t / 24) + 1; // den, ve kterém hodina končí
       const dh = Math.floor((t - 1) / 24) + 1; // den, do kterého uplynulá hodina patří
@@ -29951,6 +30321,7 @@ function Game() {
       // Dodávky objednaného zboží (běžný závoz v 6:00, expres kdykoli).
       const deliveredLines: { name: string; qty: number; express: boolean }[] = [];
       const palLines: PalItem[] = [];
+      const filled: { id: string; up: number }[] = [];
       prods = prods.map((p) => {
         const list = inboundOf(p);
         const due = list.filter((x) => x.at <= t);
@@ -29958,6 +30329,13 @@ function Game() {
         const qty = due.reduce((n, x) => n + x.qty, 0);
         const fits = Math.max(0, Math.min(qty, whCap(p) - p.warehouse));
         const back = qty - fits;
+        // Rozjezdový závoz Vltavy: parta ho hned po příjmu zaskladní do regálů (pečivo k dopékání zůstane v mrazáku).
+        if (due.some((x) => x.fill) && !isBake(p)) {
+          const up = Math.min(Math.max(0, p.max - p.shelf), p.warehouse + fits);
+          deliveredLines.push({ name: p.name, qty: fits, express: false });
+          filled.push({ id: p.id, up });
+          return withInbound({ ...p, warehouse: p.warehouse + fits - up, shelf: p.shelf + up, expires: p.shelf === 0 ? d + p.shelfLife : p.expires }, list.filter((x) => x.at > t));
+        }
         deliveredLines.push({ name: p.name, qty: fits, express: due.some((x) => x.express) });
         if (fits > 0 && palKindOf(p.category)) palLines.push({ id: p.id, qty: fits });
         if (back > 0) {
@@ -29977,6 +30355,11 @@ function Game() {
           const pr = prods.find((p2) => p2.name === x.name);
           simNew.push(simAct(re, dh, ((h - 1 + 24) % 24) * 60 + 5 + i * 2, "receive", Math.random() < 0.85 ? "scan" : "count", { productId: pr?.id, productName: x.name, qty: x.qty, qty2: 0, note: x.express ? "expres" : "ranní závoz" }));
         });
+      }
+      if (filled.length) {
+        const n = filled.reduce((a, x) => a + x.up, 0);
+        ev("🛒", "green", `Zaskladněno: ${filled.length} druhů`, `Ranní parta dala závoz rovnou do regálů – ${n} ks`, t);
+        ovNew.push({ day: d, text: `Ranní závoz je v regálech: ${filled.length} druhů, ${n} ks.` });
       }
       if (palLines.length) {
         const before = palOf(O).pallets.length;
@@ -30932,7 +31315,8 @@ function Game() {
             prods = prods.map((x) => (x.id === p.id ? { ...x, discount: true, discountPct: 50 } : x));
             ev("🏷", "gold", `Doprodej −50 %: ${p.name}`, `Akce ${pr.name} skončila, zbývá ${left} ks. Za ${PROMO_CLEAR_DAYS} dny jde zbytek do odpisu.`, t);
           } else if (d > pr.until + PROMO_CLEAR_DAYS) {
-            if (left > 0) {
+            if (left > 0 && overOn) ev("↩", "gold", `Vráceno centrále: ${p.name}`, `Po akci ${pr.name} zbylo ${left} ks`, t); // pod dohledem zbytky akce odveze centrála bez doplatku
+            else if (left > 0) {
               const loss = Math.round(left * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR);
               acc = { ...acc, writeOffs: acc.writeOffs + loss };
               money_ -= loss; // komisní zboží se doplácí až teď
@@ -31321,7 +31705,8 @@ function Game() {
         let count = 0;
         let total = 0;
         prods = prods.map((p) => {
-          const qty = recommendQty(p, t, d);
+          const qty0 = recommendQty(p, t, d);
+          const qty = overOn && qty0 > 0 ? Math.max(p.shelfLife <= 7 && !isBake(p) && p.shelf + p.warehouse > 0 ? 0 : 1, Math.floor((qty0 * over.order * (p.shelfLife <= 7 && !isBake(p) ? 0.7 : 1)) / packOf(p) + 0.35)) * packOf(p) : qty0; // Vltava: čerstvé manažer bere opatrně, ať se nevyhazuje; rady z Dohledu to posouvají
           if (qty <= 0) return p;
           count++;
           total += orderCost(p, qty);
@@ -31562,6 +31947,7 @@ function Game() {
       const keep = Object.keys(next).map(Number).sort((a, b) => b - a).slice(0, 30); // 30 dní pro přehled Prodej
       return Object.fromEntries(keep.map((k2) => [String(k2), next[String(k2)]]));
     });
+    if (ovNew.length) setOver((o) => ({ ...o, log: [...ovNew.reverse().map((x) => ({ ...x, who: "mgr" as const })), ...o.log].slice(0, 80) }));
     if (OS !== cur.osy) { const no = OS; setOsy((x) => ({ ...no, night: x.night, map: x.map, plan: x.plan })); }
     if (repNew.length) setReports((list) => [...repNew, ...list].slice(0, 600));
     if (reqList !== cur.reportReqs) {
@@ -32202,6 +32588,8 @@ function Game() {
       {/* Písmo IBM Plex Sans; když se nenačte, použije se písmo systému. */}
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" />
       <style>{DS_CSS}</style>
+      {STORE.id === "vltava" && <style>{".ds.app-shell.store-vltava .seg-tab.on { background: none; }"}</style>}
+      {ovAsk && <OversightStart people={staff.filter(ovKeeps).length} dates={[day + 1, day + 2].map((d) => `${weekdayOf(d).toLowerCase()} ${dateOf(d)}`)} busy={ovBusy} onBackup={() => { void downloadBackup(); }} onGo={() => { void ovRestart(); }} onClose={() => setOvAsk(false)} />}
       <DesignHost />
       {findOpen && <SearchBox hits={searchHits()} onClose={() => setFindOpen(false)} />}
       {CO_MODE && <CoModeBar name={D2.full} first={D2.first} dayPlans={dayPlans} plan={plan} setDayPlans={setDayPlans} setPlan={setPlan} lines={coLines} />}
@@ -32253,7 +32641,7 @@ function Game() {
           date={`${weekdayOf(day)} ${dateOf(day)} · ${day}. den`} clock={clock} dark={dark} onDark={() => setDark(!dark)}
           onMenu={() => setNavOpen((v) => !v)} onFold={() => setNavMini((v) => { try { localStorage.setItem("ui-menu", v ? "full" : "mini"); } catch { /* bez úložiště */ } return !v; })}
           onSearch={() => setFindOpen(true)} alerts={topAlerts}
-          events={events.map((e) => ({ key: e.id, text: e.title, sub: e.text, time: e.time }))} user="Matyáš Tibitanzl" role="Manažer prodejny" photo={rzPhotos[`e:${MANAGER_ID}`]}
+          events={events.map((e) => ({ key: e.id, text: e.title, sub: e.text, time: e.time }))} user="Matyáš Tibitanzl" role={overOn ? "Dohlížející manažer" : "Manažer prodejny"} photo={rzPhotos[`e:${MANAGER_ID}`]}
           menu={[{ label: "Můj den", icon: "plan", run: () => setActivePage("Můj den") }, { label: "Kariéra", icon: "star", run: () => setActivePage("Kariéra") }, { label: "Nastavení", icon: "gear", run: () => setActivePage("Nastavení") }]} />
 
         <div className="page-content">
@@ -32640,6 +33028,8 @@ function Game() {
                   ? "Zprávy z jiných prodejen a od centrály. Odpovídej, přiděluj úkoly a archivuj vyřešené."
                   : activePage === "Můj den"
                   ? "Ranní briefing: co dnes hoří, kdo chybí, co dochází, termíny a zprávy – a tlačítka, která tě pošlou to vyřešit."
+                  : activePage === "Dohled"
+                  ? "Prodejnu vede manažer Vltavy. Ty se díváš, jak se jí daří, a radíš mu."
                   : activePage === "Kariéra"
                   ? "Tvoje kariéra manažera: zkušenosti, hodnosti s výhodami, odznaky a povýšení."
                   : activePage === "Přestavba"
@@ -32770,9 +33160,11 @@ function Game() {
               ) : activePage === "Prodejna" ? (
                 <ShopPage regulars={regulars} st={shop} day={day} forecast={forecast} nights={nightRows} mods={shop.mods}
                   onAddNight={addNight} onAcceptMod={acceptMod} onRejectMod={rejectMod} nameDay={(d) => `${weekdayOf(d)} ${dateOf(d)}`} />
+              ) : activePage === "Dohled" ? (
+                <OversightPage over={over} on={overOn} day={day} dateOf={dateOf} hour={hour} mgr={staff.find((e) => e.id === OV_MGR_ID)} stats={ovStats} deliveries={ovDeliveries} onAdvice={ovAdvise} onStart={() => setOvAsk(true)} go={setActivePage} />
               ) : activePage === "Kariéra" ? (
                 <>
-                  <TransferCard moved={!!career.moved} back={!!career.back} onAccept={startTransfer} onSwitch={() => switchStore(otherStore)} onReturn={returnHome} />
+                  <TransferCard mgr={career.vltMgr} moved={!!career.moved} back={!!career.back} onAccept={startTransfer} onSwitch={() => switchStore(otherStore)} onReturn={returnHome} />
                   <CareerPage career={career} dateOf={dateOf} onAccept={acceptPromotion} />
                 </>
               ) : activePage === "Přestavba" ? (
@@ -32916,7 +33308,7 @@ function Game() {
       </section>
       {noticeBar}
       {activePage !== "WhatsApp" && (
-        <ChatHeads heads={headIds}
+        <ChatHeads heads={overOn ? [] : headIds}
           nameOf={(id) => id === BOSS_CHAT ? BOSS_NAME : id === BRIG_GROUP ? "Brigádníci" : id === LEAD_GROUP ? "Vedení" : id === MGR_GROUP ? "Manažeři" : nameOf(id)}
           avatarOf={(id) => id === BOSS_CHAT ? { bg: "#b45309", label: "TB" } : id === BRIG_GROUP ? { bg: "#16a34a", label: "👥" } : id === LEAD_GROUP ? { bg: "#003e85", label: "★" } : id === MGR_GROUP ? { bg: "#7c3aed", label: "♛" }
             : { bg: WA_COLORS[Math.abs([...id].reduce((n, ch) => n + ch.charCodeAt(0), 0)) % WA_COLORS.length], label: initials(nameOf(id)).toUpperCase() }}
