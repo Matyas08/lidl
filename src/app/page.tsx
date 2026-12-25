@@ -2387,10 +2387,10 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
       const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
       const m = sh?.members.find((x) => x.employeeId === e.id);
       if (st.status === "Dovolená") return { t: "D", ab: true, h: 0 };
-      if (st.status === "Školení" && !sh) return { t: "Š", ab: true, h: lcExtraH(LC_REG.leaves, e.id, d, null) };
+      if (st.status === "Školení" && !sh) return { t: "Š", ab: true, h: offsiteH(LC_REG.leaves, e.id, d, null) };
       if (st.status === "Nemoc") return { t: "N", ab: true, h: 0 };
-      if (st.status === "Výpomoc") return { t: "V", ab: true, h: 0 };
-      const lcH = lcExtraH(LC_REG.leaves, e.id, d, sh && m ? workSpan(sh, m) : null);
+      if (st.status === "Výpomoc") return { t: "V", ab: true, h: offsiteH(LC_REG.leaves, e.id, d, null) };
+      const lcH = offsiteH(LC_REG.leaves, e.id, d, sh && m ? workSpan(sh, m) : null);
       if (!sh || !m) return lcH ? { t: "Š", ab: true, h: lcH } : { t: "", h: 0 };
       if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", h: 0 };
       return { t: letter(sh.name), sh, m, h: memberHours(sh, m) + lcH };
@@ -2542,12 +2542,14 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id)), st = staffOf(d).find((x) => x.id === e.id) ?? e;
             if (sh && isPresent(st)) {
               const m = sh.members.find((x) => x.employeeId === e.id) as Member, mk = marks(e, m, d, true), t = memberTimes(sh, m);
-              const lcH = lcExtraH(LC_REG.leaves, e.id, d, workSpan(sh, m)), lp = partLCOf(LC_REG.leaves, e.id, d);
+              const lcH = offsiteH(LC_REG.leaves, e.id, d, workSpan(sh, m)), lp = partLCOf(LC_REG.leaves, e.id, d);
               hours += memberHours(sh, m) + lcH;
               return <td key={d} className={tone(d)}><span style={{ whiteSpace: "nowrap" }}>{chip(sh.name)} {hasOwnTime(m) ? <b>{t.start}–{t.end}</b> : `${t.start}–${t.end}`}</span><small>{isBaker(e, m) ? bakerWord(e) : posMeta(m.position).short}{mk ? ` · ${mk}` : ""}{lp ? ` · LC ${lcTime(lp)}` : ""}</small></td>;
             }
-            const lcH = ["Dovolená", "Nemoc", "Výpomoc"].includes(st.status) ? 0 : lcExtraH(LC_REG.leaves, e.id, d, null);
-            if (lcH) { hours += lcH; return <td key={d} className={tone(d)}>školení LC<small>{String(lcH).replace(".", ",")} h</small></td>; }
+            const loan = st.status === "Výpomoc" ? loanOn(e.id, d) : undefined;
+            if (loan) { hours += SHIFT_NORM; return <td key={d} className={tone(d)}>výpomoc<small>{loan.store.replace("Prodejna ", "")} · {SHIFT_NORM} h</small></td>; }
+            const lcH = ["Dovolená", "Nemoc", "Výpomoc"].includes(st.status) ? 0 : offsiteH(LC_REG.leaves, e.id, d, null);
+            if (lcH) { hours += lcH; return <td key={d} className={tone(d)}>školení LC<small>{(() => { const sp = lcSpan(LC_REG.leaves, e.id, d); return sp ? `${minToTime(sp.a)}–${minToTime(sp.b)} · ` : ""; })()}{String(lcH).replace(".", ",")} h</small></td>; }
             const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
             return <td key={d} className={tone(d)}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
           });
@@ -2818,7 +2820,7 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
     if (s === "Nemoc") return { ...none, t: "N", away: s };
     if (s === "Výpomoc") return { h: SHIFT_NORM, c: "X", t: "V", away: "", shift: `výpomoc jinde${(() => { const l = loans.find((x) => x.employeeId === e.id && x.day === d); return l ? ` (${l.store})` : ""; })()}` };
     const hit = s === "Školení" ? undefined : inPlan(d, e.id);
-    const lcH = lcExtraH(leaves, e.id, d, hit ? workSpan(hit.s, hit.m) : null);
+    const lcH = offsiteH(leaves, e.id, d, hit ? workSpan(hit.s, hit.m) : null);
     if (!hit) return lcH ? { h: lcH, c: "X", t: "Š", away: "", shift: "školení na LC" } : none;
     const c = codeOf(hit.s.name);
     return { h: memberHours(hit.s, hit.m) + lcH, c, t: c === "X" ? hit.s.name.trim().charAt(0).toUpperCase() || "•" : c, away: "", shift: hit.s.name };
@@ -3299,10 +3301,10 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
         const e = byId.get(x.employeeId);
         // Ze šablony chodí brigádník jen ve své dny.
         if (!own && d !== selDay && e && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(d))) return;
-        if (!m!.has(x.employeeId)) m!.set(x.employeeId, memberHours(sh, x) + lcExtraH(leaves, x.employeeId, d, workSpan(sh, x)));
+        if (!m!.has(x.employeeId)) m!.set(x.employeeId, memberHours(sh, x) + offsiteH(leaves, x.employeeId, d, workSpan(sh, x)));
       });
     });
-    leaves.forEach((l) => { if (!m!.has(l.employeeId)) { const n = lcExtraH(leaves, l.employeeId, d, null); if (n) m!.set(l.employeeId, n); } });
+    [...leaves, ...loans].forEach((l) => { if (!m!.has(l.employeeId)) { const n = offsiteH(leaves, l.employeeId, d, null); if (n) m!.set(l.employeeId, n); } });
     hoursCache.set(d, m);
     return m;
   };
@@ -3310,7 +3312,7 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
   const brigCheck = (e: Employee, s: Shift): BrigCheck => {
     // Kdo už ve směně je a má vlastní čas (Časová osa), počítá se mu jen ten – ne celá směna.
     const mine = shown.find((sh) => sh.id === s.id)?.members.find((m) => m.employeeId === e.id);
-    const addH = (mine && hasOwnTime(mine) ? memberHours(s, mine) : shiftHours(s)) + (selDay == null ? 0 : lcExtraH(leaves, e.id, selDay, workSpan(s, mine ?? { employeeId: e.id, position: "Bez pozice", coversCash: false })));
+    const addH = (mine && hasOwnTime(mine) ? memberHours(s, mine) : shiftHours(s)) + (selDay == null ? 0 : offsiteH(leaves, e.id, selDay, workSpan(s, mine ?? { employeeId: e.id, position: "Bez pozice", coversCash: false })));
     const key = `${e.id}|${s.id}|${s.start}|${s.end}|${addH}`;
     const hit = brigResults.get(key);
     if (hit) return hit;
@@ -12700,7 +12702,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
               <div className={`coverage-item ${payrollNow.some((r) => r.overtime) ? "low" : ""}`}><span>Přesčasy tento měsíc</span><strong>{payrollNow.reduce((n, r) => n + r.overtime, 0)} h</strong><span>Směny delší než {SHIFT_NORM} h</span></div>
             </div>
             <p style={{ fontSize: 12, color: "#667085", margin: "8px 0 12px" }}>
-              P = práce · Š = školení na LC (počítá se jako práce) · D = dovolená · N = nemoc · – = mimo plán. Docházka se zapisuje automaticky každou herní hodinu podle plánu směn a stavu zaměstnance.
+              P = práce · Š = školení na LC a V = výpomoc jinde (počítá se jako práce) · D = dovolená · N = nemoc · – = mimo plán. Docházka se zapisuje automaticky každou herní hodinu podle plánu směn a stavu zaměstnance.
             </p>
             <div className="employee-table crew">
               <div className="table-header"><span>ZAMĚSTNANEC</span><span>POSLEDNÍCH 7 DNÍ</span><span>ODPRACOVÁNO (MĚSÍC)</span><span>ABSENCE (MĚSÍC)</span><span>SMĚNA</span></div>
@@ -12714,7 +12716,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                     <div style={{ display: "flex", gap: 3 }}>
                       {last7.map((d) => {
                         const a = att[d]?.[e.id];
-                        const [letter, bg, fg] = a ? (a.shift === LC_SHIFT ? ["Š", "#fff4d6", "#7a4b00"] : ATT_CHIP[a.s]) : ["·", "#ffffff", "#c0c6d0"];
+                        const [letter, bg, fg] = a ? (a.shift === LC_SHIFT ? ["Š", "#fff4d6", "#7a4b00"] : a.shift === HELP_SHIFT ? ["V", "#ede9fe", "#5b21b6"] : ATT_CHIP[a.s]) : ["·", "#ffffff", "#c0c6d0"];
                         return (
                           <span key={d} title={`Den ${d}: ${a ? `${a.s}${a.h ? `, ${a.h} h` : ""}${a.lc ? ` (z toho školení na LC ${a.lc} h)` : ""}` : "bez záznamu"}`}
                             style={{ width: 22, height: 22, borderRadius: 6, background: bg, color: fg, fontSize: 11, fontWeight: 700, display: "inline-flex", alignItems: "center", justifyContent: "center", border: "1px solid #edf0f4" }}>
@@ -13009,15 +13011,18 @@ const lcSpan = (leaves: LeaveRequest[], id: string, d: number): { a: number; b: 
   if (lcLen(l) > 0) return { a: toMin(l.sFrom as string), b: toMin(l.sTo as string) };
   return l.from !== l.to && weekdayIndex(d) >= 5 ? null : { a: 8 * 60, b: 8 * 60 + SHIFT_NORM * 60 };
 };
-// Kolik hodin LC je navíc ke směně (co se s ní kryje, je už v hodinách směny).
-const lcExtraH = (leaves: LeaveRequest[], id: string, d: number, work: { a: number; b: number } | null) => {
+const loanOn = (id: string, d: number) => LC_REG.loans.find((l) => l.employeeId === id && l.day === d);
+const HELP_SHIFT = "Výpomoc na jiné prodejně";
+// Kolik hodin má člověk mimo prodejnu navíc ke směně: výpomoc jinde = 8 h, LC podle času (co se kryje se směnou, je už v ní).
+const offsiteH = (leaves: LeaveRequest[], id: string, d: number, work: { a: number; b: number } | null) => {
+  if (loanOn(id, d)) return work ? 0 : SHIFT_NORM;
   const l = lcSpan(leaves, id, d);
   if (!l) return 0;
   const over = work ? Math.max(0, Math.min(l.b, work.b) - Math.max(l.a, work.a)) : 0;
   return Math.round(((l.b - l.a - over) / 60) * 100) / 100;
 };
 // Aktuální nepřítomnosti pro výpočty mimo komponenty (stejně jako TRAIN_REG).
-const LC_REG: { leaves: LeaveRequest[]; day: number } = { leaves: [], day: 0 };
+const LC_REG: { leaves: LeaveRequest[]; loans: Loan[]; day: number } = { leaves: [], loans: [], day: 0 };
 
 const initialLeaves = (): LeaveRequest[] =>
   DEMO_DATA
@@ -13585,7 +13590,7 @@ function LeavePage({ leaves, setLeaves, employees, plan, rules, setRules, day, d
                     const days = leaveDaysOf(e, mine.from, mine.to);
                     const running = mine.from <= day;
                     const clash = overDays.filter((d) => d >= mine.from && d <= mine.to);
-                    const res = check(mine);
+                    const res = check(mine, !!mine.school); // školení zapisuje manažer – lhůta pro žádosti se ho netýká
                     out.push(
                       <div key={`${e.id}-detail`} style={{ position: "relative", zIndex: 2, display: "flex", flexWrap: "wrap", gap: "10px 18px", alignItems: "center", background: "#f1f6ff", borderTop: "1px solid #c7d7f7", borderBottom: "1px solid #c7d7f7", padding: "12px 14px" }}>
                         <div style={{ minWidth: 220 }}>
@@ -20511,9 +20516,9 @@ const asShifts = (c: AsCtx): AsPart => {
       a.days.push(d); away.set(k, a);
     });
     staff.forEach((e) => {
-      if (["Dovolená", "Nemoc", "Výpomoc"].includes(e.status)) return;
+      if (["Dovolená", "Nemoc"].includes(e.status)) return;
       const sh = c.planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id)), m = sh?.members.find((x) => x.employeeId === e.id);
-      const n = lcExtraH(LC_REG.leaves, e.id, d, sh && m && isPresent(e) ? workSpan(sh, m) : null);
+      const n = offsiteH(LC_REG.leaves, e.id, d, sh && m && isPresent(e) ? workSpan(sh, m) : null);
       if (n) { const x = hours.get(e.id) ?? { h: 0, n: 0 }; hours.set(e.id, { ...x, h: x.h + n }); }
     });
     if (seasonOf(d)?.closed) { rows.push([asDay(c, d), "zavřeno (svátek)", "", "", "–"]); return; }
@@ -20529,7 +20534,7 @@ const asShifts = (c: AsCtx): AsPart => {
   });
   const people = c.employees.filter((e) => !e.guestOf && !e.external && e.id !== MANAGER_ID).map((e) => {
     const x = hours.get(e.id) ?? { h: 0, n: 0 };
-    const off = ds.filter((d) => [...away.entries()].some(([k, a]) => k.startsWith(`${e.id}|`) && a.st !== "Školení" && a.days.includes(d))).length;
+    const off = ds.filter((d) => [...away.entries()].some(([k, a]) => k.startsWith(`${e.id}|`) && a.st !== "Školení" && a.st !== "Výpomoc" && a.days.includes(d))).length;
     const want = e.contract === "HPP" ? Math.round((uvazekOf(e) * (7 - off)) / 7) : 0;
     return { e, ...x, off, want, diff: want ? x.h - want : 0 };
   });
@@ -21546,6 +21551,7 @@ function Game() {
     [plan, dayPlans, day, employees, startMs]
   );
   LC_REG.leaves = leaves;
+  LC_REG.loans = loans;
   LC_REG.day = day;
   const activeShifts = [
     ...safePlan.filter((s) => shiftCovers(s, nowMin) && !(isOvernight(s) && nowMin < toMin(s.end))),
@@ -23079,7 +23085,7 @@ function Game() {
       if (!dayPlans[String(dd)] && !workDaysOf(e).includes(weekdayIndex(dd))) return 0;
       const s2 = planOfDay(dd).find((x) => x.members.some((m) => m.employeeId === e.id));
       const me = s2?.members.find((m) => m.employeeId === e.id);
-      return (s2 && me ? memberHours(s2, me) : 0) + lcExtraH(leaves, e.id, dd, s2 && me ? workSpan(s2, me) : null);
+      return (s2 && me ? memberHours(s2, me) : 0) + offsiteH(leaves, e.id, dd, s2 && me ? workSpan(s2, me) : null);
     };
     if (brigPlanCheck(e, shiftHours(sh), att, day, d, hoursOn, day + PLAN_HORIZON - 1).issue)
       return e.contract === "DPP" ? `už bych přetáhl(a) limit ${DPP_YEAR_LIMIT} hodin na DPP` : `přetáhl(a) bych limit ${DPC_WEEK_LIMIT} hodin týdně na DPČ`;
@@ -24244,7 +24250,7 @@ function Game() {
           if (ex) { h += ex; continue; }
           const s2 = !dayPlans[String(k)] && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(k)) ? undefined : planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
           const me = s2?.members.find((m) => m.employeeId === e.id);
-          h += lcExtraH(leaves, e.id, k, s2 && me ? workSpan(s2, me) : null);
+          h += offsiteH(leaves, e.id, k, s2 && me ? workSpan(s2, me) : null);
           if (s2 && me) h += memberHours(s2, me);
         }
         return h;
@@ -29285,7 +29291,7 @@ function Game() {
               const s2 = planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
               const mm = s2?.members.find((m) => m.employeeId === e.id);
               if (s2 && mm) wk += memberHours(s2, mm);
-              wk += lcExtraH(leaves, e.id, k, s2 && mm ? workSpan(s2, mm) : null);
+              wk += offsiteH(leaves, e.id, k, s2 && mm ? workSpan(s2, mm) : null);
             }
             const fits = want.includes(as as Position);
             return { e, as, wk, fits };
@@ -32279,8 +32285,8 @@ function Game() {
         const dayAtt = { ...(attendance[D] ?? {}) };
         emps.filter((e) => employedOn(e, D)).forEach((e) => {
           if (!dayAtt[e.id]) {
-            dayAtt[e.id] = e.status === "Výpomoc"
-              ? { h: SHIFT_NORM, s: "Práce", shift: "Výpomoc na jiné prodejně" }
+            dayAtt[e.id] = loanOn(e.id, D) && e.status !== "Nemoc"
+              ? { h: SHIFT_NORM, s: "Práce", shift: HELP_SHIFT }
               : { h: 0, s: absenceOn(e, D, leaveList) ?? "Mimo plán" };
           }
         });
