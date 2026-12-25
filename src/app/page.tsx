@@ -234,8 +234,8 @@ const normEmpPos = (p: string): Position => {
 };
 
 type Member = { employeeId: string; position: Position; coversCash: boolean; fresh?: boolean; pyro?: boolean; from?: string; to?: string; brk?: string; learn?: string; school?: SchoolItem[] }; // from/to = vlastní čas ve směně (Docházka), brk = začátek 30min pauzy, learn = od koho ze směny se dnes učí, school = školení zadaná na ten den
-// Školení zadané v kartě člověka ve směně: t = školení, d = den plánu (zkopírovaný plán jiného dne se tak nepočítá), p = kdy bylo zadané (ms).
-type SchoolItem = { t: string; d: number; p: number };
+// Školení zadané v kartě člověka ve směně: t = školení, d = den plánu (zkopírovaný plán jiného dne se tak nepočítá), p = kdy bylo zadané (ms), min = vlastní délka jen pro tohoto člověka (jinak platí délka školení).
+type SchoolItem = { t: string; d: number; p: number; min?: number };
 // custom = vlastní směna vytvořená manažerem (např. noční) – má vlastní potřebu lidí v `needs`.
 type Shift = { id: string; name: string; start: string; end: string; members: Member[]; custom?: boolean; needs?: Needs; inventory?: Inventory; promo?: string; adj?: ShiftAdj };
 // Zvláštní den (Štědrý den, Silvestr, stavění akce…): směna má jen pro tento den jiný čas, nebo je zrušená.
@@ -1318,6 +1318,28 @@ const TRAIN_AUDIENCES: { name: TrainAudience; text: string }[] = [
 type TrainingSession = { employeeId: string; trainingId: string; startMs: number; durationMs: number };
 const isSessions = (x: unknown) => Array.isArray(x) && x.every((t) => t && typeof t.employeeId === "string" && typeof t.startMs === "number");
 const trainingMinutes = (t: Training) => t.minutes ?? 10;
+const TRAIN_MAX_MIN = 480; // nejdelší školení = celá osmihodinová směna
+const clampTrainMin = (n: number) => Math.max(1, Math.min(TRAIN_MAX_MIN, Math.round(n)));
+const trainLen = (min: number) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`);
+// Políčko na délku školení v minutách. Při psaní se nic nepřepisuje, uloží se až po opuštění políčka nebo Enterem.
+function MinutesInput({ value, onChange, label, disabled }: { value: number; onChange: (min: number) => void; label: string; disabled?: boolean }) {
+  const [text, setText] = useState<string | null>(null);
+  const commit = () => {
+    if (text === null) return;
+    const n = Number(text);
+    if (text.trim() && Number.isFinite(n) && n > 0 && clampTrainMin(n) !== value) onChange(clampTrainMin(n));
+    setText(null);
+  };
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "#475467", whiteSpace: "nowrap" }}>
+      <input type="number" inputMode="numeric" min={1} max={TRAIN_MAX_MIN} aria-label={label} title={`${label} (1–${TRAIN_MAX_MIN} minut)`} disabled={disabled}
+        value={text ?? String(value)} onChange={(e) => setText(e.target.value)} onBlur={commit}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+        style={{ width: 62, font: "inherit", fontSize: 13, border: "1px solid #d0d5dd", borderRadius: 6, padding: "4px 6px", background: disabled ? "#f2f4f7" : "#fff", color: "#101828" }} />
+      min{value >= 60 && text === null ? ` (${trainLen(value)})` : ""}
+    </span>
+  );
+}
 type TrainingResult = { progress: number; score: number | null; attempts: number; done: boolean; completedAt: string; lastMs?: number }; // lastMs = kdy naposledy skládal(a) test
 type Results = Record<string, Record<string, TrainingResult>>; // zaměstnanec -> školení -> výsledek
 const PASS_SCORE = 60;
@@ -4496,6 +4518,9 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const next = on ? [...rest, { t: t.id, d: planDay, p: Date.now() }] : rest;
     update(s, x.employeeId, { school: next.length ? next : undefined });
   };
+  // Jak dlouho bude školení trvat jen tomuto člověku (výchozí je délka nastavená u školení).
+  const setSchoolMin = (s: Shift, x: Member, t: Training, min: number) =>
+    update(s, x.employeeId, { school: (x.school ?? []).map((i) => (i.d === planDay && i.t === t.id ? { ...i, min: min === trainingMinutes(t) ? undefined : min } : i)) });
   // Kolonky „Přiřadit“ a „Školení“ – v kartě člověka i v podrobnostech v zobrazení Tabulka.
   const learnBox = (s: Shift, x: Member, e: Employee) => {
     const h = (t: string) => <div style={{ fontSize: 11, fontWeight: 800, color: "#667085", textTransform: "uppercase", letterSpacing: ".04em", margin: "10px 0 4px" }}>{t}</div>;
@@ -4523,13 +4548,18 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const line = ({ t, k, note }: (typeof rows)[number]) => {
       const z = slots.find((y) => y.tr.id === t.id);
       return (
-        <label key={t.id} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "5px 0", fontSize: 13, cursor: z?.state === "běží" ? "default" : "pointer", borderBottom: "1px solid #f2f4f7" }}>
-          <input type="checkbox" checked={picked2.has(t.id)} disabled={z?.state === "běží"} onChange={(ev) => toggleSchool(s, x, t, ev.target.checked)} style={{ marginTop: 2 }} />
-          <span style={{ flex: 1, minWidth: 0 }}>
-            <b style={{ color: "#101828" }}>{t.name}</b>
-            <small style={{ display: "block", color: z ? (z.state === "nestihne" || z.state === "neprošel" ? "#b42318" : z.state === "hotovo" ? "#067647" : "#003e85") : k === 3 ? "#667085" : "#b54708", fontWeight: z ? 700 : 500 }}>{z ? `🎓 ${schoolText(z)}` : `${note} · ${trainingMinutes(t)} min`}</small>
-          </span>
-        </label>
+        <div key={t.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 8px", padding: "5px 0", borderBottom: "1px solid #f2f4f7" }}>
+          <label style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: "1 1 170px", minWidth: 0, fontSize: 13, cursor: z?.state === "běží" ? "default" : "pointer" }}>
+            <input type="checkbox" checked={picked2.has(t.id)} disabled={z?.state === "běží"} onChange={(ev) => toggleSchool(s, x, t, ev.target.checked)} style={{ marginTop: 2 }} />
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <b style={{ color: "#101828" }}>{t.name}</b>
+              <small style={{ display: "block", color: z ? (z.state === "nestihne" || z.state === "neprošel" ? "#b42318" : z.state === "hotovo" ? "#067647" : "#003e85") : k === 3 ? "#667085" : "#b54708", fontWeight: z ? 700 : 500 }}>{z ? `🎓 ${schoolText(z)}` : `${note} · ${trainLen(trainingMinutes(t))}`}</small>
+            </span>
+          </label>
+          {z && (z.state === "čeká" || z.state === "nestihne") && (
+            <MinutesInput value={slotMinutes(z)} onChange={(min) => setSchoolMin(s, x, t, min)} label={`Jak dlouho bude ${e.name} na školení ${t.name}`} />
+          )}
+        </div>
       );
     };
     const todo = rows.filter((y) => y.k < 3 || picked2.has(y.t.id)), done = rows.filter((y) => y.k === 3 && !picked2.has(y.t.id));
@@ -4555,7 +4585,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
             <>
               {todo.length ? todo.map(line) : <div style={{ fontSize: 12.5, color: "#067647" }}>✓ Všechna školení má hotová.</div>}
               {done.length > 0 && <details style={{ marginTop: 4 }}><summary style={{ fontSize: 12.5, color: "#475467", cursor: "pointer", padding: "4px 0" }}>Zopakovat hotové ({done.length})</summary>{done.map(line)}</details>}
-              <div style={{ fontSize: 11.5, color: "#667085", marginTop: 4 }}>Do zázemí odejde sám/sama, až bude na prodejně klid (mimo pauzu a špičku).</div>
+              <div style={{ fontSize: 11.5, color: "#667085", marginTop: 4 }}>Do zázemí odejde sám/sama, až bude na prodejně klid (mimo pauzu a špičku). Po zaškrtnutí jde nastavit, jak dlouho bude na školení.</div>
             </>
           )}
       </div>
@@ -6383,7 +6413,7 @@ function EmployeesPage({ rzUi, openId, employees, former, setEmployees, plan, pl
   onDuty: Set<string>;
   plannedIds: Map<string, { d: number; name: string }>;
   sessions: TrainingSession[];
-  onSendTraining: (employeeId: string, trainingId: string) => void;
+  onSendTraining: (employeeId: string, trainingId: string, minutes?: number) => void;
   employees: Employee[];
   former: Employee[];
   setEmployees: React.Dispatch<React.SetStateAction<Employee[]>>;
@@ -6487,7 +6517,7 @@ function EmployeesPage({ rzUi, openId, employees, former, setEmployees, plan, pl
         att={att}
         onShift={onDuty.has(profile.id)}
         session={sessions.find((x) => x.employeeId === profile.id)}
-        onSendTraining={(trainingId) => onSendTraining(profile.id, trainingId)}
+        onSendTraining={(trainingId, minutes) => onSendTraining(profile.id, trainingId, minutes)}
         onDiscipline={(kind, reason, amount, letter, fixDays) => onDiscipline(profile.id, kind, reason, amount, undefined, letter, fixDays)}
         dateOf={dateOf}
         reviewStart={reviewStart}
@@ -6843,7 +6873,7 @@ function EmployeesPage({ rzUi, openId, employees, former, setEmployees, plan, pl
 /* ---------- Školení ---------- */
 
 function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, setNotice, onSend, onDuty }: {
-  onSend: (employeeId: string, trainingId: string) => void;
+  onSend: (employeeId: string, trainingId: string, minutes?: number) => void;
   onDuty: Set<string>;
   trainings: Training[];
   setTrainings: React.Dispatch<React.SetStateAction<Training[]>>;
@@ -6869,7 +6899,7 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
     setTrainings((list) => [
       ...list,
       { id: crypto.randomUUID(), name: name.trim(), description: description.trim(), mandatory: mandatory === "Ano", created: stamp,
-        minutes: Math.max(1, Math.min(120, Math.round(Number(minutes) || 10))), section, audience, assigned: audience === "Vybraní" ? assigned : undefined },
+        minutes: clampTrainMin(Number(minutes) || 10), section, audience, assigned: audience === "Vybraní" ? assigned : undefined },
     ]);
     const who = audience === "Vybraní" ? `${assigned.length} vybraných lidí` : TRAIN_AUDIENCES.find((x) => x.name === audience)?.text;
     setNotice(`Školení „${name.trim()}“ (${section}) vytvořeno pro: ${who}.`);
@@ -6886,6 +6916,7 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
   const team = employees.filter((e) => !e.guestOf).sort((a, b) => a.name.localeCompare(b.name, "cs"));
   // Vpravo: kdo nemá žádné školení hotové, nebo má málo (pod polovinu, případně slabý výsledek pod 70 %).
   const [sendPick, setSendPick] = useState<Record<string, string>>({});
+  const [sendMin, setSendMin] = useState<Record<string, number>>({}); // člověk:školení -> vlastní délka
   const weak = team.filter((e) => !e.external && e.id !== MANAGER_ID).map((e) => {
     const mine = trainings.filter((t) => canTake(e, t));
     const done = mine.filter((t) => results[e.id]?.[t.id]?.done);
@@ -6947,8 +6978,8 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
           <label>Povinné
             <select value={mandatory} onChange={(e) => setMandatory(e.target.value)}><option>Ano</option><option>Ne</option></select>
           </label>
-          <label>Délka školení (minuty)
-            <input type="number" min="1" max="120" value={minutes} onChange={(e) => setMinutes(e.target.value)} />
+          <label>Délka školení (minuty){Number(minutes) >= 60 ? ` = ${trainLen(clampTrainMin(Number(minutes)))}` : ""}
+            <input type="number" min="1" max={TRAIN_MAX_MIN} value={minutes} onChange={(e) => setMinutes(e.target.value)} />
           </label>
           {audience === "Vybraní" && (
             <div style={{ gridColumn: "1 / -1", display: "grid", gap: 4 }}>
@@ -6982,8 +7013,7 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
                 <div className="employee-name">
                   <div className={`employee-avatar avatar-${index % 5}`}>{TRAIN_SECTIONS.find((x) => x.name === (t.section ?? "Obecné"))?.icon ?? "✎"}</div>
                   <div><strong>{t.name}</strong><span>{t.description || "Bez popisu"} · {t.mandatory ? "povinné" : "dobrovolné"} ·{" "}
-                    <input type="number" min="1" max="120" value={trainingMinutes(t)} style={{ width: 52, font: "inherit", fontSize: 12, border: "1px solid #e4e7ec", borderRadius: 4 }}
-                      onChange={(e) => patch(t.id, { minutes: Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 1))) })} /> min</span></div>
+                    <MinutesInput value={trainingMinutes(t)} onChange={(min) => patch(t.id, { minutes: min })} label={`Délka školení ${t.name}`} /></span></div>
                 </div>
                 <div style={{ display: "grid", gap: 4 }}>
                   <select value={t.section ?? "Obecné"} onChange={(e) => patch(t.id, { section: e.target.value as TrainSection })} style={sel()}>
@@ -7019,6 +7049,8 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
         {weak.map(({ e, done, total, pct, list, low }) => {
           const here = onDuty.has(e.id) && e.status === "Aktivní";
           const tid = list.some((t) => t.id === sendPick[e.id]) ? sendPick[e.id] : list[0].id;
+          const minKey = `${e.id}:${tid}`;
+          const sendLen = sendMin[minKey] ?? trainingMinutes(list.find((t) => t.id === tid) ?? list[0]);
           return (
             <div key={e.id} style={{ borderTop: "1px solid #edf0f4", padding: "10px 0" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13 }}>
@@ -7026,11 +7058,12 @@ function TrainingsPanel({ trainings, setTrainings, employees, results, stamp, se
                 <strong style={{ color: done === 0 ? "#b42318" : "#a15c07", whiteSpace: "nowrap" }}>{done === 0 ? "žádné školení" : `${done}/${total} · ${pct} %`}</strong>
               </div>
               {low > 0 && <div style={{ fontSize: 12, color: "#a15c07" }}>{low}× slabý výsledek (pod 70 %)</div>}
-              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-                <select value={tid} onChange={(ev) => setSendPick((m) => ({ ...m, [e.id]: ev.target.value }))} aria-label={`Školení pro ${e.name}`} style={sel({ flex: 1, minWidth: 0 })}>
-                  {list.map((t) => <option key={t.id} value={t.id}>{t.name} · {trainingMinutes(t)} min{t.mandatory ? " · povinné" : ""}</option>)}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                <select value={tid} onChange={(ev) => setSendPick((m) => ({ ...m, [e.id]: ev.target.value }))} aria-label={`Školení pro ${e.name}`} style={sel({ flex: "1 1 100%", minWidth: 0 })}>
+                  {list.map((t) => <option key={t.id} value={t.id}>{t.name} · {trainLen(trainingMinutes(t))}{t.mandatory ? " · povinné" : ""}</option>)}
                 </select>
-                <button className="start-button" style={{ whiteSpace: "nowrap" }} disabled={!here} title={here ? "Jde do zázemí k počítači, na směně se dál počítá" : "Teď není na směně"} onClick={() => onSend(e.id, tid)}>🎓 Poslat</button>
+                <MinutesInput value={sendLen} onChange={(min) => setSendMin((m) => ({ ...m, [minKey]: min }))} label={`Jak dlouho bude ${e.name} na školení`} disabled={!here} />
+                <button className="start-button" style={{ whiteSpace: "nowrap" }} disabled={!here} title={here ? "Jde do zázemí k počítači, na směně se dál počítá" : "Teď není na směně"} onClick={() => onSend(e.id, tid, sendLen)}>🎓 Poslat</button>
               </div>
               {!here && <div style={{ fontSize: 11.5, color: "#98a2b3", marginTop: 3 }}>{e.status === "Školení" ? "dnes je na školení na LC" : "teď není na směně"}</div>}
             </div>
@@ -7527,7 +7560,7 @@ function EmployeeProfile({ tab, employee, plan, trainings, results, stats, onBac
   dateOf: (d: number) => string;
   onShift: boolean;
   session?: TrainingSession;
-  onSendTraining: (trainingId: string) => void;
+  onSendTraining: (trainingId: string, minutes?: number) => void;
   employee: Employee;
   plan: Shift[];
   trainings: Training[];
@@ -7544,6 +7577,7 @@ function EmployeeProfile({ tab, employee, plan, trainings, results, stats, onBac
   const member = shift?.members.find((x) => x.employeeId === employee.id);
   const t = trainingSummary(employee.id, trainings, results);
   const mine = results[employee.id] ?? {};
+  const [sendMin, setSendMin] = useState<Record<string, number>>({}); // školení -> vlastní délka při poslání do zázemí
   const pay = payRow(employee, monthOf(day), att, day);
   const [editContract, setEditContract] = useState<Contract>(employee.contract);
   const [editAmount, setEditAmount] = useState(String(employee.contract === "HPP" ? employee.salary : rateOf(employee)));
@@ -7794,16 +7828,21 @@ function EmployeeProfile({ tab, employee, plan, trainings, results, stats, onBac
                 <div className="employee-name">
                   <div>
                     <strong>{tr.name}</strong>
-                    <span>{tr.section && tr.section !== "Obecné" ? `${tr.section} · ` : ""}{tr.mandatory ? "Povinné" : "Dobrovolné"} · délka {trainingMinutes(tr)} min</span>
+                    <span>{tr.section && tr.section !== "Obecné" ? `${tr.section} · ` : ""}{tr.mandatory ? "Povinné" : "Dobrovolné"} · délka {trainLen(trainingMinutes(tr))}</span>
                     {session?.trainingId === tr.id ? (
                       <TimeBar startMs={session.startMs} durationMs={session.durationMs} name="V zázemí" />
                     ) : !r?.done && (
-                      <button className="skip-button" style={{ marginTop: 6 }}
-                        disabled={!onShift || !!session || employee.status !== "Aktivní"}
-                        title={session ? "Už je na jiném školení" : !onShift ? "Poslat jde jen člověka, který je právě na směně" : ""}
-                        onClick={() => onSendTraining(tr.id)}>
-                        {session ? "Je na jiném školení" : !onShift ? "Není na směně" : "Poslat do zázemí na školení"}
-                      </button>
+                      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 6 }}>
+                        <button className="skip-button"
+                          disabled={!onShift || !!session || employee.status !== "Aktivní"}
+                          title={session ? "Už je na jiném školení" : !onShift ? "Poslat jde jen člověka, který je právě na směně" : ""}
+                          onClick={() => onSendTraining(tr.id, sendMin[tr.id])}>
+                          {session ? "Je na jiném školení" : !onShift ? "Není na směně" : "Poslat do zázemí na školení"}
+                        </button>
+                        {onShift && !session && employee.status === "Aktivní" && (
+                          <MinutesInput value={sendMin[tr.id] ?? trainingMinutes(tr)} onChange={(min) => setSendMin((m) => ({ ...m, [tr.id]: min }))} label={`Jak dlouho bude ${employee.name} na školení ${tr.name}`} />
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -17273,6 +17312,7 @@ const mapTraffic = (d: number, h: number) => {
 /* ---------- Školení zadané ve směně: kdy na něj člověk půjde ---------- */
 type SchoolState = "čeká" | "běží" | "hotovo" | "neprošel" | "nestihne";
 type SchoolSlot = { it: SchoolItem; tr: Training; at: number | null; state: SchoolState; score?: number };
+const slotMinutes = (z: Pick<SchoolSlot, "it" | "tr">) => z.it.min ?? trainingMinutes(z.tr); // vlastní délka z karty ve směně, jinak délka školení
 const SCHOOL_AFTER = 30; // nejdřív půl hodiny po příchodu
 const SCHOOL_BEFORE = 10; // a nejpozději 10 min před odchodem musí být hotovo
 // Jak moc by člověk v danou chvíli na úseku chyběl (čím míň, tím vhodnější chvíle na školení).
@@ -17305,7 +17345,7 @@ const schoolPlan = (s: Shift, d: number | null, now: number | null, results: Res
       const res = results[x.employeeId]?.[it.t];
       if (res?.lastMs != null && res.lastMs >= it.p) { slots.push({ it, tr, at: null, state: res.done ? "hotovo" : "neprošel", score: res.score ?? undefined }); return; }
       if (sessions.some((q) => q.employeeId === x.employeeId && q.trainingId === it.t)) { slots.push({ it, tr, at: null, state: "běží" }); return; }
-      const len = trainingMinutes(tr);
+      const len = slotMinutes({ it, tr });
       const { a, b } = workSpan(s, x);
       const from = Math.max(a + SCHOOL_AFTER, now ?? 0);
       const to = b - SCHOOL_BEFORE - len;
@@ -17336,7 +17376,7 @@ const schoolPlan = (s: Shift, d: number | null, now: number | null, results: Res
   return out;
 };
 const schoolText = (z: SchoolSlot) => z.state === "hotovo" ? `hotovo${z.score != null ? ` ${z.score} %` : ""}` : z.state === "neprošel" ? `neprošel(a)${z.score != null ? ` ${z.score} %` : ""}`
-  : z.state === "běží" ? "právě v zázemí" : z.state === "nestihne" ? "na této směně se už nevejde" : `půjde kolem ${minToTime(z.at ?? 0)} (${trainingMinutes(z.tr)} min)`;
+  : z.state === "běží" ? "právě v zázemí" : z.state === "nestihne" ? `na této směně se už nevejde (${trainLen(slotMinutes(z))}) – zkrať ho` : `půjde kolem ${minToTime(z.at ?? 0)} (${trainLen(slotMinutes(z))})`;
 // Symboly u jména ve směně: 🤝 = zaučují se spolu, 🎓 = má na dnešek zadané školení. Podrobnosti po najetí myší a v kartě člověka.
 function LearnMarks({ s, id, slots, nameOf }: { s: Shift; id: string; slots?: SchoolSlot[]; nameOf: (id: string) => string }) {
   const l = learnLinks(s, id);
@@ -22335,17 +22375,18 @@ function Game() {
   };
 
   /* --- Školení v zázemí --- */
-  const sendToTraining = (employeeId: string, trainingId: string) => {
+  const sendToTraining = (employeeId: string, trainingId: string, minutes?: number) => {
     const e = employees.find((x) => x.id === employeeId);
     const tr = trainings.find((x) => x.id === trainingId);
     if (!e || !tr) return;
     if (!dutyIds.has(employeeId) || e.status !== "Aktivní") return setNotice(`${e.name} teď není na směně – na školení jde poslat jen člověka, který je v práci.`);
     if (sessions.some((x) => x.employeeId === employeeId)) return setNotice(`${e.name} už je na jiném školení.`);
-    const min = trainingMinutes(tr);
+    const min = minutes ? clampTrainMin(minutes) : trainingMinutes(tr);
+    const late = workShifts.some((s) => { const x = s.members.find((q) => q.employeeId === employeeId); return !!x && schoolNow(s)[1] + min > workSpan(s, x).b; });
     setSessions((list) => [...list, { employeeId, trainingId, startMs: Date.now() + devOffset(), durationMs: min * 60000 }]);
-    addEvent("✎", "gold", `${e.name} jde do zázemí`, `Školení „${tr.name}“ · ${min} min · na směně se dál počítá`);
-    logFor(employeeId, {}, `Poslán(a) na školení „${tr.name}“ (${min} min)`);
-    setNotice(`${e.name} jde do zázemí na školení „${tr.name}“ na ${min} min. Na směně se dál počítá.`);
+    addEvent("✎", "gold", `${e.name} jde do zázemí`, `Školení „${tr.name}“ · ${trainLen(min)} · na směně se dál počítá`);
+    logFor(employeeId, {}, `Poslán(a) na školení „${tr.name}“ (${trainLen(min)})`);
+    setNotice(`${e.name} jde do zázemí na školení „${tr.name}“ na ${trainLen(min)}. Na směně se dál počítá.${late ? " Pozor: skončí až po konci jeho směny." : ""}`);
   };
 
   // Den a minuta, podle kterých se ve směně hledá chvíle na školení (noční od včerejška počítá přes půlnoc).
@@ -22353,24 +22394,24 @@ function Game() {
   // Školení zadaná v kartě člověka (Docházka): v nejvhodnější chvíli odejde do zázemí sám. Kdo zrovna doplňuje nebo sedí na pokladně, počká.
   useEffect(() => {
     if (!clockReady || nowMs === null || !staffReady || !planReady || !dayPlansReady || !resultsReady || !sessionsReady) return;
-    const go: { e: Employee; tr: Training }[] = [];
+    const go: { e: Employee; tr: Training; min: number }[] = [];
     workShifts.forEach((s) => {
       const [, now] = schoolNow(s);
       schoolPlan(s, ...schoolNow(s)).forEach((slots, id) => {
         const z = slots.filter((q) => q.state === "čeká" && q.at != null && q.at <= now).sort((a, b) => (a.at ?? 0) - (b.at ?? 0))[0];
         const e = employees.find((q) => q.id === id), x = s.members.find((q) => q.employeeId === id);
         if (!z || !e || !x || !dutyIds.has(id) || e.status !== "Aktivní" || sessions.some((q) => q.employeeId === id) || go.some((q) => q.e.id === id)) return;
-        const spare = workSpan(s, x).b - now - trainingMinutes(z.tr) - SCHOOL_BEFORE;
+        const spare = workSpan(s, x).b - now - slotMinutes(z) - SCHOOL_BEFORE;
         const busy = stockTasks.some((q) => q.employeeId === id) || (x.position !== "Hlavní pokladní" && !!tillLive?.ids?.includes(id));
         if (busy && spare > 15) return;
-        go.push({ e, tr: z.tr });
+        go.push({ e, tr: z.tr, min: slotMinutes(z) });
       });
     });
     if (!go.length) return;
-    setSessions((list) => [...list, ...go.map(({ e, tr }) => ({ employeeId: e.id, trainingId: tr.id, startMs: nowMs, durationMs: trainingMinutes(tr) * 60000 }))]);
-    go.forEach(({ e, tr }) => {
-      addEvent("🎓", "gold", `${e.name} jde do zázemí`, `Školení „${tr.name}“ · ${trainingMinutes(tr)} min · zadané ve směně`);
-      logFor(e.id, {}, `Odešel(a) na zadané školení „${tr.name}“ (${trainingMinutes(tr)} min)`);
+    setSessions((list) => [...list, ...go.map(({ e, tr, min }) => ({ employeeId: e.id, trainingId: tr.id, startMs: nowMs, durationMs: min * 60000 }))]);
+    go.forEach(({ e, tr, min }) => {
+      addEvent("🎓", "gold", `${e.name} jde do zázemí`, `Školení „${tr.name}“ · ${trainLen(min)} · zadané ve směně`);
+      logFor(e.id, {}, `Odešel(a) na zadané školení „${tr.name}“ (${trainLen(min)})`);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowMs, clockReady]);
