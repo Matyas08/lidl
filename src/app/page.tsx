@@ -39,6 +39,8 @@ import type { Obl, OblCtx, OblTab } from "./oblast";
 import { readMessage, planReplies, say, promptFor, replyFits, knows, isSocial, wakeDelay, findPeople, GROUP_INFO } from "./chat";
 import type { Read, Grp, Man, Line } from "./chat";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./lide";
+import { XlGrid, parseCell, makeWorkbook, saveXlsx } from "./excel";
+import type { XlGroup, XlFoot, XlOp, XlBook } from "./excel";
 
 /* Režim zástupkyně (/lucie/hra): stejná hra, ale jen ke čtení – nic se neukládá, simulace stojí (běží jen u manažera)
  * a data se každých 15 s obnoví z databáze. Změny ve směnách se posílají manažerovi ke schválení. */
@@ -2736,7 +2738,19 @@ const hlN = (n: number) => String(hl1(n)).replace(".", ",");
 const hlH = (n: number) => `${String(hl1(n)).replace(".", ",")} h`;
 const hlDays = (n: number) => `${n} ${n === 1 ? "den" : n >= 2 && n <= 4 ? "dny" : "dní"}`;
 
-function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekStart, moveWeek, dateOf, rawPlanOf, staffOf, selDay, onAdd, onRemove, onPickDay, setNotice }: {
+// Záložka „Excel“: co potřebuje navíc oproti Hodinám lidí (zápis do buněk a data pro ostatní listy sešitu).
+type XlExtra = {
+  products: Product[]; writeoffs: WriteOffRec[]; pal: PalState; rules: LeaveRules; trainings: Training[]; results: Results;
+  setLeaves: React.Dispatch<React.SetStateAction<LeaveRequest[]>>;
+  onSick: (id: string, from: number, to: number) => void;
+  onLeavePlanned: (items: { employeeId: string; from: number; to: number }[]) => void;
+};
+type XlPut = { d: number; id: string; sid: string | null; m: Member | null }; // sid null = ten den volno
+const hm = (t: string) => t.replace(/^0/, ""); // 06:00 → 6:00
+
+function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, lastDay, weekStart: weekStart0, moveWeek, dateOf, rawPlanOf, staffOf, selDay, onAdd, onRemove, onPickDay, setNotice }: {
+  xl?: XlExtra; // vyplněné = zobrazí se tabulka jako v Excelu místo seznamu hodin
+  onPut?: (list: XlPut[]) => void;
   employees: Employee[];
   leaves: LeaveRequest[];
   loans: Loan[];
@@ -2762,11 +2776,17 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
   const [sugOpen, setSugOpen] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [form, setForm] = useState<{ d: number; sid: string; pos: Position | "" }>({ d: 0, sid: "", pos: "" });
+  // Excel listuje sám (i do minulosti): o kolik týdnů / měsíců od dneška.
+  const [xlOff, setXlOff] = useState(0);
+  const [xlMsgs, setXlMsgs] = useState<{ k: "ok" | "warn" | "bad"; t: string }[]>([]);
+  const [xlUndo, setXlUndo] = useState<XlPut[][]>([]);
+  const xlMonth = !!xl && period === "month";
+  const weekStart = !xl ? weekStart0 : !xlMonth ? weekStartOf(day) + xlOff * 7 : xlOff === 0 ? weekStartOf(day) : weekStartOf(firstDayOf(monthOf(day) + xlOff) + 6);
 
   const weekDays = Array.from({ length: 7 }, (_, i) => weekStart + i);
   // Měsíc = stejný měsíc jako v Uzávěrce měsíce a ve mzdách – u týdne, který právě běží, podle dneška, jinak podle většiny zobrazeného týdne.
   const refDay = day >= weekStart && day <= weekStart + 6 ? day : Math.max(1, weekStart + 3);
-  const month = monthOf(refDay);
+  const month = xlMonth ? monthOf(day) + xlOff : monthOf(refDay);
   const monthDays = Array.from({ length: monthLen(month) }, (_, i) => firstDayOf(month) + i);
   const planDays = weekDays.filter((d) => d >= day && d <= lastDay); // dny, na které jde zapisovat
 
@@ -2866,7 +2886,8 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
 
   // Může jít člověk v den d na směnu s? why = nejde, rest = krátký odpočinek (late = jde s pozdějším příchodem), warn = jen upozornění.
   type Verdict = { why: string | null; rest: string | null; late: string | null; warn: string[] };
-  const verdict = (e0: Employee, d: number, s: Shift): Verdict => {
+  // own = vlastní čas, moving = člověk se ten den přesouvá / mění čas (jeho dosavadní směna se nepočítá).
+  const verdict = (e0: Employee, d: number, s: Shift, own?: { from: string; to: string }, moving = false): Verdict => {
     const out: Verdict = { why: null, rest: null, late: null, warn: [] };
     const e = stOf(d, e0.id) ?? e0;
     const last = leavesWork(e0);
@@ -2877,10 +2898,10 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
     else if (!isPresent(e)) out.why = `ten den nemůže (${e.status.toLowerCase()})`;
     if (out.why) return out;
     const other = inPlan(d, e0.id);
-    if (other) { out.why = other.s.id === s.id ? "na téhle směně už je" : `ten den už má ${other.s.name.toLowerCase()}`; return out; }
-    const limit = brigPlanCheck(e0, shiftHours(s), att, day, d, (dd) => cellOf(e0, dd).h, lastDay).issue;
+    if (other && !moving) { out.why = other.s.id === s.id ? "na téhle směně už je" : `ten den už má ${other.s.name.toLowerCase()}`; return out; }
+    const limit = brigPlanCheck(e0, own ? spanHours(own.from, own.to) : shiftHours(s), att, day, d, (dd) => cellOf(e0, dd).h, lastDay).issue;
     if (limit) { out.why = limit; return out; }
-    const trial: Shift = { ...s, members: [...s.members, { employeeId: e0.id, position: "Attendant", coversCash: false }] };
+    const trial: Shift = { ...s, members: [...s.members.filter((m) => m.employeeId !== e0.id), { employeeId: e0.id, position: "Attendant", coversCash: false, ...own }] };
     const pl = (dd: number) => (dd === d ? planOf(d).map((x) => (x.id === s.id ? trial : x)) : planOf(dd));
     out.rest = restIssueFor(e0.id, d, trial, pl, dateOf);
     if (out.rest) out.late = lateStartFor(e0.id, d, trial, pl);
@@ -3139,6 +3160,310 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
     );
   };
 
+  /* --- Záložka „Excel“: tabulka lidí a dnů, do které se píše, a stažení sešitu .xlsx --- */
+  if (xl) {
+    const days = xlMonth ? monthDays : weekDays;
+    const label = xlMonth ? `${monthName(month)} (${monthLabel})` : `týden ${weekLabel}`;
+    const dayText = (d: number) => `${DAY_SHORT[weekdayIndex(d)]} ${dateOf(d)}`;
+    const names: string[] = [];
+    days.forEach((d) => { if (d >= day && d <= lastDay) planOf(d).forEach((s) => { if (!s.adj?.off && !names.includes(s.name)) names.push(s.name); }); });
+    const byName = (a: Employee, b: Employee) => a.name.localeCompare(b.name, "cs");
+    // Půjčení lidé a externisté jen když tu v zobrazených dnech opravdu jsou.
+    const guests = employees.filter((e) => (e.guestOf || e.external) && e.terminatedDay == null && days.some((d) => cellOf(e, d).h > 0 || (d >= day && !!e.guestDays?.includes(d)))).sort(byName);
+    const shown = rows.filter((r) => fits(r, filter)).sort((a, b) => byName(a.e, b.e));
+    const parts = [
+      { t: "Vedení", list: shown.filter((r) => r.e.role && !r.brig).map((r) => r.e) },
+      { t: "Kmenoví zaměstnanci (HPP)", list: shown.filter((r) => !r.e.role && !r.brig).map((r) => r.e) },
+      { t: "Brigádníci (DPP / DPČ)", list: shown.filter((r) => r.brig).map((r) => r.e) },
+      { t: "Půjčení a externisté", list: filter === "all" ? guests : [] },
+    ].filter((g) => g.list.length);
+    const rowOf = new Map(rows.map((r) => [r.e.id, r]));
+    const endedToday = (id: string) => { const x = inPlan(day, id); if (!x) return false; const t = memberTimes(x.s, x.m); return toMin(t.end) > toMin(t.start) && nowMin >= toMin(t.end); };
+    // Text buňky: naplánovaný čas, u minulosti hodiny z docházky.
+    const textOf = (e: Employee, d: number) => {
+      const c = cellOf(e, d);
+      const hit = d >= day && d <= lastDay && c.h > 0 && !["V", "Š"].includes(c.t) ? inPlan(d, e.id) : undefined;
+      const t = hit ? memberTimes(hit.s, hit.m) : null;
+      return { c, hit, raw: t ? `${hm(t.start)}–${hm(t.end)}` : c.t === "–" ? "" : d < day && c.h ? `${c.t} ${hlH(c.h)}` : c.t };
+    };
+    const cellFor = (e: Employee, d: number): XlGroup["rows"][number]["cells"][number] => {
+      const { c, hit, raw } = textOf(e, d);
+      const past = d < day, out = d > lastDay || d < 1;
+      const rest = hit ? restIssueFor(e.id, d, hit.s, planOf, dateOf) : null;
+      const bits = [dayText(d), past ? "podle docházky, nejde měnit" : out ? "tak daleko se neplánuje" : "", c.away || (c.h ? `${c.shift} ${hlH(c.h)}` : ""), hit ? hit.m.position : "", rest ?? ""].filter(Boolean);
+      return {
+        raw, t: xlMonth && hit ? raw.split("–") : past && c.h ? [c.t, hlH(c.h)] : raw ? [raw] : [],
+        cls: `${c.away ? "off" : c.c} ${past ? "past" : ""}`, title: bits.join(" · "), warn: !!rest, lock: past || out || (d === day && endedToday(e.id)),
+      };
+    };
+    const groups: XlGroup[] = parts.map((g) => ({ t: g.t, rows: g.list.map((e) => {
+      const r = rowOf.get(e.id);
+      const a = r ? (xlMonth ? r.mo : r.w) : agg(e, days);
+      return {
+        id: e.id, name: e.name, sub: e.guestOf ? `půjčený z ${e.guestOf}` : e.role ? e.role : r?.brig ? `${e.contract} · zbývá ${hlH(r.brig.left)}` : `HPP ${uvazekOf(e)} h`,
+        cls: contractCls(e), cells: days.map((d) => cellFor(e, d)),
+        sums: [{ t: hlN(a.h) }, { t: !r || r.brig ? "" : hlN(a.target) }, { t: !r ? "" : leftText(r) + (r.brig ? "" : ` ${leftSub(r)}`), bad: !!r && isOver(r) }],
+      };
+    }) }));
+    const foot: XlFoot[] = names.map((n) => ({
+      t: n, sub: "lidí na směně",
+      cells: days.map((d) => {
+        const s = d >= day && d <= lastDay ? planOf(d).find((x) => x.name === n) : undefined;
+        if (!s || s.adj?.off) return { t: "", bad: false, title: "" };
+        const miss = missOf(d, s), k = miss.reduce((q, x) => q + x.count, 0);
+        return { t: `${s.members.length}${k ? ` (−${k})` : ""}`, bad: k > 0, title: k ? `Chybí ${miss.map((x) => `${x.count}× ${x.label}`).join(", ")}` : "Obsazeno" };
+      }),
+    }));
+
+    /* Zápis z buněk. Každá změna se hned promítne do plánu v paměti, aby další buňky ze stejného vložení počítaly s ní. */
+    const setLocal = (p: XlPut) => {
+      effCache.set(p.d, planOf(p.d).map((s) => {
+        const rest = s.members.filter((m) => m.employeeId !== p.id);
+        return s.id === p.sid && p.m ? { ...s, members: [...rest, p.m] } : rest.length !== s.members.length ? { ...s, members: rest } : s;
+      }));
+      memberCache.delete(p.d);
+    };
+    // Na jakou pozici: co na směně chybí a člověk to smí dělat, jinak jeho hlavní pozice.
+    const autoPos = (e: Employee, d: number, s: Shift): Position => {
+      const ok: Position[] = positionsFor(e, undefined, s).map((p) => p.name).filter((p) => p !== "Bez pozice");
+      const miss = missOf(d, s).map((x) => x.position).filter((p): p is Position => !!p && ok.includes(p));
+      if (e.id === MANAGER_ID && ok.includes("Manažer prodejny")) return "Manažer prodejny";
+      if (e.role && ok.includes("Vedení směny")) return "Vedení směny";
+      if (e.position && miss.includes(e.position)) return e.position;
+      if (miss.length) return miss[0];
+      if (isBrigadnik(e) && ok.includes("Brigádník")) return "Brigádník";
+      if (e.position && ok.includes(e.position)) return e.position;
+      return ok.find((p) => p === "Krabicování / doplňování") ?? ok[0] ?? "Bez pozice";
+    };
+    // Do které směny napsaný čas patří: přesná shoda, jinak dosavadní směna (když ji z poloviny kryje), jinak největší překryv.
+    const shiftForTime = (d: number, from: string, to: string, now?: Shift) => {
+      const a = toMin(from), b = spillEnd(from, to);
+      const over = (s: Shift) => { const x = toMin(s.start), y = spillEnd(s.start, s.end); return Math.max(...[-1440, 0, 1440].map((k) => Math.min(b, y + k) - Math.max(a, x + k))); };
+      const list = shiftsOn(d).filter((s) => !s.inventory || s.id === now?.id);
+      const exact = list.find((s) => s.start === from && s.end === to);
+      if (exact) return exact;
+      const cur = now && list.find((s) => s.id === now.id);
+      if (cur && over(cur) * 2 >= b - a) return cur;
+      return list.filter((s) => over(s) * 3 >= b - a).sort((p, q) => over(q) - over(p) || Math.abs(toMin(p.start) - a) - Math.abs(toMin(q.start) - a))[0];
+    };
+    const spans = (list: number[]) => [...list].sort((a, b) => a - b).reduce<{ from: number; to: number }[]>((out, d) => {
+      const l = out[out.length - 1];
+      if (l && l.to === d - 1) l.to = d; else out.push({ from: d, to: d });
+      return out;
+    }, []);
+    const awayText = (s: string) => (s === "Dovolená" ? "dovolenou" : s.toLowerCase());
+    const spanText = (x: { from: number; to: number }) => (x.from === x.to ? dateOf(x.from) : `${dateOf(x.from)}–${dateOf(x.to)}`);
+
+    const apply = async (ops: XlOp[]) => {
+      const msgs: typeof xlMsgs = [];
+      const puts: XlPut[] = [], undo: XlPut[] = [];
+      const off = new Map<string, { D: number[]; N: number[]; X: number[] }>(); // dovolené, nemoci a rušené dovolené se zapíšou po člověku najednou
+      const offOf = (id: string) => { const x = off.get(id) ?? { D: [], N: [], X: [] }; off.set(id, x); return x; };
+      let locked = 0;
+      for (const op of ops) {
+        const e = employees.find((x) => x.id === op.id);
+        if (!e) continue;
+        const { c, hit, raw } = textOf(e, op.d);
+        if (op.text.trim() === raw) continue;
+        const who = `${e.name}, ${dayText(op.d)}`;
+        const p = parseCell(op.text, names);
+        if (p.k === "clear" && !raw) continue;
+        if (op.d < day || op.d > lastDay || (op.d === day && endedToday(e.id))) { locked++; continue; }
+        if (p.k === "err") { msgs.push({ k: "bad", t: `${who}: ${p.t}.` }); continue; }
+        if (p.k === "leave" || p.k === "sick") {
+          if (e.guestOf || e.external) msgs.push({ k: "bad", t: `${who}: není náš zaměstnanec, ${p.k === "leave" ? "dovolenou" : "nemoc"} mu zapisuje jeho prodejna.` });
+          else if (c.away) msgs.push({ k: "bad", t: `${who}: ten den už má ${awayText(c.away)}.` });
+          else offOf(e.id)[p.k === "leave" ? "D" : "N"].push(op.d);
+          continue;
+        }
+        if (p.k === "clear") {
+          if (c.away === "Dovolená") offOf(e.id).X.push(op.d);
+          else if (c.away) msgs.push({ k: "bad", t: `${who}: nemoc ukončíš v Lidé → Nemocenská.` });
+          else if (hit) { const put: XlPut = { d: op.d, id: e.id, sid: null, m: null }; undo.push({ d: op.d, id: e.id, sid: hit.s.id, m: hit.m }); puts.push(put); setLocal(put); }
+          else msgs.push({ k: "bad", t: `${who}: ${c.shift || "tohle"} se ruší ${c.t === "V" ? "ve Výpomoci" : "v Dovolených"}.` });
+          continue;
+        }
+        if (c.away) { msgs.push({ k: "bad", t: `${who}: má ${awayText(c.away)}, na směnu ho/ji dát nejde.` }); continue; }
+        const s = p.k === "shift" ? shiftsOn(op.d).find((x) => x.name === p.name) : shiftForTime(op.d, p.from, p.to, hit?.s);
+        if (!s) { msgs.push({ k: "bad", t: `${who}: ${p.k === "shift" ? `${p.name} ten den není, je zrušená nebo už končí` : "v tomhle čase žádná směna není, založ ji v Kartách"}.` }); continue; }
+        let own = p.k === "time" && !(p.from === s.start && p.to === s.end) ? { from: p.from, to: p.to } : undefined;
+        const v = verdict(e, op.d, s, own, true);
+        if (v.why) { msgs.push({ k: "bad", t: `${who}: nejde, ${v.why}.` }); continue; }
+        if (v.rest && v.late && p.k === "shift") { own = { from: v.late, to: s.end }; msgs.push({ k: "warn", t: `${who}: příchod posunutý na ${hm(v.late)}, aby měl(a) ${MIN_REST_H} h odpočinku.` }); }
+        else if (v.rest) msgs.push({ k: "warn", t: `${who}: zapsáno, ale ${v.rest}.` });
+        v.warn.forEach((w) => msgs.push({ k: "warn", t: `${who}: ${w}.` }));
+        const same = hit && hit.s.id === s.id ? hit.m : null;
+        const okPos = hit && positionsFor(e, undefined, s).some((x) => x.name === hit.m.position && x.name !== "Bez pozice");
+        const position = hit && okPos ? hit.m.position : autoPos(e, op.d, s);
+        const m: Member = same ? { ...same } : { employeeId: e.id, position, coversCash: autoCash(position, s), ...(hit?.m.school ? { school: hit.m.school } : {}) };
+        delete m.from; delete m.to;
+        if (own) { m.from = own.from; m.to = own.to; }
+        if (m.brk) { const t = memberTimes(s, m); if (!(timeCovers(t.start, t.end, toMin(m.brk)) && timeCovers(t.start, t.end, (toMin(m.brk) + BREAK_MIN - 1) % 1440))) delete m.brk; }
+        const put: XlPut = { d: op.d, id: e.id, sid: s.id, m };
+        undo.push({ d: op.d, id: e.id, sid: hit?.s.id ?? null, m: hit?.m ?? null });
+        puts.push(put);
+        setLocal(put);
+      }
+      if (puts.length) { onPut?.(puts); setXlUndo((l) => [...l, undo].slice(-30)); }
+      if (locked) msgs.push({ k: "warn", t: `${locked} ${czPlural(locked, "buňka přeskočena", "buňky přeskočeny", "buněk přeskočeno")}: minulost a hotové směny se mění jen v Korekturách docházky.` });
+
+      const team = employees.filter((e) => !e.guestOf && e.terminatedDay == null);
+      const posOf = posOfFrom(planOf(day), team);
+      let left = leaves; // rozpracovaný seznam žádostí, ať se další dovolená kontroluje i proti té právě zapsané
+      const cut: { id: string; d: number }[] = [], added: LeaveRequest[] = [];
+      let done = 0;
+      for (const [id, x] of off) {
+        const e = team.find((y) => y.id === id);
+        if (!e) continue;
+        for (const d of x.X) {
+          if (left.some((l) => l.employeeId === id && l.state === "Schváleno" && !l.school && d >= l.from && d <= l.to)) cut.push({ id, d });
+          else msgs.push({ k: "bad", t: `${e.name}, ${dayText(d)}: dovolená je nastavená v profilu, zruš ji tam.` });
+        }
+        for (const sp of spans(x.D)) {
+          const chk = leaveCheck({ employeeId: id, ...sp }, team, left, xl.rules, posOf, day, true);
+          const text = chk.issues.map((i) => i.text).join(" ");
+          if (chk.blocking) { msgs.push({ k: "bad", t: `${e.name}, dovolená ${spanText(sp)}: ${text}` }); continue; }
+          if (chk.issues.length && !(await askConfirm(`${e.name}, dovolená ${spanText(sp)}: ${text}\n\nPřesto zapsat?`))) continue;
+          const rec: LeaveRequest = { id: crypto.randomUUID(), employeeId: id, ...sp, reason: "Dovolená (zapsáno v Excelu)", state: "Schváleno" };
+          left = [...left, rec];
+          added.push(rec);
+        }
+        for (const sp of spans(x.N)) {
+          const has = e.status === "Nemoc" ? { from: day, to: e.sickUntil ?? lastDay } : e.sickFrom != null && (e.sickUntil ?? e.sickFrom) >= day ? { from: e.sickFrom, to: e.sickUntil ?? e.sickFrom } : null;
+          if (has && (sp.from > has.to + 1 || sp.to < has.from - 1)) { msgs.push({ k: "bad", t: `${e.name}: nemoc už má zapsanou na ${spanText(has)}, dvě oddělené najednou nejdou.` }); continue; }
+          xl.onSick(id, has ? Math.min(has.from, sp.from) : sp.from, has ? Math.max(has.to, sp.to) : sp.to);
+          msgs.push({ k: "ok", t: `${e.name}: zapsána nemoc ${spanText(sp)}, ze směn vypadne.` });
+          done++;
+          break; // stav člověka se změnil, další oddělená nemoc by ho přepsala
+        }
+        if (spans(x.N).length > 1) msgs.push({ k: "warn", t: `${e.name}: zapsala se jen první souvislá nemoc, další zadej, až tahle skončí.` });
+      }
+      if (cut.length) {
+        // Zrušený den se z dovolené vyřízne: jednodenní se zruší, delší se zkrátí nebo rozdělí.
+        xl.setLeaves((list) => cut.reduce<LeaveRequest[]>((ls, { id, d }) => ls.flatMap((l) => {
+          if (l.employeeId !== id || l.state !== "Schváleno" || l.school || d < l.from || d > l.to) return [l];
+          if (l.from === l.to) return [{ ...l, state: "Zamítnuto" as const }];
+          if (d === l.from) return [{ ...l, from: d + 1 }];
+          if (d === l.to) return [{ ...l, to: d - 1 }];
+          return [{ ...l, to: d - 1 }, { ...l, id: crypto.randomUUID(), from: d + 1 }];
+        }), list));
+        msgs.push({ k: "ok", t: `Dovolená zrušena (${cut.length} ${czPlural(cut.length, "den", "dny", "dní")}), vrací se do nároku.` });
+      }
+      if (added.length) {
+        xl.setLeaves((list) => [...list, ...added]);
+        xl.onLeavePlanned(added.map((l) => ({ employeeId: l.employeeId, from: l.from, to: l.to })));
+        msgs.push({ k: "ok", t: `Dovolená zapsána: ${added.map((l) => `${employees.find((e) => e.id === l.employeeId)?.name} ${spanText(l)}`).join(", ")}` });
+      }
+      if (puts.length) msgs.unshift({ k: "ok", t: `${puts.length} ${czPlural(puts.length, "změna zapsaná", "změny zapsané", "změn zapsaných")} do Docházky.` });
+      if (!msgs.length && !done) return;
+      const rank = { bad: 0, warn: 1, ok: 2 };
+      const sorted = [...msgs].sort((a, b) => rank[a.k] - rank[b.k]);
+      setXlMsgs(sorted.length > 8 ? [...sorted.slice(0, 7), { k: sorted[7].k, t: `a dalších ${sorted.length - 7} zpráv` }] : sorted);
+    };
+    const undoLast = () => {
+      const last = xlUndo[xlUndo.length - 1];
+      if (!last) return;
+      const back = [...last].reverse().filter((p) => p.d >= day);
+      if (back.length) onPut?.(back);
+      setXlUndo((l) => l.slice(0, -1));
+      setXlMsgs([{ k: "ok", t: `Vráceno zpět (${back.length} ${czPlural(back.length, "buňka", "buňky", "buněk")}).` }]);
+    };
+
+    /* Sešit .xlsx: Směny, Hodiny lidí, Dovolené a nemoci, Zaměstnanci, Zboží. */
+    const download = () => {
+      const team = rows.map((r) => r.e).sort(byName);
+      const when = (d: number | null | undefined): Date | string => (d == null ? "" : gameDate(d) ?? dateOf(d));
+      const a = days[0], b = days[days.length - 1];
+      const apt = new Map<string, number>();
+      xl.pal.rack.forEach((r) => apt.set(r.productId, (apt.get(r.productId) ?? 0) + r.qty));
+      xl.pal.pallets.forEach((pl) => { if (pl.stage === "aptzas") pl.items.forEach((it) => apt.set(it.id, (apt.get(it.id) ?? 0) + it.qty)); });
+      const nameBy = new Map(employees.map((e) => [e.id, e.name]));
+      const skills = Object.keys(SKILL_LABELS) as (keyof Skills)[];
+      const book: XlBook = {
+        store: MY_STORE, label, made: dateOf(day),
+        days: days.map((d) => ({ wd: DAY_SHORT[weekdayIndex(d)], date: dateOf(d), we: weekdayIndex(d) >= 5 })),
+        groups: parts.map((g) => ({ t: g.t, rows: g.list.map((e) => {
+          const r = rowOf.get(e.id), ag = r ? (xlMonth ? r.mo : r.w) : agg(e, days);
+          return {
+            name: e.name, contract: e.contract, sub: e.guestOf ? "půjčený" : e.external ? "externista" : e.role ? roleAbbr(e) || e.role : e.contract,
+            cells: days.map((d) => { const { c, hit, raw } = textOf(e, d); return { t: xlMonth && hit ? raw.replace("–", "\n") : raw, cls: c.away ? "off" : c.c, h: c.h }; }),
+            target: r && !r.brig ? ag.target : null, limit: r?.brig?.text ?? "", left: r?.brig ? r.brig.left : null, we: ag.we,
+          };
+        }) })),
+        foot,
+        balance: team.filter((e) => hasEntitlement(e, xl.rules)).map((e) => ({ name: e.name, contract: e.contract, ...leaveBalance(e, leaves, xl.rules, yearOfDay(refDay), day) })),
+        terms: [
+          ...leaves.filter((l) => nameBy.has(l.employeeId) && (l.state === "Schváleno" || l.state === "Čeká") && l.to >= Math.min(a, day))
+            .map((l) => ({ at: l.from, name: nameBy.get(l.employeeId) ?? "", kind: l.school ? "Školení" : "Dovolená", from: when(l.from), to: when(l.to), note: [l.reason, lcTime(l)].filter(Boolean).join(", "), state: l.state as string })),
+          ...team.filter((e) => e.status === "Nemoc" || (e.sickFrom != null && (e.sickUntil ?? e.sickFrom) >= day))
+            .map((e) => ({ at: e.sickFrom ?? day, name: e.name, kind: "Nemoc", from: e.status === "Nemoc" ? "probíhá" : when(e.sickFrom), to: when(e.sickUntil), note: "", state: "Zapsáno" })),
+        ].sort((p, q) => p.at - q.at),
+        skillNames: skills.map((k) => SKILL_LABELS[k]),
+        staff: team.map((e) => {
+          const mine = xl.trainings.filter((t) => canTake(e, t)), done = mine.filter((t) => xl.results[e.id]?.[t.id]?.done);
+          return {
+            name: e.name, contract: e.contract, hours: isBrigadnik(e) ? null : uvazekOf(e), role: e.role ?? "", position: e.position ?? "", focus: (e.focus ?? []).join(", "), perf: e.performance,
+            skills: skills.map((k) => e.skills?.[k] ?? null), done: done.length, total: mine.length, todo: mine.filter((t) => !done.includes(t)).map((t) => t.name).join(", "),
+            since: when(e.hiredDay ?? 1), until: when(lastWorkDayOf(e)),
+          };
+        }),
+        goods: [...xl.products].sort((p, q) => p.category.localeCompare(q.category, "cs") || p.name.localeCompare(q.name, "cs")).map((p) => {
+          const lv = levelOf(p, day);
+          const wo = xl.writeoffs.filter((w) => w.productId === p.id && w.day > day - 30);
+          let sold7 = 0;
+          for (let d = Math.max(1, day - 7); d < day; d++) sold7 += SALES_HIST[String(d)]?.[p.id] ?? 0;
+          return {
+            name: p.name, cat: p.category, price: p.price, disc: discPct(p), shelf: p.shelf, max: p.max, wh: p.warehouse, apt: Math.min(p.warehouse, apt.get(p.id) ?? 0), way: inboundOf(p).reduce((n, x) => n + x.qty, 0),
+            exp: p.shelf > 0 ? when(p.expires) : "", state: LEVELS[lv].label, bad: lv === "expired" || lv === "out", sold7, wo30: wo.reduce((n, w) => n + w.qty, 0), woVal: Math.round(wo.reduce((n, w) => n + w.value, 0) * 100) / 100,
+          };
+        }),
+      };
+      try {
+        const file = `Smeny ${MY_STORE} ${dateOf(Math.max(1, a))}-${dateOf(b)}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9.]+/g, "_").replace(/\.?_|\.-/g, "_").replace(/[._]+$/, "");
+        saveXlsx(`${file}.xlsx`, makeWorkbook(book));
+        setXlMsgs([{ k: "ok", t: `Stahuje se ${file}.xlsx (Směny, Hodiny lidí, Dovolené a nemoci, Zaměstnanci, Zboží).` }]);
+      } catch (err) {
+        setXlMsgs([{ k: "bad", t: `Excel se nepovedlo vytvořit: ${err instanceof Error ? err.message : "neznámá chyba"}.` }]);
+      }
+    };
+    const code = (n: string) => names.filter((x) => x.charAt(0) === n.charAt(0)).length === 1;
+    return (
+      <div>
+        <style>{HL_CSS}</style>
+        <div className="pln-head">
+          <div>
+            <h2>Směny v Excelu</h2>
+            <p>Piš rovnou do buňky: {names.slice(0, 3).map((n) => `${code(n) ? n.charAt(0) : n} = ${n.toLowerCase()}`).join(", ")}{names.length ? ", " : ""}6-14:30 = vlastní čas, D = dovolená, N = nemoc. Prázdná buňka = volno.</p>
+          </div>
+          <button className="pln-btn primary" onClick={download}>⬇ Stáhnout Excel</button>
+        </div>
+        <div className="hl-tools">
+          <div className="pln-seg">
+            <button className={!xlMonth ? "on" : ""} onClick={() => { setPeriod("week"); setXlOff(0); }}>Týden</button>
+            <button className={xlMonth ? "on" : ""} onClick={() => { setPeriod("month"); setXlOff(0); }}>Měsíc</button>
+          </div>
+          <div className="pln-seg">
+            <button aria-label="Předchozí" disabled={days[0] <= 1} onClick={() => setXlOff((x) => x - 1)}>‹</button>
+            <button className={xlOff === 0 ? "on" : ""} onClick={() => setXlOff(0)}>{xlMonth ? "Tento měsíc" : "Tento týden"}</button>
+            <button aria-label="Další" disabled={days[days.length - 1] >= lastDay} onClick={() => setXlOff((x) => x + 1)}>›</button>
+          </div>
+          <strong style={{ fontSize: 13, color: "#344054" }}>{label}</strong>
+          <span style={{ flex: 1 }} />
+          <select value={filter} onChange={(ev) => setFilter(ev.target.value as HlFilter)} aria-label="Koho zobrazit">
+            {HL_FILTERS.map((f) => <option key={f.k} value={f.k}>{f.t} ({rows.filter((r) => fits(r, f.k)).length})</option>)}
+          </select>
+        </div>
+        <XlGrid key={`${period}${xlOff}`} month={xlMonth} groups={groups} foot={foot} sumHeads={["Hodin", "Úvazek", "Zbývá"]} msgs={xlMsgs}
+          cols={days.map((d) => ({ d, top: DAY_SHORT[weekdayIndex(d)], sub: dateOf(d), we: weekdayIndex(d) >= 5, today: d === day }))}
+          quick={[...names.slice(0, 3).map((n) => ({ t: n, v: n, title: `Zapsat celou směnu ${n}` })), { t: "Dovolená", v: "D", title: "Zapsat schválenou dovolenou" }, { t: "Nemoc", v: "N", title: "Zapsat nemoc" }, { t: "Volno", v: "", title: "Smazat (Delete)" }]}
+          onApply={(ops) => { void apply(ops); }} onUndo={undoLast} canUndo={xlUndo.length > 0} />
+        <p style={{ margin: "10px 0 0", fontSize: 12, color: "#475467" }}>
+          Kopírovat a vkládat jde i mezi touhle tabulkou a opravdovým Excelem (Ctrl+C, Ctrl+V), Ctrl+Z vrací směny. Červený roh = krátký odpočinek. Minulé dny jsou podle docházky a nejdou přepsat.
+        </p>
+      </div>
+    );
+  }
+
   const sug = sugOpen ? suggestions() : [];
   return (
     <div>
@@ -3220,8 +3545,9 @@ function HoursPanel({ employees, leaves, loans, att, day, nowMin, lastDay, weekS
   );
 }
 
-function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans, day, nowMin, employees, leaves, setNotice, dateOf, loans, att, deputies = [], onDelegated, onSpecialDay }: {
-  only?: "hours"; // jen záložka „Hodiny lidí“ (jinak celý plán bez ní)
+function PlanPage({ only, xl, onGoPlan, template, setTemplate, dayPlans, setDayPlans, day, nowMin, employees, leaves, setNotice, dateOf, loans, att, deputies = [], onDelegated, onSpecialDay }: {
+  only?: "hours" | "excel"; // jen záložka „Hodiny lidí“ nebo „Excel“ (jinak celý plán bez nich)
+  xl?: XlExtra;
   onGoPlan?: () => void; // z Hodin lidí přepne na plán vybraného dne
   nowMin: number;
   att: AttMap;
@@ -3285,6 +3611,20 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
     })));
   const hoursRemove = (d: number, shiftId: string, employeeId: string) =>
     editDay(d, (list) => list.map((s) => (s.id === shiftId ? { ...s, members: s.members.filter((m) => m.employeeId !== employeeId) } : s)));
+  // Záložka „Excel“: jeden člověk = jeden den = jedna buňka. Mění se jen ten člověk, zbytek dne zůstává.
+  const xlPut = (list: XlPut[]) => setDayPlans((dp) => {
+    const next = { ...dp };
+    list.forEach(({ d, id, sid, m }) => {
+      const base = next[String(d)] ?? template;
+      if (sid && !base.some((s) => s.id === sid)) return;
+      next[String(d)] = base.map((s) => {
+        const has = s.members.some((x) => x.employeeId === id);
+        if (s.id === sid && m) return { ...s, members: has ? s.members.map((x) => (x.employeeId === id ? m : x)) : [...s.members, m] };
+        return has ? { ...s, members: s.members.filter((x) => x.employeeId !== id) } : s;
+      });
+    });
+    return next;
+  });
   const [faces, setFaces] = useState(false); // v týdenní tabulce ukázat lidi (kolečka s iniciálami)
 
   // Limity DPP / DPČ: kolik hodin má brigádník naplánováno v den d (mimo plánovaný den).
@@ -3654,6 +3994,17 @@ function PlanPage({ only, onGoPlan, template, setTemplate, dayPlans, setDayPlans
     setNotice(`${first} naplánovala ${when}: přidáno ${added.length}${removed.length ? `, vyřazeno ${removed.length}` : ""}${left.length ? `, ještě chybí ${left.map(({ s, c }) => `${s.name} – ${missingText(c)}`).join("; ")}` : ", vše obsazeno"}. Napsala ti i na WhatsApp – plán můžeš dál upravit.`);
     onDelegated?.(by, d, msg);
   };
+
+  if (only === "excel" && xl) return (
+    <div className="pln">
+      <style>{PLN_CSS}</style>
+      <div className="pln-card">
+        <HoursPanel key="excel" xl={xl} onPut={xlPut} employees={employees} leaves={leaves} loans={loans} att={att} day={day} nowMin={nowMin} lastDay={lastDay}
+          weekStart={weekStart} moveWeek={() => { /* Excel listuje sám */ }} dateOf={dateOf} rawPlanOf={planOfDayLocal} staffOf={staffOf} selDay={selDay}
+          onAdd={hoursAdd} onRemove={hoursRemove} onPickDay={pickDay} setNotice={setNotice} />
+      </div>
+    </div>
+  );
 
   // Záložka „Hodiny lidí“ (vedle Karet, Tabulky, Časové osy a Korektur).
   if (only === "hours") return (
@@ -17253,8 +17604,8 @@ const FIX_COLS = "1.5fr 1.3fr 1.1fr 1.6fr 2.4fr 1.5fr";
 
 // Horní přepínač stránky Docházka: Karty a Tabulka (plán směn), Časová osa a Korektury docházky vedle sebe.
 function ShiftViewBar({ view, setView, openFixes }: {
-  view: "plan" | "line" | "fix" | "hours";
-  setView: (v: "plan" | "line" | "fix" | "hours") => void;
+  view: "plan" | "line" | "fix" | "hours" | "excel";
+  setView: (v: "plan" | "line" | "fix" | "hours" | "excel") => void;
   openFixes: number;
 }) {
   const [layout, setLayout] = useState<"cards" | "rows">("cards");
@@ -17275,7 +17626,7 @@ function ShiftViewBar({ view, setView, openFixes }: {
     background: on ? "#e8efff" : "#fff", color: on ? "#003e85" : "#344054", fontWeight: on ? 700 : 600,
   });
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 22, marginBottom: view === "plan" || view === "hours" ? 0 : 16 }}>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", marginTop: 22, marginBottom: view === "plan" || view === "hours" || view === "excel" ? 0 : 16 }}>
       <div role="group" aria-label="Zobrazení docházky" style={{ display: "flex", flexWrap: "wrap", border: "1px solid #d5dce5", borderRadius: 8, overflow: "hidden", background: "#fff" }}>
         <button style={btn(view === "plan" && layout === "cards", true)} aria-pressed={view === "plan" && layout === "cards"} onClick={() => pickLayout("cards")}>Karty</button>
         <button style={btn(view === "plan" && layout === "rows")} aria-pressed={view === "plan" && layout === "rows"} onClick={() => pickLayout("rows")}>Tabulka</button>
@@ -17285,6 +17636,7 @@ function ShiftViewBar({ view, setView, openFixes }: {
           {openFixes > 0 && <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 20, background: "#b42318", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>{openFixes}</span>}
         </button>
         <button style={btn(view === "hours")} aria-pressed={view === "hours"} onClick={() => setView("hours")}>Hodiny lidí</button>
+        <button style={btn(view === "excel")} aria-pressed={view === "excel"} onClick={() => setView("excel")}>Excel</button>
       </div>
       {(view === "line" || view === "fix") && <span style={{ fontSize: 12, color: "#667085" }}>Směny a lidi do nich přidáš v zobrazení Karty nebo Tabulka.</span>}
     </div>
@@ -21158,7 +21510,7 @@ export default function Home() {
 function Game() {
   const [activePage, setActivePage] = useState("Přehled");
   // Stránka Docházka: plán směn (Karty / Tabulka), časová osa dne, nebo korektury čipování.
-  const [shiftView, setShiftView] = useState<"plan" | "line" | "fix" | "hours">("plan");
+  const [shiftView, setShiftView] = useState<"plan" | "line" | "fix" | "hours" | "excel">("plan");
   // Herní čas = skutečný čas (obnovuje se každých 5 s).
   const [nowMs, setNowMs] = useState<number | null>(null);
   useEffect(() => {
@@ -33628,8 +33980,9 @@ function Game() {
               ) : activePage === "Plán směn" ? (
                 <>
                   <ShiftViewBar view={shiftView} setView={setShiftView} openFixes={openFixes} />
-                  <div style={{ display: shiftView === "plan" || shiftView === "hours" ? "block" : "none" }}>
-                    <PlanPage only={shiftView === "hours" ? "hours" : undefined} onGoPlan={() => setShiftView("plan")} template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
+                  <div style={{ display: shiftView === "plan" || shiftView === "hours" || shiftView === "excel" ? "block" : "none" }}>
+                    <PlanPage only={shiftView === "hours" || shiftView === "excel" ? shiftView : undefined}
+                      xl={{ products, writeoffs, pal: palOf(ops), rules: leaveRules, trainings, results, setLeaves, onSick: (id, from, to) => setAbsence(id, "Nemoc", from, to), onLeavePlanned: notifyLeave }} onGoPlan={() => setShiftView("plan")} template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
                       employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att}
                       deputies={deputies} onDelegated={deputyPlanned}
                       onSpecialDay={(items) => {

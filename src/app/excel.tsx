@@ -1,0 +1,468 @@
+"use client";
+
+/* ======================================================================
+   EXCEL – Docházka → záložka „Excel“
+   1) XlGrid: tabulka směn, která se ovládá jako Excel (šipky, psaní do buňky, kopírování, vkládání, zpět)
+   2) parseCell: převod napsaného textu („6-14:30“, „R“, „D“, „N“) na směnu, dovolenou nebo nemoc
+   3) saveXlsx / makeWorkbook: opravdový soubor .xlsx s pěti listy – bez další knihovny, package.json se nemění
+   Pravidla (odpočinek 11 h, limity, dovolené) hlídá page.tsx, tenhle soubor o hře nic neví.
+   ====================================================================== */
+
+import { useEffect, useRef, useState } from "react";
+
+/* ---------- Co je v buňce napsané ---------- */
+export type XlParsed =
+  | { k: "clear" } | { k: "leave" } | { k: "sick" }
+  | { k: "time"; from: string; to: string }
+  | { k: "shift"; name: string }
+  | { k: "err"; t: string };
+
+const plain = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const two = (n: number) => String(n).padStart(2, "0");
+const XL_MAX_MIN = 12.5 * 60; // 12 h práce + pauza; delší čas je skoro vždy překlep
+
+export function parseCell(text: string, names: string[]): XlParsed {
+  const s = plain(text).replace(/\s+/g, " ");
+  if (!s || /^[-–—.]$/.test(s) || s === "volno") return { k: "clear" };
+  if (s === "d" || s.startsWith("dov")) return { k: "leave" };
+  if (s === "n" || s.startsWith("nem")) return { k: "sick" };
+  const m = s.match(/^(\d{1,2})(?:[:.]?(\d{2}))?(?: ?h)?(?: ?[-–—] ?| do | )(\d{1,2})(?:[:.]?(\d{2}))?(?: ?h)?$/);
+  if (m) {
+    const h1 = Number(m[1]), m1 = Number(m[2] ?? 0), h2 = Number(m[3]) === 24 ? 0 : Number(m[3]), m2 = Number(m[4] ?? 0);
+    if (h1 > 23 || h2 > 23 || m1 > 59 || m2 > 59) return { k: "err", t: `„${text.trim()}“ není platný čas` };
+    const len = (h2 * 60 + m2 - h1 * 60 - m1 + 1440) % 1440;
+    if (!len) return { k: "err", t: "začátek a konec jsou stejné" };
+    if (len > XL_MAX_MIN) return { k: "err", t: `${two(h1)}:${two(m1)}–${two(h2)}:${two(m2)} je ${String(Math.round(len / 6) / 10).replace(".", ",")} h, směna může mít nejvíc 12 h` };
+    return { k: "time", from: `${two(h1)}:${two(m1)}`, to: `${two(h2)}:${two(m2)}` };
+  }
+  const hits = /^[a-z]/.test(s) ? names.filter((n) => plain(n).startsWith(s)) : [];
+  if (hits.length === 1) return { k: "shift", name: hits[0] };
+  if (hits.length > 1) return { k: "err", t: `„${text.trim()}“ sedí na víc směn (${hits.join(", ")}), napiš víc písmen` };
+  return { k: "err", t: `„${text.trim()}“ neznám. Napiš čas (6-14:30), ${names.slice(0, 3).map((n) => n.charAt(0).toUpperCase()).join(", ") || "název směny"}, D nebo N` };
+}
+
+/* ---------- Tabulka ---------- */
+export type XlCell = { t: string[]; raw: string; cls: string; title: string; warn?: boolean; lock?: boolean };
+export type XlCol = { d: number; top: string; sub: string; we: boolean; today: boolean };
+export type XlRow = { id: string; name: string; sub: string; cls: string; cells: XlCell[]; sums: { t: string; bad?: boolean }[] };
+export type XlGroup = { t: string; rows: XlRow[] };
+export type XlOp = { id: string; d: number; text: string };
+export type XlFoot = { t: string; sub: string; cells: { t: string; bad: boolean; title: string }[] };
+
+export const XL_CSS = `
+.xl-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; border: 1px solid #d0d5dd; border-bottom: 0; background: #f9fafb; padding: 8px 10px; border-radius: 8px 8px 0 0; min-height: 52px; box-sizing: border-box; }
+.xl-who { font-size: 13px; font-weight: 700; color: #101828; min-width: 190px; }
+.xl-who small { display: block; font-weight: 500; color: #475467; font-size: 12px; }
+.xl-bar input { font: inherit; font-size: 16px; width: 150px; border: 1px solid #98a2b3; border-radius: 6px; padding: 5px 8px; background: #fff; color: #101828; }
+.xl-bar button { font: inherit; font-size: 13px; font-weight: 600; min-height: 34px; padding: 0 11px; border: 1px solid #d0d5dd; border-radius: 6px; background: #fff; color: #344054; cursor: pointer; }
+.xl-bar button:hover:not(:disabled) { background: #eef4ff; } .xl-bar button:disabled, .xl-bar input:disabled { opacity: .5; cursor: not-allowed; }
+.xl-wrap { overflow: auto; max-height: 72vh; border: 1px solid #d0d5dd; background: #fff; outline: none; }
+.xl-wrap:focus-visible { box-shadow: 0 0 0 2px #1d6f42; }
+.xl-t { border-collapse: separate; border-spacing: 0; font-size: 12px; color: #101828; font-variant-numeric: tabular-nums; width: max-content; min-width: 100%; user-select: none; -webkit-user-select: none; }
+.xl-t th, .xl-t td { border-right: 1px solid #e4e7ec; border-bottom: 1px solid #e4e7ec; padding: 0 6px; height: 34px; box-sizing: border-box; background: #fff; text-align: center; white-space: nowrap; }
+.xl-t thead th { position: sticky; top: 0; z-index: 3; background: #f2f4f7; color: #344054; font-weight: 700; font-size: 12px; }
+.xl-t thead th small { display: block; font-weight: 500; font-size: 11px; color: #475467; }
+.xl-t thead th.we { background: #e4e7ec; } .xl-t thead th.today { background: #1d6f42; color: #fff; } .xl-t thead th.today small { color: #fff; }
+.xl-t .xl-n { position: sticky; left: 0; z-index: 2; text-align: left; width: 172px; min-width: 172px; max-width: 172px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; border-right: 1px solid #98a2b3; }
+.xl-t thead .xl-n { z-index: 4; }
+.xl-n small { display: block; font-size: 11px; font-weight: 500; color: #475467; overflow: hidden; text-overflow: ellipsis; }
+.xl-t .xl-n.k-dpp { background: #f4f0ff; } .xl-t .xl-n.k-dpc { background: #e8f8f7; } .xl-t .xl-n.k-ext { background: #fff1e3; }
+.xl-t .xl-g td { height: 26px; text-align: left; background: #eaecf0; font-weight: 700; color: #344054; }
+.xl-t .xl-g td span { position: sticky; left: 6px; }
+.xl-c { cursor: cell; position: relative; min-width: 92px; } .xl-t.m .xl-c { min-width: 50px; padding: 0 3px; font-size: 11px; line-height: 1.2; }
+.xl-c.we { background: #f9fafb; }
+.xl-c.R { background: #fef0c7; color: #7a2e0e; } .xl-c.O { background: #dbeafe; color: #003e85; } .xl-c.X { background: #ede9fe; color: #4c1d95; } .xl-c.off { background: #fee4e2; color: #912018; font-weight: 700; }
+.xl-c.lock { cursor: default; } .xl-c.past { opacity: .72; }
+.xl-c.warn::after { content: ""; position: absolute; top: 0; right: 0; border: 5px solid; border-color: #b42318 #b42318 transparent transparent; }
+.xl-c.in { box-shadow: inset 0 0 0 100px rgba(29,111,66,.13); } .xl-c.at { box-shadow: inset 0 0 0 2px #1d6f42; }
+.xl-c input { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 92px; box-sizing: border-box; border: 2px solid #1d6f42; font: inherit; font-size: 13px; padding: 0 5px; background: #fff; color: #101828; outline: none; z-index: 2; }
+.xl-t .xl-s { font-weight: 700; background: #f9fafb; } .xl-t .xl-s.bad { color: #b42318; }
+.xl-t tfoot td { background: #f9fafb; color: #344054; } .xl-t tfoot td.bad { background: #fee4e2; color: #912018; font-weight: 700; }
+.xl-msg { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 3px; }
+.xl-msg .bad { color: #b42318; } .xl-msg .warn { color: #93370d; } .xl-msg .ok { color: #067647; }
+@media (max-width: 600px) { .xl-t .xl-n { width: 116px; min-width: 116px; max-width: 116px; } .xl-who { flex-basis: 100%; } }
+`;
+
+function EditBox({ start, label, onDone, onCancel }: { start: string; label: string; onDone: (text: string, move: "down" | "right" | "left" | null) => void; onCancel: () => void }) {
+  const [text, setText] = useState(start);
+  const done = useRef(false);
+  const end = (move: "down" | "right" | "left" | null) => { if (!done.current) { done.current = true; onDone(text, move); } };
+  return (
+    <input autoFocus aria-label={label} value={text} autoComplete="off" onChange={(e) => setText(e.target.value)}
+      onMouseDown={(e) => e.stopPropagation()} onCopy={(e) => e.stopPropagation()} onPaste={(e) => e.stopPropagation()}
+      onBlur={() => end(null)}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); end("down"); }
+        else if (e.key === "Tab") { e.preventDefault(); end(e.shiftKey ? "left" : "right"); }
+        else if (e.key === "Escape") { done.current = true; onCancel(); }
+      }} />
+  );
+}
+
+export function XlGrid({ cols, groups, foot, sumHeads, month, quick, onApply, onUndo, canUndo, msgs }: {
+  cols: XlCol[]; groups: XlGroup[]; foot: XlFoot[]; sumHeads: string[]; month: boolean;
+  quick: { t: string; v: string; title: string }[];
+  onApply: (ops: XlOp[]) => void; onUndo: () => void; canUndo: boolean;
+  msgs: { k: "ok" | "warn" | "bad"; t: string }[];
+}) {
+  const rows = groups.flatMap((g) => g.rows);
+  const box = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState<{ id: string; c: number } | null>(null); // aktivní buňka
+  const [to, setTo] = useState<{ id: string; c: number } | null>(null); // druhý roh výběru
+  const [edit, setEdit] = useState<string | null>(null); // null = needituje se, jinak počáteční text
+  const drag = useRef(false);
+  const [bar, setBar] = useState<string | null>(null);
+  useEffect(() => { const up = () => { drag.current = false; }; window.addEventListener("mouseup", up); return () => window.removeEventListener("mouseup", up); }, []);
+
+  // Měsíc se otevře rovnou u dneška, ne na začátku.
+  useEffect(() => {
+    const w = box.current, th = w?.querySelector<HTMLElement>("th.today");
+    if (w && th) w.scrollLeft = Math.max(0, th.offsetLeft - 172 - th.offsetWidth * 2);
+  }, []);
+
+  const ri = (id: string) => rows.findIndex((r) => r.id === id);
+  const aR = at ? ri(at.id) : -1;
+  const cur = at && aR >= 0 && at.c < cols.length ? { r: aR, c: at.c } : null;
+  const tR = to ? ri(to.id) : -1;
+  const far = cur && to && tR >= 0 && to.c < cols.length ? { r: tR, c: to.c } : cur;
+  const rng = cur && far ? { r0: Math.min(cur.r, far.r), r1: Math.max(cur.r, far.r), c0: Math.min(cur.c, far.c), c1: Math.max(cur.c, far.c) } : null;
+  const cell = cur ? rows[cur.r].cells[cur.c] : null;
+  const count = rng ? (rng.r1 - rng.r0 + 1) * (rng.c1 - rng.c0 + 1) : 0;
+
+  const focus = () => box.current?.focus({ preventScroll: true });
+  const show = (r: number, c: number) => requestAnimationFrame(() => box.current?.querySelector(`[data-k="${r}-${c}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  const go = (r: number, c: number, extend = false) => {
+    const R = Math.max(0, Math.min(rows.length - 1, r)), C = Math.max(0, Math.min(cols.length - 1, c));
+    if (!rows[R]) return;
+    if (extend) setTo({ id: rows[R].id, c: C }); else { setAt({ id: rows[R].id, c: C }); setTo(null); }
+    setBar(null);
+    show(R, C);
+  };
+  const each = (fn: (row: XlRow, c: number, r: number) => void) => { if (rng) for (let r = rng.r0; r <= rng.r1; r++) for (let c = rng.c0; c <= rng.c1; c++) fn(rows[r], c, r); };
+  const fill = (text: string) => { const ops: XlOp[] = []; each((row, c) => ops.push({ id: row.id, d: cols[c].d, text })); if (ops.length) onApply(ops); };
+  const startEdit = (text: string) => { if (cell && !cell.lock) { setTo(null); setEdit(text); } };
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if (edit !== null) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); if (canUndo) onUndo(); return; }
+    if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); if (rows.length) { setAt({ id: rows[0].id, c: 0 }); setTo({ id: rows[rows.length - 1].id, c: cols.length - 1 }); } return; }
+    const step: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    if (step[e.key]) {
+      e.preventDefault();
+      const from = e.shiftKey ? far : cur;
+      if (!from) go(0, 0); else go(from.r + step[e.key][0], from.c + step[e.key][1], e.shiftKey);
+      return;
+    }
+    if (!cur || mod || e.altKey) return;
+    if (e.key === "Enter") { e.preventDefault(); go(cur.r + (e.shiftKey ? -1 : 1), cur.c); }
+    else if (e.key === "Home") { e.preventDefault(); go(cur.r, 0); }
+    else if (e.key === "End") { e.preventDefault(); go(cur.r, cols.length - 1); }
+    else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); fill(""); }
+    else if (e.key === "F2") { e.preventDefault(); startEdit(cell?.raw ?? ""); }
+    else if (e.key.length === 1 && e.key !== " ") { e.preventDefault(); startEdit(e.key); }
+  };
+  const onCopy = (e: React.ClipboardEvent) => {
+    if (!rng || edit !== null) return;
+    e.preventDefault();
+    const lines: string[] = [];
+    for (let r = rng.r0; r <= rng.r1; r++) lines.push(rows[r].cells.slice(rng.c0, rng.c1 + 1).map((x) => x.raw).join("\t"));
+    e.clipboardData.setData("text/plain", lines.join("\n"));
+  };
+  const onPaste = (e: React.ClipboardEvent) => {
+    if (!rng || edit !== null) return;
+    e.preventDefault();
+    const text = e.clipboardData.getData("text/plain").replace(/\r/g, "").replace(/\n$/, "");
+    const mx = text.split("\n").map((l) => l.split("\t"));
+    if (mx.length === 1 && mx[0].length === 1) return fill(mx[0][0]);
+    const ops: XlOp[] = [];
+    mx.forEach((line, i) => line.forEach((v, j) => {
+      const row = rows[rng.r0 + i], col = cols[rng.c0 + j];
+      if (row && col) ops.push({ id: row.id, d: col.d, text: v });
+    }));
+    setAt({ id: rows[rng.r0].id, c: rng.c0 });
+    setTo({ id: rows[Math.min(rows.length - 1, rng.r0 + mx.length - 1)].id, c: Math.min(cols.length - 1, rng.c0 + Math.max(...mx.map((l) => l.length)) - 1) });
+    if (ops.length) onApply(ops);
+  };
+  const sendBar = () => { if (bar !== null) { fill(bar); setBar(null); } };
+
+  let r = -1;
+  return (
+    <div>
+      <style>{XL_CSS}</style>
+      <div className="xl-bar">
+        <span className="xl-who">{cur ? <>{count > 1 ? `Vybráno ${count} buněk` : rows[cur.r].name}<small>{count > 1 ? "hodnota se zapíše do všech" : cell?.title || `${cols[cur.c].top} ${cols[cur.c].sub}`}</small></> : <>Klikni do buňky<small>a piš jako v Excelu</small></>}</span>
+        <input aria-label="Obsah vybrané buňky" placeholder="6:00-14:30" disabled={!cur || (count === 1 && !!cell?.lock)} value={bar ?? (count > 1 ? "" : cell?.raw ?? "")}
+          onChange={(e) => setBar(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { sendBar(); focus(); } else if (e.key === "Escape") { setBar(null); focus(); } }} />
+        <button disabled={bar === null} onClick={sendBar}>Zapsat</button>
+        {quick.map((q) => <button key={q.t} title={q.title} disabled={!cur || (count === 1 && !!cell?.lock)} onClick={() => { fill(q.v); focus(); }}>{q.t}</button>)}
+        <button disabled={!canUndo} title="Ctrl+Z" onClick={() => { onUndo(); focus(); }}>↶ Zpět</button>
+      </div>
+      <div ref={box} className="xl-wrap" tabIndex={0} role="grid" aria-label="Tabulka směn" onKeyDown={onKey} onCopy={onCopy} onPaste={onPaste}>
+        <table className={`xl-t ${month ? "m" : ""}`}>
+          <thead><tr>
+            <th className="xl-n">Zaměstnanec</th>
+            {cols.map((c) => <th key={c.d} className={c.today ? "today" : c.we ? "we" : ""}>{c.top}<small>{c.sub}</small></th>)}
+            {sumHeads.map((h) => <th key={h}>{h}</th>)}
+          </tr></thead>
+          {groups.map((g) => (
+            <tbody key={g.t}>
+              <tr className="xl-g"><td colSpan={cols.length + 1 + sumHeads.length}><span>{g.t}</span></td></tr>
+              {g.rows.map((row) => {
+                r++;
+                const R = r;
+                return (
+                  <tr key={row.id}>
+                    <td className={`xl-n ${row.cls}`} title={`${row.name} · ${row.sub}`}>{row.name}<small>{row.sub}</small></td>
+                    {row.cells.map((x, c) => {
+                      const on = !!cur && cur.r === R && cur.c === c;
+                      const inside = !!rng && count > 1 && R >= rng.r0 && R <= rng.r1 && c >= rng.c0 && c <= rng.c1;
+                      return (
+                        <td key={cols[c].d} data-k={`${R}-${c}`} title={x.title} aria-selected={on || inside}
+                          className={`xl-c ${x.cls} ${cols[c].we ? "we" : ""} ${x.lock ? "lock" : ""} ${x.warn ? "warn" : ""} ${on ? "at" : inside ? "in" : ""}`}
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.preventDefault();
+                            if (on && !e.shiftKey && count === 1 && !x.lock && edit === null && window.matchMedia("(pointer: coarse)").matches) return startEdit(x.raw); // mobil: druhé ťuknutí = psaní
+                            if (document.activeElement instanceof HTMLElement && document.activeElement !== box.current) document.activeElement.blur();
+                            focus();
+                            drag.current = true;
+                            go(R, c, e.shiftKey && !!cur);
+                          }}
+                          onMouseEnter={() => { if (drag.current && cur) setTo({ id: row.id, c }); }}
+                          onDoubleClick={() => startEdit(x.raw)}>
+                          {on && edit !== null
+                            ? <EditBox start={edit} label={`${row.name}, ${cols[c].top} ${cols[c].sub}`} onCancel={() => { setEdit(null); focus(); }}
+                                onDone={(text, move) => {
+                                  setEdit(null);
+                                  if (text.trim() !== x.raw) onApply([{ id: row.id, d: cols[c].d, text }]);
+                                  if (move) { focus(); go(R + (move === "down" ? 1 : 0), c + (move === "right" ? 1 : move === "left" ? -1 : 0)); }
+                                }} />
+                            : x.t.map((l, i) => <div key={i}>{l}</div>)}
+                        </td>
+                      );
+                    })}
+                    {row.sums.map((s, i) => <td key={i} className={`xl-s ${s.bad ? "bad" : ""}`}>{s.t}</td>)}
+                  </tr>
+                );
+              })}
+            </tbody>
+          ))}
+          <tfoot>
+            {foot.map((f) => (
+              <tr key={f.t}>
+                <td className="xl-n">{f.t}<small>{f.sub}</small></td>
+                {f.cells.map((x, i) => <td key={i} className={x.bad ? "bad" : ""} title={x.title}>{x.t}</td>)}
+                {sumHeads.map((h) => <td key={h} />)}
+              </tr>
+            ))}
+          </tfoot>
+        </table>
+      </div>
+      <ul className="xl-msg" aria-live="polite">{msgs.map((m, i) => <li key={i} className={m.k}>{m.k === "bad" ? "✕" : m.k === "warn" ? "!" : "✓"} {m.t}</li>)}</ul>
+    </div>
+  );
+}
+
+/* ======================================================================
+   Soubor .xlsx (ZIP s XML) – malý vlastní zápis
+   ====================================================================== */
+type XStyle = { b?: boolean; bg?: string; fg?: string; al?: "center" | "left" | "right"; nf?: string; wrap?: boolean; sz?: number; line?: boolean };
+type XVal = string | number | null | undefined;
+type XCell = XVal | { v?: XVal; f?: string; s?: XStyle }; // f = vzorec, v = jeho spočítaná hodnota
+export type XSheet = { name: string; cols: number[]; rows: XCell[][]; freeze?: [number, number]; filter?: string; merges?: string[]; heights?: Record<number, number>; titleRow?: number };
+
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = (b: Uint8Array) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function zip(files: [string, string][]): Uint8Array<ArrayBuffer> {
+  const enc = new TextEncoder();
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1), date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const parts: Uint8Array[] = [], dir: Uint8Array[] = [];
+  let off = 0;
+  files.forEach(([name, text]) => {
+    const n = enc.encode(name), data = enc.encode(text), crc = crc32(data);
+    const common = (v: DataView, o: number) => { v.setUint16(o, 20, true); v.setUint16(o + 2, 0x0800, true); v.setUint16(o + 4, 0, true); v.setUint16(o + 6, time, true); v.setUint16(o + 8, date, true); v.setUint32(o + 10, crc, true); v.setUint32(o + 14, data.length, true); v.setUint32(o + 18, data.length, true); v.setUint16(o + 22, n.length, true); };
+    const h = new Uint8Array(30 + n.length), hv = new DataView(h.buffer);
+    hv.setUint32(0, 0x04034b50, true); common(hv, 4); h.set(n, 30);
+    const c = new Uint8Array(46 + n.length), cv = new DataView(c.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); common(cv, 6); cv.setUint32(42, off, true); c.set(n, 46);
+    parts.push(h, data); dir.push(c); off += h.length + data.length;
+  });
+  const size = dir.reduce((s, x) => s + x.length, 0);
+  const end = new Uint8Array(22), ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true); ev.setUint32(12, size, true); ev.setUint32(16, off, true);
+  const out = new Uint8Array(off + size + 22);
+  let p = 0;
+  [...parts, ...dir, end].forEach((x) => { out.set(x, p); p += x.length; });
+  return out;
+}
+const esc = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+export const colName = (i: number): string => (i >= 26 ? colName(Math.floor(i / 26) - 1) : "") + String.fromCharCode(65 + (i % 26));
+
+export function buildXlsx(sheets: XSheet[]): Uint8Array<ArrayBuffer> {
+  const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", PK = "http://schemas.openxmlformats.org/package/2006";
+  const fonts = ['<font><sz val="10"/><color rgb="FF101828"/><name val="Calibri"/><family val="2"/></font>'];
+  const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'];
+  const nfs: string[] = [];
+  const xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
+  const seen = new Map<string, number>();
+  const idx = (list: string[], x: string) => { const i = list.indexOf(x); return i >= 0 ? i : list.push(x) - 1; };
+  const styleId = (s?: XStyle) => {
+    if (!s) return 0;
+    const key = JSON.stringify(s);
+    const hit = seen.get(key);
+    if (hit !== undefined) return hit;
+    const f = idx(fonts, `<font>${s.b ? "<b/>" : ""}<sz val="${s.sz ?? 10}"/><color rgb="FF${s.fg ?? "101828"}"/><name val="Calibri"/><family val="2"/></font>`);
+    const l = s.bg ? idx(fills, `<fill><patternFill patternType="solid"><fgColor rgb="FF${s.bg}"/><bgColor indexed="64"/></patternFill></fill>`) : 0;
+    const n = s.nf ? 164 + idx(nfs, s.nf) : 0;
+    const id = xfs.push(`<xf numFmtId="${n}" fontId="${f}" fillId="${l}" borderId="${s.line ? 1 : 0}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"${s.al ? ` horizontal="${s.al}"` : ""}${s.wrap ? ' wrapText="1"' : ""}/></xf>`) - 1;
+    seen.set(key, id);
+    return id;
+  };
+  const xml = sheets.map((sh, si) => {
+    const data = sh.rows.map((row, r) => {
+      const cells = row.map((c, i) => {
+        const o = c !== null && typeof c === "object" ? c : { v: c };
+        const ref = `${colName(i)}${r + 1}`, st = styleId(o.s), at = `r="${ref}"${st ? ` s="${st}"` : ""}`;
+        if (o.f) return `<c ${at}${typeof o.v === "string" ? ' t="str"' : ""}><f>${esc(o.f)}</f>${o.v != null ? `<v>${typeof o.v === "string" ? esc(o.v) : o.v}</v>` : ""}</c>`;
+        if (o.v == null || o.v === "") return st ? `<c ${at}/>` : "";
+        if (typeof o.v === "number") return Number.isFinite(o.v) ? `<c ${at}><v>${o.v}</v></c>` : "";
+        return `<c ${at} t="inlineStr"><is><t xml:space="preserve">${esc(o.v)}</t></is></c>`;
+      }).join("");
+      const h = sh.heights?.[r];
+      return `<row r="${r + 1}"${h ? ` ht="${h}" customHeight="1"` : ""}>${cells}</row>`;
+    }).join("");
+    const [fr, fc] = sh.freeze ?? [0, 0];
+    const pane = fr || fc ? `<pane${fc ? ` xSplit="${fc}"` : ""}${fr ? ` ySplit="${fr}"` : ""} topLeftCell="${colName(fc)}${fr + 1}" activePane="${fr && fc ? "bottomRight" : fr ? "bottomLeft" : "topRight"}" state="frozen"/>` : "";
+    return `${HEAD}<worksheet xmlns="${NS}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView showGridLines="0"${si === 0 ? ' tabSelected="1"' : ""} workbookViewId="0">${pane}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/>`
+      + `<cols>${sh.cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${data}</sheetData>`
+      + (sh.filter ? `<autoFilter ref="${sh.filter}"/>` : "")
+      + (sh.merges?.length ? `<mergeCells count="${sh.merges.length}">${sh.merges.map((x) => `<mergeCell ref="${x}"/>`).join("")}</mergeCells>` : "")
+      + `<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+  });
+  const side = (n: string) => `<${n} style="thin"><color rgb="FFD0D5DD"/></${n}>`;
+  const styles = `${HEAD}<styleSheet xmlns="${NS}">${nfs.length ? `<numFmts count="${nfs.length}">${nfs.map((n, i) => `<numFmt numFmtId="${164 + i}" formatCode="${esc(n)}"/>`).join("")}</numFmts>` : ""}`
+    + `<fonts count="${fonts.length}">${fonts.join("")}</fonts><fills count="${fills.length}">${fills.join("")}</fills>`
+    + `<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${["left", "right", "top", "bottom"].map(side).join("")}<diagonal/></border></borders>`
+    + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const q = (n: string) => `'${n.replace(/'/g, "''")}'`;
+  const abs = (ref: string) => ref.replace(/([A-Z]+)(\d+)/g, "$$$1$$$2");
+  const names = sheets.flatMap((s, i) => [
+    ...(s.filter ? [`<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">${esc(q(s.name))}!${abs(s.filter)}</definedName>`] : []),
+    ...(s.titleRow ? [`<definedName name="_xlnm.Print_Titles" localSheetId="${i}">${esc(q(s.name))}!$${s.titleRow}:$${s.titleRow}</definedName>`] : []),
+  ]);
+  return zip([
+    ["[Content_Types].xml", `${HEAD}<Types xmlns="${PK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`],
+    ["_rels/.rels", `${HEAD}<Relationships xmlns="${PK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `${HEAD}<workbook xmlns="${NS}" xmlns:r="${REL}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${sheets.map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets>${names.length ? `<definedNames>${names.join("")}</definedNames>` : ""}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `${HEAD}<Relationships xmlns="${PK}/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/styles.xml", styles],
+    ...xml.map((x, i): [string, string] => [`xl/worksheets/sheet${i + 1}.xml`, x]),
+  ]);
+}
+
+export function saveXlsx(name: string, sheets: XSheet[]) {
+  const url = URL.createObjectURL(new Blob([buildXlsx(sheets)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/* ---------- Obsah sešitu ---------- */
+export type XlBook = {
+  store: string; label: string; made: string;
+  days: { wd: string; date: string; we: boolean }[];
+  groups: { t: string; rows: { name: string; sub: string; contract: string; cells: { t: string; cls: string; h: number }[]; target: number | null; limit: string; left: number | null; we: number }[] }[];
+  foot: XlFoot[];
+  balance: { name: string; contract: string; ent: number; used: number; planned: number; pending: number; left: number }[];
+  terms: { name: string; kind: string; from: Date | string; to: Date | string; note: string; state: string }[];
+  staff: { name: string; contract: string; hours: number | null; role: string; position: string; focus: string; perf: number; skills: (number | null)[]; done: number; total: number; todo: string; since: Date | string; until: Date | string }[];
+  skillNames: string[];
+  goods: { name: string; cat: string; price: number; disc: number; shelf: number; max: number; wh: number; apt: number; way: number; exp: Date | string; state: string; bad: boolean; sold7: number; wo30: number; woVal: number }[];
+};
+const HEADS: XStyle = { b: true, bg: "1D6F42", fg: "FFFFFF", al: "center", line: true, wrap: true };
+const HEADL: XStyle = { ...HEADS, al: "left" };
+const T: XStyle = { line: true }, C: XStyle = { line: true, al: "center" }, B: XStyle = { line: true, b: true };
+const H1: XStyle = { line: true, al: "center" };
+const DATE: XStyle = { line: true, al: "center", nf: "d.m.yyyy" };
+const KC: XStyle = { line: true, nf: '#,##0.00 "Kč"' };
+const GROUP: XStyle = { b: true, bg: "EAECF0", line: true };
+const CELL: Record<string, XStyle> = { R: { bg: "FEF0C7", fg: "7A2E0E" }, O: { bg: "DBEAFE", fg: "003E85" }, X: { bg: "EDE9FE", fg: "4C1D95" }, off: { bg: "FEE4E2", fg: "912018", b: true } };
+const NAME_BG: Record<string, string> = { DPP: "F4F0FF", "DPČ": "E8F8F7" };
+// Datum jako číslo Excelu (dny od 30. 12. 1899), ať jde řadit a filtrovat.
+const xDate = (d: Date | string): XCell => (d instanceof Date ? { v: Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899, 11, 30)) / 86400000), s: DATE } : { v: d, s: C });
+
+export function makeWorkbook(b: XlBook): XSheet[] {
+  const top = (t: string, when = `${b.label} · staženo ${b.made}`): XCell[][] => [[{ v: t, s: { b: true, sz: 15 } }], [{ v: `Prodejna ${b.store} · ${when}`, s: { fg: "475467" } }]];
+  const n = b.days.length;
+  const first = colName(2), last = colName(1 + n), sum = colName(2 + n), tgt = colName(3 + n);
+  const wide = n > 7;
+
+  // Směny a Hodiny lidí mají stejné řádky, takže se součet v prvním listu odkazuje na druhý.
+  const plan = top("Směny"), hours = top("Hodiny lidí");
+  plan.push([{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...b.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })), { v: "Hodin", s: HEADS }]);
+  hours.push([{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...b.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })),
+    ...["Celkem hodin", "Úvazek za období", "Rozdíl", "Směn", "Z toho víkend", "Limit brigádníka", "Do limitu zbývá"].map((v) => ({ v, s: HEADS }))]);
+  const groupRow = (t: string, k: number): XCell[] => [{ v: t, s: GROUP }, ...Array.from({ length: k }, () => ({ s: GROUP }))];
+  const r1 = (x: number) => Math.round(x * 100) / 100;
+  let firstData = 0;
+  b.groups.forEach((g) => {
+    plan.push(groupRow(g.t, n + 2));
+    hours.push(groupRow(g.t, n + 8));
+    g.rows.forEach((x) => {
+      const r = plan.length + 1, total = r1(x.cells.reduce((s, c) => s + c.h, 0));
+      if (!firstData) firstData = r;
+      const name: XStyle = { ...B, ...(NAME_BG[x.contract] ? { bg: NAME_BG[x.contract] } : {}) };
+      plan.push([{ v: x.name, s: name }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: { ...C, wrap: true, ...(CELL[c.cls] ?? {}) } })), { f: `'Hodiny lidí'!${sum}${r}`, v: total, s: { ...H1, b: true } }]);
+      hours.push([{ v: x.name, s: name }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.h ? r1(c.h) : null, s: { ...H1, ...(c.h ? CELL[c.cls] ?? {} : {}) } })),
+        { f: `SUM(${first}${r}:${last}${r})`, v: total, s: { ...H1, b: true } },
+        { v: x.target, s: H1 },
+        x.target != null ? { f: `${sum}${r}-${tgt}${r}`, v: r1(total - x.target), s: { ...H1, nf: "+General;[Red]-General;0" } } : { s: C },
+        { f: `COUNTIF(${first}${r}:${last}${r},">0")`, v: x.cells.filter((c) => c.h > 0).length, s: C },
+        { v: x.we, s: C }, { v: x.limit, s: C }, { v: x.left, s: { ...H1, ...(x.left != null && x.left < 0 ? { fg: "B42318", b: true } : {}) } }]);
+    });
+  });
+  if (firstData) {
+    const r = hours.length + 1, all = b.groups.flatMap((g) => g.rows), end = hours.length;
+    hours.push([{ v: "Celkem", s: GROUP }, { s: GROUP }, ...b.days.map((_, i) => ({ f: `SUM(${colName(2 + i)}${firstData}:${colName(2 + i)}${end})`, v: r1(all.reduce((s, x) => s + x.cells[i].h, 0)), s: { ...GROUP, al: "center" as const } })),
+      { f: `SUM(${first}${r}:${last}${r})`, v: r1(all.reduce((s, x) => s + x.cells.reduce((k, c) => k + c.h, 0), 0)), s: { ...GROUP, al: "center" } }, ...Array.from({ length: 6 }, () => ({ s: GROUP }))]);
+  }
+  plan.push([]);
+  plan.push(groupRow("Kolik lidí je na směně (v závorce kolik chybí)", n + 2));
+  b.foot.forEach((f) => plan.push([{ v: f.t, s: B }, { v: f.sub, s: C }, ...f.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }]));
+  plan.push([], [{ v: "R/O v minulých dnech = odpracovaná směna podle docházky · D = dovolená · N = nemoc · V = výpomoc jinde · Š = školení na LC", s: { fg: "475467" } }]);
+
+  const away = top("Dovolené a nemoci", `stav k ${b.made}`);
+  away.push([{ v: "Zaměstnanec", s: HEADL }, ...["Smlouva", "Nárok (dny)", "Vyčerpáno", "Naplánováno", "Čeká na schválení", "Zbývá"].map((v) => ({ v, s: HEADS }))]);
+  b.balance.forEach((x) => { const r = away.length + 1; away.push([{ v: x.name, s: B }, { v: x.contract, s: C }, { v: x.ent, s: C }, { v: x.used, s: C }, { v: x.planned, s: C }, { v: x.pending, s: C }, { f: `C${r}-D${r}-E${r}`, v: x.left, s: { ...C, b: true, ...(x.left < 0 ? { fg: "B42318" } : {}) } }]); });
+  away.push([], [{ v: "Zaměstnanec", s: HEADL }, ...["Druh", "Od", "Do", "Stav"].map((v) => ({ v, s: HEADS })), { v: "Poznámka", s: HEADL }, { s: HEADL }]);
+  const awayMerge = [`F${away.length}:G${away.length}`];
+  b.terms.forEach((x) => { away.push([{ v: x.name, s: B }, { v: x.kind, s: C }, xDate(x.from), xDate(x.to), { v: x.state, s: C }, { v: x.note, s: { ...T, wrap: true } }, { s: T }]); awayMerge.push(`F${away.length}:G${away.length}`); });
+  if (!b.terms.length) away.push([{ v: "Nic zapsaného.", s: { fg: "475467" } }]);
+
+  const staff = top("Zaměstnanci", `stav k ${b.made}`);
+  staff.push([{ v: "Jméno", s: HEADL }, ...["Smlouva", "Úvazek h/týden", "Funkce", "Hlavní pozice", "Zaměření", "Výkon %", ...b.skillNames.map((s) => `${s} (0–5)`), "Školení hotovo", "Školení celkem"].map((v) => ({ v, s: HEADS })), { v: "Chybí školení", s: HEADL }, { v: "Nástup", s: HEADS }, { v: "Končí", s: HEADS }]);
+  b.staff.forEach((x) => staff.push([{ v: x.name, s: B }, { v: x.contract, s: C }, { v: x.hours, s: C }, { v: x.role, s: C }, { v: x.position, s: C }, { v: x.focus, s: C }, { v: x.perf, s: C },
+    ...x.skills.map((v) => ({ v, s: C })), { v: x.done, s: C }, { v: x.total, s: C }, { v: x.todo, s: { ...T, wrap: true } }, xDate(x.since), xDate(x.until)]));
+  const staffW = 12 + b.skillNames.length;
+
+  const goods = top("Zboží", `stav k ${b.made}`);
+  goods.push([{ v: "Zboží", s: HEADL }, { v: "Kategorie", s: HEADL }, ...["Cena", "Sleva %", "Na krámě ks", "Kapacita regálu", "Sklad ks", "Z toho aptzas ks", "Celkem ks", "Na cestě ks", "Trvanlivost do", "Stav", "Prodáno za 7 dní ks", "Odpisy za 30 dní ks", "Odpisy za 30 dní"].map((v) => ({ v, s: HEADS }))]);
+  b.goods.forEach((x) => { const r = goods.length + 1; goods.push([{ v: x.name, s: B }, { v: x.cat, s: T }, { v: x.price, s: KC }, { v: x.disc || null, s: C }, { v: x.shelf, s: C }, { v: x.max, s: C }, { v: x.wh, s: C }, { v: x.apt || null, s: C },
+    { f: `E${r}+G${r}`, v: x.shelf + x.wh, s: { ...C, b: true } }, { v: x.way || null, s: C }, xDate(x.exp), { v: x.state, s: x.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C }, { v: x.sold7, s: C }, { v: x.wo30 || null, s: C }, { v: x.woVal || null, s: KC }]); });
+
+  return [
+    { name: "Směny", cols: [25, 14, ...b.days.map(() => (wide ? 7 : 14)), 9], rows: plan, freeze: [3, 1], titleRow: 3, heights: { 2: 32, ...(wide ? Object.fromEntries(plan.flatMap((r, i) => (i > 2 && r.length > n && r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("\n")) ? [[i, 28]] : []))) : {}) } },
+    { name: "Hodiny lidí", cols: [25, 14, ...b.days.map(() => (wide ? 6 : 8)), 10, 12, 9, 7, 10, 26, 11], rows: hours, freeze: [3, 1], titleRow: 3, heights: { 2: 32 } },
+    { name: "Dovolené a nemoci", cols: [25, 14, 12, 12, 16, 18, 14], rows: away, freeze: [3, 1], merges: awayMerge, heights: { 2: 32 } },
+    { name: "Zaměstnanci", cols: [25, 10, 10, 20, 24, 18, 9, ...b.skillNames.map(() => 12), 9, 9, 42, 12, 12], rows: staff, freeze: [3, 1], titleRow: 3, filter: `A3:${colName(staffW - 1)}${Math.max(3, staff.length)}`, heights: { 2: 46 } },
+    { name: "Zboží", cols: [34, 20, 11, 8, 10, 10, 9, 10, 9, 9, 13, 14, 12, 12, 13], rows: goods, freeze: [3, 1], titleRow: 3, filter: `A3:O${Math.max(3, goods.length)}`, heights: { 2: 32 } },
+  ];
+}
