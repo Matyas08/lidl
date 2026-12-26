@@ -2,8 +2,6 @@
 // Data sem ukládá hra (Docházka → Excel → Propojit s Excelem). Odkaz jen čte, měnit přes něj nejde nic.
 import { createClient } from "@supabase/supabase-js";
 
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 const text = (body: string, status: number, type = "text/plain") =>
   new Response(body, { status, headers: { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
