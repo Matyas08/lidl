@@ -81,7 +81,7 @@ export const XL_CSS = `
 .xl-msg { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 3px; }
 .xl-msg .bad { color: #b42318; } .xl-msg .warn { color: #93370d; } .xl-msg .ok { color: #067647; }
 .xl-link { border: 1px solid #a6d5b9; background: #f3fbf6; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; display: grid; gap: 10px; font-size: 13px; line-height: 1.5; color: #344054; }
-.xl-link p { margin: 0; max-width: 820px; } .xl-link p.ok { color: #067647; font-weight: 700; } .xl-link p.bad { color: #b42318; font-weight: 700; } .xl-link p.wait { font-weight: 700; }
+.xl-link p { margin: 0; max-width: 820px; } .xl-link p.ok { color: #067647; font-weight: 700; } .xl-link p.bad { color: #b42318; font-weight: 700; } .xl-link p.wait { font-weight: 700; } .xl-link p.warn { color: #93370d; font-weight: 700; }
 .xl-link ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; } .xl-link li { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; } .xl-link li span { flex: 0 1 380px; min-width: 200px; } .xl-link small { color: #475467; font-size: 12px; }
 .xl-link button { font: inherit; font-weight: 600; min-height: 34px; padding: 0 12px; margin-right: 8px; border: 1px solid #d0d5dd; border-radius: 6px; background: #fff; color: #344054; cursor: pointer; } .xl-link li button { margin: 0; min-width: 142px; } .xl-link button.go { background: #1d6f42; border-color: #1d6f42; color: #fff; }
 @media (max-width: 600px) { .xl-t .xl-n { width: 116px; min-width: 116px; max-width: 116px; } .xl-who { flex-basis: 100%; } }
@@ -281,6 +281,7 @@ export const XL_LISTS = [
   { k: "zbozi", t: "Zboží", hint: "krám, aptzas, trvanlivost, odpisy" },
 ] as const;
 // Názvy sloupců (první řádek) se nesmějí měnit podle dne: Excel si je při prvním napojení zapamatuje.
+export type XlFeed = { lists: XlLists; file: XlFile };
 export type XlLists = Record<(typeof XL_LISTS)[number]["k"], string[][]>;
 export type XlLink = {
   db: boolean; on: boolean; token: string; state: { k: "wait" | "ok" | "bad"; t: string };
@@ -288,17 +289,58 @@ export type XlLink = {
 };
 
 // Předá tabulky hře hned po vykreslení (skrytá kopie záložky Excel, kterou hra na chvilku otevře).
-export function XlFeedOut({ make, onLists }: { make: () => XlLists; onLists: (l: XlLists | null) => void }) {
+export function XlFeedOut({ make, onLists }: { make: () => XlFeed; onLists: (l: XlFeed | null) => void }) {
   const sent = useRef(false);
   useEffect(() => {
     if (sent.current) return;
     sent.current = true;
-    let lists: XlLists | null = null;
+    let lists: XlFeed | null = null;
     try { lists = make(); } catch (e) { console.warn("Excel: tabulky se nepovedlo spočítat", e); } // chyba v tabulkách nesmí shodit hru
     onLists(lists);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return null;
+}
+
+// Jednou po vykreslení spustí práci (zápis změn načtených ze souboru).
+export function XlRunOnce({ run }: { run: () => void }) {
+  const done = useRef(false);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!done.current) { done.current = true; run(); } }, []);
+  return null;
+}
+
+export function XlFilePanel({ f }: { f: XlFileUi }) {
+  const pick = useRef<HTMLInputElement>(null);
+  return (
+    <div className="xl-link">
+      <p><b>Soubor v počítači – opravuješ v Excelu, hra si to načte</b></p>
+      {f.can ? (
+        <>
+          {f.on && <p className={f.state.k} aria-live="polite">{f.state.t} <small>({f.name})</small></p>}
+          {!f.on && f.state.k === "bad" && <p className="bad">{f.state.t}</p>}
+          {f.ask && <p className="warn">Chrome chce po novém otevření hry znovu povolit přístup k souboru {f.name}. Vyber „Povolit při každé návštěvě“, ať se příště neptá.</p>}
+          {!f.on && !f.ask && <p>Založíš soubor (třeba na Ploše), otevřeš ho v Excelu, přepíšeš směny a dáš Ctrl+S. Hra musí být přitom otevřená v prohlížeči, změny si načte sama.</p>}
+          <div>
+            {f.ask && <button className="go" onClick={f.onResume}>Obnovit propojení</button>}
+            {!f.on && !f.ask && <button className="go" onClick={f.onCreate}>Založit propojený soubor</button>}
+            {(f.on || f.ask) && <button onClick={f.onStop}>Vypnout</button>}
+          </div>
+        </>
+      ) : (
+        <>
+          <p>Automaticky to umí Chrome nebo Edge na počítači. Tady soubor stáhni, uprav, ulož a nahraj zpátky. Načtou se jen buňky, které jsi změnil.</p>
+          <div>
+            <button className="go" onClick={f.onDownload}>Stáhnout k úpravám</button>
+            <button onClick={() => pick.current?.click()}>Nahrát upravený</button>
+            <input ref={pick} type="file" accept=".xlsx" hidden aria-label="Upravený soubor Excelu" onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) f.onUpload(x); }} />
+          </div>
+        </>
+      )}
+      {f.msgs.length > 0 && <ul className="xl-msg" aria-live="polite" style={{ gap: 3 }}>{f.msgs.map((m, i) => <li key={i} className={m.k} style={{ display: "block" }}>{m.k === "bad" ? "✕" : m.k === "warn" ? "!" : "✓"} {m.t}</li>)}</ul>}
+      {f.onUndo && <div><button onClick={f.onUndo}>↶ Vrátit poslední změny z Excelu</button></div>}
+    </div>
+  );
 }
 
 export function XlLinkPanel({ link }: { link: XlLink }) {
@@ -310,16 +352,18 @@ export function XlLinkPanel({ link }: { link: XlLink }) {
     try { await navigator.clipboard.writeText(text); setCopied(id); window.setTimeout(() => setCopied((c) => (c === id ? "" : c)), 2000); }
     catch { window.prompt("Zkopíruj odkaz:", text); }
   };
-  if (!link.db) return <div className="xl-link">Hra není připojená k Supabase, bez ní Excel nemá odkud brát data.</div>;
+  if (!link.db) return <div className="xl-link"><b>Odkaz jen pro čtení</b>Hra není připojená k Supabase, bez ní Excel nemá odkud brát data.</div>;
   if (!link.on) return (
     <div className="xl-link">
+      <p><b>Odkaz jen pro čtení – Excel nebo Google Tabulky, i v mobilu</b></p>
       <p>Hra bude tabulky sama ukládat na tajný odkaz a Excel nebo Google Tabulky si je z něj budou načítat. Změny směn děláš dál tady, v Excelu se jen ukážou.</p>
       <p>Kdo má odkaz, uvidí jména, směny i nemoci. Neposílej ho dál, kdykoliv ho můžeš vyměnit.</p>
-      <div><button className="go" onClick={link.onStart}>Zapnout propojení</button></div>
+      <div><button className="go" onClick={link.onStart}>Zapnout odkaz</button></div>
     </div>
   );
   return (
     <div className="xl-link">
+      <p><b>Odkaz jen pro čtení – Excel nebo Google Tabulky, i v mobilu</b></p>
       <p className={link.state.k} aria-live="polite">{link.state.t}</p>
       {local && <p className="bad">Hra teď běží jen v tomhle počítači. Odkazy zkopíruj až na webu na Vercelu.</p>}
       <ul>
@@ -345,10 +389,10 @@ export function XlLinkPanel({ link }: { link: XlLink }) {
 /* ======================================================================
    Soubor .xlsx (ZIP s XML) – malý vlastní zápis
    ====================================================================== */
-type XStyle = { b?: boolean; bg?: string; fg?: string; al?: "center" | "left" | "right"; nf?: string; wrap?: boolean; sz?: number; line?: boolean };
+type XStyle = { b?: boolean; bg?: string; fg?: string; al?: "center" | "left" | "right"; nf?: string; wrap?: boolean; sz?: number; line?: boolean; open?: boolean }; // open = jde přepsat i na zamčeném listu
 type XVal = string | number | null | undefined;
 type XCell = XVal | { v?: XVal; f?: string; s?: XStyle }; // f = vzorec, v = jeho spočítaná hodnota
-export type XSheet = { name: string; cols: number[]; rows: XCell[][]; freeze?: [number, number]; filter?: string; merges?: string[]; heights?: Record<number, number>; titleRow?: number };
+export type XSheet = { name: string; cols: number[]; rows: XCell[][]; freeze?: [number, number]; filter?: string; merges?: string[]; heights?: Record<number, number>; titleRow?: number; hidden?: boolean; protect?: boolean; hiddenRows?: number[]; hiddenCols?: number[] };
 
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 const crc32 = (b: Uint8Array) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
@@ -395,7 +439,7 @@ export function buildXlsx(sheets: XSheet[]): Uint8Array<ArrayBuffer> {
     const f = idx(fonts, `<font>${s.b ? "<b/>" : ""}<sz val="${s.sz ?? 10}"/><color rgb="FF${s.fg ?? "101828"}"/><name val="Calibri"/><family val="2"/></font>`);
     const l = s.bg ? idx(fills, `<fill><patternFill patternType="solid"><fgColor rgb="FF${s.bg}"/><bgColor indexed="64"/></patternFill></fill>`) : 0;
     const n = s.nf ? 164 + idx(nfs, s.nf) : 0;
-    const id = xfs.push(`<xf numFmtId="${n}" fontId="${f}" fillId="${l}" borderId="${s.line ? 1 : 0}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"${s.al ? ` horizontal="${s.al}"` : ""}${s.wrap ? ' wrapText="1"' : ""}/></xf>`) - 1;
+    const id = xfs.push(`<xf numFmtId="${n}" fontId="${f}" fillId="${l}" borderId="${s.line ? 1 : 0}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"${s.open ? ' applyProtection="1"' : ""}><alignment vertical="center"${s.al ? ` horizontal="${s.al}"` : ""}${s.wrap ? ' wrapText="1"' : ""}/>${s.open ? '<protection locked="0"/>' : ""}</xf>`) - 1;
     seen.set(key, id);
     return id;
   };
@@ -410,12 +454,13 @@ export function buildXlsx(sheets: XSheet[]): Uint8Array<ArrayBuffer> {
         return `<c ${at} t="inlineStr"><is><t xml:space="preserve">${esc(o.v)}</t></is></c>`;
       }).join("");
       const h = sh.heights?.[r];
-      return `<row r="${r + 1}"${h ? ` ht="${h}" customHeight="1"` : ""}>${cells}</row>`;
+      return `<row r="${r + 1}"${h ? ` ht="${h}" customHeight="1"` : ""}${sh.hiddenRows?.includes(r) ? ' hidden="1"' : ""}>${cells}</row>`;
     }).join("");
     const [fr, fc] = sh.freeze ?? [0, 0];
     const pane = fr || fc ? `<pane${fc ? ` xSplit="${fc}"` : ""}${fr ? ` ySplit="${fr}"` : ""} topLeftCell="${colName(fc)}${fr + 1}" activePane="${fr && fc ? "bottomRight" : fr ? "bottomLeft" : "topRight"}" state="frozen"/>` : "";
     return `${HEAD}<worksheet xmlns="${NS}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView showGridLines="0"${si === 0 ? ' tabSelected="1"' : ""} workbookViewId="0">${pane}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/>`
-      + `<cols>${sh.cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${data}</sheetData>`
+      + `<cols>${sh.cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"${sh.hiddenCols?.includes(i) ? ' hidden="1"' : ""}/>`).join("")}</cols><sheetData>${data}</sheetData>`
+      + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1" formatCells="0" formatColumns="0" formatRows="0"/>' : "") // bez hesla: chrání jen před překlepem mimo směny
       + (sh.filter ? `<autoFilter ref="${sh.filter}"/>` : "")
       + (sh.merges?.length ? `<mergeCells count="${sh.merges.length}">${sh.merges.map((x) => `<mergeCell ref="${x}"/>`).join("")}</mergeCells>` : "")
       + `<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
@@ -434,7 +479,7 @@ export function buildXlsx(sheets: XSheet[]): Uint8Array<ArrayBuffer> {
   return zip([
     ["[Content_Types].xml", `${HEAD}<Types xmlns="${PK}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`],
     ["_rels/.rels", `${HEAD}<Relationships xmlns="${PK}/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-    ["xl/workbook.xml", `${HEAD}<workbook xmlns="${NS}" xmlns:r="${REL}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${sheets.map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets>${names.length ? `<definedNames>${names.join("")}</definedNames>` : ""}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
+    ["xl/workbook.xml", `${HEAD}<workbook xmlns="${NS}" xmlns:r="${REL}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${sheets.map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ""} r:id="rId${i + 1}"/>`).join("")}</sheets>${names.length ? `<definedNames>${names.join("")}</definedNames>` : ""}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
     ["xl/_rels/workbook.xml.rels", `${HEAD}<Relationships xmlns="${PK}/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
     ["xl/styles.xml", styles],
     ...xml.map((x, i): [string, string] => [`xl/worksheets/sheet${i + 1}.xml`, x]),
@@ -542,4 +587,242 @@ export function makeWorkbook(b: XlBook): XSheet[] {
     { name: "Zaměstnanci", cols: [25, 10, 10, 20, 24, 18, 9, ...b.skillNames.map(() => 12), 9, 9, 42, 12, 12], rows: staff, freeze: [3, 1], titleRow: 3, filter: `A3:${colName(staffW - 1)}${Math.max(3, staff.length)}`, heights: { 2: 46 } },
     { name: "Zboží", cols: [34, 20, 11, 8, 10, 10, 9, 10, 9, 9, 13, 14, 12, 12, 13], rows: goods, freeze: [3, 1], titleRow: 3, filter: `A3:O${Math.max(3, goods.length)}`, heights: { 2: 32 } },
   ];
+}
+
+/* ======================================================================
+   SOUBOR V POČÍTAČI: hra (Chrome, Edge) a opravdový Excel pracují s jedním souborem .xlsx.
+   Hra ho hlídá; po uložení v Excelu (Ctrl+S) si načte jen buňky, které se změnily, a sama ho přepisuje, když není otevřený.
+   V souboru je skrytý list „_hra“ s původním obsahem buněk, takže starý otevřený soubor nevrátí změny udělané mezitím ve hře.
+   ====================================================================== */
+export type XlFileWeek = { name: string; label: string; days: { d: number; wd: string; date: string; we: boolean }[]; groups: { t: string; rows: { id: string; name: string; sub: string; contract: string; cells: { t: string; cls: string; lock: boolean }[]; h: number }[] }[]; foot: XlFoot[] };
+export type XlFile = { store: string; made: string; hint: string; weeks: XlFileWeek[]; info: XSheet[] };
+const HRA = "_hra", HRA_V = "sms-excel-1";
+const xlNorm = (s: string) => s.trim().replace(/\s*[-–—]\s*/g, "–").replace(/\s+/g, " ").replace(/^0(\d)/, "$1").replace(/–0(\d)/, "–$1").toUpperCase();
+export const sameCell = (a: string, b: string) => xlNorm(a) === xlNorm(b);
+const cellKey = (id: string, d: number | string) => `${d}|${id}`;
+
+export function fileSheets(f: XlFile, rev: string): XSheet[] {
+  const base: XCell[][] = [[HRA_V, rev, f.store]];
+  const weeks = f.weeks.map((w): XSheet => {
+    const rows: XCell[][] = [
+      [{ v: `Směny ${w.label}`, s: { b: true, sz: 15 } }],
+      [{ v: f.hint, s: { fg: "475467" } }],
+      [null, null, ...w.days.map((d) => d.d), null, "#den"],
+      [{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...w.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })), { v: "Hodin podle hry", s: HEADS }, null],
+    ];
+    w.groups.forEach((g) => {
+      rows.push([{ v: g.t, s: GROUP }, ...Array.from({ length: w.days.length + 2 }, () => ({ s: GROUP }))]);
+      g.rows.forEach((r) => {
+        rows.push([{ v: r.name, s: { ...B, ...(NAME_BG[r.contract] ? { bg: NAME_BG[r.contract] } : {}) } }, { v: r.sub, s: C },
+          ...r.cells.map((c) => ({ v: c.t, s: { ...C, nf: "@", ...(c.lock ? { bg: "F2F4F7", fg: "475467" } : { open: true, ...(CELL[c.cls] ?? {}) }) } })),
+          { v: Math.round(r.h * 100) / 100, s: { ...H1, b: true } }, r.id]);
+        r.cells.forEach((c, i) => { if (!c.lock) base.push([r.id, w.days[i].d, c.t]); });
+      });
+    });
+    rows.push([], [{ v: "Kolik lidí je na směně (v závorce kolik chybí)", s: GROUP }, ...Array.from({ length: w.days.length + 2 }, () => ({ s: GROUP }))]);
+    w.foot.forEach((x) => rows.push([{ v: x.t, s: B }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }]));
+    return { name: w.name, cols: [25, 14, ...w.days.map(() => 14), 10, 4], rows, freeze: [4, 1], heights: { 3: 32 }, hiddenRows: [2], hiddenCols: [w.days.length + 3], protect: true };
+  });
+  return [...weeks, ...f.info, { name: HRA, cols: [30, 38, 14], rows: base, hidden: true, protect: true }];
+}
+
+/* ---------- Čtení .xlsx (uloženého Excelem) ---------- */
+async function unzip(buf: ArrayBuffer): Promise<Map<string, () => Promise<string>>> {
+  const v = new DataView(buf), u = new Uint8Array(buf), dec = new TextDecoder();
+  let e = buf.byteLength - 22;
+  while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("soubor není sešit Excelu (.xlsx)");
+  const out = new Map<string, () => Promise<string>>();
+  let p = v.getUint32(e + 16, true);
+  for (let i = v.getUint16(e + 10, true); i > 0; i--) {
+    if (v.getUint32(p, true) !== 0x02014b50) throw new Error("soubor je poškozený");
+    const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nl = v.getUint16(p + 28, true), off = v.getUint32(p + 42, true);
+    const name = dec.decode(u.subarray(p + 46, p + 46 + nl));
+    out.set(name.replace(/^\//, ""), async () => {
+      const at = off + 30 + v.getUint16(off + 26, true) + v.getUint16(off + 28, true), raw = u.slice(at, at + size);
+      return method === 0 ? dec.decode(raw) : new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    });
+    p += 46 + nl + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return out;
+}
+const tags = (n: Document | Element, t: string) => Array.from(n.getElementsByTagNameNS("*", t));
+const colIdx = (ref: string) => { let n = 0; for (const ch of ref.replace(/\d+/g, "")) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+async function readBook(buf: ArrayBuffer): Promise<{ name: string; rows: Map<number, string>[] }[]> {
+  const z = await unzip(buf);
+  const xml = async (p: string) => { const f = z.get(p); return f ? new DOMParser().parseFromString(await f(), "application/xml") : null; };
+  const textOf = (n: Element) => tags(n, "t").filter((t) => t.parentElement?.localName !== "rPh").map((t) => t.textContent ?? "").join("");
+  const wb = await xml("xl/workbook.xml"), rels = await xml("xl/_rels/workbook.xml.rels");
+  if (!wb || !rels) throw new Error("soubor není sešit Excelu (.xlsx)");
+  const target = new Map(tags(rels, "Relationship").map((r) => [r.getAttribute("Id"), r.getAttribute("Target") ?? ""]));
+  const sst = await xml("xl/sharedStrings.xml"), strs = sst ? tags(sst, "si").map(textOf) : [];
+  const out: { name: string; rows: Map<number, string>[] }[] = [];
+  for (const s of tags(wb, "sheet")) {
+    const rid = Array.from(s.attributes).find((a) => a.localName === "id" && a.name !== "sheetId")?.value ?? "";
+    const path = target.get(rid) ?? "", doc = await xml(path.startsWith("/") ? path.slice(1) : `xl/${path}`);
+    if (!doc) continue;
+    out.push({ name: s.getAttribute("name") ?? "", rows: tags(doc, "row").map((r) => new Map(tags(r, "c").map((c): [number, string] => {
+      const v = tags(c, "v")[0]?.textContent ?? "", t = c.getAttribute("t");
+      return [colIdx(c.getAttribute("r") ?? "A1"), t === "s" ? strs[Number(v)] ?? "" : t === "inlineStr" ? textOf(c) : v];
+    }))) });
+  }
+  return out;
+}
+export type XlRead = { rev: string; store: string; base: Record<string, string>; cells: Record<string, string> };
+// Přečte buňky směn podle skrytých značek (id člověka, číslo dne), takže nevadí přesunuté řádky ani sloupce.
+export async function readFileCells(buf: ArrayBuffer): Promise<XlRead> {
+  const book = await readBook(buf);
+  const hra = book.find((s) => s.name === HRA), head = hra?.rows[0];
+  if (!hra || !head || head.get(0) !== HRA_V) throw new Error("tenhle soubor není z propojení se hrou");
+  const base: Record<string, string> = {}, cells: Record<string, string> = {};
+  hra.rows.slice(1).forEach((r) => { const id = r.get(0); if (id) base[cellKey(id, r.get(1) ?? "")] = r.get(2) ?? ""; });
+  book.filter((s) => s !== hra).forEach((s) => {
+    const dr = s.rows.find((r) => [...r.values()].includes("#den"));
+    if (!dr) return;
+    const idCol = [...dr].find(([, v]) => v === "#den")?.[0] ?? -1;
+    const days = [...dr].filter(([c, v]) => c !== idCol && /^\d+$/.test(v));
+    s.rows.forEach((r) => {
+      const id = r.get(idCol);
+      if (!id || id === "#den") return;
+      days.forEach(([c, d]) => { const k = cellKey(id, d); if (k in base) cells[k] = r.get(c) ?? ""; });
+    });
+  });
+  return { rev: head.get(1) ?? "", store: head.get(2) ?? "", base, cells };
+}
+// Co člověk v Excelu změnil: proti minulému čtení stejné verze souboru, jinak proti obsahu, se kterým soubor ze hry odešel.
+export const fileEdits = (r: XlRead, last: { rev: string; cells: Record<string, string> } | null): XlOp[] => {
+  const from = last && last.rev === r.rev ? { ...r.base, ...last.cells } : r.base;
+  return Object.entries(r.cells).filter(([k, v]) => !sameCell(v, from[k] ?? "")).map(([k, v]) => { const i = k.indexOf("|"); return { d: Number(k.slice(0, i)), id: k.slice(i + 1), text: v }; });
+};
+
+type FsHandle = FileSystemFileHandle & { queryPermission?: (o: { mode: string }) => Promise<string>; requestPermission?: (o: { mode: string }) => Promise<string> };
+type FsWindow = Window & { showSaveFilePicker?: (o: unknown) => Promise<FsHandle>; FileSystemObserver?: new (cb: () => void) => { observe: (h: unknown) => Promise<void>; disconnect: () => void } };
+type FileMem = { handle: FsHandle; last: { rev: string; cells: Record<string, string> } | null; seen: number };
+export type XlFileUi = {
+  can: boolean; on: boolean; ask: boolean; name: string; state: { k: "wait" | "ok" | "bad" | "warn"; t: string };
+  onCreate: () => void; onResume: () => void; onStop: () => void; onUpload: (f: File) => void; onDownload: () => void;
+  msgs: { k: "ok" | "warn" | "bad"; t: string }[]; onUndo?: () => void;
+};
+const hhmm = () => new Date().toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" });
+const errText = (e: unknown) => (e instanceof Error ? e.message : "neznámá chyba");
+
+// busy = hra právě zapisuje načtené změny; onEdits = nové změny z Excelu; onWant = hra má spočítat čerstvé tabulky a zavolat write().
+export function useXlFile({ store, ready, busy, idb, onEdits, onWant }: {
+  store: string; ready: boolean; busy: boolean;
+  idb: { get: (k: string) => Promise<unknown>; set: (k: string, v: unknown) => Promise<boolean>; del: (k: string) => Promise<void> };
+  onEdits: (ops: XlOp[]) => void; onWant: () => void;
+}) {
+  const KEY = `sms-excel-file-${store}`;
+  const mem = useRef<FileMem | null>(null);
+  const lock = useRef(false), sig = useRef(""), next = useRef<XlFile | null>(null), tried = useRef(0), shown = useRef("");
+  const live = useRef({ busy, onEdits, onWant, ready });
+  live.current = { busy, onEdits, onWant, ready };
+  const [on, setOn] = useState(false), [ask, setAsk] = useState(false), [name, setName] = useState("");
+  const [state, setState] = useState<XlFileUi["state"]>({ k: "wait", t: "" });
+  const say = (k: XlFileUi["state"]["k"], t: string) => { if (shown.current !== k + t) { shown.current = k + t; setState({ k, t }); } };
+  const save = () => { if (mem.current) void idb.set(KEY, mem.current); };
+  const can = typeof window !== "undefined" && !!(window as FsWindow).showSaveFilePicker;
+
+  // Čtení: když se soubor na disku změnil, vezme z něj změněné buňky.
+  const poll = async () => {
+    const m = mem.current;
+    if (!m || lock.current || live.current.busy || !live.current.ready) return;
+    lock.current = true;
+    try {
+      const f = await m.handle.getFile();
+      if (f.size === 0 || f.lastModified === m.seen) return;
+      let r: XlRead;
+      try { r = await readFileCells(await f.arrayBuffer()); }
+      catch (e) { if (Date.now() - f.lastModified > 15000) { m.seen = f.lastModified; save(); say("bad", `Soubor nejde přečíst: ${errText(e)}.`); } return; } // čerstvě uložený se zkusí znovu
+      const ops = r.store === store ? fileEdits(r, m.last) : [];
+      m.last = { rev: r.rev, cells: r.cells };
+      m.seen = f.lastModified;
+      sig.current = "";
+      save();
+      say("ok", `Propojeno. Z Excelu naposledy načteno v ${hhmm()}.`);
+      if (ops.length) live.current.onEdits(ops); else live.current.onWant();
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "NotFoundError") say("bad", "Soubor na disku není (smazaný nebo přesunutý). Vypni propojení a založ ho znovu.");
+      else if (e instanceof DOMException && e.name === "NotAllowedError") { setOn(false); setAsk(true); }
+    } finally { lock.current = false; }
+  };
+  // Zápis: jen když se něco změnilo a v souboru nejsou nepřečtené změny. Otevřený soubor Windows přepsat nedovolí, zkusí se později.
+  const flush = async () => {
+    const m = mem.current, file = next.current;
+    if (!m || !file || lock.current || live.current.busy) return;
+    const js = JSON.stringify({ ...file, made: "" });
+    if (js === sig.current) { next.current = null; return; }
+    lock.current = true;
+    tried.current = Date.now();
+    let w: FileSystemWritableFileStream | null = null;
+    try {
+      const f = await m.handle.getFile();
+      if (f.size > 0 && f.lastModified !== m.seen) return;
+      w = await m.handle.createWritable();
+      await w.write(buildXlsx(fileSheets(file, crypto.randomUUID())));
+      await w.close();
+      w = null;
+      m.seen = (await m.handle.getFile()).lastModified;
+      sig.current = js;
+      if (next.current === file) next.current = null;
+      save();
+      say("ok", `Propojeno. Soubor má čerstvá data ze hry (${hhmm()}).`);
+    } catch (e) {
+      if (w) await w.abort().catch(() => undefined);
+      if (e instanceof DOMException && e.name === "NotAllowedError") { setOn(false); setAsk(true); }
+      else say("warn", "Soubor máš otevřený v Excelu. Tvoje změny se po uložení načtou, novinky ze hry v něm uvidíš, až ho zavřeš a znovu otevřeš.");
+    } finally { lock.current = false; }
+  };
+  const fns = useRef({ poll, flush });
+  fns.current = { poll, flush };
+
+  const start = (m: FileMem) => { mem.current = m; setName(m.handle.name); setAsk(false); setOn(true); say("wait", "Připravuju soubor…"); live.current.onWant(); };
+  useEffect(() => {
+    if (!can) return;
+    let alive = true;
+    void (async () => {
+      const m = (await idb.get(KEY)) as FileMem | null;
+      if (!alive || !m?.handle) return;
+      mem.current = m;
+      setName(m.handle.name);
+      const p = (await m.handle.queryPermission?.({ mode: "readwrite" })) ?? "granted";
+      if (alive) { if (p === "granted") start(m); else setAsk(true); }
+    })().catch(() => undefined);
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [KEY]);
+  useEffect(() => {
+    if (!on || !ready) return;
+    const run = () => { void fns.current.poll().then(() => { if (next.current && Date.now() - tried.current > 60000) return fns.current.flush(); }); };
+    run();
+    const t = window.setInterval(run, 3000);
+    // Novější Chrome umí změnu souboru ohlásit sám, i když je hra na pozadí.
+    const Obs = (window as FsWindow).FileSystemObserver;
+    let obs: { observe: (h: unknown) => Promise<void>; disconnect: () => void } | null = null;
+    try { if (Obs && mem.current) { obs = new Obs(() => window.setTimeout(run, 700)); obs.observe(mem.current.handle).catch(() => undefined); } } catch { /* stačí kontrola po 3 s */ }
+    return () => { window.clearInterval(t); try { obs?.disconnect(); } catch { /* nic */ } };
+  }, [on, ready]);
+
+  return {
+    on,
+    write: (f: XlFile) => { if (!on) return; next.current = f; void fns.current.poll().then(() => fns.current.flush()); },
+    ui: {
+      can, on, ask, name, state,
+      onCreate: async () => {
+        try {
+          const handle = await (window as FsWindow).showSaveFilePicker!({ suggestedName: "Smeny.xlsx", types: [{ description: "Excel", accept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"] } }] });
+          sig.current = "";
+          const m = { handle, last: null, seen: 0 };
+          m.seen = (await handle.getFile()).lastModified; // vybraný soubor se přepíše
+          start(m);
+        } catch (e) { if (!(e instanceof DOMException && e.name === "AbortError")) say("bad", `Soubor se nepovedlo založit: ${errText(e)}.`); }
+      },
+      onResume: async () => {
+        const m = mem.current;
+        if (!m) return;
+        try { if (((await m.handle.requestPermission?.({ mode: "readwrite" })) ?? "granted") === "granted") start(m); } catch (e) { say("bad", `Povolení se nepovedlo získat: ${errText(e)}.`); }
+      },
+      onStop: () => { mem.current = null; next.current = null; sig.current = ""; setOn(false); setAsk(false); setName(""); void idb.del(KEY); },
+    },
+  };
 }

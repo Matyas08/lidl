@@ -39,8 +39,8 @@ import type { Obl, OblCtx, OblTab } from "./oblast";
 import { readMessage, planReplies, say, promptFor, replyFits, knows, isSocial, wakeDelay, findPeople, GROUP_INFO } from "./chat";
 import type { Read, Grp, Man, Line } from "./chat";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./lide";
-import { XlGrid, XlLinkPanel, XlFeedOut, parseCell, makeWorkbook, saveXlsx } from "./excel";
-import type { XlGroup, XlFoot, XlOp, XlBook, XlLists, XlLink } from "./excel";
+import { XlGrid, XlLinkPanel, XlFilePanel, XlFeedOut, XlRunOnce, parseCell, sameCell, makeWorkbook, saveXlsx, fileSheets, readFileCells, fileEdits, useXlFile } from "./excel";
+import type { XlGroup, XlFoot, XlOp, XlBook, XlLists, XlLink, XlFeed, XlFile, XlFileUi } from "./excel";
 
 /* Režim zástupkyně (/lucie/hra): stejná hra, ale jen ke čtení – nic se neukládá, simulace stojí (běží jen u manažera)
  * a data se každých 15 s obnoví z databáze. Změny ve směnách se posílají manažerovi ke schválení. */
@@ -127,6 +127,9 @@ const UVAZKY = [40, 30, 20] as const;
 const FULL_WEEK = 40;
 const uvazekOf = (e: { contract: Contract; hoursWeek?: number }) => (e.contract === "HPP" ? e.hoursWeek ?? FULL_WEEK : 0);
 const DPC_WEEK_LIMIT = 20;
+// Dovolená a nemoc: den volna omluví pětinu úvazku (u 40 h je to 8 h), nejvýš celý týden – ale jen tolik, kolik do úvazku
+// opravdu chybí. Kdo má i s volnem odpracovaný celý úvazek, má „sedí“ (stejně jako v tisku), ne hodiny navíc.
+const offCredit = (uv: number, offDays: number) => (Math.min(offDays, 5) * uv) / 5;
 const GAME_YEAR = 360; // jen náhrada, dokud hra nezná skutečné datum – jinak platí kalendářní rok
 const DAY_SHORT = ["Po", "Út", "St", "Čt", "Pá", "So", "Ne"];
 // Skutečné datum herního dne 1 (nastavuje Home po načtení) – podle něj se počítají dny v týdnu.
@@ -2002,6 +2005,59 @@ function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number
   });
 }
 
+/* ---------- Hodiny: jeden společný výpočet pro tisk, Hodiny lidí, Excel i limity ---------- */
+// Hodiny ze směny, která v den d začala. Noční po půlnoci se zapisuje do dalšího dne (n), patří ale ke dni, kdy začala.
+const attH = (att: AttMap, id: string, d: number) => {
+  const a = att[d]?.[id];
+  return Math.round(((a?.h ?? 0) - (a?.n ?? 0) + (att[d + 1]?.[id]?.n ?? 0)) * 100) / 100;
+};
+// Čas člověka ve směně v minutách od půlnoci dne, kdy směna začíná (noční končí po 1440, vlastní příchod po půlnoci také).
+const attSpan = (s: Shift, x: Member) => {
+  const w = workSpan(s, x);
+  return isOvernight(s) && w.a < toMin(s.start) - 720 ? { a: w.a + 1440, b: w.b + 1440 } : w;
+};
+// Co měl člověk ten den: P práce, D dovolená, N nemoc, V výpomoc jinde, Š školení na LC, "" volno. Minulost podle docházky,
+// dnešek a dál podle plánu (co už dnes odpracoval, se nikdy neztratí – třeba když po poledni onemocněl).
+type DayWork = { h: number; k: "" | "P" | "D" | "N" | "V" | "Š"; shift: string; s?: Shift; m?: Member };
+const dayWork = (e: Employee, d: number, day: number, att: AttMap, st: Employee | undefined, hit: { s: Shift; m: Member } | undefined, leaves: LeaveRequest[]): DayWork => {
+  const none: DayWork = { h: 0, k: "", shift: "" };
+  if (d < 1 || (e.hiredDay ?? 1) > d || att[d]?.[PAUSE_KEY]) return none;
+  const a = att[d]?.[e.id], done = attH(att, e.id, d);
+  const fromAtt = (): DayWork => ({ h: done, k: a?.shift === HELP_SHIFT ? "V" : a?.shift === LC_SHIFT ? "Š" : "P", shift: a?.shift ?? "", ...(hit && hit.s.name === a?.shift ? hit : {}) });
+  if (d < day) return done > 0 ? fromAtt() : { ...none, k: a?.s === "Dovolená" ? "D" : a?.s === "Nemoc" ? "N" : "" };
+  const plan = (): DayWork => {
+    const status = st?.status;
+    if (status === "Dovolená") return { ...none, k: "D" };
+    if (status === "Nemoc") return { ...none, k: "N" };
+    if (status === "Výpomoc") return { h: SHIFT_NORM, k: "V", shift: "" };
+    const on = hit && status === "Aktivní" ? hit : undefined;
+    const lc = offsiteH(leaves, e.id, d, on ? workSpan(on.s, on.m) : null);
+    if (on) return { h: Math.round((memberHours(on.s, on.m) + lc) * 100) / 100, k: "P", shift: on.s.name, ...on };
+    return lc ? { h: lc, k: "Š", shift: "" } : none;
+  };
+  const p = plan();
+  return d === day && done > p.h ? fromAtt() : p;
+};
+// Kolik hodin má člověk v daných dnech odpracovat: úvazek × týdny. Den dovolené, nemoci (a den, kdy hra stála) omluví pětinu
+// týdenního úvazku, ale jen tolik, kolik do něj opravdu chybí – kdo ho má i s volnem splněný, má „sedí“, ne hodiny navíc.
+const uvazekTarget = (e: Employee, days: { d: number; h: number; off: boolean }[]) => {
+  const uv = uvazekOf(e), last = e.resign?.state === "Podaná" ? e.resign.lastDay : e.terminatedDay ?? null;
+  const weeks = new Map<number, { n: number; emp: number; off: number }>();
+  days.forEach(({ d, off }) => {
+    const w = weeks.get(weekStartOf(d)) ?? { n: 0, emp: 0, off: 0 };
+    const emp = d >= 1 && (e.hiredDay ?? 1) <= d && (last == null || d <= last);
+    weeks.set(weekStartOf(d), { n: w.n + 1, emp: w.emp + (emp ? 1 : 0), off: w.off + (emp && off ? 1 : 0) });
+  });
+  let base = 0, credit = 0;
+  weeks.forEach((w) => {
+    const b = w.emp < w.n ? Math.min((uv * w.n) / 7, (w.emp * uv) / 5) : (uv * w.n) / 7; // týden nástupu nebo odchodu
+    base += b;
+    credit += Math.min((w.off * uv) / 5, b);
+  });
+  const h = days.reduce((n, x) => n + x.h, 0);
+  return h >= base - credit && h < base ? Math.round(h * 10) / 10 : Math.round(base - Math.min(credit, Math.max(0, base - h)));
+};
+
 // Tiskový plán směn – A4 na šířku: týdenní rozpis po směnách a pozicích + přehled po lidech.
 const PRINT_CSS = `
 .plp { position: fixed; inset: 0; z-index: 9999; background: #eef1f5; overflow: auto; font-family: "Segoe UI", Arial, sans-serif; color: #111827; }
@@ -2251,12 +2307,13 @@ function paginatePrint(groups: PrintGroup[], h: (key: string) => number, room: (
   return pages.filter((p) => p.parts.length).map((p, i, l) => ({ parts: p.parts, first: i === 0, last: i === l.length - 1 }));
 }
 
-function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staffOf, allEmployees, dateOf, day, onClose, lastDay, limitOf }: {
-  limitOf?: (e: Employee) => ReturnType<typeof brigLimit>; // čerpání limitu DPP / DPČ (odpracováno)
+function PrintPlan({ days: weekDays, startOptions, start, focus, setStart, planOf, staffOf, allEmployees, dateOf, day, onClose, lastDay, att }: {
+  att: AttMap; // docházka: minulé dny a limity podle skutečně odpracovaných hodin
   lastDay: number; // poslední den, který jde plánovat (pro měsíční rozpis)
   days: number[];
   startOptions: number[];
   start: number;
+  focus: number; // den vybraný v plánu (podle něj se nabídne měsíc)
   setStart: (d: number) => void;
   planOf: (d: number) => Shift[];
   staffOf: (d: number) => Employee[];
@@ -2300,10 +2357,10 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     x.note = a.getDate() > 1 ? `od ${dateOf(x.from)}` : b.getDate() < len ? `do ${dateOf(x.to)}` : "";
   });
   const [monthKey, setMonthKey] = useState(() => {
-    const dt = gameDate(start), k = dt ? `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}` : "";
+    const dt = gameDate(focus), k = dt ? `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}` : "";
     const i = months.findIndex((x) => x.key === k);
     // Od půlky měsíce se obvykle tiskne už ten další.
-    return (start === day && dt && dt.getDate() > 15 && months[i + 1] ? months[i + 1] : months[i])?.key ?? "31";
+    return (focus === day && dt && dt.getDate() > 15 && months[i + 1] ? months[i + 1] : months[i])?.key ?? "31";
   });
   const rolling = { key: "31", name: "", from: start, to: Math.min(lastDay, start + 30), note: "" };
   const month = months.find((x) => x.key === monthKey) ?? rolling;
@@ -2376,6 +2433,15 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     return h.toString(36);
   };
 
+  // Stejný výpočet hodin jako v Hodinách lidí a v Excelu.
+  type PrintDay = { t: string; ab?: boolean; off?: boolean; name?: string; m?: Member; h: number };
+  const workOf = (e: Employee, d: number) => {
+    const s = planOf(d).find((x) => x.members.some((m) => m.employeeId === e.id)), m = s?.members.find((x) => x.employeeId === e.id);
+    return dayWork(e, d, day, att, staffOf(d).find((x) => x.id === e.id) ?? e, s && m ? { s, m } : undefined, LC_REG.leaves);
+  };
+  const h1 = (n: number) => String(Math.round(n * 10) / 10).replace(".", ",");
+  const isPause = (d: number) => !!att[d]?.[PAUSE_KEY];
+
   const docs: PrintDoc[] = [];
   const sigs: Record<string, string> = {};
 
@@ -2384,43 +2450,37 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
     const ver = `m-${month.key === "31" ? `31-${month.from}` : month.key}`;
     sigs[ver] = sigOf(monthDays);
     // R/M/O… = směna, D = dovolená, Š = školení, N = nemoc, V = výpomoc, – = volno
-    const cell = (e: Employee, d: number): { t: string; ab?: boolean; sh?: Shift; m?: Member; h: number } => {
-      const st = staffOf(d).find((x) => x.id === e.id) ?? e;
-      const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id));
-      const m = sh?.members.find((x) => x.employeeId === e.id);
-      if (st.status === "Dovolená") return { t: "D", ab: true, h: 0 };
-      if (st.status === "Školení" && !sh) return { t: "Š", ab: true, h: offsiteH(LC_REG.leaves, e.id, d, null) };
-      if (st.status === "Nemoc") return { t: "N", ab: true, h: 0 };
-      if (st.status === "Výpomoc") return { t: "V", ab: true, h: offsiteH(LC_REG.leaves, e.id, d, null) };
-      const lcH = offsiteH(LC_REG.leaves, e.id, d, sh && m ? workSpan(sh, m) : null);
-      if (!sh || !m) return lcH ? { t: "Š", ab: true, h: lcH } : { t: "", h: 0 };
-      if (isBrigadnik(e) && !e.guestOf && st.status === "Volno") return { t: "", h: 0 };
-      return { t: letter(sh.name), sh, m, h: memberHours(sh, m) + lcH };
+    const cell = (e: Employee, d: number): PrintDay => {
+      const w = workOf(e, d);
+      if (w.k === "P") return { t: letter(w.shift || "Práce"), name: w.shift || "Práce", m: w.m, h: w.h };
+      return w.k ? { t: w.k, ab: true, h: w.h, off: w.k === "D" || w.k === "N" } : { t: "", h: 0 };
     };
     const groups = peopleGroups(monthDays), names = namesOf(monthDays);
     const cells = new Map(groups.flatMap((g) => g.list).map((e) => [e.id, new Map(monthDays.map((d) => [d, cell(e, d)]))]));
-    const weeksM = Math.max(1, monthDays.length / 7);
     const parts = [{ id: "own", title: "vedení a kmenoví (HPP)", list: groups.filter((g) => g.own) }, { id: "brig", title: "brigádníci a půjčení", list: groups.filter((g) => !g.own) }].filter((x) => x.list.length && (x.id === "own" || show.brig));
     parts.forEach((pt, pi) => halves.forEach((hd, hi) => {
       const own = pt.id === "own", k = `m-${pt.id}-${hi}`, span2 = hd.length + 6;
       const row = (e: Employee): PrintRow => {
         const all = monthDays.map((d) => ({ d, ...(cells.get(e.id)?.get(d) ?? { t: "", h: 0 }) }));
         const tot = all.reduce((n, c) => n + c.h, 0);
-        const fond = e.contract === "HPP" && !e.external && !e.guestOf ? Math.round((uvazekOf(e) * monthDays.length) / 7) : null;
-        // Brigádníci: odpracováno + naplánováno v tomto rozpisu → kolik to bude vůči zákonnému limitu.
-        const lim = isBrigadnik(e) && !e.guestOf && limitOf ? limitOf(e) : null;
-        const planned = Math.round(all.reduce((n, c) => n + (c.d > day ? c.h : 0), 0)), avg = Math.round((tot / weeksM) * 10) / 10;
-        const proj = lim ? (lim.kind === "DPP" ? { v: lim.used + planned, txt: `${lim.used}+${planned} = ${lim.used + planned}/${lim.limit} h` } : { v: avg, txt: `⌀ ${String(avg).replace(".", ",")}/${lim.limit} h týdně` }) : null;
+        const fond = e.contract === "HPP" && !e.external && !e.guestOf ? uvazekTarget(e, all.map((c) => ({ d: c.d, h: c.h, off: !!c.off || isPause(c.d) }))) : null;
+        // Brigádníci vůči zákonnému limitu. DPP: všechno od 1. ledna do konce tisku (odpracováno + naplánováno), i dny před tištěným obdobím.
+        const lim = isBrigadnik(e) && !e.guestOf ? { kind: e.contract, limit: e.contract === "DPP" ? DPP_YEAR_LIMIT : DPC_WEEK_LIMIT } : null;
+        const end = monthDays[monthDays.length - 1];
+        let done = 0, planned = 0;
+        if (lim?.kind === "DPP") for (let d = yearStartOf(end); d <= end; d++) { if (d < day) done += attH(att, e.id, d); else planned += workOf(e, d).h; }
+        const avg = Math.round((tot / Math.max(1, monthDays.filter((d) => (e.hiredDay ?? 1) <= d).length / 7)) * 10) / 10;
+        const proj = lim ? (lim.kind === "DPP" ? { v: done + planned, txt: `${h1(done)}+${h1(planned)} = ${h1(done + planned)}/${lim.limit} h` } : { v: avg, txt: `⌀ ${h1(avg)}/${lim.limit} h týdně` }) : null;
         const pct = proj && lim ? Math.round((proj.v / lim.limit) * 100) : 0;
         return { key: `${k}:${e.id}`, node: (
           <tr key={e.id}>
             <td className="who" title={e.name}>{short(e.name)}</td><td className="inf">{jobOf(e)}</td><td className="inf">{loadOf(e)}</td>
             {hd.map((d) => {
-              const c = cells.get(e.id)?.get(d) ?? { t: "", h: 0 };
-              return <td key={d} className={`${tone(d)}${c.ab ? " abs" : c.sh ? "" : " free"}`}>{c.sh && c.m ? chip(c.sh.name, <i>{c.m.fresh ? "❦" : ""}{c.m.coversCash && c.m.position !== "Hlavní pokladní" ? "₭" : ""}{hasOwnTime(c.m) ? "*" : ""}</i>) : c.t || "–"}</td>;
+              const c: PrintDay = cells.get(e.id)?.get(d) ?? { t: "", h: 0 };
+              return <td key={d} className={`${tone(d)}${c.ab ? " abs" : c.name ? "" : " free"}`}>{c.name ? chip(c.name, c.m && <i>{c.m.fresh ? "❦" : ""}{c.m.coversCash && c.m.position !== "Hlavní pokladní" ? "₭" : ""}{hasOwnTime(c.m) ? "*" : ""}</i>) : c.t || "–"}</td>;
             })}
-            <td className="sum s1">{all.filter((c) => c.h > 0).length}</td><td className="sum">{Math.round(tot)}</td>
-            {own ? <td className={`sum x${fond != null && tot > fond ? " over" : ""}`}>{fond ?? "–"}</td> : <td className={`sum x${pct >= LIMIT_WARN ? " over" : ""}`}>{proj ? `${pct > 100 ? "⛔ " : pct >= LIMIT_WARN ? "⚠ " : ""}${proj.txt}` : "–"}</td>}
+            <td className="sum s1">{all.filter((c) => c.h > 0).length}</td><td className="sum">{h1(tot)}</td>
+            {own ? <td className={`sum x${fond != null && tot - fond >= 0.5 ? " over" : ""}`}>{fond != null ? h1(fond) : "–"}</td> : <td className={`sum x${pct >= LIMIT_WARN ? " over" : ""}`}>{proj ? `${pct > 100 ? "⛔ " : pct >= LIMIT_WARN ? "⚠ " : ""}${proj.txt}` : "–"}</td>}
           </tr>) };
       };
       const gs: PrintGroup[] = pt.list.map((g) => ({ key: `${k}:${g.label}`, head: (cont) => <tr className="grp" key={g.label}><td colSpan={span2}>{g.label}{cont ? " – pokračování" : ""}</td></tr>, rows: g.list.map(row) }));
@@ -2448,7 +2508,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
           {names.map((n) => <span key={n}>{chip(n)} {n} {shiftTime(n, monthDays)}</span>)}
           <span><b><i>D</i></b> dovolená</span><span><b><i>Š</i></b> školení na LC</span><span><b><i>N</i></b> nemoc</span><span><b><i>V</i></b> výpomoc jinde</span><span><b>–</b> volno</span>
           <span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>*</b> vlastní čas</span>{roleLegend}<span><i className="sw" style={{ background: "var(--we)" }} />víkend</span><span><i className="sw" style={{ background: "var(--hol)" }} /><b>✶</b> svátek</span>
-          {own ? <span><b>Fond</b> úvazek × týdny (červeně = nad úvazek)</span> : <span><b>⚠</b> blízko limitu <b>⛔</b> nad limitem dohody</span>}
+          {own ? <span><b>Fond</b> úvazek × týdny bez omluvené dovolené a nemoci (hodiny nad fond jsou červeně)</span> : <span><b>⚠</b> blízko limitu <b>⛔</b> nad limitem dohody</span>}
         </>,
       });
     }));
@@ -2539,24 +2599,23 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
         cols: <colgroup><col style={{ width: "52mm" }} />{days.map((d) => <col key={d} />)}<col style={{ width: "17mm" }} /></colgroup>,
         head: <tr><th className="l">Zaměstnanec</th>{days.map(dayHead)}<th>Hodin</th></tr>,
         groups: pt.list.map((g) => ({ key: `${k}:${g.label}`, head: (cont) => <tr className="grp" key={g.label}><td colSpan={days.length + 2}>{g.label}{cont ? " – pokračování" : ""}</td></tr>, rows: g.list.map((e) => {
-          let hours = 0;
-          const tds = days.map((d) => {
-            const sh = planOf(d).find((s) => s.members.some((m) => m.employeeId === e.id)), st = staffOf(d).find((x) => x.id === e.id) ?? e;
-            if (sh && isPresent(st)) {
-              const m = sh.members.find((x) => x.employeeId === e.id) as Member, mk = marks(e, m, d, true), t = memberTimes(sh, m);
-              const lcH = offsiteH(LC_REG.leaves, e.id, d, workSpan(sh, m)), lp = partLCOf(LC_REG.leaves, e.id, d);
-              hours += memberHours(sh, m) + lcH;
+          const works = days.map((d) => ({ d, w: workOf(e, d) }));
+          const hours = works.reduce((n, x) => n + x.w.h, 0);
+          const tds = works.map(({ d, w }) => {
+            const sh = w.s, m = w.m, lp = partLCOf(LC_REG.leaves, e.id, d);
+            if (w.k === "P" && d < day) return <td key={d} className={tone(d)}>{chip(w.shift || "Práce")} {h1(w.h)} h<small>odpracováno</small></td>;
+            if (w.k === "P" && sh && m) {
+              const mk = marks(e, m, d, true), t = memberTimes(sh, m);
               return <td key={d} className={tone(d)}><span style={{ whiteSpace: "nowrap" }}>{chip(sh.name)} {hasOwnTime(m) ? <b>{t.start}–{t.end}</b> : `${t.start}–${t.end}`}</span><small>{isBaker(e, m) ? bakerWord(e) : posMeta(m.position).short}{mk ? ` · ${mk}` : ""}{lp ? ` · LC ${lcTime(lp)}` : ""}</small></td>;
             }
-            const loan = st.status === "Výpomoc" ? loanOn(e.id, d) : undefined;
-            if (loan) { hours += SHIFT_NORM; return <td key={d} className={tone(d)}>výpomoc<small>{loan.store.replace("Prodejna ", "")} · {SHIFT_NORM} h</small></td>; }
-            const lcH = ["Dovolená", "Nemoc", "Výpomoc"].includes(st.status) ? 0 : offsiteH(LC_REG.leaves, e.id, d, null);
-            if (lcH) { hours += lcH; return <td key={d} className={tone(d)}>školení LC<small>{(() => { const sp = lcSpan(LC_REG.leaves, e.id, d); return sp ? `${minToTime(sp.a)}–${minToTime(sp.b)} · ` : ""; })()}{String(lcH).replace(".", ",")} h</small></td>; }
-            const why = st.status === "Dovolená" ? "dovolená" : st.status === "Nemoc" ? "nemoc" : st.status === "Výpomoc" ? "výpomoc" : st.status === "Školení" ? "školení" : "";
-            return <td key={d} className={tone(d)}>{why || (sh ? st.status.toLowerCase() : "–")}</td>;
+            if (w.k === "P") return <td key={d} className={tone(d)}>{h1(w.h)} h<small>odpracováno</small></td>;
+            if (w.k === "V") return <td key={d} className={tone(d)}>výpomoc<small>{loanOn(e.id, d) ? `${loanOn(e.id, d)?.store.replace("Prodejna ", "")} · ` : ""}{h1(w.h)} h</small></td>;
+            if (w.k === "Š") return <td key={d} className={tone(d)}>školení LC<small>{(() => { const sp = lcSpan(LC_REG.leaves, e.id, d); return sp ? `${minToTime(sp.a)}–${minToTime(sp.b)} · ` : ""; })()}{h1(w.h)} h</small></td>;
+            return <td key={d} className={tone(d)}>{w.k === "D" ? "dovolená" : w.k === "N" ? "nemoc" : "–"}</td>;
           });
           const f = e.contract === "HPP" && !e.external && !e.guestOf ? uvazekOf(e) : null;
-          return { key: `${k}:${e.id}`, node: <tr key={e.id}><td className="who">{e.name}<small>{jobOf(e)} · {f != null ? `úvazek ${f} h` : loadOf(e)}</small></td>{tds}<td className={`sum${f != null && hours > f ? " over" : ""}`}>{hours ? `${String(Math.round(hours * 10) / 10).replace(".", ",")} h` : "–"}{f != null && <small>z {f} h</small>}</td></tr> };
+          const need = f != null ? uvazekTarget(e, works.map(({ d, w }) => ({ d, h: w.h, off: w.k === "D" || w.k === "N" || isPause(d) }))) : null; // bez omluvené dovolené a nemoci
+          return { key: `${k}:${e.id}`, node: <tr key={e.id}><td className="who">{e.name}<small>{jobOf(e)} · {f != null ? `úvazek ${f} h` : loadOf(e)}</small></td>{tds}<td className={`sum${need != null && hours - need >= 0.5 ? " over" : ""}`}>{hours ? `${h1(hours)} h` : "–"}{need != null && <small>z {h1(need)} h</small>}</td></tr> };
         }) })),
         legend: <>{namesOf(days).map((n) => <span key={n}>{chip(n)} {n} {shiftTime(n, days)}</span>)}<span><b>–</b> volno</span><span><b>❦</b> čerstvost</span><span><b>₭</b> pokladny 2–4</span><span><b>◎ jméno</b> v zaučení</span><span><b>T</b> trenér</span>{roleLegend}{dayLegend}<span>Změny plánu hlásí zaměstnanec vedoucímu směny nejpozději den předem.</span></>,
       });
@@ -2649,7 +2708,7 @@ function PrintPlan({ days: weekDays, startOptions, start, setStart, planOf, staf
             <option value="31">31 dní od {dateOf(start)}</option>
           </select></label>}
           {(want.p || want.w || month.key === "31") && <label className="f">Týden od<select value={start} onChange={(e) => setStart(Number(e.target.value))}>
-            {startOptions.map((d) => <option key={d} value={d}>{DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{d === day ? " (dnes)" : ""}</option>)}
+            {startOptions.map((d) => <option key={d} value={d}>{DAY_SHORT[weekdayIndex(d)]} {dateOf(d)}{d === weekStartOf(day) ? " (tento týden)" : ""}</option>)}
           </select></label>}
           {want.m && month.note && <small>Měsíc není celý: {month.note.startsWith("od") ? "starší plány než 14 dní hra neukládá" : "dál se zatím neplánuje"}. Součty platí za dny, které jsou v tisku.</small>}
         </fieldset>
@@ -2745,8 +2804,11 @@ type XlExtra = {
   onSick: (id: string, from: number, to: number) => void;
   onLeavePlanned: (items: { employeeId: string; from: number; to: number }[]) => void;
   link?: XlLink; // propojení s Excelem / Google Tabulkami
-  feed?: (lists: XlLists | null) => void; // skrytá kopie záložky: jen spočítá tabulky pro propojení a nic nezobrazí
+  file?: XlFileUi; // propojený soubor .xlsx v počítači
+  job?: { ops?: XlOp[]; undo?: XlPut[]; done: (r: XlResult) => void }; // skrytá kopie: zapíše změny načtené ze souboru podle stejných pravidel jako tabulka
+  feed?: (lists: XlFeed | null) => void; // skrytá kopie záložky: jen spočítá tabulky pro propojení a nic nezobrazí
 };
+type XlResult = { msgs: { k: "ok" | "warn" | "bad"; t: string }[]; undo: XlPut[] };
 type XlPut = { d: number; id: string; sid: string | null; m: Member | null }; // sid null = ten den volno
 const hm = (t: string) => t.replace(/^0/, ""); // 06:00 → 6:00
 
@@ -2829,39 +2891,29 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
   // Jeden den jednoho člověka: minulost podle docházky, dnešek a dál podle plánu.
   const cellOf = (e: Employee, d: number): Cell => {
     const none: Cell = { h: 0, c: "", t: "–", away: "", shift: "" };
-    if (d < 1 || (e.hiredDay ?? 1) > d) return none;
-    if (d < day) {
-      const a = att[d]?.[e.id];
-      if (!a || att[d]?.[PAUSE_KEY]) return none;
-      if (a.h <= 0) return a.s === "Dovolená" ? { ...none, t: "D", away: "Dovolená" } : a.s === "Nemoc" ? { ...none, t: "N", away: "Nemoc" } : none;
-      const c = codeOf(a.shift ?? "");
-      return { h: a.h, c, t: c === "X" ? (a.shift?.trim().charAt(0).toUpperCase() || "•") : c, away: "", shift: a.shift ?? "práce" };
-    }
     if (d > lastDay) return none;
-    const s = stOf(d, e.id)?.status;
-    if (s === "Dovolená") return { ...none, t: "D", away: s };
-    if (s === "Nemoc") return { ...none, t: "N", away: s };
-    if (s === "Výpomoc") return { h: SHIFT_NORM, c: "X", t: "V", away: "", shift: `výpomoc jinde${(() => { const l = loans.find((x) => x.employeeId === e.id && x.day === d); return l ? ` (${l.store})` : ""; })()}` };
-    const hit = s === "Školení" ? undefined : inPlan(d, e.id);
-    const lcH = offsiteH(leaves, e.id, d, hit ? workSpan(hit.s, hit.m) : null);
-    if (!hit) return lcH ? { h: lcH, c: "X", t: "Š", away: "", shift: "školení na LC" } : none;
-    const c = codeOf(hit.s.name);
-    return { h: memberHours(hit.s, hit.m) + lcH, c, t: c === "X" ? hit.s.name.trim().charAt(0).toUpperCase() || "•" : c, away: "", shift: hit.s.name };
+    const hit = d >= day ? inPlan(d, e.id) : undefined;
+    const w = dayWork(e, d, day, att, d >= day ? stOf(d, e.id) : undefined, hit, leaves);
+    if (w.k === "D") return { ...none, t: "D", away: "Dovolená" };
+    if (w.k === "N") return { ...none, t: "N", away: "Nemoc" };
+    if (w.k === "V") { const l = loans.find((x) => x.employeeId === e.id && x.day === d); return { h: w.h, c: "X", t: "V", away: "", shift: `výpomoc jinde${l ? ` (${l.store})` : ""}` }; }
+    if (w.k === "Š") return { h: w.h, c: "X", t: "Š", away: "", shift: "školení na LC" };
+    if (w.k !== "P") return none;
+    const c = codeOf(w.shift);
+    return { h: w.h, c, t: c === "X" ? w.shift.trim().charAt(0).toUpperCase() || "•" : c, away: "", shift: w.shift || "práce" };
   };
   const leavesWork = (e: Employee) => (e.resign?.state === "Podaná" ? e.resign.lastDay : null);
   const agg = (e: Employee, list: number[]): HlAgg => {
     const r: HlAgg = { h: 0, target: 0, n: 0, r: 0, o: 0, x: 0, we: 0, over: 0, abs: 0 };
-    const last = leavesWork(e);
-    list.forEach((d) => {
-      const c = cellOf(e, d);
+    const cells = list.map((d) => ({ d, c: cellOf(e, d) }));
+    cells.forEach(({ d, c }) => {
       r.h += c.h;
       r.over += Math.max(0, c.h - SHIFT_NORM);
       if (c.away) r.abs++;
       if (c.h > 0) { r.n++; if (c.c === "R") r.r++; else if (c.c === "O") r.o++; else r.x++; if (weekdayIndex(d) >= 5) r.we++; }
-      // Úvazek se počítá jen za dny, kdy má člověk pracovat – dovolená, nemoc, dny před nástupem a pauza hry ho snižují.
-      if (d >= 1 && (e.hiredDay ?? 1) <= d && (last == null || d <= last) && !c.away && !att[d]?.[PAUSE_KEY]) r.target += uvazekOf(e) / 7;
     });
-    r.h = hl1(r.h); r.target = Math.round(r.target); r.over = hl1(r.over);
+    r.target = uvazekTarget(e, cells.map(({ d, c }) => ({ d, h: c.h, off: !!c.away || !!att[d]?.[PAUSE_KEY] })));
+    r.h = hl1(r.h); r.over = hl1(r.over);
     return r;
   };
   // Nejdelší řada pracovních dnů za sebou, která zasahuje do zobrazeného týdne.
@@ -2878,12 +2930,12 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
     let used = 0;
     if (e.contract === "DPP") {
       for (let d = yearStartOf(refDay); d <= Math.min(lastDay, yearLastOf(refDay)); d++) used += cellOf(e, d).h;
-      return { used: hl1(used), max: DPP_YEAR_LIMIT, left: hl1(DPP_YEAR_LIMIT - used), text: `DPP ${hlN(used)}/${DPP_YEAR_LIMIT} h za rok` };
+      return { used: hl1(used), max: DPP_YEAR_LIMIT, left: hl1(DPP_YEAR_LIMIT - used), text: `DPP ${hlN(used)}/${DPP_YEAR_LIMIT} h za rok i s plánem` };
     }
     const from = Math.max(e.hiredDay ?? 1, weekStart + 6 - 27, yearStartOf(refDay)); // od 1. 1. se počítá znovu
     const to = Math.min(weekStart + 6, yearLastOf(refDay));
     for (let d = from; d <= to; d++) used += cellOf(e, d).h;
-    const max = Math.round(DPC_WEEK_LIMIT * Math.max(1, (to + 1 - from) / 7));
+    const max = Math.round(DPC_WEEK_LIMIT * Math.max(1, (to + 1 - from) / 7)); // kratší dohoda = poměrně méně
     return { used: hl1(used), max, left: hl1(max - used), text: `DPČ ${hlN(used)}/${max} h za 4 týdny` };
   };
 
@@ -3185,9 +3237,9 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
     // Text buňky: naplánovaný čas, u minulosti hodiny z docházky.
     const textOf = (e: Employee, d: number) => {
       const c = cellOf(e, d);
-      const hit = d >= day && d <= lastDay && c.h > 0 && !["V", "Š"].includes(c.t) ? inPlan(d, e.id) : undefined;
+      const hit = d >= day && d <= lastDay && !c.away && !["V", "Š"].includes(c.t) ? inPlan(d, e.id) : undefined;
       const t = hit ? memberTimes(hit.s, hit.m) : null;
-      return { c, hit, raw: t ? `${hm(t.start)}–${hm(t.end)}` : c.t === "–" ? "" : d < day && c.h ? `${c.t} ${hlH(c.h)}` : c.t };
+      return { c, hit, raw: t ? `${hm(t.start)}–${hm(t.end)}` : c.t === "–" ? "" : d <= day && c.h ? `${c.t} ${hlH(c.h)}` : c.t };
     };
     const cellFor = (e: Employee, d: number): XlGroup["rows"][number]["cells"][number] => {
       const { c, hit, raw } = textOf(e, d);
@@ -3208,15 +3260,16 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
         sums: [{ t: hlN(a.h) }, { t: !r || r.brig ? "" : hlN(a.target) }, { t: !r ? "" : leftText(r) + (r.brig ? "" : ` ${leftSub(r)}`), bad: !!r && isOver(r) }],
       };
     }) }));
-    const foot: XlFoot[] = names.map((n) => ({
+    const footOf = (list: string[], ds: number[]): XlFoot[] => list.map((n) => ({
       t: n, sub: "lidí na směně",
-      cells: days.map((d) => {
+      cells: ds.map((d) => {
         const s = d >= day && d <= lastDay ? planOf(d).find((x) => x.name === n) : undefined;
         if (!s || s.adj?.off) return { t: "", bad: false, title: "" };
         const miss = missOf(d, s), k = miss.reduce((q, x) => q + x.count, 0);
         return { t: `${s.members.length}${k ? ` (−${k})` : ""}`, bad: k > 0, title: k ? `Chybí ${miss.map((x) => `${x.count}× ${x.label}`).join(", ")}` : "Obsazeno" };
       }),
     }));
+    const foot = footOf(names, days);
 
     /* Zápis z buněk. Každá změna se hned promítne do plánu v paměti, aby další buňky ze stejného vložení počítaly s ní. */
     const setLocal = (p: XlPut) => {
@@ -3257,7 +3310,8 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
     const awayText = (s: string) => (s === "Dovolená" ? "dovolenou" : s.toLowerCase());
     const spanText = (x: { from: number; to: number }) => (x.from === x.to ? dateOf(x.from) : `${dateOf(x.from)}–${dateOf(x.to)}`);
 
-    const apply = async (ops: XlOp[]) => {
+    const namesOn = (d: number) => planOf(d).filter((s) => !s.adj?.off).map((s) => s.name);
+    const apply = async (ops: XlOp[]): Promise<XlResult> => {
       const msgs: typeof xlMsgs = [];
       const puts: XlPut[] = [], undo: XlPut[] = [];
       const off = new Map<string, { D: number[]; N: number[]; X: number[] }>(); // dovolené, nemoci a rušené dovolené se zapíšou po člověku najednou
@@ -3267,9 +3321,9 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
         const e = employees.find((x) => x.id === op.id);
         if (!e) continue;
         const { c, hit, raw } = textOf(e, op.d);
-        if (op.text.trim() === raw) continue;
+        if (sameCell(op.text, raw)) continue;
         const who = `${e.name}, ${dayText(op.d)}`;
-        const p = parseCell(op.text, names);
+        const p = parseCell(op.text, namesOn(op.d));
         if (p.k === "clear" && !raw) continue;
         if (op.d < day || op.d > lastDay || (op.d === day && endedToday(e.id))) { locked++; continue; }
         if (p.k === "err") { msgs.push({ k: "bad", t: `${who}: ${p.t}.` }); continue; }
@@ -3358,11 +3412,24 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
         msgs.push({ k: "ok", t: `Dovolená zapsána: ${added.map((l) => `${employees.find((e) => e.id === l.employeeId)?.name} ${spanText(l)}`).join(", ")}` });
       }
       if (puts.length) msgs.unshift({ k: "ok", t: `${puts.length} ${czPlural(puts.length, "změna zapsaná", "změny zapsané", "změn zapsaných")} do Docházky.` });
-      if (!msgs.length && !done) return;
+      if (!msgs.length && !done) return { msgs, undo };
       const rank = { bad: 0, warn: 1, ok: 2 };
       const sorted = [...msgs].sort((a, b) => rank[a.k] - rank[b.k]);
-      setXlMsgs(sorted.length > 8 ? [...sorted.slice(0, 7), { k: sorted[7].k, t: `a dalších ${sorted.length - 7} zpráv` }] : sorted);
+      const shownMsgs = sorted.length > 8 ? [...sorted.slice(0, 7), { k: sorted[7].k, t: `a dalších ${sorted.length - 7} zpráv` }] : sorted;
+      setXlMsgs(shownMsgs);
+      return { msgs: shownMsgs, undo };
     };
+    if (xl.job) {
+      const job = xl.job;
+      return <XlRunOnce run={() => {
+        if (job.undo) {
+          const back = [...job.undo].reverse().filter((p) => p.d >= day);
+          if (back.length) onPut?.(back);
+          return job.done({ msgs: [{ k: "ok", t: `Vráceno zpět (${back.length} ${czPlural(back.length, "buňka", "buňky", "buněk")}).` }], undo: [] });
+        }
+        apply(job.ops ?? []).then(job.done, (e: unknown) => job.done({ msgs: [{ k: "bad", t: `Změny z Excelu se nepovedlo zapsat: ${e instanceof Error ? e.message : "neznámá chyba"}.` }], undo: [] }));
+      }} />;
+    }
     const undoLast = () => {
       const last = xlUndo[xlUndo.length - 1];
       if (!last) return;
@@ -3439,20 +3506,28 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
       const dec = (n: number, k = 1) => n.toFixed(k).replace(".", ",");
       const num = (n: number | null) => (n == null ? "" : String(n));
       const date = (d: Date | string) => (d instanceof Date ? `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}` : "");
+      const weeks: XlFile["weeks"] = []; // stejné týdny pro propojený soubor
       const smeny: string[][] = [["Týden", "Skupina", "Zaměstnanec", "Smlouva", ...DAY_SHORT, "Hodin", "Úvazek"]];
       for (let w = 0; w < 5; w++) {
         const from = weekStartOf(day) + w * 7;
         if (from > lastDay) break;
         const wd = Array.from({ length: 7 }, (_, i) => from + i), wk = `${dateOf(from)} – ${dateOf(from + 6)}`;
         smeny.push([wk, "", "Datum", "", ...wd.map((d) => dayText(d)), "", ""]);
+        const week: XlFile["weeks"][number] = { name: `Týden ${dateOf(from)}`, label: wk, days: wd.map((d) => ({ d, wd: DAY_SHORT[weekdayIndex(d)], date: dateOf(d), we: weekdayIndex(d) >= 5 })), groups: [], foot: [] };
+        weeks.push(week);
         const alive = (e: Employee) => !goneOn(e.id, from);
         const visit = employees.filter((e) => (e.guestOf || e.external) && e.terminatedDay == null && wd.some((d) => cellOf(e, d).h > 0)).sort(byName);
         [...parts.filter((g) => g.t !== "Půjčení a externisté"), { t: "Půjčení a externisté", list: visit }].forEach((g) => g.list.filter(alive).forEach((e) => {
           const x = agg(e, wd);
+          let wg = week.groups.find((q) => q.t === g.t);
+          if (!wg) { wg = { t: g.t, rows: [] }; week.groups.push(wg); }
+          wg.rows.push({ id: e.id, name: e.name, sub: e.guestOf ? "půjčený" : e.external ? "externista" : e.role ? roleAbbr(e) || e.role : e.contract, contract: e.contract, h: x.h,
+            cells: wd.map((d) => { const { c, raw } = textOf(e, d); return { t: raw, cls: c.away ? "off" : c.c, lock: d < day || d > lastDay || (d === day && endedToday(e.id)) || ["V", "Š"].includes(c.t) }; }) });
           smeny.push([wk, g.t, e.name, e.guestOf ? "půjčený" : e.external ? "externista" : e.contract, ...wd.map((d) => textOf(e, d).raw), dec(x.h), isBrigadnik(e) || e.guestOf || e.external ? "" : dec(x.target)]);
         }));
         const kinds: string[] = [];
         wd.forEach((d) => { if (d >= day && d <= lastDay) planOf(d).forEach((s) => { if (!s.adj?.off && !kinds.includes(s.name)) kinds.push(s.name); }); });
+        week.foot = footOf(kinds, wd);
         kinds.forEach((n) => smeny.push([wk, "Obsazení", `${n}: lidí na směně`, "", ...wd.map((d) => {
           const s = d >= day && d <= lastDay ? planOf(d).find((x) => x.name === n) : undefined;
           if (!s || s.adj?.off) return "";
@@ -3461,7 +3536,10 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
         }), "", ""]));
       }
       const bal = new Map(b.balance.map((x) => [x.name, x]));
-      return {
+      const codes = names.slice(0, 3).map((n) => `${n.charAt(0)} = ${n.toLowerCase()}`).join(", ");
+      const file: XlFile = { store: MY_STORE, made: dateOf(day), weeks, info: makeWorkbook(b).slice(1),
+        hint: `Přepiš směnu a ulož (Ctrl+S). ${codes ? `${codes}, ` : ""}6-14:30 = vlastní čas, D = dovolená, N = nemoc, prázdné = volno. Šedé buňky a ostatní listy jsou jen pro čtení.` };
+      return { file, lists: {
         smeny,
         hodiny: [["Skupina", "Zaměstnanec", "Smlouva", "Hodin tento týden", "Úvazek týden", "Hodin tento měsíc", "Úvazek měsíc", "Rozdíl měsíc", "Směn tento měsíc", "Víkendové směny", "Limit brigádníka", "Do limitu zbývá"],
           ...parts.flatMap((g) => g.list.flatMap((e) => {
@@ -3474,7 +3552,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
           ...b.staff.map((x) => { const v = bal.get(x.name); return [x.name, x.contract, num(x.hours), x.role, x.position, x.focus, num(x.perf), ...x.skills.map(num), num(x.done), num(x.total), x.todo, date(x.since), date(x.until), ...(v ? [v.ent, v.used, v.planned, v.pending, v.left].map(num) : ["", "", "", "", ""])]; })],
         zbozi: [["Zboží", "Kategorie", "Cena", "Sleva v procentech", "Na krámě", "Kapacita regálu", "Sklad", "Z toho aptzas", "Celkem", "Na cestě", "Trvanlivost do", "Stav", "Prodáno za 7 dní", "Odpisy za 30 dní ks", "Odpisy za 30 dní Kč"],
           ...b.goods.map((x) => [x.name, x.cat, dec(x.price, 2), num(x.disc), num(x.shelf), num(x.max), num(x.wh), num(x.apt), num(x.shelf + x.wh), num(x.way), date(x.exp), x.state, num(x.sold7), num(x.wo30), dec(x.woVal, 2)])],
-      };
+      } };
     }} />;
     const code = (n: string) => names.filter((x) => x.charAt(0) === n.charAt(0)).length === 1;
     return (
@@ -3486,10 +3564,11 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
             <p>Piš rovnou do buňky: {names.slice(0, 3).map((n) => `${code(n) ? n.charAt(0) : n} = ${n.toLowerCase()}`).join(", ")}{names.length ? ", " : ""}6-14:30 = vlastní čas, D = dovolená, N = nemoc. Prázdná buňka = volno.</p>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {xl.link && <button className="pln-btn" aria-expanded={xlLinkOpen} onClick={() => setXlLinkOpen((x) => !x)}>🔗 {xl.link.on ? "Propojeno s Excelem" : "Propojit s Excelem"}</button>}
+            {xl.link && <button className="pln-btn" aria-expanded={xlLinkOpen} onClick={() => setXlLinkOpen((x) => !x)}>🔗 {xl.file?.ask ? "Obnovit propojení" : xl.link.on || xl.file?.on ? "Propojeno s Excelem" : "Propojit s Excelem"}</button>}
             <button className="pln-btn primary" onClick={download}>⬇ Stáhnout Excel</button>
           </div>
         </div>
+        {xl.file && xlLinkOpen && <XlFilePanel f={xl.file} />}
         {xl.link && xlLinkOpen && <XlLinkPanel link={xl.link} />}
         <div className="hl-tools">
           <div className="pln-seg">
@@ -3592,7 +3671,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
         </table>
       </div>
       <p style={{ margin: "10px 0 0", fontSize: 12, color: "#667085" }}>
-        Klikni na jméno a člověka rovnou zapíšeš. Minulé dny jsou podle docházky, dnešek a další podle plánu. Dovolená a nemoc úvazek poměrně snižují. Měsíc je stejný jako v Uzávěrce měsíce. R = ranní, O = odpolední, D = dovolená, N = nemoc, V = výpomoc jinde, Š = školení na LC (počítá se do hodin).
+        Klikni na jméno a člověka rovnou zapíšeš. Minulé dny jsou podle docházky, dnešek a další podle plánu. Den dovolené nebo nemoci omluví 8 h (u plného úvazku), ale jen když do úvazku něco chybí. Měsíc je stejný jako v Uzávěrce měsíce. R = ranní, O = odpolední, D = dovolená, N = nemoc, V = výpomoc jinde, Š = školení na LC (počítá se do hodin).
       </p>
       {printing && printSheet()}
     </div>
@@ -3622,6 +3701,7 @@ function PlanPage({ only, xl, onGoPlan, template, setTemplate, dayPlans, setDayP
   const [sel, setSel] = useState<"template" | number>(day);
   const [printOpen, setPrintOpen] = useState(false);
   const [printStart, setPrintStart] = useState(day);
+  const printMon = Math.max(weekStartOf(day), weekStartOf(printStart)); // tiskne se celý týden Po–Ne, jinak by součet nešel porovnat s týdenním úvazkem
   // Týdenní tabulka: celý týden pondělí–neděle (dny před dneškem a za horizontem jsou šedé); měsíční kalendář: celé týdny do PLAN_HORIZON dní dopředu.
   const [view, setView] = useState<"week" | "month">("week");
   const [weekOff, setWeekOff] = useState(0);
@@ -3688,13 +3768,9 @@ function PlanPage({ only, xl, onGoPlan, template, setTemplate, dayPlans, setDayP
     let m = hoursCache.get(d);
     if (m) return m;
     m = new Map<string, number>();
-    const own = !!dayPlans[String(d)];
     const pl = d === selDay ? shown : planOfDayLocal(d);
     pl.forEach((sh) => {
       sh.members.forEach((x) => {
-        const e = byId.get(x.employeeId);
-        // Ze šablony chodí brigádník jen ve své dny.
-        if (!own && d !== selDay && e && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(d))) return;
         if (!m!.has(x.employeeId)) m!.set(x.employeeId, memberHours(sh, x) + offsiteH(leaves, x.employeeId, d, workSpan(sh, x)));
       });
     });
@@ -4088,15 +4164,15 @@ function PlanPage({ only, xl, onGoPlan, template, setTemplate, dayPlans, setDayP
             <h2>Plán směn</h2>
             <p>Vyber den nahoře nebo klikni do přehledu. Šablona platí pro každý den bez vlastního plánu (✎). Dovolené, nemoci a dny brigádníků se u budoucích dnů počítají samy.</p>
           </div>
-          <button className="pln-btn primary" onClick={() => { setPrintStart(selDay ?? day); setPrintOpen(true); }}>🖨 Tisk plánu</button>
+          <button className="pln-btn primary" onClick={() => { setPrintStart(selDay != null && selDay !== day ? selDay : weekdayIndex(day) >= 4 ? day + 7 : day); setPrintOpen(true); /* od pátku se nabídne další týden */ }}>🖨 Tisk plánu</button>
         </div>
         {printOpen && (
           <PrintPlan
-            days={Array.from({ length: 7 }, (_, i) => Math.max(day, printStart) + i)}
-            startOptions={Array.from({ length: PLAN_HORIZON - 6 }, (_, i) => day + i)}
-            start={Math.max(day, printStart)} setStart={setPrintStart}
+            days={Array.from({ length: 7 }, (_, i) => printMon + i)}
+            startOptions={Array.from({ length: Math.floor((lastDay - weekStartOf(day)) / 7) + 1 }, (_, i) => weekStartOf(day) + i * 7)}
+            start={printMon} focus={selDay ?? day} setStart={setPrintStart}
             planOf={planOfDayLocal} staffOf={staffOf} allEmployees={employees} dateOf={dateOf} day={day} lastDay={lastDay}
-            limitOf={(e) => brigLimit(e, att, day)}
+            att={att}
             onClose={() => setPrintOpen(false)} />
         )}
         <div className="pln-days" style={{ alignItems: "center" }}>
@@ -7834,7 +7910,7 @@ function ReviewPanel({ employee, day, dateOf, start, att, trainings, results, on
           <span style={{ color: "#667085", fontSize: 11, fontWeight: 700, display: "block", marginBottom: 6 }}>PODKLADY ZA OBDOBÍ OD {dateOf(b.from).toUpperCase()}</span>
           <div className="coverage" style={{ marginBottom: 12 }}>
             <div className={`coverage-item ${employee.performance < 65 ? "low" : ""}`}><span>Průměrný výkon</span><strong>{employee.performance} %</strong></div>
-            <div className="coverage-item"><span>Odpracováno</span><strong>{b.hours} h</strong><span>{b.shifts} směn</span></div>
+            <div className="coverage-item"><span>Odpracováno</span><strong>{hText(b.hours)} h</strong><span>{b.shifts} směn</span></div>
             <div className={`coverage-item ${b.sick > 10 ? "low" : ""}`}><span>Nemoc</span><strong>{b.sick} dní</strong></div>
             <div className={`coverage-item ${b.penalties ? "low" : ""}`}><span>Postihy</span><strong>{b.penalties}</strong></div>
             <div className="coverage-item"><span>Pochvaly a bonusy</span><strong>{b.praise}</strong></div>
@@ -8144,8 +8220,8 @@ function EmployeeProfile({ tab, employee, plan, trainings, results, stats, onBac
             const lim = brigLimit(employee, att, day);
             return <div className={`coverage-item ${lim.pct >= 80 ? "low" : ""}`}><span>Limit {lim.kind}</span><strong>{lim.text}</strong><span>{lim.pct >= 100 ? "Překročeno! Uber směny nebo převeď na jinou smlouvu." : lim.pct >= 80 ? "Blíží se limit" : `Vyčerpáno ${lim.pct} %`}</span></div>;
           })()}
-          <div className="coverage-item"><span>Odpracováno</span><strong>{pay.hours} h</strong><span>{pay.workDays} směn</span></div>
-          <div className={`coverage-item ${pay.overtime ? "low" : ""}`}><span>Přesčasy</span><strong>{pay.overtime} h</strong><span>Nad {SHIFT_NORM} h denně</span></div>
+          <div className="coverage-item"><span>Odpracováno</span><strong>{hText(pay.hours)} h</strong><span>{pay.workDays} směn</span></div>
+          <div className={`coverage-item ${pay.overtime ? "low" : ""}`}><span>Přesčasy</span><strong>{hText(pay.overtime)} h</strong><span>Nad {SHIFT_NORM} h denně</span></div>
           <div className={`coverage-item ${pay.sickDays ? "low" : ""}`}><span>Nemoc</span><strong>{pay.sickDays} dní</strong></div>
           <div className="coverage-item"><span>Dovolená</span><strong>{pay.vacationDays} dní</strong></div>
           <div className="coverage-item"><span>Hrubá mzda zatím</span><strong>{money(pay.gross)}</strong><span>Náklad vč. odvodů {money(pay.total)}</span></div>
@@ -12309,7 +12385,7 @@ const PURCHASE_RATIO = 0.75; // nákupní cena zboží = 75 % prodejní (platí 
 const SORTIMENT_FACTOR = 14;
 
 type AttStatus = "Práce" | "Dovolená" | "Nemoc" | "Mimo plán";
-type Att = { h: number; s: AttStatus; shift?: string; lc?: number }; // lc = kolik z hodin bylo na školení na LC
+type Att = { h: number; s: AttStatus; shift?: string; lc?: number; n?: number }; // lc = kolik z hodin bylo na školení na LC, n = kolik z nich patří k noční z předchozího dne (po půlnoci)
 type AttMap = Record<string, Record<string, Att>>; // den -> zaměstnanec -> docházka
 
 type Tx = { id: string; day: number; time: string; kind: "Příjem" | "Výdaj"; category: string; amount: number; note: string; cashless?: boolean };
@@ -12352,6 +12428,7 @@ function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRo
   const first = firstDayOf(month);
   const last = Math.min(lastDayOf(month), upToDay);
   let hours = 0, overtime = 0, sick = 0, vacation = 0, employed = 0, workDays = 0;
+  const vac = vacCap(e);
   for (let d = first; d <= last; d++) {
     if (!employedOn(e, d)) continue;
     if (att[d]?.[PAUSE_KEY]) continue; // pauza – nepočítá se
@@ -12360,9 +12437,9 @@ function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRo
     if (!a) continue;
     hours += a.h;
     overtime += Math.max(0, a.h - SHIFT_NORM);
-    if (a.h > 0) workDays++;
+    if (a.h - (a.n ?? 0) > 0) workDays++; // noční přes půlnoc je jedna směna, ne dvě
     if (a.s === "Nemoc") sick++;
-    if (a.s === "Dovolená") vacation++;
+    if (a.s === "Dovolená" && vac(d)) vacation++;
   }
   const rate = rateOf(e);
   let gross: number;
@@ -12393,14 +12470,15 @@ function brigLimit(e: Employee, att: AttMap, day: number) {
     const yearStart = yearStartOf(day);
     let used = 0;
     for (let d = yearStart; d <= day; d++) used += att[d]?.[e.id]?.h ?? 0;
-    return { kind: "DPP" as const, used, limit: DPP_YEAR_LIMIT, pct: Math.round((used / DPP_YEAR_LIMIT) * 100), text: `${used} / ${DPP_YEAR_LIMIT} h za rok` };
+    used = Math.round(used * 10) / 10;
+    return { kind: "DPP" as const, used, limit: DPP_YEAR_LIMIT, pct: Math.round((used / DPP_YEAR_LIMIT) * 100), text: `${hText(used)} / ${DPP_YEAR_LIMIT} h za rok` };
   }
   const from = Math.max(e.hiredDay ?? 1, day - 27, yearStartOf(day)); // od 1. 1. se průměr počítá znovu
   let hours = 0;
   for (let d = from; d <= day; d++) hours += att[d]?.[e.id]?.h ?? 0;
   const weeks = Math.max(1, (day - from + 1) / 7);
   const avg = Math.round((hours / weeks) * 10) / 10;
-  return { kind: "DPČ" as const, used: avg, limit: DPC_WEEK_LIMIT, pct: Math.round((avg / DPC_WEEK_LIMIT) * 100), text: `⌀ ${avg} / ${DPC_WEEK_LIMIT} h týdně` };
+  return { kind: "DPČ" as const, used: avg, limit: DPC_WEEK_LIMIT, pct: Math.round((avg / DPC_WEEK_LIMIT) * 100), text: `⌀ ${hText(avg)} / ${DPC_WEEK_LIMIT} h týdně` };
 }
 
 // Hlídání limitů DPP / DPČ při plánování směn: odpracované hodiny (docházka) + naplánované směny + nová směna.
@@ -12431,12 +12509,12 @@ const brigPlanCheck = (e: Employee, addH: number, att: AttMap, today: number, ta
     if (targetDay === null) return { issue: null, note: "" };
     const mon = targetDay - weekdayIndex(targetDay);
     let total = 0;
-    for (let d = mon; d < mon + 7; d++) total += d < today ? att[d]?.[e.id]?.h ?? 0 : d === targetDay ? addH : hoursOn(d);
+    for (let d = mon; d < mon + 7; d++) total += d < today ? attH(att, e.id, d) : d === targetDay ? addH : hoursOn(d);
     total = Math.round(total * 10) / 10;
     return { issue: null, note: `týden ${total}/${uv} h${total > uv ? " – nad úvazek" : ""}`, pct: Math.round((total / uv) * 100) };
   }
   if (!isBrigadnik(e) || e.guestOf) return { issue: null, note: "" };
-  const worked = (d: number) => att[d]?.[e.id]?.h ?? 0;
+  const worked = (d: number) => attH(att, e.id, d);
   const r1 = (n: number) => Math.round(n * 10) / 10;
   // Šablona: platí pro každý jeho pracovní den v týdnu.
   if (targetDay === null) {
@@ -12704,7 +12782,7 @@ function WeeklyReport({ allDays, day, txs, writeoffs, dateOf }: {
             {kpi("Pokrytí nákladů", `${pct(r.revenue + r.income, expensesOf(r))} %`, "tržby / všechny výdaje", r.revenue + r.income < expensesOf(r))}
             {kpi("Zákazníci", String(r.customers), vs(r.customers, p?.customers))}
             {kpi("Průměrný nákup", basket ? money(basket) : "—", pBasket === undefined ? "na zákazníka" : vs(basket, pBasket))}
-            {kpi("Odpracované hodiny", `${r.hours} h`, r.hours ? `${money(r.revenue / r.hours)} tržby na hodinu` : "—")}
+            {kpi("Odpracované hodiny", `${hText(r.hours)} h`, r.hours ? `${money(r.revenue / r.hours)} tržby na hodinu` : "—")}
             {kpi("Vliv personálu", `${Math.round(r.staffFactor * 100)} %`, r.staffFactor < 0.95 ? "chyběli lidé na směnách" : "směny obsazené", r.staffFactor > 0 && r.staffFactor < 0.95)}
             {kpi("Podíl mezd na tržbách", r.revenue ? `${pct(r.wages, r.revenue)} %` : "—", "zdravě do 15–20 %", pct(r.wages, r.revenue) > 20)}
           </div>
@@ -12738,7 +12816,7 @@ function WeeklyReport({ allDays, day, txs, writeoffs, dateOf }: {
                 <div className="employee-name"><div><strong>{weekdayOf(d.day)}{d.day === day ? " (dnes)" : ""}</strong><span>{dateOf(d.day)} · {d.customers} zákazníků</span></div></div>
                 <div className="employee-pay"><strong>{money(d.revenue)}</strong><span>vliv personálu {Math.round(d.staffFactor * 100)} %</span></div>
                 <div className="employee-pay"><strong>{money(d.costs + d.purchases + d.extra + d.writeOffs)}</strong><span>{d.writeOffs ? `odpisy ${money(d.writeOffs)}` : "bez odpisů"}</span></div>
-                <div className="employee-pay"><strong>{money(d.wages)}</strong><span>{d.hours} h</span></div>
+                <div className="employee-pay"><strong>{money(d.wages)}</strong><span>{hText(d.hours)} h</span></div>
                 <div className="employee-pay"><strong style={{ color: resultOf(d) >= 0 ? "#16743a" : "#b42318" }}>{signed(resultOf(d))}</strong><span>{d.day === day ? "průběžně" : `pokrytí ${pct(d.revenue + d.income, expensesOf(d))} %`}</span></div>
                 <div className="employee-role">
                   <div style={{ height: 8, borderRadius: 4, background: "#eef2f6", overflow: "hidden", minWidth: 80 }}>
@@ -12914,7 +12992,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
               <div className="coverage-item"><span>Lidé právě na směně</span><strong>{presentNow}</strong><span>{activeShifts.map((s) => s.name).join(" + ") || "Žádná směna"}</span></div>
               <div className={`coverage-item ${factorNow < 1 ? "low" : ""}`}><span>Vliv obsazení na tržby teď</span><strong>{Math.round(factorNow * 100)} %</strong><span>{factorNow < 1 ? "Chybějící lidé = odcházející zákazníci" : "Plné obsazení"}</span></div>
               <div className={`coverage-item ${todayRec.staffFactor < 0.95 ? "low" : ""}`}><span>Průměrný vliv dnes</span><strong>{Math.round(todayRec.staffFactor * 100)} %</strong><span>Za otevírací dobu</span></div>
-              <div className="coverage-item"><span>Tržba na odpracovanou hodinu</span><strong>{todayRec.hours ? money(todayRec.revenue / todayRec.hours) : "—"}</strong><span>{todayRec.hours} h odpracováno dnes</span></div>
+              <div className="coverage-item"><span>Tržba na odpracovanou hodinu</span><strong>{todayRec.hours ? money(todayRec.revenue / todayRec.hours) : "—"}</strong><span>{hText(todayRec.hours)} h odpracováno dnes</span></div>
               <div className={`coverage-item ${pct(todayRec.wages, todayRec.revenue) > 25 ? "low" : ""}`}><span>Podíl mezd na tržbách</span><strong>{todayRec.revenue ? `${pct(todayRec.wages, todayRec.revenue)} %` : "—"}</strong><span>Zdravě do 15–20 %</span></div>
             </div>
 
@@ -12941,7 +13019,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                     <div className="employee-name"><div><strong>Den {r.day}{r.day === day ? " (dnes)" : ""}</strong><span>{weekdayOf(r.day)} · {r.customers} zákazníků</span></div></div>
                     <div className="employee-pay"><strong>{money(r.revenue)}</strong><span>vliv personálu {Math.round(r.staffFactor * 100)} %</span></div>
                     <div className="employee-pay"><strong>{money(r.costs + r.purchases + r.extra + r.writeOffs)}</strong><span>zboží {money(r.purchases)}{r.writeOffs ? ` · odpisy ${money(r.writeOffs)}` : ""}</span></div>
-                    <div className="employee-pay"><strong>{money(r.wages)}</strong><span>{r.hours} h</span></div>
+                    <div className="employee-pay"><strong>{money(r.wages)}</strong><span>{hText(r.hours)} h</span></div>
                     <div className="employee-pay"><strong style={{ color: resultOf(r) >= 0 ? "#16743a" : "#b42318" }}>{signed(resultOf(r))}</strong><span>pokrytí {pct(r.revenue + r.income, expensesOf(r))} %</span></div>
                     <div className="employee-role">{r.day === day ? "průběžně" : diffText(r.revenue, prev?.revenue)}</div>
                   </div>
@@ -12959,7 +13037,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                     <div className="employee-name"><div><strong>{monthName(m)}{m === month ? " (běží)" : ""}</strong><span>{count} dní · {rec.customers} zákazníků</span></div></div>
                     <div className="employee-pay"><strong>{money(rec.revenue)}</strong><span>⌀ {money(rec.revenue / count)} / den</span></div>
                     <div className="employee-pay"><strong>{money(rec.costs + rec.purchases + rec.extra + rec.writeOffs)}</strong><span>odpisy {money(rec.writeOffs)}</span></div>
-                    <div className="employee-pay"><strong>{money(rec.wages)}</strong><span>{rec.hours} h</span></div>
+                    <div className="employee-pay"><strong>{money(rec.wages)}</strong><span>{hText(rec.hours)} h</span></div>
                     <div className="employee-pay"><strong style={{ color: resultOf(rec) >= 0 ? "#16743a" : "#b42318" }}>{signed(resultOf(rec))}</strong><span>pokrytí {pct(rec.revenue + rec.income, expensesOf(rec))} %</span></div>
                     <div className="employee-role">{prev ? diffText(rec.revenue / count, prev.rec.revenue / prev.count) + " / den" : "—"}</div>
                   </div>
@@ -13055,7 +13133,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                           onKeyDown={(ev) => { if (ev.key === "Enter") commitWage(e); }} />
                       ) : <span className="muted-text">{wageLabel(e)}</span>}
                     </div>
-                    <div className="employee-pay"><strong>{r.hours} h</strong><span>{r.workDays} směn{r.overtime ? ` · přesčas ${r.overtime} h` : ""}</span></div>
+                    <div className="employee-pay"><strong>{hText(r.hours)} h</strong><span>{r.workDays} směn{r.overtime ? ` · přesčas ${hText(r.overtime)} h` : ""}</span></div>
                     <div className="employee-pay"><strong>{r.sickDays + r.vacationDays} dní</strong><span>nemoc {r.sickDays} · dovolená {r.vacationDays}</span></div>
                     <div className="employee-pay"><strong>{money(r.gross)}</strong><span>{r.bonus ? `vč. bonusů ${money(r.bonus)}` : e.contract === "HPP" ? "fixní + přesčasy" : "podle hodin"}</span></div>
                     <div className="employee-pay"><strong>{money(r.total)}</strong><span>odvody {money(r.levy)}</span></div>
@@ -13074,8 +13152,8 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                   <div className="employee-row" key={`${p.month}-${p.paidDay}`}>
                     <div className="employee-name"><div><strong>{monthName(p.month)}</strong><span>{p.paidDay ? `vyplaceno ${dateOf(p.paidDay)}` : "běží – průběžně"} · {p.rows.length} lidí</span></div></div>
                     <div className="employee-pay"><strong>{money(hpp.reduce((n, r) => n + r.gross, 0))}</strong><span>{hpp.length} lidí</span></div>
-                    <div className="employee-pay"><strong>{money(other.reduce((n, r) => n + r.gross, 0))}</strong><span>{other.reduce((n, r) => n + r.hours, 0)} h</span></div>
-                    <div className="employee-role">{p.rows.reduce((n, r) => n + r.overtime, 0)} h</div>
+                    <div className="employee-pay"><strong>{money(other.reduce((n, r) => n + r.gross, 0))}</strong><span>{hText(other.reduce((n, r) => n + r.hours, 0))} h</span></div>
+                    <div className="employee-role">{hText(p.rows.reduce((n, r) => n + r.overtime, 0))} h</div>
                     <div className="employee-role">{money(p.rows.reduce((n, r) => n + r.levy, 0))}</div>
                     <div className="employee-pay"><strong>{money(p.total)}</strong><span>vč. odvodů</span></div>
                   </div>
@@ -13104,7 +13182,7 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                 const label = st === "Práce" ? "Dnes v práci" : st === "Mimo plán" ? "Dnes mimo plán" : `Dnes – ${st.toLowerCase()}`;
                 return <div key={st} className={`coverage-item ${st === "Nemoc" && n ? "low" : ""}`}><span>{label}</span><strong>{n}</strong></div>;
               })}
-              <div className={`coverage-item ${payrollNow.some((r) => r.overtime) ? "low" : ""}`}><span>Přesčasy tento měsíc</span><strong>{payrollNow.reduce((n, r) => n + r.overtime, 0)} h</strong><span>Směny delší než {SHIFT_NORM} h</span></div>
+              <div className={`coverage-item ${payrollNow.some((r) => r.overtime) ? "low" : ""}`}><span>Přesčasy tento měsíc</span><strong>{hText(payrollNow.reduce((n, r) => n + r.overtime, 0))} h</strong><span>Směny delší než {SHIFT_NORM} h</span></div>
             </div>
             <p style={{ fontSize: 12, color: "#667085", margin: "8px 0 12px" }}>
               P = práce · Š = školení na LC a V = výpomoc jinde (počítá se jako práce) · D = dovolená · N = nemoc · – = mimo plán. Docházka se zapisuje automaticky každou herní hodinu podle plánu směn a stavu zaměstnance.
@@ -13123,14 +13201,14 @@ function FinancePage({ day, cash, today, days, payrolls, txs, costs, setCosts, s
                         const a = att[d]?.[e.id];
                         const [letter, bg, fg] = a ? (a.shift === LC_SHIFT ? ["Š", "#fff4d6", "#7a4b00"] : a.shift === HELP_SHIFT ? ["V", "#ede9fe", "#5b21b6"] : ATT_CHIP[a.s]) : ["·", "#ffffff", "#c0c6d0"];
                         return (
-                          <span key={d} title={`Den ${d}: ${a ? `${a.s}${a.h ? `, ${a.h} h` : ""}${a.lc ? ` (z toho školení na LC ${a.lc} h)` : ""}` : "bez záznamu"}`}
+                          <span key={d} title={`Den ${d}: ${a ? `${a.s}${a.h ? `, ${hText(a.h)} h` : ""}${a.lc ? ` (z toho školení na LC ${a.lc} h)` : ""}` : "bez záznamu"}`}
                             style={{ width: 22, height: 22, borderRadius: 6, background: bg, color: fg, fontSize: 11, fontWeight: 700, display: "inline-flex", alignItems: "center", justifyContent: "center", border: "1px solid #edf0f4" }}>
                             {letter}
                           </span>
                         );
                       })}
                     </div>
-                    <div className="employee-pay"><strong>{r?.hours ?? 0} h</strong><span>{r?.workDays ?? 0} směn{r?.overtime ? ` · přesčas ${r.overtime} h` : ""}{lcMonth ? ` · školení LC ${lcMonth} h` : ""}</span></div>
+                    <div className="employee-pay"><strong>{hText(r?.hours ?? 0)} h</strong><span>{r?.workDays ?? 0} směn{r?.overtime ? ` · přesčas ${hText(r.overtime)} h` : ""}{lcMonth ? ` · školení LC ${hText(lcMonth)} h` : ""}</span></div>
                     <div className="employee-pay"><strong>{(r?.sickDays ?? 0) + (r?.vacationDays ?? 0)} dní</strong><span>nemoc {r?.sickDays ?? 0} · dovolená {r?.vacationDays ?? 0}</span></div>
                     <div className="employee-role">{s ? `${s.name} ${s.start}–${s.end}` : "Nezařazen(a)"}</div>
                   </div>
@@ -13491,14 +13569,22 @@ type LeaveRules = {
 const DEFAULT_LEAVE_RULES: LeaveRules = { yearDays: 20, brigDays: 0, maxOff: 2, maxPerPos: 1, minNotice: 0, auto: false };
 const isLeaveRules = (x: unknown) => !!x && typeof x === "object" && typeof (x as LeaveRules).yearDays === "number" && typeof (x as LeaveRules).maxOff === "number";
 
+// Který den se počítá do čerpání: HPP nejvýš 5 dní v týdnu (celý týden dovolené = 5 dní, ne 7), brigádník jen své dny.
+const vacCap = (e: Employee) => {
+  const weeks = new Map<number, number>(), wd = workDaysOf(e);
+  return (d: number) => {
+    if (isBrigadnik(e)) return wd.includes(weekdayIndex(d));
+    const w = weekStartOf(d), n = weeks.get(w) ?? 0;
+    if (n >= 5) return false;
+    weeks.set(w, n + 1);
+    return true;
+  };
+};
 // Kolik dní dovolené rozsah „stojí“: jen dny, kdy by člověk normálně chodil do práce (případně jen v daném roce).
 const leaveDaysOf = (e: Employee, from: number, to: number, year?: number) => {
-  const wd = workDaysOf(e);
   let n = 0;
-  for (let d = from; d <= to; d++) {
-    if (year !== undefined && yearOfDay(d) !== year) continue;
-    if (wd.includes(weekdayIndex(d))) n++;
-  }
+  const cap = vacCap(e);
+  for (let d = from; d <= to; d++) if ((year === undefined || yearOfDay(d) === year) && cap(d)) n++;
   return n;
 };
 const dnyText = (n: number) => `${n} ${n === 1 ? "den" : n >= 2 && n <= 4 ? "dny" : "dní"}`;
@@ -13508,13 +13594,16 @@ const hasEntitlement = (e: Employee, r: LeaveRules) => entitlementOf(e, r) > 0;
 type LeaveBalance = { ent: number; used: number; planned: number; pending: number; left: number };
 const leaveBalance = (e: Employee, leaves: LeaveRequest[], r: LeaveRules, year: number, today: number, skipId?: string): LeaveBalance => {
   let used = 0, planned = 0, pending = 0;
-  leaves.filter((l) => l.employeeId === e.id && l.id !== skipId && !l.school).forEach((l) => {
+  const cap = vacCap(e), seen = new Set<number>();
+  const mine = leaves.filter((l) => l.employeeId === e.id && l.id !== skipId && !l.school).sort((a, b) => a.from - b.from);
+  (["Schváleno", "Čeká"] as const).forEach((state) => mine.filter((l) => l.state === state).forEach((l) => {
     for (let d = l.from; d <= l.to; d++) {
-      if (yearOfDay(d) !== year || !workDaysOf(e).includes(weekdayIndex(d))) continue;
-      if (l.state === "Schváleno") { if (d < today) used++; else planned++; }
-      else if (l.state === "Čeká") pending++;
+      if (yearOfDay(d) !== year || seen.has(d)) continue;
+      seen.add(d);
+      if (!cap(d)) continue;
+      if (state === "Čeká") pending++; else if (d < today) used++; else planned++;
     }
-  });
+  }));
   const ent = entitlementOf(e, r);
   return { ent, used, planned, pending, left: ent - used - planned };
 };
@@ -18865,7 +18954,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
                   const n = r.diff < 0 ? repeatMan(r.id) : 0;
                   return (
                     <div key={r.id} style={{ ...opsLine, gridTemplateColumns: "minmax(0, 2fr) 80px 120px 110px minmax(0, 1.6fr)" }}>
-                      <span><strong>{r.name}</strong></span><span>{r.hours} h</span><span>{money(r.revenue)}</span>
+                      <span><strong>{r.name}</strong></span><span>{hText(r.hours)} h</span><span>{money(r.revenue)}</span>
                       <strong style={{ color: r.diff < 0 ? "#b42318" : r.diff > 0 ? "#a15c07" : "#16743a" }}>{r.diff === 0 ? "sedí" : cashDiffText(r.diff)}</strong>
                       <span style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
                         {r.diff > 0 && <span style={{ fontSize: 12, color: "#5b6676" }}>přebytek – špatně vrácené peníze</span>}
@@ -20941,7 +21030,8 @@ const asShifts = (c: AsCtx): AsPart => {
   const people = c.employees.filter((e) => !e.guestOf && !e.external && e.id !== MANAGER_ID).map((e) => {
     const x = hours.get(e.id) ?? { h: 0, n: 0 };
     const off = ds.filter((d) => [...away.entries()].some(([k, a]) => k.startsWith(`${e.id}|`) && a.st !== "Školení" && a.st !== "Výpomoc" && a.days.includes(d))).length;
-    const want = e.contract === "HPP" ? Math.round((uvazekOf(e) * (7 - off)) / 7) : 0;
+    const uv = uvazekOf(e);
+    const want = e.contract === "HPP" ? Math.round(uv - Math.min(offCredit(uv, off), Math.max(0, uv - x.h))) : 0;
     return { e, ...x, off, want, diff: want ? x.h - want : 0 };
   });
   const under = people.filter((x) => x.want && x.diff <= -8).sort((a, b) => a.diff - b.diff);
@@ -23063,10 +23153,11 @@ function Game() {
     setAttFixes(next);
     if (f.kind !== "pauza") {
       // Opravený čas přepíše odpracované hodiny toho dne (podle nich se počítá mzda).
-      const h = Math.max(0, Math.round(spanHours(from, to)));
+      // Přičte se jen rozdíl proti plánu, ať nezmizí schválený přesčas, školení na LC ani půlhodiny a noční se nezapíše dvakrát.
+      const diff = Math.round((spanHours(from, to) - spanHours(f.from, f.to)) * 4) / 4;
       setAtt((a) => {
         const rec = a[String(f.day)]?.[f.employeeId];
-        return rec && rec.h !== h ? { ...a, [String(f.day)]: { ...a[String(f.day)], [f.employeeId]: { ...rec, h } } } : a;
+        return rec && diff ? { ...a, [String(f.day)]: { ...a[String(f.day)], [f.employeeId]: { ...rec, h: Math.max(0, Math.round((rec.h + diff) * 100) / 100) } } } : a;
       });
     }
     logFor(f.employeeId, {}, `Opravena docházka za ${dateOf(f.day)} (${ATT_FIX_TEXT[f.kind].toLowerCase()}): ${from}–${to}${pause ? `, pauza ${pause} min` : ""}`);
@@ -23487,8 +23578,6 @@ function Game() {
     const hoursOn = (dd: number) => {
       const more = extraH?.(dd) ?? 0;
       if (more) return more;
-      // Ze šablony chodí brigádník jen ve své dny.
-      if (!dayPlans[String(dd)] && !workDaysOf(e).includes(weekdayIndex(dd))) return 0;
       const s2 = planOfDay(dd).find((x) => x.members.some((m) => m.employeeId === e.id));
       const me = s2?.members.find((m) => m.employeeId === e.id);
       return (s2 && me ? memberHours(s2, me) : 0) + offsiteH(leaves, e.id, dd, s2 && me ? workSpan(s2, me) : null);
@@ -24654,7 +24743,8 @@ function Game() {
         for (let k = mondayOf(d); k < mondayOf(d) + 7; k++) {
           const ex = extraHrs(e.id)(k);
           if (ex) { h += ex; continue; }
-          const s2 = !dayPlans[String(k)] && isBrigadnik(e) && !workDaysOf(e).includes(weekdayIndex(k)) ? undefined : planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
+          if (k < day) { h += attH(att, e.id, k); continue; } // co už opravdu odpracoval
+          const s2 = planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
           const me = s2?.members.find((m) => m.employeeId === e.id);
           h += offsiteH(leaves, e.id, k, s2 && me ? workSpan(s2, me) : null);
           if (s2 && me) h += memberHours(s2, me);
@@ -25019,7 +25109,23 @@ function Game() {
   const [xlRun, setXlRun] = useState(false); // na chvilku vykreslí skrytou záložku Excel, která tabulky spočítá
   const [xlState, setXlState] = useState<XlLink["state"]>({ k: "wait", t: "Čeká se na první odeslání dat…" });
   const xlSent = useRef<{ token: string; js: string; at: number }>({ token: "", js: "", at: 0 });
-  const xlOn = !CO_MODE && !!supabase && xlLinkReady && !!xlLink.token && clockReady && staffReady && planReady && dayPlansReady && leavesReady && loansReady && attReady && productsReady && opsReady;
+  const xlReady = !CO_MODE && clockReady && staffReady && planReady && dayPlansReady && leavesReady && loansReady && attReady && productsReady && opsReady;
+  // Soubor v počítači: změny uložené v Excelu zapíše skrytá záložka Excel (xlJob), čerstvé tabulky do něj posílá stejně jako na odkaz.
+  const [xlJob, setXlJob] = useState<{ n: number; ops?: XlOp[]; undo?: XlPut[] } | null>(null);
+  const [xlFileRes, setXlFileRes] = useState<XlResult>({ msgs: [], undo: [] });
+  const xlSave = useRef(false); // příští tabulky se mají stáhnout jako soubor k úpravám (prohlížeče bez přímého přístupu k souboru)
+  const xlEdits = (ops: XlOp[]) => setXlJob({ n: Date.now(), ops });
+  const xlFile = useXlFile({ store: MY_STORE, ready: xlReady, busy: !!xlJob, idb: { get: idbGet, set: idbSet, del: idbDel }, onEdits: xlEdits, onWant: () => setXlRun(true) });
+  const xlJobDone = (r: XlResult) => {
+    setXlJob(null);
+    setXlFileRes(r);
+    const bad = r.msgs.filter((m) => m.k === "bad").length;
+    setNotice(`Z Excelu: ${r.msgs.map((m) => m.t).join(" ") || "nic nového."}`);
+    addEvent("▦", bad ? "gold" : "green", bad ? "Změny z Excelu – něco nešlo zapsat" : "Změny z Excelu zapsané", r.msgs.map((m) => m.t).join(" · "));
+    window.setTimeout(() => setXlRun(true), 1500); // soubor se srovná se hrou (i když se nějaká změna odmítla)
+  };
+  const xlLinked = !!supabase && xlLinkReady && !!xlLink.token;
+  const xlOn = xlReady && (xlLinked || xlFile.on);
   useEffect(() => {
     if (!xlOn) return;
     const t = window.setTimeout(() => setXlRun(true), 5000); // po změně směn, lidí nebo dovolených
@@ -25032,7 +25138,6 @@ function Game() {
   }, [xlOn]);
   const xlDrop = (token: string) => { if (supabase && token) void supabase.from("app_state").delete().eq("store_id", `${STORE_ID}:excel`).eq("key", token).then(() => undefined); };
   const xlSend = async (lists: XlLists) => {
-    setXlRun(false);
     const token = xlLink.token;
     if (!supabase || !token || storageLocked) return;
     const js = JSON.stringify(lists), last = xlSent.current;
@@ -25048,8 +25153,25 @@ function Game() {
     setXlState({ k: "ok", t: `Propojeno. Naposledy odesláno ${at}.` });
   };
   const xlNewToken = () => { xlDrop(xlLink.token); setXlState({ k: "wait", t: "Odesílám data…" }); setXlLink({ token: crypto.randomUUID().replace(/-/g, "") }); };
+  const xlFeed = (r: XlFeed | null) => {
+    setXlRun(false);
+    if (!r) return setXlState({ k: "bad", t: "Tabulky pro Excel se nepovedlo spočítat." });
+    if (xlSave.current) { xlSave.current = false; saveXlsx("Smeny_k_upravam.xlsx", fileSheets(r.file, crypto.randomUUID())); }
+    xlFile.write(r.file);
+    if (xlLinked) void xlSend(r.lists);
+  };
+  const xlUpload = async (f: File) => {
+    try {
+      const r = await readFileCells(await f.arrayBuffer());
+      if (r.store !== MY_STORE) return setXlFileRes({ msgs: [{ k: "bad", t: `Soubor je z jiné prodejny (${r.store}).` }], undo: [] });
+      const ops = fileEdits(r, null);
+      if (ops.length) xlEdits(ops); else setXlFileRes({ msgs: [{ k: "ok", t: "V souboru není žádná změna." }], undo: [] });
+    } catch (e) { setXlFileRes({ msgs: [{ k: "bad", t: `Soubor nejde přečíst: ${e instanceof Error ? e.message : "neznámá chyba"}.` }], undo: [] }); }
+  };
   const xlExtra = (): XlExtra => ({
     products, writeoffs, pal: palOf(ops), rules: leaveRules, trainings, results, setLeaves, onSick: (id, from, to) => setAbsence(id, "Nemoc", from, to), onLeavePlanned: notifyLeave,
+    file: CO_MODE ? undefined : { ...xlFile.ui, msgs: xlFileRes.msgs, onUndo: xlFileRes.undo.length ? () => setXlJob({ n: Date.now(), undo: xlFileRes.undo }) : undefined,
+      onUpload: (f) => { void xlUpload(f); }, onDownload: () => { xlSave.current = true; setXlRun(true); } },
     link: CO_MODE ? undefined : {
       db: !!supabase, on: !!xlLink.token, token: xlLink.token, state: xlState,
       onStart: xlNewToken,
@@ -29739,6 +29861,7 @@ function Game() {
             if (!as) return null;
             let wk = 0;
             for (let k = mondayOf(d); k < mondayOf(d) + 7; k++) {
+              if (k < day) { wk += attH(att, e.id, k); continue; }
               const s2 = planOfDay(k).find((x) => x.members.some((m) => m.employeeId === e.id));
               const mm = s2?.members.find((m) => m.employeeId === e.id);
               if (s2 && mm) wk += memberHours(s2, mm);
@@ -30749,7 +30872,7 @@ function Game() {
         const r = (papers.overtime ?? []).find((x) => x.id === id);
         if (!r) return;
         if (action === "ot-approve") {
-          setAtt((a) => { const dd = String(r.day); const cur = a[dd]?.[r.empId]; return { ...a, [dd]: { ...(a[dd] ?? {}), [r.empId]: { h: (cur?.h ?? 0) + r.extra, s: cur?.s ?? "Práce", shift: cur?.shift, ...(cur?.lc ? { lc: cur.lc } : {}) } } }; });
+          setAtt((a) => { const dd = String(r.day); const cur = a[dd]?.[r.empId]; return { ...a, [dd]: { ...(a[dd] ?? {}), [r.empId]: { ...cur, h: (cur?.h ?? 0) + r.extra, s: cur?.s ?? "Práce" } } }; });
           logFor(r.empId, { hours: r.extra }, `Schválený přesčas +${r.extra} h (${r.reason})`);
           setNotice(`Přesčas schválen: ${r.name} +${r.extra} h – zapsáno do docházky.`);
         } else {
@@ -31000,28 +31123,38 @@ function Game() {
       const dutyAll = shiftsNow.flatMap((s) =>
         s.members.filter((x) => isPresent(byId.get(x.employeeId))).map((x) => ({ x, shift: s.name }))
       );
-      if (dutyAll.length) {
-        const dayAtt = { ...(attendance[dh] ?? {}) };
-        dutyAll.forEach(({ x, shift }) => {
-          st = addStats(st, x.employeeId, { hours: 1 });
-          const a = dayAtt[x.employeeId];
-          dayAtt[x.employeeId] = { h: (a?.h ?? 0) + 1, s: "Práce", shift, ...(a?.lc ? { lc: a.lc } : {}) };
-        });
-        attendance = { ...attendance, [dh]: dayAtt };
-      }
-      // Školení na LC je práce: hodina se zapíše i tomu, kdo zrovna nemá směnu. Kdo je na směně, má ji už započítanou.
+      // Do docházky jde přesně ta část hodiny, kterou tu člověk byl (6:00–14:30 = 8,5 h, ne 8). Hodiny po půlnoci (n) patří k noční ze včerejška.
+      const h0 = midMin - 30, r2 = (v: number) => Math.round(v * 100) / 100;
+      const inHour = new Map<string, { a: number; b: number }>(); // kdy v téhle hodině pracoval (minuty)
       {
-        const h0 = midMin - 30, onShift = new Set(dutyAll.map(({ x }) => x.employeeId));
+        const dayAtt = { ...(attendance[dh] ?? {}) };
+        const add = (s: Shift, x: Member, night: boolean) => {
+          if (inHour.has(x.employeeId) || !isPresent(byId.get(x.employeeId))) return;
+          const sp = attSpan(s, x), k = night ? 1440 : 0;
+          const from = Math.max(sp.a - k, h0), to = Math.min(sp.b - k, h0 + 60);
+          if (to <= from) return;
+          inHour.set(x.employeeId, { a: from, b: to });
+          const n = (to - from) / 60, old = dayAtt[x.employeeId];
+          st = addStats(st, x.employeeId, { hours: n });
+          dayAtt[x.employeeId] = { ...old, h: r2((old?.h ?? 0) + n), s: "Práce", shift: s.name, ...(night ? { n: r2((old?.n ?? 0) + n) } : {}) };
+        };
+        if (dh > 1) planFor(dh - 1).forEach((s) => s.members.forEach((x) => add(s, x, true)));
+        planFor(dh).forEach((s) => s.members.forEach((x) => add(s, x, false)));
+        if (inHour.size) attendance = { ...attendance, [dh]: dayAtt };
+      }
+      // Školení na LC je práce: zapíše se i tomu, kdo zrovna nemá směnu. Co se kryje se směnou, už započítané je.
+      {
         const dayAtt = { ...(attendance[dh] ?? {}) };
         let some = false;
         cur.leaves.filter((l) => l.school && l.state === "Schváleno" && dh >= l.from && dh <= l.to).forEach((l) => {
           const e = byId.get(l.employeeId), sp = lcSpan(cur.leaves, l.employeeId, dh);
           if (!e || !sp || !["Aktivní", "Školení", "Volno"].includes(e.status)) return;
-          const n = Math.max(0, Math.min(sp.b, h0 + 60) - Math.max(sp.a, h0)) / 60;
-          if (n <= 0) return;
-          const on = onShift.has(e.id), a = dayAtt[e.id], r2 = (v: number) => Math.round(v * 100) / 100;
-          if (!on) st = addStats(st, e.id, { hours: r2(n) });
-          dayAtt[e.id] = { h: r2((a?.h ?? 0) + (on ? 0 : n)), s: "Práce", shift: a?.shift ?? LC_SHIFT, lc: r2((a?.lc ?? 0) + n) };
+          const from = Math.max(sp.a, h0), to = Math.min(sp.b, h0 + 60);
+          if (to <= from) return;
+          const w = inHour.get(e.id), old = dayAtt[e.id], n = (to - from) / 60;
+          const extra = n - (w ? Math.max(0, Math.min(to, w.b) - Math.max(from, w.a)) / 60 : 0);
+          if (extra > 0) st = addStats(st, e.id, { hours: r2(extra) });
+          dayAtt[e.id] = { ...old, h: r2((old?.h ?? 0) + extra), s: "Práce", shift: old?.shift ?? LC_SHIFT, lc: r2((old?.lc ?? 0) + n) };
           some = true;
         });
         if (some) attendance = { ...attendance, [dh]: dayAtt };
@@ -32739,6 +32872,10 @@ function Game() {
             dayAtt[e.id] = loanOn(e.id, D) && e.status !== "Nemoc"
               ? { h: SHIFT_NORM, s: "Práce", shift: HELP_SHIFT }
               : { h: 0, s: absenceOn(e, D, leaveList) ?? "Mimo plán" };
+          } else if (dayAtt[e.id].h - (dayAtt[e.id].n ?? 0) <= 0) {
+            // Ráno jen dodělal(a) noční ze včerejška a dál měl(a) dovolenou nebo nemoc.
+            const why = absenceOn(e, D, leaveList);
+            if (why) dayAtt[e.id] = { ...dayAtt[e.id], s: why };
           }
         });
         attendance = { ...attendance, [D]: dayAtt };
@@ -32804,8 +32941,8 @@ function Game() {
           mailList = [{
             ...newMail(crypto.randomUUID(), "Centrála", subject, "Personální požadavek", autoStamp, over ? "Urgentní" : "Vysoká", "Nový",
               lim.kind === "DPP"
-                ? `${e.name} má na DPP odpracováno ${lim.used} h z ročního limitu ${lim.limit} h. ${over ? "Limit je překročený – to je porušení zákoníku práce. Okamžitě ho stáhni ze směn nebo s ním uzavři DPČ či HPP." : "Hlídej mu směny, ať limit nepřekročí."}`
-                : `${e.name} má na DPČ v průměru ${lim.used} h týdně, limit je ${lim.limit} h. ${over ? "To je víc, než zákon dovoluje – uber mu dny nebo mu nabídni HPP." : "Blíží se limitu, uber mu prosím směny."}`),
+                ? `${e.name} má na DPP odpracováno ${hText(lim.used)} h z ročního limitu ${lim.limit} h. ${over ? "Limit je překročený – to je porušení zákoníku práce. Okamžitě ho stáhni ze směn nebo s ním uzavři DPČ či HPP." : "Hlídej mu směny, ať limit nepřekročí."}`
+                : `${e.name} má na DPČ v průměru ${hText(lim.used)} h týdně, limit je ${lim.limit} h. ${over ? "To je víc, než zákon dovoluje – uber mu dny nebo mu nabídni HPP." : "Blíží se limitu, uber mu prosím směny."}`),
             from: "HR oddělení", auto: true, dueAt: t + 24, deadline: dueLabel(t + 24),
           }, ...mailList];
           ev("!", over ? "red" : "gold", `Limit ${lim.kind}: ${e.name}`, lim.text, t);
@@ -32852,7 +32989,7 @@ function Game() {
         Object.keys(attendance).forEach((k) => { 
           if (Number(k) > D - 120) { keep[k] = attendance[k]; return; }
           if (yearOfDay(Number(k)) !== yearOfDay(D)) return;
-          const only = Object.fromEntries(Object.entries(attendance[k]).filter(([, a]) => a.h > 0).map(([id, a]) => [id, { h: a.h, s: a.s }]));
+          const only = Object.fromEntries(Object.entries(attendance[k]).filter(([, a]) => a.h > 0).map(([id, a]) => [id, { h: a.h, s: a.s, ...(a.n ? { n: a.n } : {}) }]));
           if (Object.keys(only).length) keep[k] = only;
         });
         attendance = keep;
@@ -33597,9 +33734,10 @@ function Game() {
         <CrisisModal crisis={ops.crisis} when={`${dateOf(ops.crisis.day)} ${pad(ops.crisis.at % 24)}:00`}
           onPick={(k) => resolveCrisis(k)} onLater={() => { setCrisisHid(ops.crisis?.id ?? ""); setNotice("Dobře, nech to na vedoucím směny. Vyřeší to podle předpisu."); }} />
       )}
-      {xlOn && xlRun && (
+      {xlReady && (xlJob || xlRun) && (
         <div style={{ display: "none" }} aria-hidden="true">
-          <PlanPage only="excel" xl={{ ...xlExtra(), link: undefined, feed: (l) => { if (l) void xlSend(l); else { setXlRun(false); setXlState({ k: "bad", t: "Tabulky pro Excel se nepovedlo spočítat." }); } } }} template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
+          <PlanPage key={xlJob ? `job-${xlJob.n}` : "feed"} only="excel" xl={{ ...xlExtra(), link: undefined, file: undefined, ...(xlJob ? { job: { ops: xlJob.ops, undo: xlJob.undo, done: xlJobDone } } : { feed: xlFeed }) }}
+            template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
             employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
         </div>
       )}
