@@ -80,6 +80,10 @@ export const XL_CSS = `
 .xl-t tfoot td { background: #f9fafb; color: #344054; } .xl-t tfoot td.bad { background: #fee4e2; color: #912018; font-weight: 700; }
 .xl-msg { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 3px; }
 .xl-msg .bad { color: #b42318; } .xl-msg .warn { color: #93370d; } .xl-msg .ok { color: #067647; }
+.xl-link { border: 1px solid #a6d5b9; background: #f3fbf6; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; display: grid; gap: 10px; font-size: 13px; line-height: 1.5; color: #344054; }
+.xl-link p { margin: 0; max-width: 820px; } .xl-link p.ok { color: #067647; font-weight: 700; } .xl-link p.bad { color: #b42318; font-weight: 700; } .xl-link p.wait { font-weight: 700; }
+.xl-link ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; } .xl-link li { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; } .xl-link li span { flex: 0 1 380px; min-width: 200px; } .xl-link small { color: #475467; font-size: 12px; }
+.xl-link button { font: inherit; font-weight: 600; min-height: 34px; padding: 0 12px; margin-right: 8px; border: 1px solid #d0d5dd; border-radius: 6px; background: #fff; color: #344054; cursor: pointer; } .xl-link li button { margin: 0; min-width: 142px; } .xl-link button.go { background: #1d6f42; border-color: #1d6f42; color: #fff; }
 @media (max-width: 600px) { .xl-t .xl-n { width: 116px; min-width: 116px; max-width: 116px; } .xl-who { flex-basis: 100%; } }
 `;
 
@@ -261,6 +265,79 @@ export function XlGrid({ cols, groups, foot, sumHeads, month, quick, onApply, on
         </table>
       </div>
       <ul className="xl-msg" aria-live="polite">{msgs.map((m, i) => <li key={i} className={m.k}>{m.k === "bad" ? "✕" : m.k === "warn" ? "!" : "✓"} {m.t}</li>)}</ul>
+    </div>
+  );
+}
+
+/* ======================================================================
+   PROPOJENÍ: hra ukládá tabulky do Supabase, /api/excel je vydává na tajném odkazu.
+   Excel (Data → Z webu) nebo Google Tabulky (IMPORTDATA) si je pak samy aktualizují.
+   ====================================================================== */
+export const XL_LISTS = [
+  { k: "smeny", t: "Směny", hint: "tento týden a další 4" },
+  { k: "hodiny", t: "Hodiny lidí", hint: "týden, měsíc, limity" },
+  { k: "dovolene", t: "Dovolené a nemoci", hint: "od kdy do kdy" },
+  { k: "zamestnanci", t: "Zaměstnanci", hint: "dovednosti, školení, zbytek dovolené" },
+  { k: "zbozi", t: "Zboží", hint: "krám, aptzas, trvanlivost, odpisy" },
+] as const;
+// Názvy sloupců (první řádek) se nesmějí měnit podle dne: Excel si je při prvním napojení zapamatuje.
+export type XlLists = Record<(typeof XL_LISTS)[number]["k"], string[][]>;
+export type XlLink = {
+  db: boolean; on: boolean; token: string; state: { k: "wait" | "ok" | "bad"; t: string };
+  onStart: () => void; onStop: () => void | Promise<void>; onRenew: () => void | Promise<void>; onSend: () => void;
+};
+
+// Předá tabulky hře hned po vykreslení (skrytá kopie záložky Excel, kterou hra na chvilku otevře).
+export function XlFeedOut({ make, onLists }: { make: () => XlLists; onLists: (l: XlLists | null) => void }) {
+  const sent = useRef(false);
+  useEffect(() => {
+    if (sent.current) return;
+    sent.current = true;
+    let lists: XlLists | null = null;
+    try { lists = make(); } catch (e) { console.warn("Excel: tabulky se nepovedlo spočítat", e); } // chyba v tabulkách nesmí shodit hru
+    onLists(lists);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return null;
+}
+
+export function XlLinkPanel({ link }: { link: XlLink }) {
+  const [copied, setCopied] = useState("");
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
+  const local = /localhost|127\.0\.0\.1/.test(origin);
+  const url = (k: string) => `${origin}/api/excel?k=${link.token}&list=${k}`;
+  const copy = async (id: string, text: string) => {
+    try { await navigator.clipboard.writeText(text); setCopied(id); window.setTimeout(() => setCopied((c) => (c === id ? "" : c)), 2000); }
+    catch { window.prompt("Zkopíruj odkaz:", text); }
+  };
+  if (!link.db) return <div className="xl-link">Hra není připojená k Supabase, bez ní Excel nemá odkud brát data.</div>;
+  if (!link.on) return (
+    <div className="xl-link">
+      <p>Hra bude tabulky sama ukládat na tajný odkaz a Excel nebo Google Tabulky si je z něj budou načítat. Změny směn děláš dál tady, v Excelu se jen ukážou.</p>
+      <p>Kdo má odkaz, uvidí jména, směny i nemoci. Neposílej ho dál, kdykoliv ho můžeš vyměnit.</p>
+      <div><button className="go" onClick={link.onStart}>Zapnout propojení</button></div>
+    </div>
+  );
+  return (
+    <div className="xl-link">
+      <p className={link.state.k} aria-live="polite">{link.state.t}</p>
+      {local && <p className="bad">Hra teď běží jen v tomhle počítači. Odkazy zkopíruj až na webu na Vercelu.</p>}
+      <ul>
+        {XL_LISTS.map((l) => (
+          <li key={l.k}>
+            <span><b>{l.t}</b> <small>{l.hint}</small></span>
+            <button onClick={() => { void copy(l.k, url(l.k)); }}>{copied === l.k ? "✓ Zkopírováno" : "Odkaz pro Excel"}</button>
+            <button onClick={() => { void copy(`g-${l.k}`, `=IMPORTDATA("${url(l.k)}")`); }}>{copied === `g-${l.k}` ? "✓ Zkopírováno" : "Vzorec pro Google"}</button>
+          </li>
+        ))}
+      </ul>
+      <p><b>Excel v počítači:</b> Data → Z webu → vlož odkaz → Anonymně → Načíst. Potom klikni do tabulky, Dotaz → Vlastnosti a zaškrtni „Aktualizovat data při otevření souboru“ a „Aktualizovat každých 5 minut“. Pro každý list zvlášť.</p>
+      <p><b>Google Tabulky (i v mobilu):</b> vlož vzorec do buňky A1 na prázdném listu. Načítají se samy zhruba jednou za hodinu.</p>
+      <div>
+        <button onClick={link.onSend}>Poslat data hned</button>
+        <button onClick={() => { void link.onRenew(); }}>Vyměnit odkaz</button>
+        <button onClick={() => { void link.onStop(); }}>Vypnout</button>
+      </div>
     </div>
   );
 }

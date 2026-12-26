@@ -39,8 +39,8 @@ import type { Obl, OblCtx, OblTab } from "./oblast";
 import { readMessage, planReplies, say, promptFor, replyFits, knows, isSocial, wakeDelay, findPeople, GROUP_INFO } from "./chat";
 import type { Read, Grp, Man, Line } from "./chat";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./lide";
-import { XlGrid, parseCell, makeWorkbook, saveXlsx } from "./excel";
-import type { XlGroup, XlFoot, XlOp, XlBook } from "./excel";
+import { XlGrid, XlLinkPanel, XlFeedOut, parseCell, makeWorkbook, saveXlsx } from "./excel";
+import type { XlGroup, XlFoot, XlOp, XlBook, XlLists, XlLink } from "./excel";
 
 /* Režim zástupkyně (/lucie/hra): stejná hra, ale jen ke čtení – nic se neukládá, simulace stojí (běží jen u manažera)
  * a data se každých 15 s obnoví z databáze. Změny ve směnách se posílají manažerovi ke schválení. */
@@ -2744,6 +2744,8 @@ type XlExtra = {
   setLeaves: React.Dispatch<React.SetStateAction<LeaveRequest[]>>;
   onSick: (id: string, from: number, to: number) => void;
   onLeavePlanned: (items: { employeeId: string; from: number; to: number }[]) => void;
+  link?: XlLink; // propojení s Excelem / Google Tabulkami
+  feed?: (lists: XlLists | null) => void; // skrytá kopie záložky: jen spočítá tabulky pro propojení a nic nezobrazí
 };
 type XlPut = { d: number; id: string; sid: string | null; m: Member | null }; // sid null = ten den volno
 const hm = (t: string) => t.replace(/^0/, ""); // 06:00 → 6:00
@@ -2780,6 +2782,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
   const [xlOff, setXlOff] = useState(0);
   const [xlMsgs, setXlMsgs] = useState<{ k: "ok" | "warn" | "bad"; t: string }[]>([]);
   const [xlUndo, setXlUndo] = useState<XlPut[][]>([]);
+  const [xlLinkOpen, setXlLinkOpen] = useState(false);
   const xlMonth = !!xl && period === "month";
   const weekStart = !xl ? weekStart0 : !xlMonth ? weekStartOf(day) + xlOff * 7 : xlOff === 0 ? weekStartOf(day) : weekStartOf(firstDayOf(monthOf(day) + xlOff) + 6);
 
@@ -3370,16 +3373,16 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
     };
 
     /* Sešit .xlsx: Směny, Hodiny lidí, Dovolené a nemoci, Zaměstnanci, Zboží. */
-    const download = () => {
+    const makeBook = (): XlBook => {
       const team = rows.map((r) => r.e).sort(byName);
       const when = (d: number | null | undefined): Date | string => (d == null ? "" : gameDate(d) ?? dateOf(d));
-      const a = days[0], b = days[days.length - 1];
+      const a = days[0];
       const apt = new Map<string, number>();
       xl.pal.rack.forEach((r) => apt.set(r.productId, (apt.get(r.productId) ?? 0) + r.qty));
       xl.pal.pallets.forEach((pl) => { if (pl.stage === "aptzas") pl.items.forEach((it) => apt.set(it.id, (apt.get(it.id) ?? 0) + it.qty)); });
       const nameBy = new Map(employees.map((e) => [e.id, e.name]));
       const skills = Object.keys(SKILL_LABELS) as (keyof Skills)[];
-      const book: XlBook = {
+      return {
         store: MY_STORE, label, made: dateOf(day),
         days: days.map((d) => ({ wd: DAY_SHORT[weekdayIndex(d)], date: dateOf(d), we: weekdayIndex(d) >= 5 })),
         groups: parts.map((g) => ({ t: g.t, rows: g.list.map((e) => {
@@ -3418,14 +3421,61 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
           };
         }),
       };
+    };
+    const download = () => {
+      const a = days[0], b = days[days.length - 1];
       try {
         const file = `Smeny ${MY_STORE} ${dateOf(Math.max(1, a))}-${dateOf(b)}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9.]+/g, "_").replace(/\.?_|\.-/g, "_").replace(/[._]+$/, "");
-        saveXlsx(`${file}.xlsx`, makeWorkbook(book));
+        saveXlsx(`${file}.xlsx`, makeWorkbook(makeBook()));
         setXlMsgs([{ k: "ok", t: `Stahuje se ${file}.xlsx (Směny, Hodiny lidí, Dovolené a nemoci, Zaměstnanci, Zboží).` }]);
       } catch (err) {
         setXlMsgs([{ k: "bad", t: `Excel se nepovedlo vytvořit: ${err instanceof Error ? err.message : "neznámá chyba"}.` }]);
       }
     };
+    /* Tabulky pro propojení (CSV). Názvy sloupců jsou pořád stejné, data dnů jsou až v řádcích, jinak by se napojený Excel rozbil.
+       Hodiny a ceny mají vždy desetinnou čárku, aby je Excel nezačal brát jako celá čísla nebo datum. */
+    if (xl.feed) return <XlFeedOut onLists={xl.feed} make={() => {
+      const b = makeBook();
+      const dec = (n: number, k = 1) => n.toFixed(k).replace(".", ",");
+      const num = (n: number | null) => (n == null ? "" : String(n));
+      const date = (d: Date | string) => (d instanceof Date ? `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}` : "");
+      const smeny: string[][] = [["Týden", "Skupina", "Zaměstnanec", "Smlouva", ...DAY_SHORT, "Hodin", "Úvazek"]];
+      for (let w = 0; w < 5; w++) {
+        const from = weekStartOf(day) + w * 7;
+        if (from > lastDay) break;
+        const wd = Array.from({ length: 7 }, (_, i) => from + i), wk = `${dateOf(from)} – ${dateOf(from + 6)}`;
+        smeny.push([wk, "", "Datum", "", ...wd.map((d) => dayText(d)), "", ""]);
+        const alive = (e: Employee) => !goneOn(e.id, from);
+        const visit = employees.filter((e) => (e.guestOf || e.external) && e.terminatedDay == null && wd.some((d) => cellOf(e, d).h > 0)).sort(byName);
+        [...parts.filter((g) => g.t !== "Půjčení a externisté"), { t: "Půjčení a externisté", list: visit }].forEach((g) => g.list.filter(alive).forEach((e) => {
+          const x = agg(e, wd);
+          smeny.push([wk, g.t, e.name, e.guestOf ? "půjčený" : e.external ? "externista" : e.contract, ...wd.map((d) => textOf(e, d).raw), dec(x.h), isBrigadnik(e) || e.guestOf || e.external ? "" : dec(x.target)]);
+        }));
+        const kinds: string[] = [];
+        wd.forEach((d) => { if (d >= day && d <= lastDay) planOf(d).forEach((s) => { if (!s.adj?.off && !kinds.includes(s.name)) kinds.push(s.name); }); });
+        kinds.forEach((n) => smeny.push([wk, "Obsazení", `${n}: lidí na směně`, "", ...wd.map((d) => {
+          const s = d >= day && d <= lastDay ? planOf(d).find((x) => x.name === n) : undefined;
+          if (!s || s.adj?.off) return "";
+          const k = missOf(d, s).reduce((q, x) => q + x.count, 0);
+          return k ? `${s.members.length}, chybí ${k}` : `${s.members.length}, plno`;
+        }), "", ""]));
+      }
+      const bal = new Map(b.balance.map((x) => [x.name, x]));
+      return {
+        smeny,
+        hodiny: [["Skupina", "Zaměstnanec", "Smlouva", "Hodin tento týden", "Úvazek týden", "Hodin tento měsíc", "Úvazek měsíc", "Rozdíl měsíc", "Směn tento měsíc", "Víkendové směny", "Limit brigádníka", "Do limitu zbývá"],
+          ...parts.flatMap((g) => g.list.flatMap((e) => {
+            const r = rowOf.get(e.id);
+            return r ? [[g.t, e.name, e.contract, dec(r.w.h), r.brig ? "" : dec(r.w.target), dec(r.mo.h), r.brig ? "" : dec(r.mo.target), r.brig ? "" : dec(r.mo.h - r.mo.target), num(r.mo.n), num(r.mo.we), r.brig?.text ?? "", r.brig ? dec(r.brig.left) : ""]] : [];
+          }))],
+        dovolene: [["Zaměstnanec", "Druh", "Od", "Do", "Stav", "Poznámka"],
+          ...b.terms.map((x) => [x.name, x.kind, date(x.from), date(x.to), x.from === "probíhá" ? "Probíhá" : x.state, x.note])],
+        zamestnanci: [["Zaměstnanec", "Smlouva", "Úvazek h týdně", "Funkce", "Hlavní pozice", "Zaměření", "Výkon", ...b.skillNames, "Školení hotovo", "Školení celkem", "Chybí školení", "Nástup", "Končí", "Dovolená nárok", "Dovolená vyčerpáno", "Dovolená naplánováno", "Dovolená čeká", "Dovolená zbývá"],
+          ...b.staff.map((x) => { const v = bal.get(x.name); return [x.name, x.contract, num(x.hours), x.role, x.position, x.focus, num(x.perf), ...x.skills.map(num), num(x.done), num(x.total), x.todo, date(x.since), date(x.until), ...(v ? [v.ent, v.used, v.planned, v.pending, v.left].map(num) : ["", "", "", "", ""])]; })],
+        zbozi: [["Zboží", "Kategorie", "Cena", "Sleva v procentech", "Na krámě", "Kapacita regálu", "Sklad", "Z toho aptzas", "Celkem", "Na cestě", "Trvanlivost do", "Stav", "Prodáno za 7 dní", "Odpisy za 30 dní ks", "Odpisy za 30 dní Kč"],
+          ...b.goods.map((x) => [x.name, x.cat, dec(x.price, 2), num(x.disc), num(x.shelf), num(x.max), num(x.wh), num(x.apt), num(x.shelf + x.wh), num(x.way), date(x.exp), x.state, num(x.sold7), num(x.wo30), dec(x.woVal, 2)])],
+      };
+    }} />;
     const code = (n: string) => names.filter((x) => x.charAt(0) === n.charAt(0)).length === 1;
     return (
       <div>
@@ -3435,8 +3485,12 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
             <h2>Směny v Excelu</h2>
             <p>Piš rovnou do buňky: {names.slice(0, 3).map((n) => `${code(n) ? n.charAt(0) : n} = ${n.toLowerCase()}`).join(", ")}{names.length ? ", " : ""}6-14:30 = vlastní čas, D = dovolená, N = nemoc. Prázdná buňka = volno.</p>
           </div>
-          <button className="pln-btn primary" onClick={download}>⬇ Stáhnout Excel</button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {xl.link && <button className="pln-btn" aria-expanded={xlLinkOpen} onClick={() => setXlLinkOpen((x) => !x)}>🔗 {xl.link.on ? "Propojeno s Excelem" : "Propojit s Excelem"}</button>}
+            <button className="pln-btn primary" onClick={download}>⬇ Stáhnout Excel</button>
+          </div>
         </div>
+        {xl.link && xlLinkOpen && <XlLinkPanel link={xl.link} />}
         <div className="hl-tools">
           <div className="pln-seg">
             <button className={!xlMonth ? "on" : ""} onClick={() => { setPeriod("week"); setXlOff(0); }}>Týden</button>
@@ -24959,6 +25013,51 @@ function Game() {
     };
   };
   // Naplánovaná dovolená → Matyáš to dotyčnému napíše na WhatsApp a ten odpoví.
+  /* --- Propojení s Excelem: hra ukládá tabulky na tajný odkaz (/api/excel) --- */
+  // Vlastní řádek v databázi (store_id „…:excel“), aby se při startu hry nenačítal s ostatními daty.
+  const [xlLink, setXlLink, xlLinkReady] = usePersisted<{ token: string }>("sms-excel-link-v1", { token: "" }, isRecord);
+  const [xlRun, setXlRun] = useState(false); // na chvilku vykreslí skrytou záložku Excel, která tabulky spočítá
+  const [xlState, setXlState] = useState<XlLink["state"]>({ k: "wait", t: "Čeká se na první odeslání dat…" });
+  const xlSent = useRef<{ token: string; js: string; at: number }>({ token: "", js: "", at: 0 });
+  const xlOn = !CO_MODE && !!supabase && xlLinkReady && !!xlLink.token && clockReady && staffReady && planReady && dayPlansReady && leavesReady && loansReady && attReady && productsReady && opsReady;
+  useEffect(() => {
+    if (!xlOn) return;
+    const t = window.setTimeout(() => setXlRun(true), 5000); // po změně směn, lidí nebo dovolených
+    return () => window.clearTimeout(t);
+  }, [xlOn, xlLink.token, plan, dayPlans, leaves, loans, staff]);
+  useEffect(() => {
+    if (!xlOn) return;
+    const t = window.setInterval(() => setXlRun(true), 3 * 60000); // zboží a hodiny průběžně
+    return () => window.clearInterval(t);
+  }, [xlOn]);
+  const xlDrop = (token: string) => { if (supabase && token) void supabase.from("app_state").delete().eq("store_id", `${STORE_ID}:excel`).eq("key", token).then(() => undefined); };
+  const xlSend = async (lists: XlLists) => {
+    setXlRun(false);
+    const token = xlLink.token;
+    if (!supabase || !token || storageLocked) return;
+    const js = JSON.stringify(lists), last = xlSent.current;
+    if (last.token === token && last.js === js && Date.now() - last.at < 30 * 60000) return; // nic nového
+    const now = new Date(), at = now.toLocaleString("cs-CZ", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+    let fail: string | null = null;
+    try {
+      const { error } = await supabase.from("app_state").upsert([{ store_id: `${STORE_ID}:excel`, key: token, value: cleanForDb({ at, lists }), updated_at: now.toISOString() }], { onConflict: "store_id,key" });
+      if (error) fail = error.message;
+    } catch (e) { fail = e instanceof Error ? e.message : "síť"; }
+    if (fail) return setXlState({ k: "bad", t: `Data se nepovedlo odeslat (${fail}). Zkusí se to znovu do 3 minut.` });
+    xlSent.current = { token, js, at: now.getTime() };
+    setXlState({ k: "ok", t: `Propojeno. Naposledy odesláno ${at}.` });
+  };
+  const xlNewToken = () => { xlDrop(xlLink.token); setXlState({ k: "wait", t: "Odesílám data…" }); setXlLink({ token: crypto.randomUUID().replace(/-/g, "") }); };
+  const xlExtra = (): XlExtra => ({
+    products, writeoffs, pal: palOf(ops), rules: leaveRules, trainings, results, setLeaves, onSick: (id, from, to) => setAbsence(id, "Nemoc", from, to), onLeavePlanned: notifyLeave,
+    link: CO_MODE ? undefined : {
+      db: !!supabase, on: !!xlLink.token, token: xlLink.token, state: xlState,
+      onStart: xlNewToken,
+      onSend: () => { xlSent.current = { token: "", js: "", at: 0 }; setXlState({ k: "wait", t: "Odesílám data…" }); setXlRun(true); },
+      onRenew: async () => { if (await askConfirm("Vyměnit odkaz? Tabulky napojené na starý odkaz se přestanou aktualizovat a budeš je muset napojit znovu.")) xlNewToken(); },
+      onStop: async () => { if (await askConfirm("Vypnout propojení? Odkaz přestane fungovat, v Excelu zůstanou poslední načtená data.")) { xlDrop(xlLink.token); setXlLink({ token: "" }); } },
+    },
+  });
   const notifyLeave = (items: { employeeId: string; from: number; to: number }[]) => {
     const contacts = chatContacts(staff);
     const byEmp = new Map<string, { from: number; to: number }[]>();
@@ -33498,6 +33597,12 @@ function Game() {
         <CrisisModal crisis={ops.crisis} when={`${dateOf(ops.crisis.day)} ${pad(ops.crisis.at % 24)}:00`}
           onPick={(k) => resolveCrisis(k)} onLater={() => { setCrisisHid(ops.crisis?.id ?? ""); setNotice("Dobře, nech to na vedoucím směny. Vyřeší to podle předpisu."); }} />
       )}
+      {xlOn && xlRun && (
+        <div style={{ display: "none" }} aria-hidden="true">
+          <PlanPage only="excel" xl={{ ...xlExtra(), link: undefined, feed: (l) => { if (l) void xlSend(l); else { setXlRun(false); setXlState({ k: "bad", t: "Tabulky pro Excel se nepovedlo spočítat." }); } } }} template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
+            employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
+        </div>
+      )}
       {showNews && <UpdateNews onClose={() => { setShowNews(false); try { localStorage.setItem("sms-seen-update", UPDATE_ID); } catch { /* bez úložiště */ } }} />}
       {talkNow && talkNow.state !== "done" && <TalkModal talk={talkNow} onPick={(k) => resolveTalk(talkNow.id, k)} onClose={() => { if (talkNow.channel === "phone") setTalk(talkNow.id, { state: "missed" }); setTalkOpen(null); }} />}
       {mgOpen?.kind === "regal" && (() => { const p = products.find((x) => x.id === mgOpen.productId); return p ? <RestockGame product={p} warehouse={p.warehouse} freeSpace={p.max - p.shelf} onClose={() => setMgOpen(null)} onDone={(r) => mgDone.regal(r, p.id)} /> : null; })()}
@@ -33982,7 +34087,7 @@ function Game() {
                   <ShiftViewBar view={shiftView} setView={setShiftView} openFixes={openFixes} />
                   <div style={{ display: shiftView === "plan" || shiftView === "hours" || shiftView === "excel" ? "block" : "none" }}>
                     <PlanPage only={shiftView === "hours" || shiftView === "excel" ? shiftView : undefined}
-                      xl={{ products, writeoffs, pal: palOf(ops), rules: leaveRules, trainings, results, setLeaves, onSick: (id, from, to) => setAbsence(id, "Nemoc", from, to), onLeavePlanned: notifyLeave }} onGoPlan={() => setShiftView("plan")} template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
+                      xl={xlExtra()} onGoPlan={() => setShiftView("plan")} template={plan} setTemplate={setPlan} dayPlans={dayPlans} setDayPlans={setDayPlans} day={day} nowMin={nowMin}
                       employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att}
                       deputies={deputies} onDelegated={deputyPlanned}
                       onSpecialDay={(items) => {
