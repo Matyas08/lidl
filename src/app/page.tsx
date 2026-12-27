@@ -39,7 +39,7 @@ import type { Obl, OblCtx, OblTab } from "./oblast";
 import { readMessage, planReplies, say, promptFor, replyFits, knows, isSocial, wakeDelay, findPeople, GROUP_INFO } from "./chat";
 import type { Read, Grp, Man, Line } from "./chat";
 import type { CoProposal, CoPlanItem, PShift, CoKeyPatch } from "./lide";
-import { XlGrid, XlLinkPanel, XlFilePanel, XlFeedOut, XlRunOnce, parseCell, sameCell, makeWorkbook, saveXlsx, fileSheets, readFileCells, fileEdits, useXlFile } from "./excel";
+import { XlGrid, XlLinkPanel, XlFilePanel, XlFeedOut, XlRunOnce, parseCell, sameCell, makeWorkbook, saveXlsx, fileSheets, XL_CLOCK, readFileCells, fileEdits, useXlFile } from "./excel";
 import type { XlGroup, XlFoot, XlOp, XlBook, XlLists, XlLink, XlFeed, XlFile, XlFileUi } from "./excel";
 
 /* Režim zástupkyně (/lucie/hra): stejná hra, ale jen ke čtení – nic se neukládá, simulace stojí (běží jen u manažera)
@@ -3440,7 +3440,8 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
     };
 
     /* Sešit .xlsx: Směny, Hodiny lidí, Dovolené a nemoci, Zaměstnanci, Zboží. */
-    const makeBook = (): XlBook => {
+    const clock = () => `${dateOf(day)} v ${new Date().toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" })}`;
+    const makeBook = (made = clock()): XlBook => {
       const team = rows.map((r) => r.e).sort(byName);
       const when = (d: number | null | undefined): Date | string => (d == null ? "" : gameDate(d) ?? dateOf(d));
       const a = days[0];
@@ -3450,7 +3451,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
       const nameBy = new Map(employees.map((e) => [e.id, e.name]));
       const skills = Object.keys(SKILL_LABELS) as (keyof Skills)[];
       return {
-        store: MY_STORE, label, made: dateOf(day),
+        store: MY_STORE, label, made,
         days: days.map((d) => ({ wd: DAY_SHORT[weekdayIndex(d)], date: dateOf(d), we: weekdayIndex(d) >= 5 })),
         groups: parts.map((g) => ({ t: g.t, rows: g.list.map((e) => {
           const r = rowOf.get(e.id), ag = r ? (xlMonth ? r.mo : r.w) : agg(e, days);
@@ -3537,7 +3538,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
       }
       const bal = new Map(b.balance.map((x) => [x.name, x]));
       const codes = names.slice(0, 3).map((n) => `${n.charAt(0)} = ${n.toLowerCase()}`).join(", ");
-      const file: XlFile = { store: MY_STORE, made: dateOf(day), weeks, info: makeWorkbook(b).slice(1),
+      const file: XlFile = { store: MY_STORE, made: clock(), weeks, info: makeWorkbook({ ...b, made: XL_CLOCK }).slice(1), // čas se doplní až při zápisu, sám o sobě není změna
         hint: `Přepiš směnu a ulož (Ctrl+S). ${codes ? `${codes}, ` : ""}6-14:30 = vlastní čas, D = dovolená, N = nemoc, prázdné = volno. Šedé buňky a ostatní listy jsou jen pro čtení.` };
       return { file, lists: {
         smeny,

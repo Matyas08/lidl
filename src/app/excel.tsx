@@ -392,7 +392,7 @@ export function XlLinkPanel({ link }: { link: XlLink }) {
 type XStyle = { b?: boolean; bg?: string; fg?: string; al?: "center" | "left" | "right"; nf?: string; wrap?: boolean; sz?: number; line?: boolean; open?: boolean }; // open = jde přepsat i na zamčeném listu
 type XVal = string | number | null | undefined;
 type XCell = XVal | { v?: XVal; f?: string; s?: XStyle }; // f = vzorec, v = jeho spočítaná hodnota
-export type XSheet = { name: string; cols: number[]; rows: XCell[][]; freeze?: [number, number]; filter?: string; merges?: string[]; heights?: Record<number, number>; titleRow?: number; hidden?: boolean; protect?: boolean; hiddenRows?: number[]; hiddenCols?: number[] };
+export type XSheet = { name: string; cols: number[]; rows: XCell[][]; freeze?: [number, number]; filter?: string; merges?: string[]; heights?: Record<number, number>; titleRow?: number; hidden?: boolean; protect?: boolean; hiddenRows?: number[]; hiddenCols?: number[]; scales?: string[]; redIf?: { ref: string; f: string }[] }; // scales = škála žlutá → červená, redIf = červený text podle vzorce
 
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 const crc32 = (b: Uint8Array) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
@@ -463,13 +463,15 @@ export function buildXlsx(sheets: XSheet[]): Uint8Array<ArrayBuffer> {
       + (sh.protect ? '<sheetProtection sheet="1" objects="1" scenarios="1" formatCells="0" formatColumns="0" formatRows="0"/>' : "") // bez hesla: chrání jen před překlepem mimo směny
       + (sh.filter ? `<autoFilter ref="${sh.filter}"/>` : "")
       + (sh.merges?.length ? `<mergeCells count="${sh.merges.length}">${sh.merges.map((x) => `<mergeCell ref="${x}"/>`).join("")}</mergeCells>` : "")
+      + (sh.scales ?? []).map((ref, i) => `<conditionalFormatting sqref="${ref}"><cfRule type="colorScale" priority="${i + 1}"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFFEB84"/><color rgb="FFF8696B"/></colorScale></cfRule></conditionalFormatting>`).join("")
+      + (sh.redIf ?? []).map((x, i) => `<conditionalFormatting sqref="${x.ref}"><cfRule type="expression" dxfId="0" priority="${(sh.scales?.length ?? 0) + i + 1}"><formula>${esc(x.f)}</formula></cfRule></conditionalFormatting>`).join("")
       + `<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
   });
   const side = (n: string) => `<${n} style="thin"><color rgb="FFD0D5DD"/></${n}>`;
   const styles = `${HEAD}<styleSheet xmlns="${NS}">${nfs.length ? `<numFmts count="${nfs.length}">${nfs.map((n, i) => `<numFmt numFmtId="${164 + i}" formatCode="${esc(n)}"/>`).join("")}</numFmts>` : ""}`
     + `<fonts count="${fonts.length}">${fonts.join("")}</fonts><fills count="${fills.length}">${fills.join("")}</fills>`
     + `<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${["left", "right", "top", "bottom"].map(side).join("")}<diagonal/></border></borders>`
-    + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+    + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join("")}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="1"><dxf><font><b/><color rgb="FFC00000"/></font></dxf></dxfs></styleSheet>`;
   const q = (n: string) => `'${n.replace(/'/g, "''")}'`;
   const abs = (ref: string) => ref.replace(/([A-Z]+)(\d+)/g, "$$$1$$$2");
   const names = sheets.flatMap((s, i) => [
@@ -585,7 +587,9 @@ export function makeWorkbook(b: XlBook): XSheet[] {
     { name: "Hodiny lidí", cols: [25, 14, ...b.days.map(() => (wide ? 6 : 8)), 10, 12, 9, 7, 10, 26, 11], rows: hours, freeze: [3, 1], titleRow: 3, heights: { 2: 32 } },
     { name: "Dovolené a nemoci", cols: [25, 14, 12, 12, 16, 18, 14], rows: away, freeze: [3, 1], merges: awayMerge, heights: { 2: 32 } },
     { name: "Zaměstnanci", cols: [25, 10, 10, 20, 24, 18, 9, ...b.skillNames.map(() => 12), 9, 9, 42, 12, 12], rows: staff, freeze: [3, 1], titleRow: 3, filter: `A3:${colName(staffW - 1)}${Math.max(3, staff.length)}`, heights: { 2: 46 } },
-    { name: "Zboží", cols: [34, 20, 11, 8, 10, 10, 9, 10, 9, 9, 13, 14, 12, 12, 13], rows: goods, freeze: [3, 1], titleRow: 3, filter: `A3:O${Math.max(3, goods.length)}`, heights: { 2: 32 } },
+    { name: "Zboží", cols: [34, 20, 11, 8, 10, 10, 9, 10, 9, 9, 13, 14, 12, 12, 13], rows: goods, freeze: [3, 1], titleRow: 3, filter: `A3:O${Math.max(3, goods.length)}`, heights: { 2: 32 },
+      // Odpisy: čím víc kusů / korun, tím červenější. Trvanlivost do 2 dnů (i prošlá) červeně – podle dnešního data, takže platí i ve starším souboru.
+      ...(goods.length > 3 ? { scales: [`N4:N${goods.length}`, `O4:O${goods.length}`], redIf: [{ ref: `K4:K${goods.length}`, f: "AND(ISNUMBER(K4),K4<=TODAY()+2)" }] } : {}) },
   ];
 }
 
@@ -596,6 +600,7 @@ export function makeWorkbook(b: XlBook): XSheet[] {
    ====================================================================== */
 export type XlFileWeek = { name: string; label: string; days: { d: number; wd: string; date: string; we: boolean }[]; groups: { t: string; rows: { id: string; name: string; sub: string; contract: string; cells: { t: string; cls: string; lock: boolean }[]; h: number }[] }[]; foot: XlFoot[] };
 export type XlFile = { store: string; made: string; hint: string; weeks: XlFileWeek[]; info: XSheet[] };
+export const XL_CLOCK = "@@CAS@@"; // místo pro čas zápisu
 const HRA = "_hra", HRA_V = "sms-excel-1";
 const xlNorm = (s: string) => s.trim().replace(/\s*[-–—]\s*/g, "–").replace(/\s+/g, " ").replace(/^0(\d)/, "$1").replace(/–0(\d)/, "–$1").toUpperCase();
 export const sameCell = (a: string, b: string) => xlNorm(a) === xlNorm(b);
@@ -606,7 +611,7 @@ export function fileSheets(f: XlFile, rev: string): XSheet[] {
   const weeks = f.weeks.map((w): XSheet => {
     const rows: XCell[][] = [
       [{ v: `Směny ${w.label}`, s: { b: true, sz: 15 } }],
-      [{ v: f.hint, s: { fg: "475467" } }],
+      [{ v: `Stav ze hry ${f.made}. ${f.hint}`, s: { fg: "475467" } }],
       [null, null, ...w.days.map((d) => d.d), null, "#den"],
       [{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...w.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })), { v: "Hodin podle hry", s: HEADS }, null],
     ];
@@ -623,7 +628,8 @@ export function fileSheets(f: XlFile, rev: string): XSheet[] {
     w.foot.forEach((x) => rows.push([{ v: x.t, s: B }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }]));
     return { name: w.name, cols: [25, 14, ...w.days.map(() => 14), 10, 4], rows, freeze: [4, 1], heights: { 3: 32 }, hiddenRows: [2], hiddenCols: [w.days.length + 3], protect: true };
   });
-  return [...weeks, ...f.info, { name: HRA, cols: [30, 38, 14], rows: base, hidden: true, protect: true }];
+  const info = f.info.map((s) => ({ ...s, rows: s.rows.map((r, i): XCell[] => (i > 1 ? r : r.map((c) => (c !== null && typeof c === "object" && typeof c.v === "string" ? { ...c, v: c.v.replace(XL_CLOCK, f.made) } : c)))) }));
+  return [...weeks, ...info, { name: HRA, cols: [30, 38, 14], rows: base, hidden: true, protect: true }];
 }
 
 /* ---------- Čtení .xlsx (uloženého Excelem) ---------- */
@@ -697,7 +703,7 @@ export const fileEdits = (r: XlRead, last: { rev: string; cells: Record<string, 
 
 type FsHandle = FileSystemFileHandle & { queryPermission?: (o: { mode: string }) => Promise<string>; requestPermission?: (o: { mode: string }) => Promise<string> };
 type FsWindow = Window & { showSaveFilePicker?: (o: unknown) => Promise<FsHandle>; FileSystemObserver?: new (cb: () => void) => { observe: (h: unknown) => Promise<void>; disconnect: () => void } };
-type FileMem = { handle: FsHandle; last: { rev: string; cells: Record<string, string> } | null; seen: number };
+type FileMem = { handle: FsHandle; last: { rev: string; cells: Record<string, string> } | null; seen: number; wrote?: string }; // wrote = z kdy jsou čísla v souboru
 export type XlFileUi = {
   can: boolean; on: boolean; ask: boolean; name: string; state: { k: "wait" | "ok" | "bad" | "warn"; t: string };
   onCreate: () => void; onResume: () => void; onStop: () => void; onUpload: (f: File) => void; onDownload: () => void;
@@ -763,6 +769,7 @@ export function useXlFile({ store, ready, busy, idb, onEdits, onWant }: {
       await w.close();
       w = null;
       m.seen = (await m.handle.getFile()).lastModified;
+      m.wrote = file.made;
       sig.current = js;
       if (next.current === file) next.current = null;
       save();
@@ -770,7 +777,7 @@ export function useXlFile({ store, ready, busy, idb, onEdits, onWant }: {
     } catch (e) {
       if (w) await w.abort().catch(() => undefined);
       if (e instanceof DOMException && e.name === "NotAllowedError") { setOn(false); setAsk(true); }
-      else say("warn", "Soubor máš otevřený v Excelu. Tvoje změny se po uložení načtou, novinky ze hry v něm uvidíš, až ho zavřeš a znovu otevřeš.");
+      else say("warn", `Soubor máš otevřený v Excelu${m.wrote ? `, čísla v něm jsou z ${m.wrote}` : ""}. Tvoje změny se po uložení načtou, novinky ze hry (i kusy zboží) v něm uvidíš, až ho zavřeš, chvíli počkáš a znovu otevřeš.`);
     } finally { lock.current = false; }
   };
   const fns = useRef({ poll, flush });
