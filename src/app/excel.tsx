@@ -15,15 +15,31 @@ export type XlParsed =
   | { k: "clear" } | { k: "leave" } | { k: "sick" }
   | { k: "time"; from: string; to: string }
   | { k: "shift"; name: string }
+  | { k: "lc"; from: string; to: string; base?: { k: "time"; from: string; to: string } | { k: "shift"; name: string } } // školení na logistickém centru, base = směna k němu
   | { k: "err"; t: string };
 
 const plain = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 const two = (n: number) => String(n).padStart(2, "0");
+const XL_LC = /^(?:(.+?)\s*[+,&;]?\s*)?(?:\bs(?=$|[\s\d])|\bskol[a-z]*|\blc\b)\s*(?:na )?(?:lc\b)?\s*(.*)$/; // „š“, „š 8-12“, „6-14:30 + š 8-12“, „školení 8-12“
+const XL_LC_DAY = 360; // od 6 hodin je školení na celý den (stejně jako v Dovolených)
 const XL_MAX_MIN = 12.5 * 60; // 12 h práce + pauza; delší čas je skoro vždy překlep
 
 export function parseCell(text: string, names: string[]): XlParsed {
   const s = plain(text).replace(/\s+/g, " ");
   if (!s || /^[-–—.]$/.test(s) || s === "volno") return { k: "clear" };
+  const lc = s.match(XL_LC);
+  if (lc) {
+    const time: XlParsed = lc[2] ? parseCell(lc[2], []) : { k: "time", from: "08:00", to: "16:00" };
+    if (time.k !== "time") return { k: "err", t: `u školení „${text.trim()}“ nerozumím času, napiš třeba Š 8-12` };
+    const min = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+    const len = min(time.to) - min(time.from);
+    if (len <= 0) return { k: "err", t: "školení musí skončit ten samý den" };
+    if (!lc[1]) return { k: "lc", from: time.from, to: time.to };
+    const base = parseCell(lc[1], names);
+    if (base.k !== "time" && base.k !== "shift") return base.k === "err" ? base : { k: "err", t: "ke školení jde připsat jen směna" };
+    if (len >= XL_LC_DAY) return { k: "err", t: "školení na 6 hodin a víc je na celý den, směnu k němu nepiš" };
+    return { k: "lc", from: time.from, to: time.to, base };
+  }
   if (s === "d" || s.startsWith("dov")) return { k: "leave" };
   if (s === "n" || s.startsWith("nem")) return { k: "sick" };
   const m = s.match(/^(\d{1,2})(?:[:.]?(\d{2}))?(?: ?h)?(?: ?[-–—] ?| do | )(\d{1,2})(?:[:.]?(\d{2}))?(?: ?h)?$/);
@@ -38,7 +54,7 @@ export function parseCell(text: string, names: string[]): XlParsed {
   const hits = /^[a-z]/.test(s) ? names.filter((n) => plain(n).startsWith(s)) : [];
   if (hits.length === 1) return { k: "shift", name: hits[0] };
   if (hits.length > 1) return { k: "err", t: `„${text.trim()}“ sedí na víc směn (${hits.join(", ")}), napiš víc písmen` };
-  return { k: "err", t: `„${text.trim()}“ neznám. Napiš čas (6-14:30), ${names.slice(0, 3).map((n) => n.charAt(0).toUpperCase()).join(", ") || "název směny"}, D nebo N` };
+  return { k: "err", t: `„${text.trim()}“ neznám. Napiš čas (6-14:30), ${names.slice(0, 3).map((n) => n.charAt(0).toUpperCase()).join(", ") || "název směny"}, D, N nebo Š 8-12` };
 }
 
 /* ---------- Tabulka ---------- */
@@ -523,6 +539,8 @@ const NAME_BG: Record<string, string> = { DPP: "F4F0FF", "DPČ": "E8F8F7" };
 // Datum jako číslo Excelu (dny od 30. 12. 1899), ať jde řadit a filtrovat.
 const xDate = (d: Date | string): XCell => (d instanceof Date ? { v: Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899, 11, 30)) / 86400000), s: DATE } : { v: d, s: C });
 
+// Směna i školení v jedné buňce = dva řádky textu.
+const tallRows = (rows: XCell[][]): Record<number, number> => Object.fromEntries(rows.flatMap((r, i) => (i > 3 && r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes(" + Š")) ? [[i, 30]] : [])));
 export function makeWorkbook(b: XlBook): XSheet[] {
   const top = (t: string, when = `${b.label} · staženo ${b.made}`): XCell[][] => [[{ v: t, s: { b: true, sz: 15 } }], [{ v: `Prodejna ${b.store} · ${when}`, s: { fg: "475467" } }]];
   const n = b.days.length;
@@ -561,7 +579,7 @@ export function makeWorkbook(b: XlBook): XSheet[] {
   plan.push([]);
   plan.push(groupRow("Kolik lidí je na směně (v závorce kolik chybí)", n + 2));
   b.foot.forEach((f) => plan.push([{ v: f.t, s: B }, { v: f.sub, s: C }, ...f.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }]));
-  plan.push([], [{ v: "R/O v minulých dnech = odpracovaná směna podle docházky · D = dovolená · N = nemoc · V = výpomoc jinde · Š = školení na LC", s: { fg: "475467" } }]);
+  plan.push([], [{ v: "R/O v minulých dnech = odpracovaná směna podle docházky · D = dovolená · N = nemoc · V = výpomoc jinde · Š = školení na logistickém centru (LC)", s: { fg: "475467" } }]);
 
   const away = top("Dovolené a nemoci", `stav k ${b.made}`);
   away.push([{ v: "Zaměstnanec", s: HEADL }, ...["Smlouva", "Nárok (dny)", "Vyčerpáno", "Naplánováno", "Čeká na schválení", "Zbývá"].map((v) => ({ v, s: HEADS }))]);
@@ -583,7 +601,7 @@ export function makeWorkbook(b: XlBook): XSheet[] {
     { f: `E${r}+G${r}`, v: x.shelf + x.wh, s: { ...C, b: true } }, { v: x.way || null, s: C }, xDate(x.exp), { v: x.state, s: x.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C }, { v: x.sold7, s: C }, { v: x.wo30 || null, s: C }, { v: x.woVal || null, s: KC }]); });
 
   return [
-    { name: "Směny", cols: [25, 14, ...b.days.map(() => (wide ? 7 : 14)), 9], rows: plan, freeze: [3, 1], titleRow: 3, heights: { 2: 32, ...(wide ? Object.fromEntries(plan.flatMap((r, i) => (i > 2 && r.length > n && r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("\n")) ? [[i, 28]] : []))) : {}) } },
+    { name: "Směny", cols: [25, 14, ...b.days.map(() => (wide ? 7 : 14)), 9], rows: plan, freeze: [3, 1], titleRow: 3, heights: { 2: 32, ...(wide ? Object.fromEntries(plan.flatMap((r, i) => (i > 2 && r.length > n && r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("\n")) ? [[i, r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("+")) ? 54 : 28]] : []))) : tallRows(plan)) } },
     { name: "Hodiny lidí", cols: [25, 14, ...b.days.map(() => (wide ? 6 : 8)), 10, 12, 9, 7, 10, 26, 11], rows: hours, freeze: [3, 1], titleRow: 3, heights: { 2: 32 } },
     { name: "Dovolené a nemoci", cols: [25, 14, 12, 12, 16, 18, 14], rows: away, freeze: [3, 1], merges: awayMerge, heights: { 2: 32 } },
     { name: "Zaměstnanci", cols: [25, 10, 10, 20, 24, 18, 9, ...b.skillNames.map(() => 12), 9, 9, 42, 12, 12], rows: staff, freeze: [3, 1], titleRow: 3, filter: `A3:${colName(staffW - 1)}${Math.max(3, staff.length)}`, heights: { 2: 46 } },
@@ -619,14 +637,14 @@ export function fileSheets(f: XlFile, rev: string): XSheet[] {
       rows.push([{ v: g.t, s: GROUP }, ...Array.from({ length: w.days.length + 2 }, () => ({ s: GROUP }))]);
       g.rows.forEach((r) => {
         rows.push([{ v: r.name, s: { ...B, ...(NAME_BG[r.contract] ? { bg: NAME_BG[r.contract] } : {}) } }, { v: r.sub, s: C },
-          ...r.cells.map((c) => ({ v: c.t, s: { ...C, nf: "@", ...(c.lock ? { bg: "F2F4F7", fg: "475467" } : { open: true, ...(CELL[c.cls] ?? {}) }) } })),
+          ...r.cells.map((c) => ({ v: c.t, s: { ...C, nf: "@", wrap: true, ...(c.lock ? { bg: "F2F4F7", fg: "475467" } : { open: true, ...(CELL[c.cls] ?? {}) }) } })),
           { v: Math.round(r.h * 100) / 100, s: { ...H1, b: true } }, r.id]);
         r.cells.forEach((c, i) => { if (!c.lock) base.push([r.id, w.days[i].d, c.t]); });
       });
     });
     rows.push([], [{ v: "Kolik lidí je na směně (v závorce kolik chybí)", s: GROUP }, ...Array.from({ length: w.days.length + 2 }, () => ({ s: GROUP }))]);
     w.foot.forEach((x) => rows.push([{ v: x.t, s: B }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }]));
-    return { name: w.name, cols: [25, 14, ...w.days.map(() => 14), 10, 4], rows, freeze: [4, 1], heights: { 3: 32 }, hiddenRows: [2], hiddenCols: [w.days.length + 3], protect: true };
+    return { name: w.name, cols: [25, 14, ...w.days.map(() => 14), 10, 4], rows, freeze: [4, 1], heights: { 3: 32, ...tallRows(rows) }, hiddenRows: [2], hiddenCols: [w.days.length + 3], protect: true };
   });
   const info = f.info.map((s) => ({ ...s, rows: s.rows.map((r, i): XCell[] => (i > 1 ? r : r.map((c) => (c !== null && typeof c === "object" && typeof c.v === "string" ? { ...c, v: c.v.replace(XL_CLOCK, f.made) } : c)))) }));
   return [...weeks, ...info, { name: HRA, cols: [30, 38, 14], rows: base, hidden: true, protect: true }];
