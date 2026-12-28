@@ -3049,6 +3049,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
     if (!fShift || fDay == null) return "";
     const ok = e ? positionsFor(e, undefined, fShift).map((p) => p.name).filter((p) => p !== "Bez pozice") : posFor(fShift).map((p) => p.name);
     if (form.pos && ok.includes(form.pos)) return form.pos;
+    if (e?.position === "Skladník" && ok.includes("Skladník")) return "Skladník"; // skladník jde do skladu, i když pozice není povinná
     const want = missOf(fDay, fShift).map((x) => x.position).find((p) => !!p && ok.includes(p));
     if (want) return want;
     if (e && isBrigadnik(e) && ok.includes("Brigádník")) return "Brigádník";
@@ -3309,6 +3310,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
       const miss = missOf(d, s).map((x) => x.position).filter((p): p is Position => !!p && ok.includes(p));
       if (e.id === MANAGER_ID && ok.includes("Manažer prodejny")) return "Manažer prodejny";
       if (e.role && ok.includes("Vedení směny")) return "Vedení směny";
+      if (e.position === "Skladník" && ok.includes("Skladník")) return "Skladník";
       if (e.position && miss.includes(e.position)) return e.position;
       if (miss.length) return miss[0];
       if (isBrigadnik(e) && ok.includes("Brigádník")) return "Brigádník";
@@ -4892,12 +4894,13 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     }
     // Na pekárnu jen lidé se zaměřením Pekárna (Training → Zaměření).
     const list = pos === "Pekař" ? free.filter((e) => hasFocus(e, "Pekárna")) : [...free];
+    if (pos === "Skladník") list.sort((a, b) => Number(b.position === "Skladník") - Number(a.position === "Skladník") || (b.skills?.sklad ?? 3) - (a.skills?.sklad ?? 3)); // kdo to umí ve skladu nejlíp, je nahoře
     if (pos === "Brigádník") list.sort((a, b) => Number(!isBrigadnik(a)) - Number(!isBrigadnik(b)));
     return list;
   };
   const defaultPosFor = (s: Shift, e: Employee): Position => {
     if (s.inventory) return positionsFor(e, undefined, s).some((p) => p.name === "Inventura vedení") && !s.members.some((m) => m.position === "Inventura vedení") ? "Inventura vedení" : "Inventura";
-    if (!isFlexShift(s)) return "Krabicování / doplňování";
+    if (!isFlexShift(s)) return e.position === "Skladník" && positionsFor(e, undefined, s).some((p) => p.name === "Skladník") ? "Skladník" : "Krabicování / doplňování";
     if (isBrigadnik(e)) return "Brigádník";
     return e.position && positionsFor(e, undefined, s).some((p) => p.name === e.position) ? e.position : "Attendant";
   };
@@ -5574,13 +5577,14 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
                         const n = row?.need ?? 0;
                         const count = row?.count ?? 0;
                         if (p.name === "Bez pozice" && people.length === 0) return null;
-                        if (n === 0 && people.length === 0 && p.name !== "Brigádník" && p.name !== "Manažer prodejny") return null;
+                        if (n === 0 && people.length === 0 && p.name !== "Brigádník" && p.name !== "Skladník" && p.name !== "Manažer prodejny") return null;
                         // Manažer prodejny zabírá místo ve vedení směny.
                         const empty = Math.max(0, n - people.length - (p.name === "Vedení směny" ? s.members.filter((m) => m.position === "Manažer prodejny").length : 0));
                         return posRow(p.name, p.icon, PLN_SWATCH[p.name] ?? "#667085", p.name, p.hint, n === 0 ? String(count) : `${count}/${n}`, count < n, people,
                           <>
                             {Array.from({ length: empty }, (_, i) => slotPicker({ k: i, s, pos: p.name, label: `Obsadit: ${p.short}…` }))}
                             {n === 0 && p.name === "Brigádník" && slotPicker({ s, pos: "Brigádník", label: "Přidat brigádníka…" })}
+                            {n === 0 && p.name === "Skladník" && slotPicker({ s, pos: "Skladník", label: people.length ? "Přidat dalšího skladníka…" : "Přidat skladníka…", mini: people.length > 0 })}
                             {p.name === "Manažer prodejny" && (people.length === 0 ? slotPicker({ s, pos: "Manažer prodejny", label: "Přidat manažera / zástupkyni…" }) : slotPicker({ s, pos: "Manažer prodejny", label: "Přidat dalšího z vedení prodejny…", mini: true }))}
                             {n > 0 && empty === 0 && slotPicker({ s, pos: p.name, label: `Přidat navíc: ${p.short}…`, mini: true })}
                           </>, p.name);
@@ -10197,7 +10201,7 @@ function RestockPalBar({ products, actions }: { products: Product[]; actions: St
           <button className="skip-button" style={{ marginLeft: 8 }} onClick={() => setOpen((v) => !v)}>{open ? "Skrýt" : "Ukázat"}</button>
         </span>
         <select className="assign-select" value={chosen?.id ?? ""} onChange={(e) => setWho(e.target.value)} style={{ maxWidth: 320 }}>
-          {usable.length === 0 && <option value="">Nikdo volný z krabicování / doplňování</option>}
+          {usable.length === 0 && <option value="">Nikdo volný z krabicování ani ze skladu</option>}
           {options.map((o) => <option key={o.id} value={o.id} disabled={o.disabled}>{o.label}{o.disabled ? ` – ${o.reason}` : ""}</option>)}
         </select>
         <button className="start-button" disabled={!chosen} onClick={() => { if (chosen) actions.palSend?.(chosen.id); }}>Poslat paletu</button>
@@ -17958,7 +17962,7 @@ const schoolCost = (s: Shift, x: Member, m: number) => {
   const { a, b } = workSpan(s, x);
   let c = (TILL_TRAFFIC[Math.floor(v / 60) + 1] ?? 0.3) * (x.position === "Hlavní pokladní" ? 1.6 : x.coversCash ? 1.2 : 0.7); // zákazníci
   if (x.position === "Pekař" && v < 9 * 60) c += 1.2; // ranní pečení
-  if ((x.position === "Krabicování / doplňování" || x.position === "Brigádník") && v < 9 * 60) c += 0.9; // ranní palety
+  if ((x.position === "Krabicování / doplňování" || x.position === "Skladník" || x.position === "Brigádník") && v < 9 * 60) c += 0.9; // ranní palety
   if (isLeadPos(x.position) && m < a + 60) c += 0.6; // předávka směny
   if (m >= b - 60) c += 0.5; // úklid a závěr směny
   return c;
@@ -23395,6 +23399,7 @@ function Game() {
     const posWanted: Position | null = /hlavni pokladn/.test(tn) ? "Hlavní pokladní"
       : /pekar|pekarn|pect|upec/.test(tn) && /(na|do) pekar|pekarem|pekarnu|bude pect|jde pect|at pece/.test(tn) ? "Pekař"
       : /(na|do) krabic|(na|k) doplnov|krabicovat/.test(tn) ? "Krabicování / doplňování"
+      : /(na|do) skladu?\b|skladnik/.test(tn) ? "Skladník"
       : /attendant/.test(tn) ? "Attendant"
       : /(na|do) vedeni|vest smenu|vedouci smeny/.test(tn) ? "Vedení směny" : null;
     const onShiftNow = activeShifts.flatMap((sh) => sh.members.map((m) => ({ sh, m, e: employees.find((x) => x.id === m.employeeId) })))
@@ -23449,6 +23454,7 @@ function Game() {
         if (/pokladn|kas[aeuy]?\b|kasou|odbih/.test(tn)) facts.push(`hlavní pokladní: ${by(({ m }) => m.position === "Hlavní pokladní") || "nikdo"}; na pokladny 2–4 odbíhá: ${by(({ m }) => m.coversCash && m.position !== "Hlavní pokladní") || "nikdo"}`);
         if (/pekar|pekarn|pece/.test(tn)) facts.push(`na pekárně: ${by(({ m }) => m.position === "Pekař") || "nikdo"}`);
         if (/krabic|doplnuj/.test(tn)) facts.push(`na krabicování / doplňování: ${by(({ m }) => m.position === "Krabicování / doplňování") || "nikdo"}`);
+        if (/skladnik|ve skladu/.test(tn) && /^(kdo|je|mame|dela)\b|skladnik/.test(tn)) facts.push(`skladník: ${by(({ m }) => m.position === "Skladník") || "nikdo"}`);
         if (/attendant/.test(tn)) facts.push(`attendant: ${by(({ m }) => m.position === "Attendant") || "nikdo"}`);
         if (/vede|vedeni|vedouci/.test(tn)) facts.push(`vedení směny: ${by(({ m }) => isLeadPos(m.position)) || "nikdo"}`);
         if (/na smene|je v praci|jsou v praci|kdo je tady|kdo tu je|kdo dela|kdo pracuje/.test(tn)) facts.push(`na směně je: ${activeShifts.map((sh) => `${sh.name} – ${sh.members.filter((m) => isPresent(employees.find((e) => e.id === m.employeeId))).map((m) => `${nameOf(m.employeeId)} (${m.position})`).join(", ") || "nikdo"}`).join("; ")}`);
@@ -23484,7 +23490,7 @@ function Game() {
           } else {
             editShift(sh.id, (x) => ({ ...x, members: x.members.map((y) => (y.employeeId === e.id ? { ...y, position: posWanted, coversCash: posWanted === "Hlavní pokladní" ? false : autoCash(posWanted, sh) || y.coversCash } : y)) }));
             logFor(e.id, { moves: 1 }, `Přesun přes WhatsApp: ${m.position} → ${posWanted}`);
-            done.push(`${first} jde na ${posWanted === "Krabicování / doplňování" ? "krabicování" : posWanted.toLowerCase()}`);
+            done.push(`${first} jde ${posWanted === "Skladník" ? "do skladu jako" : "na"} ${posWanted === "Krabicování / doplňování" ? "krabicování" : posWanted.toLowerCase()}`);
           }
         }
         if (wantCash) {
@@ -25107,7 +25113,7 @@ function Game() {
         return t.section === "Pokladna" ? m?.position === "Hlavní pokladní" || !!m?.coversCash
           : t.section === "Pekárna" ? hasFocus(e, "Pekárna")
           : t.section === "Čerstvost" ? hasFocus(e, "Čerstvost")
-          : t.section === "Krabicování" ? m?.position === "Krabicování / doplňování"
+          : t.section === "Krabicování" ? m?.position === "Krabicování / doplňování" || m?.position === "Skladník"
           : t.section === "Vedení směny" ? !!e.role : false;
       };
       const assign: { t: Training; e: Employee }[] = [];
@@ -26222,12 +26228,12 @@ function Game() {
       setNotice(`Na paletu naloženo ${add.length} ${czPlural(add.length, "položka", "položky", "položek")}.${rest > 0 ? ` ${rest} se už nevešlo (max. ${RPAL_MAX}).` : ""}`);
     },
     palClear: () => setRestockPal([]),
-    palWorkers: () => workersFor(restockPal[0] ?? "").filter((o) => o.label.includes(`– ${RPAL_POS}`)),
+    palWorkers: () => workersFor(restockPal[0] ?? "").filter((o) => o.label.includes(`– ${RPAL_POS}`) || o.label.includes("– Skladník")),
     palSend: (workerId) => {
       const member = workShifts.flatMap((s) => s.members).find((m) => m.employeeId === workerId);
       const e = employees.find((x) => x.id === workerId);
       if (!member || !e || !dutyIds.has(workerId)) return setNotice("Vybraný člověk teď není na směně.");
-      if (member.position !== RPAL_POS) return setNotice(`Paletu proveze jen někdo z pozice ${RPAL_POS}.`);
+      if (member.position !== RPAL_POS && member.position !== "Skladník") return setNotice(`Paletu proveze jen někdo z pozice ${RPAL_POS} nebo Skladník.`);
       if (stockTasks.some((t) => t.employeeId === workerId) || sessions.some((x) => x.employeeId === workerId)) return setNotice(`${e.name} teď dělá něco jiného.`);
       const list = restockPal.map((id) => productOf(id)).filter((p): p is Product => !!p && !isBake(p) && p.warehouse > 0 && p.shelf < p.max && !stockTasks.some((t) => t.productId === p.id));
       const skipped = restockPal.length - list.length;
