@@ -2532,7 +2532,7 @@ function PrintPlan({ days: weekDays, startOptions, start, focus, setStart, planO
       const gap = { name, n: 0, what: new Map<string, number>() };
       covs.forEach((c) => c.missing.forEach((x) => { gap.n += x.count; gap.what.set(x.label, (gap.what.get(x.label) ?? 0) + x.count); }));
       if (gap.n) gaps.push(gap);
-      const posList = POSITIONS.filter((p) => per.some(({ sh }) => sh && (needOf(needsOf(sh), p.name) > 0 || sh.members.some((m) => m.position === p.name))));
+      const posList = POSITIONS.filter((p) => per.some(({ sh }) => sh && (needOf(needsOf(sh), p.name) > 0 || sh.members.some((m) => m.position === p.name) || (p.name === "Skladník" && !sh.custom && !sh.needs && !sh.inventory)))); // Skladník má řádek vždy, i když na něm nikdo není
       const rows: PrintRow[] = [{ key: `${key}:tot`, node: (
         <tr className="tot" key="tot"><td className="pos">Obsazení směny</td>{per.map(({ d, sh }) => {
           const c = covs.get(d);
@@ -2556,6 +2556,7 @@ function PrintPlan({ days: weekDays, startOptions, start, focus, setStart, planO
               const got = here + boss, miss = Math.max(0, need - got), over = need > 0 ? Math.max(0, got - need) : 0;
               return (
                 <td key={d} className={tone(d)}>
+                  {p?.name === "Skladník" && !list.length && <small>neobsazeno</small>}
                   {(need > 0 || got > 0) && <div className="pd-q">{need > 0 && <span>Potřeba <b>{need}</b></span>}<span>Obsazeno <b>{got}</b></span>{need > 0 && (miss ? <span className="low">✕</span> : <span className="ok">✓</span>)}</div>}
                   {list.map((m) => {
                     const e = st.get(m.employeeId) ?? byIdAll.get(m.employeeId);
