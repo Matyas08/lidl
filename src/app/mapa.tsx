@@ -39,6 +39,8 @@ export type MapEquip = { id: string; name: string; kind: string; broken: boolean
 export type MapTask = { id: string; productId: string; employeeId: string; startMs?: number; durationMs?: number };
 export type MapWorker = { id: string; name: string; position: string; cash: boolean; brk?: string };
 
+// Člověk na směně pro mapu: co právě dělá a mezi čím chodí. to = druh vybavení, "p:zboží" (jeho regál), "dirt:špína" nebo "room:místnost".
+export type StaffPin = { id: string; name: string; role: "lead" | "sklad" | "pekar" | "fresh" | "zam"; act: string; to: string[]; tool?: "paletak" | "prepravka" };
 export type RoomKind = "plocha" | "vestibul" | "sklad" | "pucko" | "rampa" | "pekarna" | "tomra" | "zazemi" | "kancelar";
 export type MapRoom = { id: string; kind: RoomKind; name: string; x: number; y: number; w: number; d: number };
 export type FixKind =
@@ -649,6 +651,7 @@ export type StoreMapProps = {
   state: MapState; setState: (fn: (s: MapState) => MapState) => void;
   products: MapProduct[]; equipment: MapEquip[]; tasks: MapTask[];
   workers: MapWorker[]; // kdo je teď na směně
+  staff?: StaffPin[]; // co kdo právě dělá (postavičky na mapě)
   day: number; hour: number; nowMin: number;
   nameOf: (id: string) => string;
   onRestock: (id: string) => void; onRestockMany: (ids: string[]) => void;
@@ -930,6 +933,29 @@ export default function StoreMap(props: StoreMapProps) {
     });
     return pts;
   }, [layout]);
+  /* --- lidé ze směny: skutečná práce → místa, mezi kterými chodí --- */
+  const staffKey = (props.staff ?? []).map((x) => `${x.id}|${x.act}|${x.to.join(",")}|${x.tool ?? ""}`).join(";");
+  const staff3d = useMemo((): Staff3D[] => {
+    const open = staffGrid(layout);
+    return (props.staff ?? []).map((w) => {
+      const seed = [...w.id].reduce((n, c) => n + c.charCodeAt(0), 0);
+      const spots = w.to.flatMap((t, i): { x: number; y: number }[] => {
+        if (t.startsWith("dirt:")) { const d = state.dirt.find((q) => q.id === t.slice(5)); return d ? [{ x: d.x, y: d.y }] : []; }
+        if (t.startsWith("room:")) {
+          const rm = layout.rooms.find((q) => q.kind === t.slice(5));
+          const c = rm ? open.cells.filter((q) => inside(q.x, q.y, rm, -0.4)) : [];
+          return c.length ? [c[(seed * 7) % c.length]] : [];
+        }
+        const all = t.startsWith("p:") ? layout.fixtures.filter((f) => productsOf(f).some((q) => q.id === t.slice(2))) : layout.fixtures.filter((f) => f.kind === t);
+        if (!all.length) return [];
+        const f = all[(seed + i) % all.length];
+        const near = open.cells.filter((q) => inside(q.x, q.y, f, 1.1));
+        return near.length ? [near[(seed * 13 + i * 5) % near.length]] : [];
+      });
+      return { id: w.id, name: w.name, act: w.act, role: w.role, tool: w.tool, spots };
+    }).filter((w) => w.spots.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffKey, layout]);
   const shoppers = props.traffic && !build ? Math.round(clamp(props.traffic, 0, 2) * 10) : 0;
   const tills = layout.fixtures.filter((f) => f.kind === "kasa").sort((a, b) => a.x - b.x);
   const openTills = props.queue ? clamp(props.queue.open, 0, tills.length) : shoppers ? 1 : 0;
@@ -948,6 +974,8 @@ export default function StoreMap(props: StoreMapProps) {
     const n = Math.min(5, Math.floor(queueTotal / openTills) + (ti < queueTotal % openTills ? 1 : 0));
     for (let j = 0; j < n; j++) people.push({ key: `q${ti}-${j}`, x: t.x + t.w / 2, y: t.y - 0.8 - j * 1.1, z: 1, color: SHIRTS[(ti * 3 + j) % SHIRTS.length], slow: true });
   });
+
+  if (!build) staff3d.forEach((w, i) => { const p0 = w.spots[Math.floor(now / 9000 + i) % w.spots.length]; people.push({ key: `s${w.id}`, x: p0.x, y: p0.y, z: 1, color: STAFF_COLOR[w.role], slow: false }); });
 
   /* --- vykreslení scény --- */
   const roomZ = (i: number) => i * 0.4;
@@ -1067,7 +1095,7 @@ export default function StoreMap(props: StoreMapProps) {
       <div style={{ display: "flex", gap: 12, alignItems: "stretch", flexWrap: "wrap" }}>
         {show3d ? (
           <div style={{ position: "relative", flex: "1 1 560px", minWidth: 320, height: 640, overflow: "hidden", borderRadius: 12, border: "1px solid #d5dce5", background: "#cfe3f5", userSelect: "none" }}>
-            <Store3DMemo key={q3d} quality={q3d} osy={props.osy} onSlow={() => { const nq: Q3D = q3d === "high" ? "low" : "min"; setQuality(nq); props.setNotice(`3D mapa se na tomhle počítači sekala – kvalita snížena na ${nq === "low" ? "střední" : "úspornou"}. Změnit jde tlačítkem Kvalita v liště.`); }}
+            <Store3DMemo staff={staff3d} key={q3d} quality={q3d} osy={props.osy} onSlow={() => { const nq: Q3D = q3d === "high" ? "low" : "min"; setQuality(nq); props.setNotice(`3D mapa se na tomhle počítači sekala – kvalita snížena na ${nq === "low" ? "střední" : "úspornou"}. Změnit jde tlačítkem Kvalita v liště.`); }}
               pinKey={layout.fixtures.map((f) => { const m = markerInfo(f); return m ? `${m.tone}${m.text}` : ""; }).join("|")}
               layout={layout} state={state} products={products} equipment={equipment} day={day} hour={hour}
               productsOf={productsOf} markerInfo={markerInfo} sel={sel} onPick={(s2) => setSel(s2)}
@@ -1369,7 +1397,7 @@ function InfoPanel(p: InfoProps) {
       {(f.kind === "trezor" || f.kind === "stul" || f.kind === "tiskarna") && layout.rooms.some((r) => r.kind === "kancelar" && inside(f.x + f.w / 2, f.y + f.d / 2, r)) && (
         <Sect title="Kancelář">
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {[["Docházka", "Plán směn"], ["E-maily", "Komunikace"], ["Reporty", "Reporty"], ["Uzávěrka měsíce", "Uzávěrka měsíce"]].map(([t, pg]) => (
+            {[["Docházka", "Plán směn"], ["E-maily", "Komunikace"], ["Reporty", "Reporty"], ["Trezor a uzávěrky", "Trezor"], ["Uzávěrka měsíce", "Uzávěrka měsíce"]].map(([t, pg]) => (
               <button key={pg} style={BTN_SM} onClick={() => p.onOpenPage(pg)}>{t}</button>
             ))}
           </div>
@@ -1440,7 +1468,7 @@ function Overview({ p }: { p: InfoProps }) {
           return (
             <div key={w.id} style={{ fontSize: 12.5, padding: "3px 0", borderBottom: "1px solid #f2f4f7" }}>
               <strong>{w.name}</strong> <span style={{ color: "#667085" }}>· {w.position}</span>
-              <div style={{ color: job || t ? "#1a3a8a" : "#16743a" }}>{job ? JOB_VERB[job.kind] : t ? "Doplňuje zboží" : "Volný/á"}</div>
+              <div style={{ color: job || t ? "#1a3a8a" : "#16743a" }}>{(p.staff ?? []).find((x) => x.id === w.id)?.act ?? (job ? JOB_VERB[job.kind] : t ? "Doplňuje zboží" : "Na pokladně")}</div>
             </div>
           );
         }) : <Note>Teď nikdo nepracuje.</Note>}
@@ -1516,7 +1544,7 @@ function RoomPanel({ r, p }: { r: MapRoom; p: InfoProps }) {
         <H title={r.name} sub="Tvoje kancelář – odsud řídíš prodejnu." />
         <Sect title="Rychlé odkazy">
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {[["Přehled", "Přehled"], ["Docházka", "Plán směn"], ["Zaměstnanci", "Zaměstnanci"], ["E-maily", "Komunikace"], ["Reporty", "Reporty"], ["Statistiky", "Statistiky"], ["Uzávěrka měsíce", "Uzávěrka měsíce"]].map(([t, pg]) => (
+            {[["Přehled", "Přehled"], ["Docházka", "Plán směn"], ["Zaměstnanci", "Zaměstnanci"], ["E-maily", "Komunikace"], ["Reporty", "Reporty"], ["Statistiky", "Statistiky"], ["Trezor a uzávěrky", "Trezor"], ["Uzávěrka měsíce", "Uzávěrka měsíce"]].map(([t, pg]) => (
               <button key={pg} style={BTN_SM} onClick={() => p.onOpenPage(pg)}>{t}</button>
             ))}
           </div>
@@ -1951,6 +1979,56 @@ export type Q3D = "high" | "low" | "min";
 export type Sel3D = { type: "room" | "fixture" | "dirt"; id: string } | null;
 export type Mark3D = { tone: "red" | "amber" | "blue" | "green"; text: string };
 
+/* ---------- Lidé ze směny na mapě ---------- */
+type Staff3D = { id: string; name: string; act: string; role: StaffPin["role"]; tool?: StaffPin["tool"]; spots: { x: number; y: number }[] };
+const STAFF_COLOR: Record<StaffPin["role"], string> = { lead: "#0b2e6b", sklad: "#e8730c", pekar: "#f4f1ea", fresh: "#2e8b3d", zam: "#1d4ed8" };
+// Mřížka 1 × 1 m: kudy se dá chodit (v místnostech a ne přes vybavení).
+type Grid = { W: number; D: number; ok: Uint8Array; cells: { x: number; y: number }[] };
+function staffGrid(l: StoreLayout): Grid {
+  const W = Math.ceil(Math.max(1, ...l.rooms.map((r) => r.x + r.w))) + 1, D = Math.ceil(Math.max(1, ...l.rooms.map((r) => r.y + r.d))) + 1;
+  const ok = new Uint8Array(W * D), cells: { x: number; y: number }[] = [];
+  for (let j = 0; j < D; j++) for (let i = 0; i < W; i++) {
+    const x = i + 0.5, y = j + 0.5;
+    if (l.fixtures.some((f) => f.kind !== "mriz" && inside(x, y, f, -0.05))) continue;
+    const room = l.rooms.some((r) => inside(x, y, r));
+    ok[j * W + i] = room ? 1 : 2; // 2 = mezera mezi místnostmi, jde projít, ale nerado
+    if (room) cells.push({ x, y });
+  }
+  return { W, D, ok, cells };
+}
+// Nejkratší cesta kolem regálů (Dijkstra na mřížce). Když cesta není, jde se rovně.
+function staffPath(g: Grid, a: { x: number; y: number }, b: { x: number; y: number }): { x: number; y: number }[] {
+  const { W, D, ok } = g, idx = (p: { x: number; y: number }) => clamp3(Math.floor(p.y), 0, D - 1) * W + clamp3(Math.floor(p.x), 0, W - 1);
+  const from = idx(a), to = idx(b);
+  if (from === to) return [b];
+  const dist = new Float32Array(W * D).fill(1e9), prev = new Int32Array(W * D).fill(-1), buckets: number[][] = [[from]];
+  dist[from] = 0;
+  // cena kroku: rovně 2, šikmo 3, mimo místnost 5× víc – celá čísla, takže stačí přihrádky místo haldy
+  for (let c = 0; c < buckets.length; c++) {
+    const q = buckets[c];
+    if (!q) continue;
+    for (const n of q) {
+      if (dist[n] !== c) continue;
+      if (n === to) { c = buckets.length; break; }
+      const x = n % W, y = Math.floor(n / W);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= D) continue;
+        const m = ny * W + nx;
+        if (!ok[m] && m !== to) continue;
+        if (dx && dy && (!ok[y * W + nx] || !ok[ny * W + x])) continue; // ne přes roh regálu
+        const v = c + (dx && dy ? 3 : 2) * (ok[m] === 2 ? 5 : 1);
+        if (v < dist[m]) { dist[m] = v; prev[m] = n; (buckets[v] ??= []).push(m); }
+      }
+    }
+  }
+  if (prev[to] < 0) return [b];
+  const path: { x: number; y: number }[] = [b];
+  for (let n = prev[to]; n >= 0 && n !== from; n = prev[n]) path.unshift({ x: (n % W) + 0.5, y: Math.floor(n / W) + 0.5 });
+  return path.filter((p, i) => { const q = path[i - 1], z = path[i + 1]; return !q || !z || Math.abs((p.x - q.x) * (z.y - p.y) - (p.y - q.y) * (z.x - p.x)) > 0.01; });
+}
+
 type Props = {
   layout: StoreLayout; state: MapState; products: MapProduct[]; equipment: MapEquip[];
   day: number; hour: number;
@@ -1961,6 +2039,7 @@ type Props = {
   setRot: (fn: (v: number) => number) => void; setTilt: (fn: (v: number) => number) => void;
   setZoom: (fn: (v: number) => number) => void; setPan: (fn: (v: { x: number; y: number }) => { x: number; y: number }) => void;
   walkPoints: { x: number; y: number }[]; shoppers: number; openTills: number; queueTotal: number;
+  staff: Staff3D[]; // lidé ze směny
   onFail: () => void;
   quality: Q3D; // high = stíny, odrazy; low = bez stínů, jednodušší materiály; min = úsporná pro slabé PC
   pinKey: string; // změna značek nad vybavením (aby se komponenta nepřekreslovala každou sekundu)
@@ -2974,6 +3053,7 @@ function Store3D(p: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null); // sem se vloží plátno WebGL (React do něj nesahá)
   const pinRefs = useRef(new Map<string, HTMLDivElement>());
+  const tagRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const tipRef = useRef<HTMLDivElement>(null);
   const live = useRef(p);
   live.current = p;
@@ -3125,6 +3205,36 @@ function Store3D(p: Props) {
     };
     const crowd: { g: THREE.Group; tx: number; tz: number }[] = [];
     const queueG: THREE.Group[] = [];
+    // Lidé ze směny: chodí mezi místy, kde mají práci, a vezou k tomu paleťák nebo přepravku.
+    type Walker = { g: THREE.Group; look: string; key: string; leg: number; path: { x: number; y: number }[]; wait: number };
+    const crew = new Map<string, Walker>();
+    const toolGeos = new Map<string, THREE.BufferGeometry>();
+    const toolGeo = (kind: "paletak" | "prepravka") => {
+      const old = toolGeos.get(kind);
+      if (old) return old;
+      const parts: THREE.BufferGeometry[] = [];
+      const bar = (color: string, x: number, y: number, z: number, w: number, h: number, d: number) => {
+        const g = new THREE.BoxGeometry(w, h, d); g.translate(x, y, z);
+        const c = new THREE.Color(color), n = g.attributes.position.count, a = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3);
+        g.setAttribute("color", new THREE.BufferAttribute(a, 3)); parts.push(g);
+      };
+      if (kind === "paletak") {
+        bar("#c81e1e", 0, 0.85, 0.42, 0.42, 0.05, 0.05); bar("#c81e1e", 0, 0.5, 0.5, 0.06, 0.75, 0.06); bar("#c81e1e", 0, 0.2, 0.6, 0.5, 0.25, 0.2);
+        [-1, 1].forEach((k) => bar("#c81e1e", k * 0.2, 0.1, 1.2, 0.15, 0.06, 1.1));
+        bar("#b58652", 0, 0.2, 1.25, 0.82, 0.12, 1.15);
+        ["#c99a62", "#b9854a", "#d6ab74", "#c08f55"].forEach((c, i) => bar(c, (i % 2 ? 1 : -1) * 0.2, 0.48, 1.25 + (i < 2 ? -1 : 1) * 0.28, 0.38, 0.44, 0.54));
+        ["#d0a068", "#bd8a4e"].forEach((c, i) => bar(c, 0, 0.86, 1.25 + (i ? 1 : -1) * 0.28, 0.72, 0.3, 0.52));
+      } else {
+        bar("#1f7a4d", 0, 0.98, 0.42, 0.5, 0.2, 0.34);
+        ["#d62828", "#f77f00", "#a7c957", "#fcbf49"].forEach((c, i) => bar(c, (i % 2 ? 1 : -1) * 0.11, 1.1, 0.35 + Math.floor(i / 2) * 0.14, 0.15, 0.1, 0.11));
+      }
+      const g = (mergeP && mergeP(parts)) || new THREE.BoxGeometry(0.4, 0.2, 0.3);
+      parts.forEach((x) => x.dispose());
+      toolGeos.set(kind, g);
+      return g;
+    };
+    let gridOf: StoreLayout | null = null, grid: Grid | null = null;
     const cashiers: THREE.Group[] = [];
 
     // Kamera se při tažení mění jen tady (bez překreslování celé stránky); do lišty se uloží po puštění myši.
@@ -3225,6 +3335,43 @@ function Store3D(p: Props) {
       while (cashiers.length < open) { const g = makePerson(staffM); people.add(g); cashiers.push(g); }
       while (cashiers.length > open) { const g = cashiers.pop(); if (g) people.remove(g); }
       cashiers.forEach((g, i) => { g.position.set(spots[i].cashX, -0.25, spots[i].cashZ); g.rotation.y = spots[i].face; });
+      // lidé ze směny
+      if (gridOf !== L.layout) { gridOf = L.layout; grid = staffGrid(L.layout); }
+      const here = new Set(L.staff.map((w) => w.id));
+      crew.forEach((c, id) => { if (!here.has(id)) { people.remove(c.g); crew.delete(id); needRender.current = true; } });
+      L.staff.forEach((w, i) => {
+        const look = `${w.role}${w.tool ?? ""}`, key = `${w.act}${w.spots.map((q) => `${q.x},${q.y}`).join(";")}`;
+        let c = crew.get(w.id);
+        if (!c) {
+          const s0 = w.spots[i % w.spots.length];
+          c = { g: new THREE.Group(), look: "", key, leg: i % w.spots.length, path: [], wait: now + 1500 + (hashStr(w.id) % 5000) };
+          c.g.position.set(s0.x, 0, s0.y);
+          people.add(c.g); crew.set(w.id, c);
+        }
+        if (c.look !== look) {
+          c.look = look;
+          c.g.clear();
+          c.g.add(new THREE.Mesh(personGeo(STAFF_COLOR[w.role], hashStr(w.id) % 7, false), personM));
+          const sh = new THREE.Mesh(blobG, blobM); sh.position.y = 0.09; c.g.add(sh);
+          if (w.tool) c.g.add(new THREE.Mesh(toolGeo(w.tool), personM));
+          needRender.current = true;
+        }
+        if (c.key !== key) { c.key = key; c.leg = 0; c.wait = 0; c.path = grid ? staffPath(grid, { x: c.g.position.x, y: c.g.position.z }, w.spots[0]) : [w.spots[0]]; }
+        if (!c.path.length) {
+          if (now < c.wait || w.spots.length < 2) return;
+          c.leg = (c.leg + 1) % w.spots.length;
+          c.path = grid ? staffPath(grid, { x: c.g.position.x, y: c.g.position.z }, w.spots[c.leg]) : [w.spots[c.leg]];
+        }
+        let go = (w.tool === "paletak" ? 1.0 : 1.35) * Math.min(0.2, dt / 1000);
+        while (go > 0 && c.path.length) {
+          const q = c.path[0], dx = q.x - c.g.position.x, dz = q.y - c.g.position.z, dd = Math.hypot(dx, dz);
+          if (dd > 0.02) c.g.rotation.y = Math.atan2(dx, dz);
+          if (dd <= go) { c.g.position.x = q.x; c.g.position.z = q.y; go -= dd; c.path.shift(); } else { c.g.position.x += (dx / dd) * go; c.g.position.z += (dz / dd) * go; go = 0; }
+        }
+        if (!c.path.length) c.wait = now + 5000 + (hashStr(`${w.id}${c.leg}`) % 6000); // na místě chvíli pracuje
+        c.g.position.y = c.path.length ? Math.abs(Math.sin(now / 150 + i)) * 0.03 : 0;
+        moving = true;
+      });
       // značky nad vybavením (HTML nad 3D)
       const cw = renderer.domElement.clientWidth, ch = renderer.domElement.clientHeight;
       const pk = `${camera.position.x.toFixed(2)}|${camera.position.y.toFixed(2)}|${camera.position.z.toFixed(2)}|${cw}|${ch}|${pinRefs.current.size}|${t3.built.root.uuid}`;
@@ -3236,6 +3383,15 @@ function Store3D(p: Props) {
         el.style.display = "block";
         el.style.transform = `translate(-50%, -100%) translate(${((tmp.x + 1) / 2) * cw}px, ${((1 - tmp.y) / 2) * ch}px)`;
       }); }
+      // jmenovky nad lidmi
+      crew.forEach((c, id) => {
+        const el = tagRefs.current.get(id);
+        if (!el) return;
+        tmp.set(c.g.position.x, 2.05, c.g.position.z).project(camera);
+        const off = tmp.z > 1 || Math.abs(tmp.x) > 1.02 || Math.abs(tmp.y) > 1.02;
+        el.style.display = off ? "none" : "block";
+        if (!off) el.style.transform = `translate(-50%, -100%) translate(${((tmp.x + 1) / 2) * cw}px, ${((1 - tmp.y) / 2) * ch}px)`;
+      });
       // překreslit jen když se něco mění (kamera, lidé, stěny, přestavba)
       const camKey = `${C.rot.toFixed(2)}|${C.tilt.toFixed(2)}|${C.zoom.toFixed(3)}|${C.pan.x}|${C.pan.y}|${cw}|${ch}`;
       if (camKey !== lastCam) { lastCam = camKey; camAt = ts; }
@@ -3314,7 +3470,7 @@ function Store3D(p: Props) {
       el.removeEventListener("contextmenu", onCtx);
       const t3 = three.current;
       if (t3?.built) t3.built.disposables.forEach((d) => d.dispose());
-      [bodyG, staffM, personM, blobM, blobG, ...shirtM, ...personGeos.values()].forEach((d) => d.dispose());
+      [bodyG, staffM, personM, blobM, blobG, ...shirtM, ...personGeos.values(), ...toolGeos.values()].forEach((d) => d.dispose());
       envTex?.dispose();
       camLocal.current = null;
       renderer.dispose();
@@ -3396,6 +3552,12 @@ function Store3D(p: Props) {
           <div style={{ width: 2, height: 10, background: PIN[m.tone], margin: "0 auto" }} />
         </div>
       ))}
+      {p.staff.map((w) => (
+        <div key={w.id} ref={(el) => { if (el) tagRefs.current.set(w.id, el); else tagRefs.current.delete(w.id); }} title={`${w.name} · ${w.act}`}
+          style={{ position: "absolute", left: 0, top: 0, display: "none", pointerEvents: "none", zIndex: 1, textAlign: "center", lineHeight: 1.2, fontSize: 10.5, color: "#fff", background: w.role === "pekar" ? "rgba(120,53,15,.86)" : `${STAFF_COLOR[w.role]}dd`, borderRadius: 5, padding: "2px 6px", whiteSpace: "nowrap", maxWidth: 170, overflow: "hidden", textOverflow: "ellipsis" }}>
+          <strong>{w.name.split(" ")[0]}</strong> {w.act}
+        </div>
+      ))}
       <div ref={fpsRef} style={{ position: "absolute", right: 8, bottom: 8, zIndex: 4, fontSize: 10.5, color: "#344054", background: "rgba(255,255,255,.8)", padding: "2px 6px", borderRadius: 5, pointerEvents: "none" }}>…</div>
       <div ref={tipRef} style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", zIndex: 3, display: hoverName ? "block" : "none", background: "rgba(16,24,40,.85)", color: "#fff", fontSize: 12, fontWeight: 600, padding: "3px 8px", borderRadius: 6, whiteSpace: "nowrap" }}>{hoverName}</div>
     </div>
@@ -3403,6 +3565,6 @@ function Store3D(p: Props) {
 }
 
 // Stránka se překresluje každou sekundu (hodiny) – 3D mapa jen když se změní něco, co je v ní vidět.
-const SAME: (keyof Props)[] = ["layout", "state", "products", "equipment", "day", "hour", "sel", "rot", "tilt", "zoom", "pan", "walkPoints", "shoppers", "openTills", "queueTotal", "quality", "pinKey"];
+const SAME: (keyof Props)[] = ["layout", "state", "products", "equipment", "day", "hour", "sel", "rot", "tilt", "zoom", "pan", "walkPoints", "shoppers", "openTills", "queueTotal", "quality", "pinKey", "staff"];
 // 3D pohled používá StoreMap výš jako <Store3DMemo>.
 const Store3DMemo = memo(Store3D, (a, b) => SAME.every((k) => a[k] === b[k]));

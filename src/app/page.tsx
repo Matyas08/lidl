@@ -17,6 +17,7 @@ import { EMPTY_FUN, isFun, CHALLENGES, FUN_BADGES, challengesFor, gradeOf, FunPa
 import type { FunState, ChallengeId, ShiftTask } from "./lide";
 import { CO_STATE_KEY, CO_SNAP_KEY, CO_ACT_KEY, CO_DEFAULT, isCoAction, CoPanel } from "./lide";
 import type { CoState, CoSnap, CoAction, CoMsg, CoHole } from "./lide";
+import type { StaffPin } from "./mapa";
 import StoreMap, { lisFixture, defaultLayout, emptyMapState, isStoreLayout, isMapState, mapHourTick, mapJobsDue, mapFinishJobs, mapJobText, mapAutoJobs, osyLayout, HACCP_UNITS, haccpTemp, haccpAdd, haccpMissing, haccpSlot, mapScoTick, mapScoOffline, scoSum, scoLateShare, SCO_LIMIT, closeBad, mapCloseClean } from "./mapa";
 import type { HaccpRec } from "./mapa";
 import type { StoreLayout, MapState, MapWorker, ScoAgg, CloseKey } from "./mapa";
@@ -29,6 +30,8 @@ import { TeamPage, EMPTY_TEAM, isTeam, isInternId, teamBadge, teamLog, makeFairA
 import type { TeamState, TeamUi, TeamCal, PartyMan, Intern } from "./lide";
 import type { OsaAxis, OsaLevels, OsaOut, OsaTag, OsyCal, OsyState } from "./zbozi";
 import { coReadMany, coAppendAction } from "./lucie/sync";
+import { DenPanel, SafePage, denOf, denWork, denOpen, makeMorning, makeEvening, safeAdd, safeBalance, safeStore, drawerId, DEN_INFO, CASH_SHARE, SAFE_FLOAT, SAFE_TILLS, SAFE_KEEP, ORDER_BAD } from "./provoz";
+import type { DenState, DenKey, DenTask, DenWorker, DenSnap, LeadAct, Closing, ClosingItem, DrawerWait, SafeMove } from "./provoz";
 import { RizeniPage, ManagerOverview, KpiPanel, ProfileHead, ProfileShifts, ProfileNotes, EMPTY_RZ, isRz, rzTick, rzSyncFaults, rzBadge } from "./rizeni";
 import { DS_CSS, DesignHost, Sidebar, Topbar, SearchBox, DataTable, RowMenu, Pager, Ic, askConfirm } from "./design";
 import type { Alert, Hit } from "./design";
@@ -201,8 +204,8 @@ type Position =
   | "Bez pozice"
   | "Inventura vedení"
   | "Inventura"
-  // staré pozice – už se nevybírají, zůstávají jen kvůli starým datům (převedou se)
   | "Skladník"
+  // stará pozice – už se nevybírá, zůstává jen kvůli starým datům (převede se)
   | "Specialista čerstvosti";
 
 // Manažer prodejny se do směny dává na vlastní pozici – počítá se jako vedení směny (když tam není, nic nechybí).
@@ -217,6 +220,7 @@ const POSITIONS: { name: Position; need: number; short: string; icon: string; hi
   { name: "Hlavní pokladní", need: 1, short: "Pokladna 1", icon: "₭", hint: "hlavní pokladna č. 1" },
   { name: "Pekař", need: 1, short: "Pekárna", icon: "◒", hint: "pečení a regál pečiva" },
   { name: "Krabicování / doplňování", need: 2, short: "Krabicování", icon: "▤", hint: "vybalování a doplňování regálů" },
+  { name: "Skladník", need: 0, short: "Sklad", icon: "▣", hint: "příjem závozu, palety a paleťák, pořádek ve skladu, chystá zboží k doplnění – bez povinného počtu" },
   { name: "Attendant", need: 1, short: "Attendant", icon: "✎", hint: "odpisy, kontrola prodejny, dokumentace" },
   { name: "Brigádník", need: 0, short: "Brigádníci", icon: "◇", hint: "kolik jich bude – bez povinného počtu" },
   { name: "Bez pozice", need: 0, short: "Bez pozice", icon: "?", hint: "přiděl jim pozici" },
@@ -229,12 +233,12 @@ const isInvShift = (s?: { inventory?: unknown } | null) => !!s?.inventory;
 const posMeta = (p: Position) => POSITIONS.find((x) => x.name === p) ?? { name: p, need: 0, short: p, icon: "•", hint: "" };
 // Převod starých názvů pozic z uložených dat.
 const LEGACY_POS: Record<string, Position> = {
-  "Skladník": "Bez pozice", "Specialista čerstvosti": "Bez pozice", "Dokumentace": "Attendant", "Hlavní pokladník": "Hlavní pokladní",
+  "Specialista čerstvosti": "Bez pozice", "Dokumentace": "Attendant", "Hlavní pokladník": "Hlavní pokladní",
 };
 const normPos = (p: string): Position => LEGACY_POS[p] ?? (POSITIONS.some((x) => x.name === p) ? (p as Position) : "Bez pozice");
 // Pro výchozí pozici zaměstnance (profil, nábor) – staré „Specialista čerstvosti“ apod. → běžná práce.
 const normEmpPos = (p: string): Position => {
-  const n = LEGACY_POS[p] ? (p === "Specialista čerstvosti" || p === "Skladník" ? "Krabicování / doplňování" : LEGACY_POS[p]) : normPos(p);
+  const n = LEGACY_POS[p] ? (p === "Specialista čerstvosti" ? "Krabicování / doplňování" : LEGACY_POS[p]) : normPos(p);
   return n === "Bez pozice" ? "Krabicování / doplňování" : n;
 };
 
@@ -282,7 +286,7 @@ const isPromoDay = (d: number) => PROMO_WEEKDAYS.includes(weekdayIndex(d));
 // Velké akce a svátky (Black Friday, Black Friday týden, Vánoce, Silvestr, Velikonoce, den před svátkem…): od téhle poptávky je víc lidí potřeba na ranní i odpolední.
 const PROMO_SEASON_DEMAND = 1.25;
 // Na mezisměně se pekárna, krabicování ani odbíhání na pokladnu neplánuje.
-const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování"];
+const MID_EXCLUDED: Position[] = ["Pekař", "Krabicování / doplňování", "Skladník"];
 const isMidShift = (s: { name: string; needs?: Needs }) => !s.needs && s.name.trim().toLowerCase().startsWith("mezi");
 const OFF_NEEDS: Needs = { pos: {}, cash: 0, total: 0, fresh: 0 };
 const needsOf = (s: Shift): Needs => {
@@ -434,7 +438,7 @@ const cleanPlan = (list: Shift[], validIds: Set<string>, d?: number | null): Shi
         people.add(x.employeeId);
         return true;
       }).map((x) => {
-        // Staré pozice → nové (Skladník / Specialista čerstvosti → „Bez pozice“, Dokumentace → Attendant).
+        // Staré pozice → nové (Specialista čerstvosti → „Bez pozice“, Dokumentace → Attendant).
         let pos = normPos(x.position);
         // Na inventuře jen pozice inventury, jinde nikdy.
         if (s.inventory && !INV_POS.includes(pos)) pos = "Inventura";
@@ -1963,7 +1967,7 @@ const PLN_CSS = `
 const PLN_SWATCH: Record<string, string> = {
   "Manažer prodejny": "#1e3a8a",
   "Vedení směny": "#003e85", "Hlavní pokladní": "#7c3aed", "Pekař": "#c2410c", "Krabicování / doplňování": "#0f766e",
-  "Attendant": "#475467", "Brigádník": "#b45309", "Bez pozice": "#98a2b3",
+  "Skladník": "#a16207", "Attendant": "#475467", "Brigádník": "#b45309", "Bez pozice": "#98a2b3",
 };
 const shiftTone = (s: Shift, i: number) => {
   const n = s.name.toLowerCase();
@@ -2791,7 +2795,7 @@ const HL_FILTERS: { k: HlFilter; t: string }[] = [
   { k: "all", t: "Všichni" }, { k: "lead", t: "Vedení" }, { k: "hpp", t: "HPP" }, { k: "brig", t: "Brigádníci" }, { k: "short", t: "Chybí hodiny" }, { k: "over", t: "Přes limit" },
 ];
 // Která dovednost je pro pozici nejdůležitější (pro návrh, koho dát).
-const HL_SKILL: Partial<Record<Position, keyof Skills>> = { "Hlavní pokladní": "pokladna", "Pekař": "pekarna", "Krabicování / doplňování": "sklad", "Attendant": "cerstvost" };
+const HL_SKILL: Partial<Record<Position, keyof Skills>> = { "Skladník": "sklad", "Hlavní pokladní": "pokladna", "Pekař": "pekarna", "Krabicování / doplňování": "sklad", "Attendant": "cerstvost" };
 const hl1 = (n: number) => Math.round(n * 10) / 10;
 const hlN = (n: number) => String(hl1(n)).replace(".", ",");
 const hlH = (n: number) => `${String(hl1(n)).replace(".", ",")} h`;
@@ -6093,7 +6097,7 @@ const isCandidates = (x: unknown) => Array.isArray(x) && x.every((c) => c && typ
 
 const ARCHETYPES: { exp: string; pos: Position; base: Skills; young?: boolean }[] = [
   { exp: "Pokladní v supermarketu, 3 roky", pos: "Hlavní pokladní", base: { pokladna: 5, cerstvost: 2, sklad: 2, pekarna: 1, spolehlivost: 4 } },
-  { exp: "Skladník v logistickém centru, 5 let", pos: "Krabicování / doplňování", base: { pokladna: 1, cerstvost: 2, sklad: 5, pekarna: 1, spolehlivost: 4 } },
+  { exp: "Skladník v logistickém centru, 5 let", pos: "Skladník", base: { pokladna: 1, cerstvost: 2, sklad: 5, pekarna: 1, spolehlivost: 4 } },
   { exp: "Pekař v rodinné pekárně", pos: "Pekař", base: { pokladna: 2, cerstvost: 3, sklad: 2, pekarna: 5, spolehlivost: 3 } },
   { exp: "Prodej ovoce a zeleniny na trhu", pos: "Krabicování / doplňování", base: { pokladna: 3, cerstvost: 5, sklad: 3, pekarna: 1, spolehlivost: 3 } },
   { exp: "Student, brigády v obchodě", pos: "Krabicování / doplňování", base: { pokladna: 3, cerstvost: 2, sklad: 3, pekarna: 1, spolehlivost: 2 }, young: true },
@@ -14368,11 +14372,12 @@ type AutoSettings = {
   lenkaTrainers?: boolean; // Lenka přiděluje trenéry nováčkům sama
   deputyAuto?: boolean; // zástupkyně na směně řeší provoz samy (díry ve směnách, report, předávky, výpomoc, nábor brigádníků, školení, porady)
   autoLabels?: boolean; // lidé na směně sami tisknou a mění cenovky
+  leadAuto?: boolean; // vedoucí směny řídí provoz sám (ranní a večerní úkoly, pokladny, doplňování)
   mapAuto?: boolean; // lidé na směně sami řeší úkoly z mapy Obchodu (špína, výkup lahví, samoobsluha, rohož)
   briefing?: boolean; // po prvním přihlášení dne se otevře „Můj den“
   intensity: 1 | 2 | 3; // jak často se věci dějí
 };
-const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, eveningDiscount: true, timedDiscount: true, holidayWo: true, selfTraining: false, homeTraining: true, mapAuto: true, autoLabels: true, intensity: 2 };
+const DEFAULT_AUTO: AutoSettings = { mails: true, leaves: true, sickness: true, autoRestock: false, awayRestock: true, autoOrder: false, candidates: true, resignations: true, chatIncoming: true, eveningDiscount: true, timedDiscount: true, holidayWo: true, selfTraining: false, homeTraining: true, leadAuto: true, mapAuto: true, autoLabels: true, intensity: 2 };
 const INTENSITY_LABEL: Record<number, string> = { 1: "Klidný provoz", 2: "Běžný provoz", 3: "Hektický provoz" };
 
 const pick = <T,>(list: T[]): T => list[Math.floor(Math.random() * list.length)];
@@ -14717,6 +14722,7 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
     { key: "timedDiscount", name: "Ranní a večerní slevy čerstvého zboží", text: "Zapnuto = v 8:00 a v 18:00 projde člověk na čerstvosti zboží, které končí dnes nebo zítra (MOPRO, maso, ovoce a zelenina…). Zlevní jen to, co by se za plnou cenu nestihlo prodat, a jen o tolik, kolik je potřeba. Maso: den před datem spotřeby −20 %, v den spotřeby nejvíc, kolik jde bez ztráty. Cena nikdy neklesne pod nákupní cenu + 1 Kč, takže na slevě neproděláš. Čím lepší má čerstvost, tím méně toho přehlédne. Ručně to najdeš v Zásobách → Obchůzka trvanlivosti." },
     { key: "holidayWo", name: "Odpis před svátky udělá směna", text: "Zapnuto = před dny, kdy je zavřeno (25.–26. 12., 1. 1. …), směna po zavíračce odepíše zboží, které by prošlo, než se otevře, a napíše to do skupiny Vedení. Když jsi ve hře, počká do 22:00, ať si to můžeš odepsat sám v Zboží → Zásoby. Vypnuto = odepisuješ jen ty." },
     { key: "candidates", name: "Nové životopisy", text: "Každé dopoledne přijdou nové životopisy uchazečů. Kdo čeká déle než týden, najde si jinou práci." },
+    { key: "leadAuto", name: "Vedoucí řídí směnu sám", text: "Zapnuto = vedoucí na směně rozdává ranní a večerní úkoly, při frontě pošle někoho na pokladnu a lidi posílá doplňovat prázdné regály. Co rozhodl, najdeš v Úkolech. Vypnuto = nic z toho se samo neděje." },
     { key: "mapAuto", name: "Úkoly na mapě Obchodu řeší lidé sami", text: "Zapnuto = když se v Obchodě objeví rozbité nebo rozlité zboží, špína, plný vak ve výkupu lahví, mokrá rohož nebo problém na samoobsluze, po pár minutách to sám vezme volný člověk ze směny (pokladní zůstávají na pokladně, kdo má pauzu, toho nikdo neruší, najednou jdou nejvýš 2 lidé). Vybitou pucku dá někdo nabíjet. Vypnuto = posíláš lidi ručně z mapy." },
     { key: "autoRestock", name: "Samostatné doplňování regálů", text: "Lidé na směně (hlavně doplňování a sklad) sami doplňují zboží, které dochází, a vyřazují prošlé. Ty už to nemusíš posílat ručně." },
     { key: "awayRestock", name: "Doplňování, když nejsi přihlášený", text: "Zapnuto = když nejsi ve hře, lidé na směně (i na noční) sami doplní a upečou zboží, které skoro dochází, a vyřadí prošlé. Započítá se jim to samo a jen to odklikneš. Když je prázdný i sklad, zapíšou, co je potřeba objednat." },
@@ -18074,7 +18080,7 @@ const queueCapOf = (c: { need: number; open: number }) => {
 };
 
 /* ---------- Uzávěrka pokladen ---------- */
-type CashRow = { id: string; name: string; hours: number; revenue: number; diff: number; repeat?: boolean };
+type CashRow = { id: string; name: string; hours: number; revenue: number; diff: number; repeat?: boolean; cash?: number }; // cash = kolik hotovosti mělo v zásuvce být
 type CashClose = { day: number; by: string; rows: CashRow[]; total: number; revenue: number };
 const CASH_CLOSE_H = 22; // po zavíračce ve 21:00 (hodina 21–22)
 const MANKO_AMOUNTS = [10, 10, 20, 20, 20, 50, 50, 50, 100, 100, 200, 500];
@@ -18489,6 +18495,9 @@ const nightLoad = (prods: Product[], day: number, budget: number): PalItem[] => 
     });
   return out;
 };
+// Nachystané zboží se doplní o třetinu rychleji, v nepořádném skladu se hledá déle.
+let DEN_REG: { prep: Set<string>; order: number } = { prep: new Set(), order: 75 };
+const denSpeed = (id: string, d: { prep: Set<string>; order: number } = DEN_REG) => (d.prep.has(id) ? 0.67 : 1) * (d.order < ORDER_BAD ? 1.2 : 1);
 const PAL_WORKERS = ["Krabicování / doplňování", "Skladník", "Brigádník", "Bez pozice"];
 
 /* ---------- Denní plán pečení (připravuje vedoucí pekárny) ---------- */
@@ -18714,6 +18723,7 @@ const MONTH_CLOSE_FROM = 3; // uzavřít jde poslední 3 dny měsíce (a kdykoli
 type MonthEval = { month: number; day: number; score: number; items: { label: string; pts: number; max: number; note: string }[]; reward: number; text: string };
 type TheftDay = { n: number; value: number; caught: number };
 type OpsState = {
+  den?: DenState; // ranní a večerní úkoly, skladník, trezor a uzávěrky (provoz.tsx)
   crisis?: Crisis; // poslední mimořádná událost (výpadek proudu, planý poplach…)
   night?: NightLog; // poslední noční závoz
   evals?: MonthEval[];
@@ -21370,7 +21380,7 @@ const NAV_GROUPS: NavGroup[] = [
   { sec: "Lidé", icon: "♙", ic: "people", label: "Zaměstnanci", tabs: [{ label: "Zaměstnanci a nábor", page: "Zaměstnanci" }, { label: "Zaučení a trenéři", page: "Training" }, { label: "Dovolené", page: "Dovolené" }, { label: "Nemocenská", page: "Nemocenská" }, mgTab("Rozvoj lidí"), { label: "Rozhovory a příběhy", page: "Rozhovory" }, { label: "Dění v týmu", page: "Dění v týmu" }, { label: "Spoluhráč", page: "Spoluhráč" }] },
   { sec: "Lidé", icon: "◷", ic: "plan", label: "Plán směn", tabs: [{ label: "Plán směn a docházka", page: "Plán směn" }, { label: "Výpomoc", page: "Výpomoc" }] },
   { sec: "Zboží a finance", icon: "▣", ic: "box", label: "Zásoby a zboží", tabs: [{ label: "Zásoby a zboží", page: "Zásoby a zboží" }, { label: "Slevy", page: "Slevy" }, mgTab("Prognóza"), mgTab("Akce z letáku"), ofTab("Přecenění"), ofTab("Převody zboží")] },
-  { sec: "Zboží a finance", icon: "Kč", ic: "money", label: "Finance", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }, mgTab("Žebříček regionu"), { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
+  { sec: "Zboží a finance", icon: "Kč", ic: "money", label: "Finance", tabs: [{ label: "Statistiky a finance", page: "Statistiky" }, mgTab("Žebříček regionu"), { label: "Trezor a uzávěrky", page: "Trezor" }, { label: "Uzávěrka měsíce", page: "Uzávěrka měsíce" }] },
   { sec: "Kvalita a technika", icon: "✓", ic: "check", label: "Kontroly", tabs: [rzTabOf("Kontroly prodejny"), { label: "Kontroly zvenku", page: "Provoz", ops: "Kontroly" }] },
   { sec: "Kvalita a technika", icon: "⚙", ic: "wrench", label: "Technické závady", tabs: [rzTabOf("Závady")] },
   { sec: "Komunikace", icon: "✉", ic: "chat", label: "Komunikace", tabs: [{ label: "E-maily", page: "Komunikace" }, { label: "WhatsApp", page: "WhatsApp" }, rzTabOf("Oznámení")] },
@@ -21629,13 +21639,13 @@ const LOCK_CSS = `
 @media (prefers-reduced-motion: reduce) { .hl-snow { display: none; } }`;
 
 /* Co přibylo v posledním updatu – ukáže se po odemčení. */
-const UPDATE_ID = "2026-12-vanoce";
+const UPDATE_ID = "2026-12-28-provoz";
 const UPDATE_NEWS: { icon: string; name: string; text: string }[] = [
-  { icon: "🚨", name: "Mimořádné události", text: "Výpadek proudu, planý požární poplach, prasklá voda ve skladu nebo výpadek plateb kartou. Vybíráš, co se bude dělat, a každá volba něco stojí. Když to neřešíš, vedoucí směny to do dvou hodin vyřeší podle předpisu za tebe." },
-  { icon: "🎄", name: "Zámek přes svátky", text: "Hra se přes svátky sama zamkne, ať tě netáhne od rodiny. Datumy si přepíšeš v Nastavení a odemknout jde i dřív." },
-  { icon: "📈", name: "Přehled prodeje", text: "Ve Zboží vidíš, co se kolik prodává, co brzy dojde a co leží." },
-  { icon: "🌙", name: "Noční závoz", text: "Noční parta dostane ve 22:00 vlastní závoz trvanlivého zboží, rozveze ho, doplní krám, uklidí a ráno ti vedoucí napíše shrnutí." },
-  { icon: "🧹", name: "Pořádek v souborech", text: "Kód se poskládal z patnácti souborů do šesti, takže se web rychleji nahrává." },
+  { icon: "☀", name: "Ranní a večerní provoz", text: "Úkoly na ráno a na večer vznikají samy podle stavu prodejny. Vedoucí je rozdá, nebo k nim někoho natrvalo vybereš ty (Úkoly)." },
+  { icon: "📦", name: "Skladník", text: "Nová pozice v Plánu směn. Zpracuje závoz, chystá zboží k doplnění a drží pořádek ve skladu." },
+  { icon: "★", name: "Vedoucí řídí směnu sám", text: "Při frontě pošle někoho na pokladnu, nechá doplnit prázdné regály a vážnější věci napíše do Vedení. Vypnout to jde v Úkolech." },
+  { icon: "🔒", name: "Trezor a uzávěrky", text: "Spočítané zásuvky jdou večer do trezoru, vedoucí potvrdí závěrečnou kontrolu. Najdeš to ve Financích." },
+  { icon: "🚶", name: "Lidi na mapě", text: "Na 3D mapě vidíš, kdo kde je a co právě dělá: rozváží palety, doplňuje, vytírá, peče." },
 ];
 
 function HolidayLock({ cfg, onOpen }: { cfg: LockCfg; onOpen: () => void }) {
@@ -22089,7 +22099,7 @@ function Game() {
     setMgrFreshSet(true);
   }, [staff, staffReady, mgrFreshSet]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Nové pozice: staré „Skladník“, „Specialista čerstvosti“, „Dokumentace“ v profilech zaměstnanců převést.
+  // Nové pozice: staré „Specialista čerstvosti“, „Dokumentace“ v profilech zaměstnanců převést.
   useEffect(() => {
     if (!staffReady) return;
     const bad = (e: Employee) => !!e.position && normEmpPos(e.position) !== e.position;
@@ -22227,6 +22237,7 @@ function Game() {
       case "Plán směn": return openFixes;
       case "Pokladny a fronty": return tillMissing;
       case "Předávka směny": return handOpen;
+      case "Trezor": return (ops.den?.wait ?? []).filter((x) => x.day < day).length;
       case "Uzávěrka měsíce": return (monthCloseDue ? 1 : 0) + (prevMonthOpen ? 1 : 0);
       default: return 0;
     }
@@ -25390,6 +25401,8 @@ function Game() {
   // Pekárna: ruční úklid – pošle člověka s pekárnou / čerstvostí na směně, jinak to uklidíš sám.
   /* --- Palety a aptzas --- */
   const palState = palOf(ops);
+  const den = denOf(ops, day);
+  DEN_REG = { prep: new Set(den.prep), order: den.order };
   const gear = gearOf(palState);
   syncRoom(gear);
   // Vybavení: nákup, opravy a půjčky (jezdí ranním závozem).
@@ -25805,8 +25818,8 @@ function Game() {
     ]);
     if (category === "Pečivo" && stockTasks.filter(isB).length + ovenExtra >= ovenSlots(equipment)) return undefined;
     const order: Position[] = FRESH.has(category)
-      ? ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"]
-      : ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Attendant", "Pekař", "Vedení směny"];
+      ? ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Skladník", "Attendant", "Pekař", "Vedení směny"]
+      : ["Krabicování / doplňování", "Brigádník", "Bez pozice", "Skladník", "Attendant", "Pekař", "Vedení směny"];
     // U čerstvého zboží má přednost specialista čerstvosti (ten z vedení, kdo je k tomu vybraný).
     // Pekaře (zaměření Pekárna) na jiné zboží posílej až úplně nakonec – ať je volný na pečení.
     const isBaker = (x: Member) => hasFocus(employees.find((e) => e.id === x.employeeId), "Pekárna");
@@ -25982,11 +25995,36 @@ function Game() {
         ...(openFixes ? [{ text: `Korektury docházky čekají: ${openFixes}`, tone: "warn" as const, go: "Plán směn" }] : []),
         ...(openHelp ? [{ text: `Žádosti o výpomoc: ${openHelp}`, tone: "warn" as const, go: "Výpomoc" }] : []),
       ],
+      closings: den.closings.map((x) => ({ day: x.day, by: x.confirmed ?? "", open: x.items.filter((i) => !i.ok).map((i) => i.note ?? i.label), expected: x.expected, handed: x.handed, stored: x.stored })),
+      safe: safeBalance(den.safe),
       planned: activeShifts.reduce((n, sh) => n + sh.members.length, 0),
       staffRows: own.map((e) => { let h = 0; for (let d = from; d <= day; d++) h += att[d]?.[e.id]?.h ?? 0; return { name: e.name, role: e.role ?? e.position ?? "bez zařazení", contract: e.contract, hours: h, perf: e.performance, status: e.status }; }),
       print: (title, sub, body) => printHtml(paperHtml(title, sub, body)),
       go: (pg) => { if (pg === "Provoz") setOpsTab("Pokladny a fronty"); setActivePage(pg); }, notice: setNotice, event: addEvent,
     };
+  };
+  /* --- Trezor a denní provoz (provoz.tsx) --- */
+  const setDen = (fn: (d: DenState) => DenState) => setOps((o) => ({ ...o, den: fn(denOf(o, day)) }));
+  const ME_NAME = nameOf(MANAGER_ID) || "Matyáš Tibitanzl";
+  const safeStoreNow = (ids: string[]) => {
+    setDen((d) => ids.reduce((a, id) => { const w = a.wait.find((x) => x.id === id); return w ? safeStore(a, w, day, clock, ME_NAME) : a; }, d));
+    setNotice(ids.length > 1 ? "Zásuvky jsou uložené v trezoru." : "Zásuvka je uložená v trezoru.");
+  };
+  const safeMove = (k: SafeMove, amount: number, note: string): string | null => {
+    const bal = safeBalance(den.safe);
+    if (k !== "drobne" && amount > bal) return `V trezoru je jen ${money(bal)}.`;
+    if (k === "drobne" && amount > cash - bal) return `Na účtu je jen ${money(Math.max(0, cash - bal))}.`;
+    if (k === "vydaj" && !note) return "Napiš, za co peníze jsou.";
+    const text = k === "banka" ? "Odvod do banky" : k === "drobne" ? "Drobné z banky" : "Provozní výdaj";
+    setDen((d) => ({ ...d, safe: safeAdd(d.safe, { id: crypto.randomUUID(), day, time: clock, kind: k === "drobne" ? "drobné" : "výběr", amount: k === "drobne" ? amount : -amount, who: ME_NAME, note: note ? `${text}: ${note}` : text }) }));
+    if (k === "vydaj") {
+      // Jen tady peníze z prodejny opravdu odejdou, ostatní operace je přesouvají mezi trezorem a účtem.
+      pushTx("Výdaj", "Provozní výdaj z trezoru", amount, note);
+      setCash((c) => c - amount);
+      setToday((a) => ({ ...a, extra: a.extra + amount }));
+    }
+    setNotice(`${text}: ${money(amount)} zapsáno.`);
+    return null;
   };
   const rzSet = (fn: (x: RzState) => RzState) => setRz(fn);
   const rzOpen = (t: RzTab, who?: string) => { setRzTab(t); setRzNew(who); setActivePage("Řízení prodejny"); };
@@ -26053,7 +26091,7 @@ function Game() {
       if (!w) { left.push(p.name); return; }
       if (bake) oven++;
       else taken.add(w.employeeId);
-      const secs = restockSeconds(employees.find((e) => e.id === w.employeeId), stats[w.employeeId], day, bake);
+      const secs = Math.round(restockSeconds(employees.find((e) => e.id === w.employeeId), stats[w.employeeId], day, bake) * (bake ? 1 : denSpeed(p.id)));
       created.push({ id: crypto.randomUUID(), productId: p.id, employeeId: w.employeeId, doneAt: absHour + 1, startMs: start, durationMs: secs * 1000 });
     });
     if (created.length) {
@@ -26155,7 +26193,7 @@ function Game() {
       const worker = chosen ?? pickWorker(p.category, undefined, 0, isPyro(p));
       if (!worker) return setNotice(isBake(p) ? "Na směně není nikdo volný se zaměřením Pekárna, kdo by mohl péct." : "Teď není na směně nikdo volný, kdo by mohl jít doplňovat.");
       const bake = isBake(p);
-      const secs = restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake);
+      const secs = Math.round(restockSeconds(employees.find((e) => e.id === worker.employeeId), stats[worker.employeeId], day, bake) * (bake ? 1 : denSpeed(p.id)));
       setStockTasks((list) => [...list, {
         id: crypto.randomUUID(), productId: id, employeeId: worker.employeeId, doneAt: absHour + 1,
         startMs: Date.now() + devOffset(), durationMs: secs * 1000,
@@ -27598,7 +27636,7 @@ function Game() {
         st = { ...st, stories: st.stories.map((x) => (x.id === s.id ? { ...x, step, lost: x.lost + loss, log, state: failed ? "neúspěch" as const : x.state } : x)) };
       });
       // Učení prací: kdo dnes pracoval, zlepšuje se v tom, co dělal.
-      const SK: Record<string, SkillKey> = { "Hlavní pokladní": "pokladna", "Attendant": "pokladna", "Pekař": "pekarna", "Krabicování / doplňování": "sklad", "Brigádník": "sklad", "Vedení směny": "spolehlivost" };
+      const SK: Record<string, SkillKey> = { "Hlavní pokladní": "pokladna", "Attendant": "pokladna", "Pekař": "pekarna", "Krabicování / doplňování": "sklad", "Skladník": "sklad", "Brigádník": "sklad", "Vedení směny": "spolehlivost" };
       const learn = { ...st.learn };
       const ups: { id: string; k: SkillKey }[] = [];
       planOfDay(day).filter((x) => !x.inventory).forEach((x) => x.members.forEach((m) => {
@@ -27730,7 +27768,7 @@ function Game() {
   };
   const csWeek = (id: string) => { let n = 0; for (let d = day - 7; d < day; d++) if (d >= 1 && csWorked(id, d)) n++; return n; };
   const csLastFree = (id: string) => { for (let d = day - 1; d >= Math.max(1, day - 30); d--) if (!csWorked(id, d)) return d; return null; };
-  const CS_SKILL: Record<string, keyof Skills> = { "Hlavní pokladní": "pokladna", "Attendant": "pokladna", "Pekař": "pekarna", "Krabicování / doplňování": "sklad", "Brigádník": "sklad", "Vedení směny": "spolehlivost" };
+  const CS_SKILL: Record<string, keyof Skills> = { "Hlavní pokladní": "pokladna", "Attendant": "pokladna", "Pekař": "pekarna", "Krabicování / doplňování": "sklad", "Skladník": "sklad", "Brigádník": "sklad", "Vedení směny": "spolehlivost" };
   const csMood = (id: string) => { const m = ppl.mood[id] ?? 0; return m <= -3 ? "hodně naštvaný(á)" : m < 0 ? "nespokojený(á)" : m > 0 ? "spokojený(á)" : "v pohodě"; };
   const csPenalties = (e: Employee) => (e.discipline ?? []).filter((r) => PENALTIES.includes(r.kind) && r.day > day - 30).length;
   const csCovers = (s: Shift, h: number) => !s.adj?.off && toMin(s.start) <= h * 60 && h * 60 < (isOvernight(s) ? 1440 : toMin(s.end));
@@ -29685,6 +29723,40 @@ function Game() {
     return out;
   })();
   mapAutoRef.current = { on: ({ ...DEFAULT_AUTO, ...autoSettings }).mapAuto !== false, workers: mapWorkers, busy: stockTasks.map((t) => t.employeeId), nowMin };
+  // Kde kdo je a co dělá – pro postavičky na mapě. Vychází ze skutečné práce: palety, doplňování, úkoly z mapy a ranní / večerní úkoly.
+  const mapStaff = (): StaffPin[] => {
+    const tillIds = new Set(ops.till && ops.till.day === day && ops.till.h === hour ? ops.till.ids ?? [] : []);
+    const seen = new Set<string>();
+    return activeShifts.flatMap((sh) => sh.members.map((m) => ({ sh, m }))).flatMap(({ sh, m }): StaffPin[] => {
+      const id = m.employeeId, e = employees.find((x) => x.id === id);
+      if (!e || !dutyIds.has(id) || seen.has(id) || tillIds.has(id)) return []; // na pokladně sedí pokladní, kreslí je mapa zvlášť
+      seen.add(id);
+      const role: StaffPin["role"] = isLeadPos(m.position) ? "lead" : m.position === "Skladník" ? "sklad" : m.position === "Pekař" ? "pekar" : m.fresh ? "fresh" : "zam";
+      const pin = (act: string, to: string[], tool?: StaffPin["tool"]): StaffPin[] => [{ id, name: e.name, role, act, to, tool }];
+      const bs = breakStart(sh, m);
+      if (bs != null && [0, 1440].some((k) => nowMin + k >= bs && nowMin + k < bs + BREAK_MIN)) return pin("Má pauzu", ["room:zazemi"]);
+      if (sessions.some((x) => x.employeeId === id)) return pin("Školí se v zázemí", ["room:zazemi"]);
+      const pj = palState.jobs.find((j) => j.employeeId === id);
+      if (pj) {
+        const pl = palState.pallets.find((x) => x.id === pj.palletId);
+        const items = (pl?.items ?? []).slice(0, 3).map((it) => `p:${it.id}`);
+        return pin(pl ? `Rozváží: ${palName(pl)}` : "Rozváží paletu", [pl && pl.kind !== "APTZAS" && PAL_INFO[pl.kind].cold ? "chladbox" : "paleta", ...items], "paletak");
+      }
+      const tk = stockTasks.find((x) => x.employeeId === id), tp = tk ? products.find((p) => p.id === tk.productId) : undefined;
+      if (tp) return isBake(tp) ? pin(`Peče: ${tp.name}`, ["mrazak", "pec", "pecivo"]) : pin(`Doplňuje: ${tp.name}`, [FRESH.has(tp.category) && tp.category !== "Ovoce a zelenina" ? "chladbox" : "skladregal", `p:${tp.id}`], "prepravka");
+      const mj = mapState.jobs.find((j) => j.employeeId === id);
+      if (mj) return pin({ clean: "Vytírá", empty: "Vylévá pucku", charge: "Nabíjí pucku", bottles: "Skládá lahve", sco: "Pomáhá na samoobsluze", recv: "Přejímá závoz", mat: "Uklízí vestibul", carts: "Sváží vozíky", bins: "Vynáší koše", snow: "Odklízí sníh" }[mj.kind], [mj.kind === "clean" ? `dirt:${mj.target}` : mj.kind === "sco" ? "sco" : mj.kind === "bottles" ? "vykup" : mj.kind === "recv" ? "paleta" : mj.kind === "mat" || mj.kind === "carts" || mj.kind === "bins" || mj.kind === "snow" ? "vozik" : "pucka"]);
+      const dt = den.tasks.find((x) => x.day === day && x.who === id && denOpen(x));
+      if (dt) return pin(DEN_INFO[dt.key].act, DEN_INFO[dt.key].to, dt.key === "regaly" || dt.key === "v-regaly" || dt.key === "oz" ? "prepravka" : undefined);
+      if (m.position === "Skladník") return pin(palState.pallets.some((x) => x.stage === "nová") ? "Zpracovává závoz" : den.prep.length ? "Chystá zboží k doplnění" : "Srovnává sklad", ["paleta", "skladregal", "chladbox"], "paletak");
+      if (m.position === "Pekař") return pin("Pekárna", ["pec", "pecivo", "mrazak"]);
+      if (isLeadPos(m.position)) return pin("Obchází prodejnu", ["kasa", "regal", "oz", "maso", "room:kancelar"]);
+      if (m.fresh) return pin("Hlídá ovoce a zeleninu", ["oz", "skladregal"], "prepravka");
+      if (m.position === "Attendant") return pin("U samoobsluhy", ["sco", "regal"]);
+      if (m.position === "Hlavní pokladní") return pin("U pokladen", ["kasa"]);
+      return pin("Srovnává regály", ["regal", "mopro"]);
+    });
+  };
   // Z mapy: poslat doplnit víc položek najednou (každý volný člověk dostane jednu).
   const restockMany = (ids: string[]) => {
     const list = ids.map((id) => productOf(id)).filter((p): p is Product => !!p && p.warehouse > 0 && !stockTasks.some((t) => t.productId === p.id));
@@ -31256,6 +31328,13 @@ function Game() {
       }
       // Kdo tuto hodinu seděl na pokladně (ti, co odbíhají na pokladnu, v tu hodinu nedoplňují).
       let atTill = new Set<string>();
+      const denActs: LeadAct[] = []; // co vedoucí směny v téhle hodině sám rozhodl
+      const leadX = duty.find(({ x }) => isLeadPos(x.position))?.x;
+      const leadE = leadX ? byId.get(leadX.employeeId) : undefined;
+      const leadRuns = S.leadAuto !== false;
+      const denReg = () => { const q = denOf(O, dh); return { prep: new Set(q.prep), order: q.order }; };
+      const leadIn = leadE ? inHour.get(leadE.id) : undefined;
+      const act = (icon: string, text: string, prio: LeadAct["prio"], end = false) => { if (leadE) denActs.push({ id: crypto.randomUUID(), day: dh, time: minToTime(end || !leadIn ? h0 + 58 : leadIn.a + Math.floor(Math.random() * Math.max(1, leadIn.b - leadIn.a - 3))), who: leadE.name, icon, text, prio }); };
       let tillNow: TillCalc | null = null;
       const hh = `${pad(h)}:00`;
       // Terminál: čipování příchodu, pauzy a odchodu (podle času ve směně, s pár minutami rozptylu).
@@ -31323,7 +31402,9 @@ function Game() {
       if (isOpenHour(h) && seasonOpenAt(sea, h)) {
         const tb = trainSalesBoost(duty.map(({ x }) => x), cur.trainings, res);
         const eqEff = gearEffective(gearOf(palOf(O)), eqList); // porouchané, které zastoupí půjčená náhrada, nevadí
-        const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqEff) * tb.all;
+        // Hodina po otevření: co ranní nestihla připravit, je znát na tržbách.
+        const rdy = h === OPEN_FROM + 1 ? O.den?.ready[String(dh)] : undefined;
+        const factor = staffFactor(shiftsNow, team) * equipSalesFactor(eqEff) * tb.all * (rdy ? 0.85 + 0.15 * rdy.score : 1);
         // Nápor: víc zákazníků obslouží jen víc lidí. Bez posily se část poptávky ztratí ve frontách.
         const seaDemand = sea?.demand ?? 1;
         const rushCov = coverageOf(shiftsNow.flatMap((s) => s.members), team, sumNeeds(shiftsNow));
@@ -31332,6 +31413,20 @@ function Game() {
         // Pokladny: kolik je jich potřeba podle provozu, kdo na nich sedí a jak dlouhá je fronta.
         const traffic = (TILL_TRAFFIC[h] ?? 0.8) * seaDemand * extDemand(dh) * (isPromoDay(dh - 1) ? 1.12 : 1) * (0.9 + Math.random() * 0.2);
         tillNow = tillFor(shiftsNow.map((s) => ({ ...s, members: s.members.filter((x) => !isAtLC(cur.leaves, x.employeeId, dh, midMin)) })), byId, h, traffic);
+        // Fronta: vedoucí pošle na pokladnu někoho z plochy (kdo to umí nejlíp a kdo zrovna není nenahraditelný).
+        if (leadRuns && leadE && tillNow.open < tillNow.need) {
+          const have = new Set(tillNow.ids);
+          const more = shiftsNow.filter((s) => !s.inventory).flatMap((s) => s.members.map((x) => ({ s, x, e: byId.get(x.employeeId) })))
+            .filter(({ s, x, e }) => !!e && isPresent(e) && !have.has(x.employeeId) && !isInternId(x.employeeId) && !isLeadPos(x.position) && x.position !== "Hlavní pokladní"
+              && !(x.position === "Pekař" && h <= 10) && (e.skills?.pokladna ?? 3) >= 2 && !onBreakIn(s, x, h0, h0 + 60) && !isAtLC(cur.leaves, x.employeeId, dh, midMin))
+            .sort((a, b) => Number(a.x.position === "Skladník") - Number(b.x.position === "Skladník") || (b.e?.skills?.pokladna ?? 3) - (a.e?.skills?.pokladna ?? 3))
+            .slice(0, tillNow.need - tillNow.open);
+          if (more.length) {
+            const ids = more.map(({ x }) => x.employeeId), n = more.length;
+            tillNow = { ...tillNow, open: tillNow.open + n, queue: Math.max(1, tillNow.queue - 3 * n), wait: Math.max(1, tillNow.wait - 4 * n), ids: [...tillNow.ids, ...ids], called: [...tillNow.called, ...ids], names: [...tillNow.names, ...more.map(({ e }) => e?.name ?? "")] };
+            act("₭", `Fronta u pokladen: na pokladnu ${n > 1 ? "šli" : "šel/šla"} ${more.map(({ e }) => e?.name).join(", ")}`, 1);
+          } else act("₭", `Fronta u pokladen, ale nikdo další na pokladnu není. Chybí ${tillNow.need - tillNow.open}`, 1);
+        }
         atTill = new Set(tillNow.called);
         const queueCap = queueCapOf(tillNow);
         let rescueSold = 0;
@@ -31483,6 +31578,14 @@ function Game() {
           const vAll = vs.reduce((n2, x) => n2 + x.findings.length, 0), vOk = vs.reduce((n2, x) => n2 + (x.fixedN ?? 0), 0);
           if (vs.length) items.push({ label: "Návštěvy Tomáše na prodejně", max: 10, pts: vAll ? Math.round((10 * vOk) / vAll) : 10, note: vAll ? `opraveno ${vOk}/${vAll} připomínek` : "bez připomínek" });
         }
+        {
+          const rd = Object.entries(O.den?.ready ?? {}).filter(([k2]) => Number(k2) >= from && Number(k2) <= to).map(([, x]) => x.score);
+          const cls = (O.den?.closings ?? []).filter((x) => x.day >= from && x.day <= to);
+          if (rd.length >= 3 || cls.length >= 3) {
+            const a = rd.length ? rd.reduce((n2, x) => n2 + x, 0) / rd.length : 1, b = cls.length ? cls.filter((x) => x.confirmed && x.items.filter((i) => !i.ok).length <= 1).length / cls.length : 1;
+            items.push({ label: "Otevírání a uzávěrky", max: 10, pts: Math.round(5 * a + 5 * b), note: `ráno připraveno na ${Math.round(a * 100)} %, uzávěrky v pořádku ${Math.round(b * 100)} %` });
+          }
+        }
         const score = Math.round((items.reduce((n, it) => n + it.pts, 0) * 100) / Math.max(1, items.reduce((n, it) => n + it.max, 0)));
         const reward = Math.round((score >= 85 ? 15000 : score >= 75 ? 5000 : 0) * (rankOf(cur.career ?? EMPTY_CAREER) >= 3 ? 1.2 : 1));
         const weak = [...items].sort((a, b) => a.pts / a.max - b.pts / b.max).slice(0, 2).filter((it) => it.pts / it.max < 0.7);
@@ -31540,7 +31643,7 @@ function Game() {
       });
       if (deliveredLines.length) {
         // Terminál: příjem závozu skenuje skladník / krabicování (jinak vedoucí).
-        const rcv = duty.map(({ x }) => x).find((x) => ["Krabicování / doplňování", "Skladník", "Brigádník"].includes(x.position)) ?? duty.find(({ x }) => isLeadPos(x.position))?.x;
+        const rcv = duty.map(({ x }) => x).find((x) => x.position === "Skladník") ?? duty.map(({ x }) => x).find((x) => ["Krabicování / doplňování", "Brigádník"].includes(x.position)) ?? duty.find(({ x }) => isLeadPos(x.position))?.x;
         const re = rcv ? byId.get(rcv.employeeId) : undefined;
         deliveredLines.filter((x) => x.qty > 0).slice(0, 25).forEach((x, i) => {
           const pr = prods.find((p2) => p2.name === x.name);
@@ -31637,7 +31740,8 @@ function Game() {
         const morning = h >= 5 && h <= 10, afternoon = h >= 13 && h <= 17;
         if ((morning || afternoon || nightOn) && (nightOn || S.mapAuto !== false) && (nightOn || !sea?.closed)) {
           const busyIds = new Set([...tasks.map((x) => x.employeeId), ...ps.jobs.map((j) => j.employeeId), ...mapLive.current.jobs.map((j) => j.employeeId), ...sessList.map((q) => q.employeeId)]);
-          const free = (nightOn ? nightCrew : duty.map(({ x }) => x)).filter((x) => PAL_WORKERS.includes(x.position) && !busyIds.has(x.employeeId) && (nightOn || !atTill.has(x.employeeId)));
+          const free = (nightOn ? nightCrew : duty.map(({ x }) => x)).filter((x) => PAL_WORKERS.includes(x.position) && !busyIds.has(x.employeeId) && (nightOn || !atTill.has(x.employeeId)))
+            .sort((a, b) => Number(b.position === "Skladník") - Number(a.position === "Skladník")); // palety jsou nejdřív práce skladníka
           const rank = (pl: Pallet) => (pl.kind === "MOPRO" || pl.kind === "MASO" ? 0 : pl.kind === "OZ" ? 1 : pl.kind === "TROSO" ? 2 : 3);
           const todo = ps.pallets
             .filter((pl) => !ps.jobs.some((j) => j.palletId === pl.id) && (nightOn ? pl.stage === "nová" : morning ? pl.stage === "nová" || palColdRest(pl) : pl.stage === "aptzas" && !pl.pm))
@@ -31648,7 +31752,7 @@ function Game() {
             const tr = bestTruck(ps, pl, prods);
             if (!tr) { free.unshift(w); return; }
             const e = byId.get(w.employeeId);
-            const mins = palMinutes(pl, prods, tr.kind, e);
+            const mins = Math.max(8, Math.round(palMinutes(pl, prods, tr.kind, e) * (w.position === "Skladník" ? 0.85 : 1) * (denOf(O, dh).order < ORDER_BAD ? 1.15 : 1)));
             ps = { ...ps, jobs: [...ps.jobs, { id: crypto.randomUUID(), palletId: pl.id, employeeId: w.employeeId, truckId: tr.id, startMs: gameMs(dh, h * 60 + 2), durationMs: mins * 60000 }] };
             simNew.push(simAct(e, dh, h * 60 + 2, "check", "none", { ref: "paleta", note: `${palName(pl)}: rozvoz (${tr.name}, ~${mins} min)` }));
           });
@@ -31755,6 +31859,172 @@ function Game() {
 
       // Hotové doplnění regálů se řeší v reálném čase (viz efekt „Doplňování v reálném čase“).
 
+      // Denní provoz: ranní příprava, večerní práce, skladník, obchůzky ovoce a zeleniny a trezor (provoz.tsx).
+      {
+        const D0 = denOf(O, dh);
+        let D: DenState = { ...D0, acts: denActs.length ? [...denActs].reverse().concat(D0.acts).slice(0, 120) : D0.acts };
+        const hE = h === 0 ? 24 : h, C = closeHourOn(dh), openDay = !isClosedDay(dh), dk = String(dh);
+        const actN = denActs.length;
+        const nightIds = new Set(nightOn ? nightCrew.map((x) => x.employeeId) : []);
+        const drive = new Set(palOf(O).jobs.map((j) => j.employeeId)), learn = new Set(sessList.map((q) => q.employeeId)), tillIds = new Set(tillNow?.ids ?? []);
+        // Po zavíračce (21:00–21:30) se ještě uklízí a kontroluje, i když uprostřed hodiny už směna končí.
+        const lastHalf = hE === C + 1 ? planFor(dh).filter((s) => !s.inventory && !isOvernight(s)).flatMap((s) => s.members.filter((x) => inHour.has(x.employeeId) && isPresent(byId.get(x.employeeId)) && !duty.some((q) => q.x.employeeId === x.employeeId)).map((x) => ({ x, shift: s.name }))) : [];
+        const crewNow = [...duty, ...lastHalf].filter(({ x }) => !INV_POS.includes(x.position) && !nightIds.has(x.employeeId) && x.employeeId !== MANAGER_ID);
+        const denW: DenWorker[] = crewNow.map(({ x }) => {
+          const e = byId.get(x.employeeId) as Employee, iv = inHour.get(x.employeeId), sh = shiftsNow.find((q) => q.members.includes(x));
+          let mins = iv ? iv.b - iv.a : 0;
+          if (sh && onBreakIn(sh, x, h0, h0 + 60)) mins -= BREAK_MIN;
+          if (tillIds.has(x.employeeId) || learn.has(x.employeeId)) mins = 0;
+          else if (drive.has(x.employeeId)) mins *= 0.35;
+          else if (isLeadPos(x.position)) mins *= 0.7;
+          else if (x.position === "Pekař" && hE > 7 && hE < C) mins *= 0.5; // mezi vlnami peče
+          return { id: x.employeeId, name: e.name, pos: x.position, from: iv?.a ?? h0, mins: Math.max(0, mins), speed: invSpeed(e), fresh: !!x.fresh, baker: hasFocus(e, "Pekárna"), lead: isLeadPos(x.position), cash: x.coversCash };
+        });
+        const freeMins = (id: string) => denW.find((w) => w.id === id)?.mins ?? 0;
+        const saleIds = new Set((cur.sale?.items ?? []).filter(saleLive).map((i) => i.productId));
+        // Doplnění ze skladu rovnou v téhle hodině (jen to, co ve skladu opravdu je). Prošlé z regálu jde do odpisu.
+        const fill = (x: Member, n: number, want: (p: Product) => boolean): string[] => {
+          const e = byId.get(x.employeeId), out: string[] = [];
+          prods.filter((p) => !isBake(p) && !p.rescue && !saleIds.has(p.id) && !tasks.some((q) => q.productId === p.id) && !holNoFill(p, dh, hE) && !(isPyro(p) && !x.pyro) && p.warehouse > 0 && p.shelf < p.max && want(p))
+            .sort((a, b) => a.shelf / Math.max(1, a.max) - b.shelf / Math.max(1, b.max)).slice(0, Math.max(0, n)).forEach((p) => {
+              const old = p.shelf > 0 && p.expires < d, base = old ? 0 : p.shelf, qty = Math.min(p.warehouse, p.max - base);
+              if (old) {
+                acc = { ...acc, writeOffs: acc.writeOffs + Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR) };
+                woNew.push(woRecord(p, p.shelf, "Prošlé", e?.name ?? "Směna", dh, hh, "vyřazeno při doplňování"));
+              }
+              prods = prods.map((q) => (q.id === p.id ? { ...q, shelf: base + qty, warehouse: q.warehouse - qty, expires: base === 0 ? d + q.shelfLife : q.expires,
+                discount: base === 0 ? false : q.discount, discountPct: base === 0 ? undefined : q.discountPct, ...fifoSlip(q, base, e, d) } : q));
+              simNew.push(simAct(e, dh, h0 + 5 + Math.floor(Math.random() * 50), "restock", termProof(e), { productId: p.id, productName: p.name, qty }));
+              out.push(p.name);
+            });
+          if (out.length && e) st = addStats(st, e.id, { tasks: out.length }, `${tStamp} · Doplnil(a) ${out.slice(0, 3).join(", ")}${out.length > 3 ? ` a další ${out.length - 3}` : ""}`);
+          return out;
+        };
+        const lowOf = (p: Product) => !isBake(p) && !p.rescue && p.warehouse > 0 && nearLow(p) && !saleIds.has(p.id);
+        const newPals = () => palOf(O).pallets.filter((pl) => pl.stage === "nová");
+
+        // Sklad: závoz a provoz dělají nepořádek.
+        if (palLines.length) D = { ...D, order: Math.max(0, D.order - Math.min(30, 8 + palLines.length)) };
+        if (openDay && isOpenHour(h)) D = { ...D, order: Math.max(0, D.order - 1) };
+
+        const snap = (): DenSnap => {
+          const M = closeDone.length ? mapCloseClean(mapLive.current, closeDone) : mapLive.current;
+          const oz = prods.filter((p) => p.category === "Ovoce a zelenina" && !p.rescue);
+          const prevDay = Math.max(0, ...D.tasks.filter((x) => x.day < dh && x.when === "večer").map((x) => x.day));
+          return {
+            low: prods.filter((p) => lowOf(p) && p.category !== "Ovoce a zelenina").length, dirt: (["podlaha", "lahve", "vestibul", "pucka"] as CloseKey[]).filter((q) => closeBad(M, q)).length,
+            order: D.order, pallets: newPals().length, coolBroken: eqList.filter((e) => e.broken && (e.kind === "chlazení" || e.kind === "mrazák")).map((e) => e.name), mess: (O.bakeMess ?? []).length,
+            ozLow: oz.filter((p) => p.warehouse > 0 && nearLow(p)).length, ozOld: oz.filter((p) => p.shelf > 0 && p.expires - d <= 1).length,
+            promoWait: OSA_AXES.some((a) => !!OS.pend[a]), promoLow: prods.filter((p) => (p.promo || p.osa) && p.warehouse > 0 && p.shelf <= p.max * 0.3).length, promoTomorrow: isPromoDay(dh + 1),
+            left: D.tasks.filter((x) => x.day === prevDay && x.state === "nesplněno").map((x) => x.key),
+          };
+        };
+        const hasT = (w: DenTask["when"]) => D.tasks.some((x) => x.day === dh && x.when === w);
+        if (leadRuns && openDay && h >= 5 && h <= OPEN_FROM && !hasT("ráno") && (denW.length || h === OPEN_FROM)) D = { ...D, tasks: [...D.tasks.filter((x) => x.day > dh - 4), ...makeMorning(dh, snap())] };
+        if (leadRuns && openDay && (hE === C - 1 || hE === C) && !hasT("večer")) D = { ...D, tasks: [...D.tasks, ...makeEvening(dh, snap())] };
+
+        if (D.tasks.some((x) => x.day === dh && denOpen(x))) {
+          const r = denWork(D.tasks, dh, denW, D.pins, { lead: denW.some((w) => w.lead), last: h >= OPEN_FROM, final: hE > C });
+          D = { ...D, tasks: r.tasks };
+          r.work.forEach((w) => { // odpracované minuty se hned projeví
+            const x = crewNow.find((y) => y.x.employeeId === w.id)?.x, dw = denW.find((y) => y.id === w.id);
+            if (dw) dw.mins = Math.max(0, dw.mins - w.mins / Math.max(0.3, dw.speed));
+            if (!x) return;
+            if (w.key === "regaly" || w.key === "v-regaly") fill(x, Math.max(1, Math.round(w.mins / 4)), (p) => lowOf(p) && p.category !== "Ovoce a zelenina");
+            if (w.key === "oz" || w.key === "v-oz") fill(x, Math.max(1, Math.round(w.mins / 3)), (p) => p.category === "Ovoce a zelenina" && p.shelf <= p.max * 0.5);
+            if (w.key === "akce") fill(x, Math.max(1, Math.round(w.mins / 4)), (p) => !!(p.promo || p.osa) && p.shelf <= p.max * 0.5);
+          });
+          r.finished.forEach((x) => {
+            const e = x.who ? byId.get(x.who) : undefined;
+            simNew.push(simAct(e, dh, h0 + 50, "check", termProof(e), { ref: "den", note: DEN_INFO[x.key].title }));
+            if (e) st = addStats(st, e.id, { tasks: 1 }, `${tStamp} · Hotovo: ${DEN_INFO[x.key].title}`);
+            if (x.key === "sklad" || x.key === "v-sklad") D = { ...D, order: Math.min(100, D.order + 45) };
+            if (x.key === "v-pekarna") O = { ...O, bakeMess: [] };
+            if (x.key === "v-uklid") { const M = mapLive.current; closeDone.push(...(["podlaha", "lahve", "vestibul", "pucka"] as CloseKey[]).filter((q) => closeBad(M, q) && !closeDone.includes(q))); }
+            if (x.key === "pokladny") {
+              // Ranní drobné: jdou z trezoru do pokladen, večer se vrátí.
+              const want = SAFE_FLOAT * SAFE_TILLS, got = Math.min(want, Math.max(0, safeBalance(D.safe)));
+              if (got > 0) D = { ...D, safe: safeAdd(D.safe, { id: `drobne-${dh}`, day: dh, time: hh, kind: "drobné", amount: -got, who: e?.name ?? "Směna", note: "Drobné do pokladen na ráno" }) };
+              if (got < want) ev("₭", "gold", "V trezoru je málo drobných", `Do pokladen šlo jen ${money(got)} z ${money(want)}. Doplň drobné ve Finance → Trezor a uzávěrky.`, t);
+            }
+          });
+          if (r.moved.length) act("⇄", `Posílil(a) práci: ${r.moved.slice(0, 3).map((m) => `${byId.get(m.id)?.name ?? "?"} – ${DEN_INFO[m.key].title.toLowerCase()}`).join(", ")}`, 2);
+          if (r.finished.length) act("✓", `Zkontroloval(a) hotovou práci: ${r.finished.map((x) => DEN_INFO[x.key].title.toLowerCase()).join(", ")}`, 3, true);
+        }
+        // Otevření v 7:00: jak je prodejna připravená.
+        if (h === OPEN_FROM && hasT("ráno") && !D.ready[dk]) {
+          const m = D.tasks.filter((x) => x.day === dh && x.when === "ráno"), bad = m.filter((x) => x.state !== "hotovo"), score = m.length ? 1 - bad.length / m.length : 1;
+          const miss = bad.map((x) => DEN_INFO[x.key].title);
+          D = { ...D, ready: { ...keepDays(D.ready, dh - 45), [dk]: { score, miss } } };
+          ev(bad.length ? "⚠" : "☀", bad.length >= 3 ? "red" : bad.length ? "gold" : "green", bad.length ? `Otevírá se a není hotovo: ${bad.length} ${czPlural(bad.length, "věc", "věci", "věcí")}` : "Prodejna je připravená na otevření",
+            bad.length ? `${miss.join(", ")} – podrobnosti v Úkolech` : leadE ? `Ranní přípravu vedl(a) ${leadE.name}` : "Všechny ranní úkoly jsou hotové", t);
+          if (!bad.length) closeXp.push({ pts: 2, text: "Prodejna včas připravená na otevření" }); else if (bad.length >= 4) closeXp.push({ pts: -2, text: `Ranní příprava se nestihla (${bad.length} věcí)` });
+          if (bad.length >= 2 && leadE && t > absHour - 12) nightMsgs.push({ to: LEAD_GROUP, who: leadE.id, ms: gameMs(dh, h * 60), stamp: tStamp, text: `Otvíráme a nestihli jsme: ${miss.map((x) => x.toLowerCase()).join(", ")}. Doděláváme to teď za provozu.` });
+        }
+        // Co se nestihlo ani po termínu, zůstane jako nesplněné a promítne se do další směny.
+        const lateM = h >= 10, lateE = hE >= C + 1;
+        if (D.tasks.some((x) => denOpen(x) && (x.day < dh || (x.when === "ráno" ? lateM : lateE && x.key !== "v-pokladny"))))
+          D = { ...D, tasks: D.tasks.map((x) => (denOpen(x) && (x.day < dh || (x.when === "ráno" ? lateM : lateE && x.key !== "v-pokladny")) ? { ...x, state: "nesplněno" as const } : x)) };
+
+        // Skladník: nejdřív závoz, pak chystá zboží na doplnění, a když není co, srovná sklad.
+        const sk = crewNow.find(({ x }) => x.position === "Skladník" && freeMins(x.employeeId) >= 10)?.x;
+        if (sk && leadRuns) {
+          const e = byId.get(sk.employeeId) as Employee, pals = newPals(), v = invSpeed(e);
+          const need = prods.filter((p) => !isBake(p) && !p.rescue && !saleIds.has(p.id) && p.warehouse > 0 && p.shelf <= p.max * 0.6 && !D.prep.includes(p.id)).sort((a, b) => a.shelf / Math.max(1, a.max) - b.shelf / Math.max(1, b.max)).slice(0, Math.round(6 * v));
+          const text = pals.length ? `Zpracoval(a) závoz, k rozvozu zbývá ${pals.length} ${czPlural(pals.length, "paleta", "palety", "palet")}`
+            : need.length ? `Nachystal(a) k doplnění: ${need.slice(0, 4).map((p) => p.name).join(", ")}${need.length > 4 ? ` a další ${need.length - 4}` : ""}` : "Zkontroloval(a) zásoby a srovnal(a) sklad";
+          D = { ...D, order: Math.min(100, D.order + (pals.length ? 10 : need.length ? 4 : 25) * v), prep: need.length && !pals.length ? [...D.prep, ...need.map((p) => p.id)] : D.prep, skl: [{ day: dh, h, who: e.name, text }, ...D.skl].slice(0, 40) };
+          simNew.push(simAct(e, dh, h0 + 30, "check", termProof(e), { ref: "sklad", note: text }));
+        }
+        // Nachystané platí, dokud se to nedoplní.
+        if (D.prep.length) { const prep = D.prep.filter((id) => { const p = prods.find((q) => q.id === id); return !!p && p.warehouse > 0 && p.shelf <= p.max * 0.75; }); if (prep.length !== D.prep.length) D = { ...D, prep }; }
+
+        // Ovoce a zelenina: obchůzka každé dvě hodiny, při velkém prodeji nebo prázdných místech každou hodinu.
+        const fr = crewNow.find(({ x }) => x.fresh && freeMins(x.employeeId) >= 10)?.x;
+        if (fr && leadRuns && openDay && hE > OPEN_FROM && hE < C) {
+          const oz = prods.filter((p) => p.category === "Ovoce a zelenina" && !p.rescue), gaps = oz.filter((p) => p.shelf <= p.max * 0.35 && p.warehouse > 0).length;
+          if (hE % 2 === 0 || gaps >= 2 || (TILL_TRAFFIC[h] ?? 0.8) > 1.1) {
+            const fe = byId.get(fr.employeeId);
+            let off = 0;
+            prods = prods.map((p) => {
+              if (p.category !== "Ovoce a zelenina" || p.rescue || p.shelf <= 0 || p.expires >= d) return p;
+              off += p.shelf;
+              acc = { ...acc, writeOffs: acc.writeOffs + Math.round(p.shelf * p.price * PURCHASE_RATIO * SORTIMENT_FACTOR) };
+              woNew.push(woRecord(p, p.shelf, "Zkažené / plíseň", fe?.name ?? "Čerstvost", dh, hh, "vyřazeno při obchůzce ovoce a zeleniny"));
+              return { ...p, shelf: 0, discount: false, discountPct: undefined };
+            });
+            const names = fill(fr, Math.max(1, Math.round(freeMins(fr.employeeId) / 10)), (p) => p.category === "Ovoce a zelenina" && p.shelf <= p.max * 0.5);
+            const miss = oz.filter((p) => p.shelf <= p.min && p.warehouse === 0 && !p.ordered && !p.promo && !D.oz.some((x) => x.day === dh && x.miss.includes(p.name))).map((p) => p.name);
+            D = { ...D, oz: [{ day: dh, h, who: fe?.name ?? "Čerstvost", filled: names.length, off, names: names.slice(0, 5), miss }, ...D.oz].slice(0, 40) };
+            if (miss.length) act("🥕", `${fe?.name ?? "Čerstvost"} hlásí, že v ovoci a zelenině chybí: ${miss.join(", ")}. Je potřeba objednat`, 2);
+          }
+        }
+        // Vážnější věci napíše vedoucí do skupiny Vedení (každou nejvýš jednou za den).
+        const once = (k2: string, text: string) => {
+          const key = `${dh}-${k2}`;
+          if (!leadE || t <= absHour - 12 || D.sent.includes(key)) return;
+          D = { ...D, sent: [key, ...D.sent].slice(0, 20) };
+          nightMsgs.push({ to: LEAD_GROUP, who: leadE.id, ms: gameMs(dh, h * 60), stamp: tStamp, text });
+        };
+        if (leadRuns && openDay && isOpenHour(h)) {
+          if (tillNow && tillNow.need - tillNow.open >= 1) once("fronta", `Máme frontu u pokladen a nemám koho dalšího posadit. Otevřené jsou ${tillNow.open}, potřeba ${tillNow.need}. Šel by někdo na výpomoc?`);
+          const none = prods.filter((p) => !p.rescue && !p.promo && !p.osa && !isBake(p) && p.shelf === 0 && p.warehouse === 0 && !p.ordered);
+          if (h === 11 && none.length >= 4) once("prazdno", `Došlo nám a není ani ve skladu: ${none.slice(0, 6).map((p) => p.name).join(", ")}${none.length > 6 ? ` a dalších ${none.length - 6}` : ""}. Chce to objednat do 22:00.`);
+        }
+
+        // Trezor: co se večer neuložilo, uloží ranní vedoucí; Po, St a Pá odvod do banky.
+        if (leadE && h === 8 && D.wait.length) D.wait.forEach((w) => { D = safeStore(D, w, dh, hh, leadE.name, w.handed, `Zásuvka: ${w.name} – uloženo až ráno`); });
+        if (leadE && h === 10 && D.safe.auto !== false && [0, 2, 4].includes(weekdayIndex(dh)) && openDay) {
+          const over = safeBalance(D.safe) - SAFE_KEEP;
+          if (over > 10000) {
+            D = { ...D, safe: safeAdd(D.safe, { id: `banka-${dh}`, day: dh, time: hh, kind: "výběr", amount: -over, who: leadE.name, note: "Odvod do banky" }) };
+            ev("🏦", "green", `Odvod do banky: ${money(over)}`, `${leadE.name} · v trezoru zůstalo ${money(SAFE_KEEP)}`, t);
+          }
+        }
+        if (denActs.length > actN) D = { ...D, acts: [...denActs.slice(actN).reverse(), ...D.acts].slice(0, 120) };
+        O = { ...O, den: D };
+      }
+
       // Když nejsi přihlášený: lidé na směně (i na noční) sami doplní, co skoro chybí – hned v té hodině,
       // bez čekání v reálném čase. Po přihlášení to odklikneš v Zásobách → Doplněno bez tebe.
       if (away && S.awayRestock !== false && duty.length) {
@@ -31777,10 +32047,10 @@ function Game() {
             }
             return;
           }
-          if (usedFill >= fillers.length * AWAY_PER_WORKER) return;
+          if (!fillers.length || usedFill >= fillers.length * AWAY_PER_WORKER + (leadRuns && duty.some(({ x }) => x.position === "Skladník") ? 3 : 0)) return;
           const pyroW = isPyro(p) ? duty.find(({ x }) => x.pyro)?.x : undefined;
           if (isPyro(p) && !pyroW) return; // bez zakliknutého člověka se pyrotechnika nedoplní
-          const worker: Member = pyroW ?? fillers[Math.floor(usedFill / AWAY_PER_WORKER)];
+          const worker: Member = pyroW ?? fillers[Math.min(fillers.length - 1, Math.floor(usedFill / AWAY_PER_WORKER))];
           if (!pyroW) usedFill++;
           const expired = p.shelf > 0 && p.expires < d;
           const base = expired ? 0 : p.shelf;
@@ -32075,9 +32345,11 @@ function Game() {
             const pDo = S.mapAuto === false ? 0 : Math.min(0.97, 0.35 + crew.length * 0.07 + (baker ? 0.08 : 0)); // víc lidí = víc se stihne
             const M0 = mapLive.current;
             const did: CloseKey[] = [];
+            const ev0 = (O.den?.tasks ?? []).filter((x) => x.day === dh && x.when === "večer"); // když běží večerní úkoly, rozhoduje, co se opravdu udělalo
+            const evOk = (k2: DenKey) => ev0.some((x) => x.key === k2 && x.state === "hotovo");
             const clean = (key: CloseKey, label: string, note: string): ReadyItem => {
               if (!closeBad(M0, key)) return { label, ok: true };
-              if (crew.length && chance(pDo)) { did.push(key); return { label, ok: true }; }
+              if (ev0.length ? evOk("v-uklid") : crew.length > 0 && chance(pDo)) { did.push(key); return { label, ok: true }; }
               return { label, ok: false, note };
             };
             const palNow = (O.pal?.pallets ?? []).filter((x) => !(O.night?.day === dh && O.night.ids.includes(x.id))); // noční závoz řeší noční parta
@@ -32089,11 +32361,12 @@ function Game() {
               clean("vestibul", "Vestibul, koše a vozíky", "koše a vestibul neuklizené"),
               clean("pucka", "Pucka vylitá a nabitá", "pucka má špinavou vodu nebo vybitou baterii"),
               { label: "Pekárna uklizená", ok: !(O.bakeMess ?? []).length, note: "v pekárně zůstal nepořádek" },
-              { label: "Rozmraz na ráno", ok: crew.length > 0 && chance(baker ? 0.96 : 0.75), note: "není nachystaný rozmraz a chleby na ranní pečení" },
+              { label: "Rozmraz na ráno", ok: ev0.length ? evOk("v-priprava") : crew.length > 0 && chance(baker ? 0.96 : 0.75), note: "není nachystaný rozmraz a chleby na ranní pečení" },
               { label: "Regály doplněné", ok: outFill.length <= 3, note: `prázdná místa, i když je zboží vzadu (${outFill.length})` },
               { label: "Palety a aptzas", ok: !palNow.some((x) => x.stage === "nová" || x.stage === "aptzas"), note: "ve skladu zůstaly nezpracované palety nebo aptzas" },
               { label: "Teploty zapsané", ok: !Object.keys(M0.haccp ?? {}).length || HACCP_UNITS.every((u) => hc.some((r) => r.unit === u.id && r.slot === "večer")), note: "chybí večerní zápis teplot" },
-              ...(nextPromo ? [{ label: "Místo na akční zboží", ok: crew.length > 0 && chance(pDo), note: "zítra je akční den a na osách není místo na novou akci" }] : []),
+              ...(ev0.length ? [{ label: "Ovoce a zelenina", ok: evOk("v-oz"), note: "ovoce a zelenina zůstala neprojitá" }, { label: "Pořádek ve skladu", ok: evOk("v-sklad"), note: "sklad zůstal nesrovnaný" }] : []),
+              ...(nextPromo ? [{ label: "Místo na akční zboží", ok: ev0.length ? evOk("v-priprava") : crew.length > 0 && chance(pDo), note: "zítra je akční den a na osách není místo na novou akci" }] : []),
             ];
             const bad = ready.filter((r) => !r.ok);
             bad.forEach((r) => lines.push(`Nepřipraveno na ranní – ${r.note ?? r.label}`));
@@ -32134,7 +32407,7 @@ function Game() {
             const e = emps.find((x) => x.id === id);
             const diff = tillDiff(e, hrs);
             const before = (O.closes ?? []).filter((c) => c.day > dh - 14 && c.rows.some((y) => y.id === id && y.diff < 0)).length;
-            return { id, name: e?.name ?? "?", hours: hrs, revenue: Math.round((acc.revenue * hrs) / Math.max(1, totalH)), diff, ...(diff < 0 && before >= 1 ? { repeat: true } : {}) };
+            return { id, name: e?.name ?? "?", hours: hrs, revenue: Math.round((acc.revenue * hrs) / Math.max(1, totalH)), cash: Math.round(((acc.revenue * hrs) / Math.max(1, totalH)) * CASH_SHARE), diff, ...(diff < 0 && before >= 1 ? { repeat: true } : {}) };
           }).sort((a, b) => b.hours - a.hours);
           const total = rows.reduce((n, r) => n + r.diff, 0);
           O = { ...O, closes: [{ day: dh, by, rows, total, revenue: Math.round(acc.revenue) }, ...(O.closes ?? [])].slice(0, 60) };
@@ -32152,6 +32425,57 @@ function Game() {
           ev("Kč", total < 0 ? "red" : "green", "Uzávěrka pokladen", off.length ? `${off.map((r) => `${r.name} ${cashDiffText(r.diff)}`).join(", ")} · přepočítal(a) ${by}` : `Všech ${rows.length} zásuvek sedí ✓ · přepočítal(a) ${by}`, t);
           rows.filter((r) => r.repeat).forEach((r) => ev("!", "red", `Opakované manko: ${r.name}`, "Za posledních 14 dní už ne poprvé – zvaž napomenutí (Provoz → Pokladny a fronty)", t));
         }
+      }
+
+      // Večerní uzávěrka: spočítané zásuvky jdou do trezoru a vedoucí potvrdí závěrečnou kontrolu.
+      if (h === CASH_CLOSE_H && !isClosedDay(dh) && S.leadAuto !== false && !(O.den?.closings ?? []).some((c) => c.day === dh)) {
+        let D = denOf(O, dh);
+        const time = "21:50";
+        const last = planFor(dh).filter((s) => !s.inventory && !isOvernight(s) && s.members.length > 0).sort((a, b) => toMin(b.end) - toMin(a.end))[0];
+        const lm = last?.members.find((x) => isLeadPos(x.position) && isPresent(byId.get(x.employeeId)));
+        const le = lm ? byId.get(lm.employeeId) : undefined;
+        const cc = (O.closes ?? []).find((c) => c.day === dh);
+        const drawers: DrawerWait[] = (cc?.rows ?? []).filter((r) => r.cash != null).map((r) => ({ id: drawerId(dh, r.id), day: dh, name: r.name, expected: r.cash ?? 0, handed: Math.max(0, (r.cash ?? 0) + r.diff) }));
+        // Drobné, které ráno odešly z trezoru, se vrací.
+        const fl = D.safe.ops.find((x) => x.id === `drobne-${dh}`);
+        if (fl) D = { ...D, safe: safeAdd(D.safe, { id: `drobne-zpet-${dh}`, day: dh, time, kind: "drobné", amount: -fl.amount, who: le?.name ?? "Směna", note: "Drobné z pokladen zpátky" }) };
+        let stored = 0;
+        if (le) {
+          // Méně spolehlivý vedoucí se občas přepočítá – rozdíl mezi předanou a uloženou částkou zůstane vidět.
+          const slip = drawers.length > 0 && chance(Math.max(0.005, 0.05 - (le.skills?.spolehlivost ?? 4) * 0.009)) ? pick(drawers).id : "";
+          drawers.forEach((w) => {
+            const put = w.id === slip ? Math.max(0, w.handed - pick([50, 100, 200, 500])) : w.handed;
+            D = safeStore({ ...D, wait: [...D.wait, w] }, w, dh, time, le.name, put);
+            stored += put;
+            if (put !== w.handed) {
+              money_ -= w.handed - put;
+              acc = { ...acc, extra: acc.extra + (w.handed - put) };
+              tx(dh, "Výdaj", "Rozdíl při uložení do trezoru", w.handed - put, `${w.name} předal(a) ${money(w.handed)}, uloženo ${money(put)} (${le.name})`, time);
+              ev("🔒", "red", "Vklad do trezoru nesouhlasí", `${w.name} předal(a) ${money(w.handed)}, uloženo je ${money(put)}. Najdeš to ve Finance → Trezor a uzávěrky.`, t);
+            }
+          });
+        } else if (drawers.length) {
+          D = { ...D, wait: [...D.wait, ...drawers] };
+          ev("🔒", "red", "Tržba není v trezoru", `Na zavírací směně nebyl vedoucí, čeká ${drawers.length} ${czPlural(drawers.length, "zásuvka", "zásuvky", "zásuvek")}. Ulož je ve Finance → Trezor a uzávěrky.`, t);
+        }
+        D = { ...D, tasks: D.tasks.map((x) => (x.id === `${dh}-v-pokladny` ? { ...x, state: cc && le ? "hotovo" as const : "nesplněno" as const, at: "21:50", who: lm?.employeeId, done: cc && le ? x.need : 0 } : x)) };
+        const rd = (O.hand ?? []).find((x) => x.day === dh && x.ready)?.ready ?? [];
+        const evT = D.tasks.filter((x) => x.day === dh && x.when === "večer"), done = (k2: DenKey) => evT.some((x) => x.key === k2 && x.state === "hotovo");
+        const broken = eqList.filter((e) => e.broken);
+        const items: ClosingItem[] = [
+          ...(rd.length ? rd : evT.filter((x) => x.key !== "v-pokladny" && x.key !== "v-zaver").map((x) => ({ label: DEN_INFO[x.key].title, ok: x.state === "hotovo", note: `nestihlo se: ${DEN_INFO[x.key].title.toLowerCase()}` }))),
+          { label: "Osvětlení a technika", ok: !broken.length, note: `nefunguje: ${broken.map((e) => e.name).join(", ")}` },
+          { label: "Pokladny spočítané", ok: !!cc, note: "pokladny nikdo nespočítal" },
+          { label: "Hotovost v trezoru", ok: !!le && !!cc, note: "tržba není uložená v trezoru" },
+          { label: "Lidé odešli ze směny", ok: !!le, note: "nikdo nezkontroloval, že jsou všichni pryč a prodejna zamčená" },
+          ...(evT.length ? [{ label: "Závěrečná kontrola", ok: done("v-zaver"), note: "vedoucí nestihl(a) závěrečnou kontrolu" }] : []),
+        ];
+        const c: Closing = { day: dh, time, by: le?.name ?? "", items: items.map((x) => (x.ok ? { label: x.label, ok: true } : x)), expected: drawers.reduce((n, x) => n + x.expected, 0), handed: drawers.reduce((n, x) => n + x.handed, 0), stored, ...(le ? { confirmed: le.name } : {}) };
+        const open = c.items.filter((x) => !x.ok);
+        D = { ...D, closings: [c, ...D.closings].slice(0, 90) };
+        O = { ...O, den: D };
+        ev("🔒", !le || open.length >= 3 ? "red" : open.length ? "gold" : "green", le ? "Večerní uzávěrka potvrzená" : "Večerní uzávěrku nikdo nepotvrdil", `${le ? `${le.name} · ` : ""}do trezoru ${money(stored)}${open.length ? ` · na ráno zůstává: ${open.map((x) => x.label.toLowerCase()).join(", ")}` : " · nic nezůstává"}`, t);
+        if (le && open.length >= 3 && t > absHour - 12) nightMsgs.push({ to: LEAD_GROUP, who: le.id, ms: gameMs(dh, 21 * 60 + 52), stamp: tStamp, text: `Zavřeno, tržba je v trezoru. Na ráno ale zůstává: ${open.map((x) => x.note ?? x.label.toLowerCase()).join("; ")}.` });
       }
 
       // Pořádek v pekárně: během provozu přibývá nepořádek (víc při náporu), lidé na pekárně / čerstvosti ho sami uklízejí.
@@ -32817,7 +33141,8 @@ function Game() {
 
       // Samostatné doplňování: lidé na doplňování a ve skladu sami řeší, co dochází nebo je prošlé.
       // Doplňuje se kdykoli, když je někdo na směně – i v noci na vlastní (noční) směně.
-      if (S.autoRestock && duty.length) {
+      const leadFill = leadRuns && !!leadE && !(away && S.awayRestock !== false);
+      if ((S.autoRestock || leadFill) && duty.length) {
         const busy = new Set([...tasks.map((x) => x.employeeId), ...mapLive.current.jobs.map((j) => j.employeeId)]);
         const workers = duty
           .map(({ x }) => x)
@@ -32833,10 +33158,12 @@ function Game() {
           .sort((a, b) => LEVELS[levelOf(b, d)].rank - LEVELS[levelOf(a, d)].rank);
         // Pečivo peče pekař podle denního plánu pečení (viz „Pečení podle plánu“), tady jen ostatní zboží.
         const rest = todo.filter((p) => !isBake(p) && !p.rescue && !holNoFill(p, dh, h === 0 ? 24 : h));
-        rest.slice(0, Math.min(2, workers.length)).forEach((p, i) => {
+        const go = rest.slice(0, Math.min(leadFill ? 3 : 2, workers.length));
+        if (leadFill && go.length) O = { ...O, den: { ...denOf(O, dh), acts: [{ id: crypto.randomUUID(), day: dh, time: `${pad(h)}:00`, who: leadE?.name ?? "", icon: "▤", prio: 2 as const, text: `Prázdné regály: ${go.map((p, i) => `${p.name} (${byId.get(workers[i].employeeId)?.name ?? "směna"})`).join(", ")}` }, ...denOf(O, dh).acts].slice(0, 120) } };
+        go.forEach((p, i) => {
           tasks = [...tasks, {
             id: crypto.randomUUID(), productId: p.id, employeeId: workers[i].employeeId, doneAt: t + 1,
-            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(workers[i].employeeId), st[workers[i].employeeId], d, isBake(p)) * 1000,
+            startMs: Date.now() + devOffset(), durationMs: restockSeconds(byId.get(workers[i].employeeId), st[workers[i].employeeId], d, isBake(p)) * denSpeed(p.id, denReg()) * 1000,
           }];
         });
       }
@@ -34222,6 +34549,8 @@ function Game() {
                   ? "3D mapa prodejny. Klikni na regál, místnost nebo značku a pošli lidi doplnit, vytřít nebo vyřešit problém. Ve stavěcím režimu si prodejnu přestavíš."
                   : activePage === "Nastavení"
                   ? "Nastav, co se má v prodejně dít samo – e-maily, žádosti o volno, nemoci, doplňování a objednávky."
+                  : activePage === "Trezor"
+                  ? "Hotovost v trezoru, vklady z pokladen, odvody do banky a historie večerních uzávěrek."
                   : activePage === "Statistiky"
                   ? "Tržby, náklady, mzdy, docházka, týdenní výpis a zůstatek prodejny. Vše se počítá automaticky z provozu, směn a docházky."
                   : activePage === "Training"
@@ -34426,9 +34755,19 @@ function Game() {
                   onOpenPlan={() => { setActivePage("Plán směn"); setShiftView("plan"); }}
                   tab={opsTab === "Uzávěrka měsíce" ? "Pokladny a fronty" : opsTab} setTab={setOpsTab} hideTabs />
               ) : activePage === "Řízení prodejny" ? (
+                <>
+                {rzTab === "Úkoly" && <DenPanel den={den} day={day} hour={hour} dateOf={dateOf} auto={({ ...DEFAULT_AUTO, ...autoSettings }).leadAuto !== false}
+                  people={employees.filter((e) => !e.external && e.terminatedDay == null && e.id !== MANAGER_ID).map((e) => ({ id: e.id, name: e.name, duty: dutyIds.has(e.id) }))}
+                  onAuto={(v) => setAutoSettings((x) => ({ ...x, leadAuto: v }))}
+                  onPin={(k, id) => setDen((d) => { const pins = { ...d.pins }; if (id) pins[k] = id; else delete pins[k]; return { ...d, pins }; })} />}
                 <RizeniPage tab={rzTab} c={rzCtx()} st={rz} set={rzSet} photos={rzPhotos} setPhotos={(fn) => setRzPhotos(fn)}
                   equip={rzEquip()} techOnDuty={martinOnDuty} techName={TECH.full} onService={callService} onTech={sendMartin} onPay={rzPay}
                   onBoss={(text) => sendToBoss(text)} onPraise={(who, title) => logFor(who, {}, `Manažer potvrdil a pochválil: ${title}`)} newFor={rzNew} onNewUsed={() => setRzNew(undefined)} />
+                </>
+              ) : activePage === "Trezor" ? (
+                <SafePage den={den} day={day} dateOf={dateOf} money={money} cash={cash} onStore={safeStoreNow} onMove={safeMove}
+                  onAuto={(v) => setDen((d) => ({ ...d, safe: { ...d.safe, auto: v } }))}
+                  onConfirm={(cd) => { setDen((d) => ({ ...d, closings: d.closings.map((c) => (c.day === cd ? { ...c, confirmed: ME_NAME } : c)) })); setNotice("Uzávěrka je potvrzená."); }} />
               ) : activePage === "Uzávěrka měsíce" ? (
                 <OpsPage ops={ops} day={day} hour={hour} dateOf={dateOf} rowsFor={monthRows} openFixesIn={fixesInMonth}
                   onNote={handNote} onAck={handAck} onCloseMonth={closeMonth}
@@ -34442,7 +34781,7 @@ function Game() {
                   busy={new Set(stockTasks.map((x) => x.productId))} onBuild={(a, lv, score) => buildOsa(a, lv, score, "me")} onDiscount={osaDiscount}
                   onRestock={(id) => stockActions.restock(id)} onPlan={(a, f) => setOsy((o) => ({ ...o, plan: { ...o.plan, [a]: f } }))} />
               ) : activePage === "Obchod" ? (
-                <StoreMap layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState} newGoods={newGoods.items} saleIds={sale.items.filter((i) => i.state === "Na regálu" && !i.inPlace).map((i) => i.productId)} saleTag={Object.fromEntries(sale.items.filter((i) => i.state === "Na regálu").map((i) => { const c = sale.cats.find((x) => x.id === i.catId); return [i.productId, c ? { text: `${c.name} −${c.pct} %`, ...SALE_COLORS[c.color] } : { text: "sleva", bg: "#fde047", fg: "#713f12" }]; }))}
+                <StoreMap staff={mapStaff()} layout={storeLayout} setLayout={setStoreLayout} state={mapState} setState={setMapState} newGoods={newGoods.items} saleIds={sale.items.filter((i) => i.state === "Na regálu" && !i.inPlace).map((i) => i.productId)} saleTag={Object.fromEntries(sale.items.filter((i) => i.state === "Na regálu").map((i) => { const c = sale.cats.find((x) => x.id === i.catId); return [i.productId, c ? { text: `${c.name} −${c.pct} %`, ...SALE_COLORS[c.color] } : { text: "sleva", bg: "#fde047", fg: "#713f12" }]; }))}
                   waste={{ lis: papers.lis ?? 0, bales: papers.bales ?? 0, bio: papers.bio ?? 0, vzp: papers.vzp ?? 0 }} onBale={() => paperAct("waste-bale", "")}
                   bakeMess={(ops.bakeMess ?? []).map((x) => ({ id: x.id, text: BAKE_MESS_INFO[x.kind].text, icon: BAKE_MESS_INFO[x.kind].icon, tongs: x.kind === "kleště", hours: Math.max(0, absHour - x.since) }))}
                   onCleanBakery={cleanBakery}

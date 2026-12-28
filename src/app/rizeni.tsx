@@ -57,6 +57,7 @@ export type RzCtx = {
   losses: { day: number; value: number; reason: string; own: boolean }[];
   hints: RzHint[]; // co hra právě vidí špatně (kontroly z toho vycházejí)
   issues: { text: string; tone: "bad" | "warn"; go?: string }[];
+  closings: { day: number; by: string; open: string[]; expected: number; handed: number; stored: number }[]; safe: number; // večerní uzávěrky a hotovost v trezoru
   planned: number; // kolik lidí má být teď na směně
   staffRows: { name: string; role: string; contract: string; hours: number; perf: number; status: string }[];
   print: (title: string, sub: string, bodyHtml: string) => void;
@@ -796,10 +797,11 @@ export function buildRzReport(c: RzCtx, st: RzState, type: string): RzReport {
   const faults = (): RepSection => { const l = st.faults.filter((x) => x.state !== "Vyřešeno" || (x.closed ?? 0) >= r.a); return { h: "Technické závady", text: l.length ? `Otevřených závad: ${l.filter((x) => x.state !== "Vyřešeno").length}.` : "Žádné závady.", ...(l.length ? { head: ["Závada", "Místo", "Priorita", "Nahlášeno", "Stav"], rows: l.map((x) => [x.title, x.place, x.prio, c.dateOf(x.day), x.state]) } : {}) }; };
   const checks = (): RepSection => { const l = st.checks.filter((x) => x.day >= r.a); return { h: "Kontroly prodejny", text: l.length ? `Průměrný výsledek ${pct(l.reduce((n, x) => n + x.score, 0) / l.length)}.` : "V tomto období neproběhla žádná vnitřní kontrola.", ...(l.length ? { head: ["Oblast", "Datum", "Provedl(a)", "Výsledek", "Nedostatky"], rows: l.map((x) => [x.area, c.dateOf(x.day), nameOf(c, x.who), `${x.score} %`, x.items.filter((i) => i.ok === false).map((i) => i.t).join("; ") || "–"]) } : {}) }; };
   const tasks = (): RepSection => { const l = st.tasks.filter((x) => x.state !== "Dokončeno" || (x.closed ?? 0) >= r.a); return { h: "Úkoly", text: l.length ? `Dokončeno ${l.filter((x) => x.state === "Dokončeno").length}, otevřeno ${l.filter((x) => x.state !== "Dokončeno").length}, po termínu ${l.filter((x) => x.state !== "Dokončeno" && x.due < c.day).length}.` : "Žádné úkoly.", ...(l.length ? { head: ["Úkol", "Odpovědný", "Termín", "Stav"], rows: l.slice(0, 40).map((x) => [x.title, nameOf(c, x.who), c.dateOf(x.due), x.state]) } : {}) }; };
+  const closing = (): RepSection => { const l = c.closings.filter((x) => x.day >= r.a && x.day <= r.b); return { h: "Večerní uzávěrky a trezor", text: `V trezoru je ${M(c.safe)}. ${l.length ? `Uzávěrek: ${l.length}, bez otevřených věcí ${l.filter((x) => !x.open.length).length}, rozdíl pokladen celkem ${M(l.reduce((n, x) => n + x.handed - x.expected, 0))}.` : "V tomto období zatím žádná uzávěrka."}`, ...(l.length ? { head: ["Den", "Potvrdil(a)", "Mělo být", "Předáno", "V trezoru", "Otevřené věci"], rows: l.map((x) => [c.dateOf(x.day), x.by || "nepotvrzeno", M(x.expected), M(x.handed), M(x.stored), x.open.join("; ") || "–"]) } : {}) }; };
   const ops = (): RepSection => ({ h: "Aktuální provozní problémy", text: c.issues.length ? c.issues.map((x) => `– ${x.text}`).join("\n") : "V tuto chvíli bez problémů." });
-  if (type === "Report zaměstnanců") sec.push(people(true)); else if (type === "Report provozních problémů") sec.push(ops(), faults(), checks(), tasks());
+  if (type === "Report zaměstnanců") sec.push(people(true)); else if (type === "Report provozních problémů") sec.push(ops(), closing(), faults(), checks(), tasks());
   else if (type === "Report výsledků prodejny") sec.push(results(), days());
-  else { sec.push(results()); if (per !== "Den") sec.push(days()); sec.push(people(false), ops(), faults(), checks(), tasks()); }
+  else { sec.push(results()); if (per !== "Den") sec.push(days()); sec.push(people(false), ops(), closing(), faults(), checks(), tasks()); }
   sec.push({ h: "Komentář manažera", text: "" });
   return { id: uid(), type, title: type, period: per === "Den" ? c.dateOf(c.day) : `${c.dateOf(Math.max(1, r.a))} – ${c.dateOf(r.b)}`, day: c.day, time: c.clock, state: "Koncept", sections: sec };
 }
