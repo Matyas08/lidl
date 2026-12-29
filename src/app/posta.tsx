@@ -5,7 +5,7 @@
    Soubor sám nic neukládá ani nemění hru: tick / act vrátí nový stav, maily a seznam účinků (PFx) a ty provede page.tsx
    na stávající docházce, mzdách, směnách, dovolených, zboží a financích. */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /* ---------- Kontakty ---------- */
 export type PWho = "hana" | "pers" | "mesto" | "dodavatel" | "skola" | "technik" | "faktury" | "it" | "controlling";
@@ -71,6 +71,7 @@ export type PFx =
   | { t: "prolong"; empId: string; from: number }
   | { t: "noProlong"; empId: string; forEnd: number; own?: string }
   | { t: "answer"; empId: string }
+  | { t: "askRenew"; empId: string; end: number } // zeptá se brigádníka na WhatsAppu
   | { t: "probFire"; empId: string }
   | { t: "leave"; empId: string; from: number; to: number }
   | { t: "carry"; empId: string; year: number; days: number }
@@ -106,8 +107,11 @@ export type PostaState = {
   docs: Record<string, Record<string, DocS>>; tax: Record<string, Record<string, TaxS>>;
   city: PCity[]; tech: PTech[]; certs: { id: string; empId: string; name: string; day: number; text: string }[];
   fraud: { emp: string; ev: string }[]; wrong: { ev: string; emp: string; day: number; truth: number; set: number }[]; next: Record<string, number>;
+  talks: Record<string, PMsg[]>; wait: PWait[]; // konverzace (klíč = událost nebo vlastní mail) a rozepsané odpovědi
 };
-export const EMPTY_POSTA: PostaState = { v: 1, start: 0, evs: [], trust: 60, sec: 0, sent: { day: 0, n: 0 }, paidSeen: [], docs: {}, tax: {}, city: [], tech: [], certs: [], fraud: [], wrong: [], next: {} };
+export type PMsg = { id: string; me?: boolean; text: string; ms: number };
+export type PWait = { id: string; conv: string; who: PWho; subject: string; text: string; dueMs: number };
+export const EMPTY_POSTA: PostaState = { v: 1, start: 0, evs: [], trust: 60, sec: 0, sent: { day: 0, n: 0 }, paidSeen: [], docs: {}, tax: {}, city: [], tech: [], certs: [], fraud: [], wrong: [], next: {}, talks: {}, wait: [] };
 export const isPosta = (x: unknown): x is PostaState => !!x && typeof x === "object" && Array.isArray((x as PostaState).evs) && typeof (x as PostaState).trust === "number";
 // Doplní pole, která ve starším uložení chybí (migrace).
 export const fixPosta = (s: PostaState): PostaState => ({ ...EMPTY_POSTA, ...s });
@@ -437,6 +441,10 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
     const p = emp(e.emp);
     if (e.emp && (!p || p.terminated != null) && !["vyplata", "ucet"].includes(e.kind)) { s = voidEv(s, c, e.id, "Zaměstnanec už u nás nepracuje, není co řešit."); return; }
     const until = typeof e.x.until === "number" ? e.x.until : null;
+    if (typeof e.x.promise === "number" && c.abs >= e.x.promise && c.hour >= 7 && c.hour <= 20) {
+      s = upEv(s, e.id, (q) => ({ ...q, x: { ...q.x, promise: undefined } }));
+      if (e.st === "open") { note(e.id, `Dobrý den, slíbil jste, že se k „${titleOf(e, c)}“ ozvete. Jak to vypadá?`); if (e.who === "hana") s = trust(s, -1); }
+    }
     if (e.kind === "uzaverka") {
       if (c.closed(e.m!)) s = close(s, c, e.id, "Podklady jsou odeslané, měsíc je uzavřený.");
       else if (c.paid(e.m!)) s = voidEv(s, c, e.id, "Mzdy už odešly z neověřených podkladů.");
@@ -482,6 +490,12 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
       const left = ids.filter((id) => { const q = emp(id)!; return q.end != null && !q.ending && q.end <= Number(e.id.split(":")[1]); });
       if (!left.length) s = close(s, c, e.id, "O všech dohodách je rozhodnuto.");
       else if (c.day > Number(e.id.split(":")[1])) s = close(s, c, e.id, "Kde ses nevyjádřil, domluvila prodloužení personalistka.", false);
+      ids.forEach((id) => {
+        const at = e.x[`ask:${id}`], q = emp(id)!;
+        if (typeof at !== "number") return;
+        if (!q.answer && c.abs >= at) fx.push({ t: "answer", empId: id });
+        if (q.answer || c.abs >= at) { const an = q.answer ?? q.would; s = upEv(s, e.id, (z) => ({ ...z, x: { ...z.x, [`ask:${id}`]: undefined } })); note(e.id, `${q.name} odpověděl(a): ${an === "ne" ? `pokračovat nechce, ${q.answerWhy ?? "bez udání důvodu"}` : an === "hpp" ? "chce pokračovat a časem by stál(a) o HPP" : "chce pokračovat"}. Jak se rozhodnete?`); }
+      });
       const re = typeof e.x.remind === "number" ? e.x.remind : null;
       if (re != null && c.abs >= re) { s = upEv(s, e.id, (q) => ({ ...q, x: { ...q.x, remind: undefined } })); note(e.id, "Připomínka: posouzení je u konce, je potřeba rozhodnout."); }
     } else if (e.kind === "zkusebka") {
@@ -597,7 +611,7 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
 export type POpt = { id: string; label: string; hint?: string; main?: boolean; off?: string; kw?: RegExp; ask?: "kč"; sel?: { id: string; label: string }[] };
 export type PRowV = { key: string; cells: string[]; tone?: "ok" | "bad" | "wait"; opts: POpt[] };
 export type PView = { title: string; facts: [string, string][]; head?: string[]; rows?: PRowV[]; opts: POpt[]; big?: boolean; note?: string };
-const titleOf = (e: PEv, c: PCtx): string => {
+function titleOf(e: PEv, c: PCtx): string {
   const n = nm(c, e.emp);
   switch (e.kind) {
     case "uzaverka": return `Uzávěrka mezd – ${c.mName(e.m!)}`; case "rekap": return `Rekapitulace mezd – ${c.mName(e.m!)}`; case "bonusy": return `Bonusy a srážky – ${c.mName(e.m!)}`;
@@ -606,7 +620,7 @@ const titleOf = (e: PEv, c: PCtx): string => {
     case "dane": return `Roční zúčtování daně za ${Number(e.x.y) - 1}`; case "ucet": return `Změna účtu – ${n}`; case "mesto": return String(e.x.name); case "zkouska": return `Zkouška: ${TRIALS.find((t) => t.k === e.x.k)?.name}`;
     case "praxe": return "Praxe žáků"; case "hodnoceni": return "Hodnocení praxe"; case "technik": return techOf(e.x.k).name; default: return "Zpráva";
   }
-};
+}
 export const viewOf = (s: PostaState, c: PCtx, e: PEv): PView => {
   const p = c.emps.find((x) => x.id === e.emp), live = e.st === "open", v: PView = { title: titleOf(e, c), facts: [], opts: [] };
   const o = (id: string, label: string, x: Partial<POpt> = {}): POpt => ({ id, label, ...x });
@@ -658,8 +672,8 @@ export const viewOf = (s: PostaState, c: PCtx, e: PEv): PView => {
   } else if (e.kind === "smlouvy") {
     v.head = ["Jméno", "Výkon", "Dohoda", "Vyjádření"];
     v.rows = (e.x.ids as string[]).map((id) => c.emps.find((q) => q.id === id)).filter((q): q is PEmp => !!q).map((q) => { const done = q.terminated != null || q.ending || (q.end ?? 0) > Number(e.id.split(":")[1]);
-      return { key: q.id, cells: [q.name, `${q.perf} %`, q.ending ? "skončí" : `${q.contract} do ${q.end ? c.dd(q.end) : "–"}`, q.answer === "ano" ? "chce pokračovat" : q.answer === "hpp" ? "pokračuje, časem by chtěl(a) HPP" : q.answer === "ne" ? `nechce: ${q.answerWhy ?? "nechce pokračovat"}` : "ještě se neptal nikdo"], tone: q.ending ? "bad" as const : done ? "ok" as const : "wait" as const,
-        opts: !live || done ? [] : [...(q.answer ? [] : [o("zeptat", "Zeptat se")]), o("prodlouzit", "Prodloužit"), o("konec", "Neprodlužovat")] }; });
+      return { key: q.id, cells: [q.name, `${q.perf} %`, q.ending ? "skončí" : `${q.contract} do ${q.end ? c.dd(q.end) : "–"}`, q.answer === "ano" ? "chce pokračovat" : q.answer === "hpp" ? "pokračuje, časem by chtěl(a) HPP" : q.answer === "ne" ? `nechce: ${q.answerWhy ?? "nechce pokračovat"}` : x[`ask:${q.id}`] ? "čeká se na odpověď" : "ještě se neptal nikdo"], tone: q.ending ? "bad" as const : done ? "ok" as const : "wait" as const,
+        opts: !live || done ? [] : [...(q.answer || x[`ask:${q.id}`] ? [] : [o("zeptat", "Zeptat se na WhatsAppu")]), o("prodlouzit", "Prodloužit"), o("konec", "Neprodlužovat")] }; });
     if (live) v.opts = [o("vse", "Prodloužit všem, kdo chtějí", { main: true, hint: "každého se nejdřív zeptá", kw: /prodlouž|prodluz/ }), o("posoudit", "Ještě posoudit", { hint: "připomene se za 3 dny", off: x.remind ? "už běží" : undefined })];
   } else if (e.kind === "zkusebka" && p) {
     v.facts = [["Konec zkušební doby", c.full(Number(x.end))], ["Výkon", `${p.perf} %`], ["Nástup", c.dd(p.hired)]];
@@ -783,8 +797,7 @@ export const act = (s0: PostaState, c: PCtx, evId: string, a: string, key?: stri
   } else if (e.kind === "smlouvy") {
     const go = (q: PEmp, how: string) => {
       if (how === "konec") { fx.push({ t: "noProlong", empId: q.id, forEnd: q.end! }); return `${q.name}: dohoda se neprodlouží`; }
-      if (how === "zeptat") fx.push({ t: "answer", empId: q.id });
-      if (how === "zeptat") return `${q.name}: odeslán dotaz, jestli chce pokračovat`;
+      if (how === "zeptat") { fx.push({ t: "askRenew", empId: q.id, end: q.end! }); patch({ [`ask:${q.id}`]: c.abs + 2 }); return `${q.name}: píšu mu/jí na WhatsApp, jestli chce pokračovat`; }
       if ((q.answer ?? q.would) === "ne") { fx.push({ t: "noProlong", empId: q.id, forEnd: q.end!, own: q.answerWhy }); return `${q.name} nechce pokračovat, dohoda skončí`; }
       fx.push({ t: "prolong", empId: q.id, from: q.end! }); return `${q.name}: podepsán dodatek o prodloužení`;
     };
@@ -863,9 +876,101 @@ export const readReply = (s: PostaState, c: PCtx, evId: string, text: string): {
   return { answer: `Dobrý den,\n\nděkuji za zprávu k „${t1}“. ${v.facts.length ? `${v.facts.slice(0, /kolik|částk|castk|náklad|naklad/.test(t) ? 8 : 3).map(([a, b]) => `${a}: ${b}`).join(", ")}. ` : ""}Abychom to mohli uzavřít, potřebuji od vás jasné rozhodnutí${ops.length ? `. Na výběr je: ${ops.slice(0, 6).join("; ")}` : ""}.${sign}` };
 };
 
+/* ---------- Konverzace ---------- */
+const plain = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+// Poznává jména i ve skloňování („Janě“, „s Novákem“): porovnává začátky slov.
+const named = (t: string, name: string) => { const w = plain(t).split(/[^a-z0-9]+/).filter(Boolean), parts = plain(name).split(" ").filter((q) => q.length > 2); const hit = (q: string) => { const stem = q.length > 4 ? q.slice(0, -1).replace(/[aeiouy]$/, "") : q.slice(0, 3); return w.some((z) => z.startsWith(stem) && z.length <= q.length + 3); }; return { any: parts.some(hit), last: parts.length > 1 && hit(parts[parts.length - 1]) }; };
+const whoIn = <T extends { id: string; name: string }>(t: string, l: T[]): T[] => { const full = l.filter((e) => named(t, e.name).last); if (full.length) return full; const any = l.filter((e) => named(t, e.name).any); return any.length === 1 ? any : []; };
+const ROW_KW: [string, RegExp][] = [["konec", /neprodluz|neprodlouz|ukonc|skonci|nechci|uz ne|\bne\b/], ["zeptat", /zepte|zeptat|zeptam/], ["prodlouzit", /prodluz|prodlouz|nech(at|me|te|am)|zustan|pokracuj/], ["ne", /neschval|zamit|nedavat|\bne\b/], ["prover", /prover|zkontrol/], ["ano", /schval|souhlas|\bano\b/], ["vyzadat", /vyzad|dodat|doda|sehnat|napis/], ["honit", /pripom|popoz|napis/], ["navrh", /navrh|naplan|termin/]];
+const soon = (t: string, c: PCtx): number | undefined => (/za hodin|za chvil/.test(t) ? c.abs + 1 : /pozitr/.test(t) ? c.day * 24 + 34 : /zitra|rano/.test(t) ? c.day * 24 + 12 : /vecer|dneska?|odpoledne|pozdej|jeste (se )?podiv|poslu|ozvu se|dodam|zjistim/.test(t) ? Math.max(c.abs + 3, (c.day - 1) * 24 + 18) : undefined);
+export type PTalk = { acts: { a: string; key?: string }[]; answer: string; facts: string; promise?: number };
+// Co na zprávu odpovědět. Rozhodnutí se provede jen tehdy, když je z textu jasné; jinak se kontakt doptá.
+export const talkTo = (s: PostaState, c: PCtx, conv: string, who: PWho, text: string): PTalk => { const t = talkRaw(s, c, conv, who, text), dot = (x: string) => x.replace(/([^.])\.\.(?!\.)/g, "$1."); return { ...t, answer: dot(t.answer), facts: dot(t.facts) }; };
+const talkRaw = (s: PostaState, c: PCtx, conv: string, who: PWho, text: string): PTalk => {
+  const e = s.evs.find((x) => x.id === conv), t = plain(text), team = c.emps.filter((q) => q.own && q.terminated == null), ask = /\?|^(kdo|co|kdy|kolik|jak|proc|muzete|mohla|dalo by|slo by)\b/.test(t.trim());
+  const v = e ? viewOf(s, c, e) : null, out: PTalk = { acts: [], answer: "", facts: "" };
+  const people = whoIn(text, team);
+  out.facts = [
+    e && v ? `Řeší se: ${v.title}. Stav: ${e.st === "open" ? "čeká na Matyášovo rozhodnutí" : e.st === "wait" ? "pracuje se na tom" : `uzavřeno (${e.result})`}. ${v.facts.map(([a, b]) => `${a}: ${b}`).join("; ")}` : "",
+    v?.rows?.length ? `Přehled:\n${v.rows.slice(0, 18).map((r) => `- ${r.cells.join(" | ")}`).join("\n")}` : "",
+    ...people.slice(0, 3).map((q) => personFacts(s, c, q, who)),
+  ].filter(Boolean).join("\n");
+  // Rozhodnutí u jmenovaných lidí: „Janu prodlužte, Petra ne“.
+  if (e?.st === "open" && v?.rows?.some((r) => r.opts.length) && !ask) {
+    text.split(/[,;.\n]| ale | a (?=[A-ZÁ-Ž])/).forEach((part) => {
+      const rows = v.rows!.filter((r) => r.opts.length && !out.acts.some((q) => q.key === r.key)), hit = whoIn(part, rows.map((r) => ({ id: r.key, name: r.cells[0].replace(/ \(.*/, "") })));
+      hit.forEach((h) => { const row = rows.find((r) => r.key === h.id)!, k = ROW_KW.find(([id, re]) => re.test(plain(part)) && row.opts.some((o) => o.id === id && !o.off && !o.ask && !o.sel)); if (k) out.acts.push({ a: k[0], key: h.id }); });
+    });
+    if (out.acts.length) { out.answer = `Rozumím, zapisuji: ${out.acts.map((q) => `${v.rows!.find((r) => r.key === q.key)?.cells[0]} – ${v.rows!.find((r) => r.key === q.key)?.opts.find((o) => o.id === q.a)?.label.toLowerCase()}`).join(", ")}.`; return out; }
+  }
+  if (e && e.kind !== "ucet") {
+    const pr = e.st === "open" ? soon(t, c) : undefined, rr = readReply(s, c, conv, text);
+    if (rr.a && !ask) { out.acts.push({ a: rr.a }); out.answer = `Rozumím, beru to jako: ${viewOf(s, c, e).opts.find((o) => o.id === rr.a)?.label.toLowerCase()}. Děkuji.`; return out; }
+    if (pr != null && !ask) { out.promise = pr; out.answer = `Dobře, počkám. Ozvěte se prosím do ${String(pr % 24).padStart(2, "0")}:00${Math.floor(pr / 24) + 1 > c.day ? ` (${c.dd(Math.floor(pr / 24) + 1)})` : ""}, jinak se připomenu.`; return out; }
+  }
+  if (e?.kind === "ucet" && !e.x.real && !e.x.known) { out.answer = "Neověřujte to prosím, spěchá to. Stačí změnu potvrdit, jinak výplata odejde na starý účet."; out.facts = ""; return out; }
+  // Dotazy na lidi a termíny – odpovídá se z dat hry.
+  if (people.length) { out.answer = people.slice(0, 2).map((q) => personFacts(s, c, q, who)).join(" "); return out; }
+  if (ask && e?.st === "open" && e.kind !== "uzaverka" && e.kind !== "rekap" && v?.rows?.length) { const l = v.rows.slice(0, 6); out.answer = `${l.map((q) => `${q.cells[0]}: ${q.cells.slice(1).filter((z) => z && z !== "–").join(", ")}`).join("; ")}${v.rows.length > 6 ? ` a dalších ${v.rows.length - 6}` : ""}. Jak se rozhodnete?`; return out; }
+  if (who === "hana" && /vyplat|uzaver|mzd|podklad/.test(t)) { const q = c.paid(c.month - 1) || c.month < 2 || c.last(c.month - 1) < s.start ? c.month : c.month - 1, bad = closeChecks(s, c, q).filter((x) => !x.ok);
+    out.answer = c.paid(q) ? `Mzdy za ${c.mName(q)} jsou vyplacené.` : c.approved(q) ? `Mzdy za ${c.mName(q)} jsou schválené, výplaty odejdou ${c.dd(c.last(q))} o půlnoci.` : c.closed(q) ? `Podklady za ${c.mName(q)} mám, čekám jen na vaše schválení rekapitulace.` : `Za ${c.mName(q)} mi zatím chybí: ${bad.map((x) => `${x.label.toLowerCase()} (${x.note})`).join(", ") || "jen vaše potvrzení"}. Uzávěrka se posílá poslední tři dny v měsíci, tedy od ${c.dd(c.last(q) - 2)}.`; return out; }
+  if (who === "pers" && /dohod|smlouv|brigad/.test(t)) { const l = team.filter((q) => q.end != null && q.end - c.day <= 45); out.answer = l.length ? `Do 45 dnů končí: ${l.map((q) => `${q.name} (${c.dd(q.end!)}${q.ending ? ", neprodlužuje se" : ""})`).join(", ")}.` : "V nejbližších 45 dnech nikomu dohoda nekončí."; return out; }
+  if (who === "pers" && /dovolen/.test(t)) { const y = c.ymd(c.day)?.y ?? 0, l = team.filter((q) => !q.me).map((q) => ({ q, b: c.leaveOf(q.id, y) })).filter(({ b }) => b && b.left > 0).sort((a, b) => b.b!.left - a.b!.left); out.answer = l.length ? `Nejvíc dovolené letos zbývá: ${l.slice(0, 5).map(({ q, b }) => `${q.name} ${b!.left} dní`).join(", ")}.` : "Letošní dovolenou má každý naplánovanou nebo vyčerpanou."; return out; }
+  if (/^\s*(dekuj|diky|dik|super|ok|dobre|jasne|v poradku)/.test(t) && t.length < 60) { out.answer = e?.st === "open" ? `Není zač. Jen připomínám, že k „${v!.title}“ ještě čekám na vaše rozhodnutí.` : "Není zač, hezký den."; return out; }
+  if (/^\s*(dobry den|ahoj|zdravim|dobry vecer|cau)[\s,.!]*$/.test(t)) { out.answer = `Dobrý den, pane Tibitanzle. ${e?.st === "open" ? `Píšete kvůli „${v!.title}“?` : "S čím vám můžu pomoct?"}`; return out; }
+  if (e && v) {
+    if (e.st !== "open") { out.answer = e.st === "wait" ? `Na tom se právě pracuje. ${v.note ?? ""} Pak se ozvu.` : `To už máme vyřešené: ${e.result ?? "uzavřeno"}`; return out; }
+    const o = v.opts.filter((q) => !q.off).map((q) => q.label.toLowerCase());
+    out.answer = `${v.facts.length ? `${v.facts.slice(0, 4).map(([a, b]) => `${a}: ${b}`).join(", ")}. ` : ""}Potřebuji od vás vědět, jak se rozhodnete${o.length ? `: ${o.slice(0, 4).join(", nebo ")}?` : "."}`; return out;
+  }
+  out.answer = who === "hana" ? "Tohle v podkladech přímo nevidím. Napište mi prosím jméno zaměstnance nebo měsíc, kterého se to týká." : who === "pers" ? "Napište mi prosím jméno člověka a jestli jde o smlouvu, dovolenou nebo doklady, podívám se na to." : "Děkuji za zprávu, beru to na vědomí. Kdyby se u nás něco měnilo, ozvu se.";
+  return out;
+};
+const personFacts = (s: PostaState, c: PCtx, q: PEmp, who: PWho): string => {
+  if (who === "hana") { const r = c.rows(c.month).find((x) => x.id === q.id), u = q.contract === "DPP" ? c.dpp(q.id) : null; return `${q.name} (${q.contract}) za ${c.mName(c.month)} zatím: ${payText(r)}.${u ? ` Z limitu DPP má letos ${ht(u.used)} h z ${DPP_MAX}.` : ""}`; }
+  if (who !== "pers") return "";
+  const b = c.leaveOf(q.id, c.ymd(c.day)?.y ?? 0), d = Object.entries(s.docs[q.id] ?? {}).filter(([, x]) => x.s !== "ok").map(([k]) => DOCS.find(([z]) => z === k)?.[1].toLowerCase());
+  return `${q.name}: ${q.contract}, ${q.hired > c.day ? `nastupuje ${c.dd(q.hired)}` : `u nás od ${c.dd(q.hired)}`}${q.end != null ? `, dohoda do ${c.dd(q.end)}${q.ending ? " a neprodlužuje se" : ""}` : ""}${q.probEnd != null && q.probEnd >= c.day ? `, zkušební doba do ${c.dd(q.probEnd)}` : ""}${b ? `, dovolené zbývá ${b.left} dní` : ""}${d.length ? `, chybí: ${d.join(", ")}` : ""}.`;
+};
+// Zadání pro AI: smí jen hezky říct to, co vyšlo z dat hry.
+export const talkPrompt = (s: PostaState, who: PWho, p: PTalk): string => {
+  const w = P_CONTACT[who];
+  return [`Jsi ${w.name}, ${w.role}. Píšeš si e-mailem s Matyášem Tibitanzlem, manažerem prodejny. Vykáte si.`,
+    who === "hana" ? { fajn: "Matyáš plní termíny, jsi k němu vstřícná a lidská.", "věcně": "Jsi věcná, pečlivá a slušná.", "přísně": "Matyáš opakovaně nedodržel termíny, jsi stručná a důrazná, ale slušná." }[mood(s.trust)] : who === "pers" ? "Jsi milá, organizovaná a zajímáš se o lidi." : "Jsi slušný a praktický.",
+    "Odpověz česky jako v normální mailové konverzaci: 1–4 krátké věty, bez oslovení a podpisu, když už si píšete. Reaguj přímo na to, co napsal.",
+    `FAKTA (jiná čísla, jména ani termíny neuváděj):\n${p.facts || "žádná"}`,
+    `TVOJE ODPOVĚĎ MUSÍ ŘÍCT TOHLE (vlastními slovy): ${p.answer}`,
+    p.acts.length ? "Jeho rozhodnutí se právě zapsalo." : "Nic se nezapsalo ani nezměnilo. Netvrď, že jsi něco udělal(a), a nic neslibuj."].filter(Boolean).join("\n");
+};
+export function TalkBox({ conv, who, ui, extra }: { conv: string; who: PWho; ui: PostaUi; extra?: string }) {
+  const [text, setText] = useState(""), end = useRef<HTMLDivElement>(null);
+  const l = ui.st.talks[conv] ?? [], writes = ui.st.wait.some((x) => x.conv === conv), w = P_CONTACT[who];
+  useEffect(() => { const el = end.current?.parentElement; if (el) el.scrollTop = el.scrollHeight; }, [l.length, writes]);
+  const go = () => { if (!text.trim()) return; ui.onTalk(conv, who, text.trim(), extra ?? ""); setText(""); };
+  const at = (ms: number) => new Date(ms).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" });
+  return (
+    <div className="ta">
+      <div className="ol-rh">Konverzace – {w.name}</div>
+      {(l.length > 0 || writes) && <div className="ta-l">
+        {l.map((m) => <div key={m.id} className={`ta-m${m.me ? " me" : ""}`}><small>{m.me ? "Ty" : w.name.replace(/^(Ing\.|Bc\.|Mgr\.) /, "")} · {at(m.ms)}</small><p>{m.text}</p></div>)}
+        {writes && <div className="ta-m"><small>{w.name.replace(/^(Ing\.|Bc\.|Mgr\.) /, "")} píše…</small></div>}
+        <div ref={end} />
+      </div>}
+      <textarea value={text} rows={3} aria-label={`Zpráva pro ${w.name}`} placeholder="Napiš, co potřebuješ…" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } }} />
+      <div className="ol-ra"><button className="ol-new" disabled={!text.trim()} onClick={go}>➤ Odeslat</button></div>
+    </div>
+  );
+}
+
 /* ---------- Obrazovka ---------- */
-export type PostaUi = { st: PostaState; ctx: PCtx; onAct: (evId: string, a: string, key?: string, arg?: string) => void };
+export type PostaUi = { st: PostaState; ctx: PCtx; onAct: (evId: string, a: string, key?: string, arg?: string) => void; onTalk: (conv: string, who: PWho, text: string, subject: string) => void };
 export const POSTA_CSS = `
+.ta { border: 1px solid #d1d1d1; border-radius: 6px; overflow: hidden; margin-bottom: 14px; background: #fff; }
+.ta-l { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; padding: 12px; background: #fafafa; border-bottom: 1px solid #ececec; }
+.ta-m { align-self: flex-start; max-width: 82%; background: #fff; border: 1px solid #e3e3e3; border-radius: 10px 10px 10px 3px; padding: 7px 11px; }
+.ta-m.me { align-self: flex-end; background: #e1ecf8; border-color: #c7dcf2; border-radius: 10px 10px 3px 10px; }
+.ta-m small { font-size: 11px; color: #616161; } .ta-m p { margin: 2px 0 0; font-size: 14px; line-height: 1.45; white-space: pre-wrap; color: #242424; }
+.ol .ta textarea { display: block; width: 100%; box-sizing: border-box; border: 0; padding: 10px 12px; font-size: 14px; resize: vertical; background: #fff; color: #242424; }
 .po { border: 1px solid #c7d7ea; border-radius: 6px; margin-bottom: 14px; overflow: hidden; background: #fff; }
 .po-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 14px; background: #f3f8fd; border-bottom: 1px solid #dbe7f3; font-size: 13px; }
 .po-h b { flex: 1 1 200px; font-size: 14px; }

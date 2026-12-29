@@ -30,7 +30,7 @@ import { TeamPage, EMPTY_TEAM, isTeam, isInternId, teamBadge, teamLog, makeFairA
 import type { TeamState, TeamUi, TeamCal, PartyMan, Intern } from "./lide";
 import type { OsaAxis, OsaLevels, OsaOut, OsaTag, OsyCal, OsyState } from "./zbozi";
 import { coReadMany, coAppendAction } from "./lucie/sync";
-import { PostaCard, POSTA_CSS, P_CONTACT, P_NAMES, EMPTY_POSTA, isPosta, fixPosta, syncPosta, cityF, cityOn, techF, tick as postaTick, act as postaAct, readReply, postaBlock, downloadAtt } from "./posta";
+import { PostaCard, POSTA_CSS, P_CONTACT, P_NAMES, EMPTY_POSTA, isPosta, fixPosta, syncPosta, cityF, cityOn, techF, tick as postaTick, act as postaAct, talkTo, talkPrompt, TalkBox, postaBlock, downloadAtt } from "./posta";
 import type { PostaState, PostaUi, PCtx, PFx, PRes, PWho, PBox } from "./posta";
 import { DenPanel, SafePage, denOf, denWork, denOpen, makeMorning, makeEvening, safeAdd, safeBalance, safeStore, drawerId, DEN_INFO, CASH_SHARE, SAFE_FLOAT, SAFE_TILLS, SAFE_KEEP, ORDER_BAD } from "./provoz";
 import type { DenState, DenKey, DenTask, DenWorker, DenSnap, LeadAct, Closing, ClosingItem, DrawerWait, SafeMove } from "./provoz";
@@ -8473,6 +8473,7 @@ type Mail = {
   prevent?: string; // zvolené opatření „ať se to neopakuje“
   ev?: string; // událost z posta.tsx, ke které mail patří (rozhodnutí se dělá přímo v mailu)
   who?: PWho; // stálý kontakt (účetní, personalistka, město…)
+  conv?: string; // vlastní konverzace s kontaktem (mail, který začal hráč)
   addr?: string; // adresa odesílatele, když se liší od běžné
   atts?: string[]; // přílohy
   sys?: boolean; // true = důležitý systémový mail mimo denní limit, false = běžný automatický mail, který se do limitu počítá
@@ -8882,9 +8883,8 @@ const MAIL_CSS = `
 }
 `;
 
-function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees, planOf, onSendHelp, dateOf, onSent, onTrain, issueUi, posta, onEvReply }: {
+function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees, planOf, onSendHelp, dateOf, onSent, onTrain, issueUi, posta }: {
   posta?: PostaUi;
-  onEvReply?: (m: Mail, text: string) => void;
   onTrain: (mailId: string, empId: string, ok: boolean) => void;
   issueUi: MailIssueUi;
   onSent: (store: string, toName: string, subject: string, body: string) => void;
@@ -8969,14 +8969,6 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
 
   const sendReply = (x: Mail) => {
     if (!reply.trim()) return setNotice("Napiš nejdřív text odpovědi.");
-    if (x.ev && x.who && onEvReply) {
-      const text = reply.trim();
-      setMails((list) => [{ ...newMail(crypto.randomUUID(), x.store, `Re: ${x.subject.replace(/^Re: /, "")}`, "Zpráva", stamp, "Normální", "Nový", text, true), from: MY_MAIL, sent: true, needsAction: false, who: x.who, ev: x.ev, addr: x.addr, history: [`${stamp} · Odesláno`] },
-        ...list.map((m) => (m.id === x.id ? { ...m, history: [...m.history, `${stamp} · Odpověď odeslána`] } : m))]);
-      onEvReply(x, text);
-      setReply("");
-      return setNotice(`Odpověď odeslána: ${P_CONTACT[x.who].name}.`);
-    }
     sendMail(x.store, `Re: ${x.subject.replace(/^Re: /, "")}`, reply.trim(), x.from);
     update(x.id, { status: x.status === "Nový" ? "V řešení" : x.status }, "Odpověď odeslána");
     setReply("");
@@ -8992,6 +8984,14 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
   const compose = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!subject.trim() || !body.trim()) return setNotice("Vyplň předmět i obsah zprávy.");
+    const w = posta && to.startsWith("k:") ? (to.slice(2) as PWho) : null;
+    if (w && posta) {
+      const conv = `k-${crypto.randomUUID()}`, c = P_CONTACT[w];
+      setMails((list) => [{ ...newMail(crypto.randomUUID(), c.name, subject.trim(), "Zpráva", stamp, "Normální", "Nový", body.trim(), true), from: MY_MAIL, sent: true, needsAction: false, who: w, conv, addr: c.addr, history: [`${stamp} · Odesláno`] }, ...list]);
+      posta.onTalk(conv, w, body.trim(), subject.trim());
+      setSubject(""); setBody(""); setComposing(false); setFolder("Odeslané");
+      return setNotice(`Zpráva odeslána: ${c.name}. Za chvíli odpoví.`);
+    }
     sendMail(to, subject.trim(), body.trim());
     setSubject("");
     setBody("");
@@ -9000,6 +9000,8 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
     setNotice(`Zpráva pro ${mgrFrom(to)} byla odeslána.`);
   };
 
+  // Odpověď v právě otevřeném mailu je rovnou přečtená.
+  useEffect(() => { if (selected && !selected.read && !selected.sent && selected.who) update(selected.id, { read: true }); }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const senderOf = (x: Mail) => (x.sent ? mgrFrom(x.store) : mailFrom(x).replace(/^Vedoucí – /, ""));
   const olIcon: Record<Folder, string> = { "Doručené": "✉", "Nepřečtené": "●", "Odeslané": "➤", "Archivované": "▣", "Vyžadují řešení": "⚑", "Mzdy": "₭", "Personalistika": "♙", "Provoz": "⚙", "Externí komunikace": "⇄" };
@@ -9020,7 +9022,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
       <div className="ol-ribbon">
         <button className="ol-new" onClick={() => { setComposing(true); setSelectedId(null); }}>✎ Nová pošta</button>
         <span className="ol-sep" />
-        <button className="ol-cmd" disabled={!selected || selected.sent} onClick={() => { replyRef.current?.focus(); replyRef.current?.scrollIntoView({ block: "center", behavior: "smooth" }); }}>↩ Odpovědět</button>
+        <button className="ol-cmd" disabled={!selected || selected.sent} onClick={() => { const el = replyRef.current ?? document.querySelector<HTMLTextAreaElement>(".ta textarea"); el?.focus(); el?.scrollIntoView({ block: "center", behavior: "smooth" }); }}>↩ Odpovědět</button>
         <button className="ol-cmd" disabled={!selected} onClick={() => selected && forward(selected)}>↪ Přeposlat vedení</button>
         <button className="ol-cmd" disabled={!selected} onClick={() => selected && update(selected.id, { archived: !selected.archived }, selected.archived ? "Vráceno z archivu" : "Archivováno")}>▣ {selected?.archived ? "Vrátit z archivu" : "Archivovat"}</button>
         <button className="ol-cmd" disabled={!selected || selected.sent || !selected.read} onClick={() => { if (selected) { update(selected.id, { read: false }); setSelectedId(null); } }}>● Označit jako nepřečtené</button>
@@ -9093,7 +9095,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
           {composing ? (
             <form onSubmit={compose}>
               <div className="ol-ch"><button className="ol-new" type="submit">➤ Odeslat</button><button className="ol-cmd" type="button" onClick={() => setComposing(false)}>🗑 Zahodit</button></div>
-              <div className="ol-row"><span>Komu</span><select value={to} onChange={(e) => setTo(e.target.value)}>{STORES.map((s) => <option key={s} value={s}>{mgrName(s) ? `${s} – ${mgrName(s)}, ${mgrRole(s)}` : s}</option>)}</select></div>
+              <div className="ol-row"><span>Komu</span><select value={to} onChange={(e) => setTo(e.target.value)}>{posta && (["hana", "pers", "mesto", "dodavatel", "skola", "technik"] as PWho[]).map((k) => <option key={k} value={`k:${k}`}>{P_CONTACT[k].name} – {P_CONTACT[k].role}</option>)}{STORES.map((s) => <option key={s} value={s}>{mgrName(s) ? `${s} – ${mgrName(s)}, ${mgrRole(s)}` : s}</option>)}</select></div>
               <div className="ol-row"><span>Předmět</span><input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} placeholder="Přidat předmět" required /></div>
               <textarea className="ol-compose" value={body} onChange={(e) => setBody(e.target.value)} rows={14} placeholder="Napište zprávu…" required />
             </form>
@@ -9132,9 +9134,10 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                 <HelpPicker key={selected.id} mail={selected} employees={helpEmployees} planOf={planOf} onSend={onSendHelp} dateOf={dateOf} />
               )}
 
+              {selected.sent && selected.conv && selected.who && posta && <TalkBox key={selected.conv} conv={selected.conv} who={selected.who} ui={posta} extra={selected.subject} />}
               {!selected.sent && (
                 <>
-                  {!selected.ev && <div className="ol-track">
+                  {!selected.who && <div className="ol-track">
                     <div className="ol-th">Sledování úkolu</div>
                     <div className="ol-grid">
                       <label>Kategorie
@@ -9161,14 +9164,14 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                     </label>
                   </div>}
 
-                  <div className="ol-reply">
+                  {selected.who && posta ? <TalkBox key={selected.ev ?? selected.conv ?? selected.id} conv={selected.ev ?? selected.conv ?? selected.id} who={selected.who} ui={posta} extra={selected.subject.replace(/^Re: /, "")} /> : <div className="ol-reply">
                     <div className="ol-rh">↩ Odpovědět – {mailFrom(selected)}</div>
                     <textarea ref={replyRef} value={reply} onChange={(e) => setReply(e.target.value)} rows={4} placeholder="Napište odpověď…" />
                     <div className="ol-ra">
                       <button className="ol-new" onClick={() => sendReply(selected)}>➤ Odeslat</button>
                       <button className="ol-cmd" onClick={() => setReply("")}>Zahodit</button>
                     </div>
-                  </div>
+                  </div>}
                 </>
               )}
 
@@ -33775,6 +33778,7 @@ function Game() {
     } else if (x.t === "prolong") { const next = yearEndDay(x.from + 1); if (next != null) { patchEmp(x.empId, (e) => histEmp({ ...e, contractUntil: next, renewal: undefined }, `Změna: dohoda prodloužena do ${fullDate(next)}`)); addEvent("✓", "green", `Dohoda prodloužena: ${nameOf(x.empId)}`, `do ${fullDate(next)}`); } }
     else if (x.t === "noProlong") patchEmp(x.empId, (e) => histEmp({ ...e, renewal: x.own ? { forEnd: x.forEnd, answer: "ne" as const, reason: x.own, askedDay: day } : { ...(renewalOf(e) ?? { forEnd: x.forEnd }), decision: "Neprodlužuji" as const, decidedDay: day } }, x.own ? `Nechce pokračovat: ${x.own}` : `Dohoda se neprodlouží, skončí ${fullDate(x.forEnd)}`));
     else if (x.t === "answer") patchEmp(x.empId, (e) => { const end = contractEndOf(e); return end == null || renewalOf(e)?.answer ? e : { ...e, renewal: { ...renewalAnswer(e, end), askedDay: day } }; });
+    else if (x.t === "askRenew") sendChat(x.empId, `Ahoj, dohoda ti končí ${dateOf(x.end)} Chceš u nás na brigádě pokračovat a dohodu prodloužit?`);
     else if (x.t === "probFire") fireEmployee(x.empId, "zkusebka");
     else if (x.t === "leave") setLeaves((l) => [...l, { id: crypto.randomUUID(), employeeId: x.empId, from: x.from, to: x.to, reason: "Domluveno přes personalistku", state: "Schváleno" as const }]);
     else if (x.t === "carry") patchEmp(x.empId, (e) => histEmp({ ...e, carry: { ...e.carry, [String(x.year)]: x.days } }, `Z loňska převedeno ${dnyText(x.days)} dovolené`));
@@ -33804,6 +33808,7 @@ function Game() {
   };
   const postaApply = (r: PRes) => {
     setPosta(r.st);
+    r.bump.filter((id, i, l) => l.indexOf(id) === i).forEach((id) => { const e = r.st.evs.find((x) => x.id === id), t = e?.log.slice(-1)[0]?.text; if (e && t) sayTalk(id, { text: t }); }); // novinka přijde i do konverzace
     r.fx.forEach(postaFx);
     if (!r.mails.length && !r.bump.length) return;
     const made: Mail[] = r.mails.map((q) => {
@@ -33846,13 +33851,42 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [posta.evs, mails, mailsReady, postaReady]);
   const postaDo = (evId: string, a: string, key?: string, arg?: string) => { if (!postaOn) return setNotice("Pošta je vypnutá (Nastavení → Automatické e-maily)."); if (!postaLoaded) return; postaApply(postaAct(posta, postaCtx(), evId, a, key, arg)); setPostaPoke((n) => n + 1); };
-  const postaUi: PostaUi | undefined = activePage === "Komunikace" ? { st: posta, ctx: postaCtx(), onAct: postaDo } : undefined;
-  const postaReply = (m: Mail, text: string) => {
-    if (!m.ev || !m.who) return;
-    const r = readReply(posta, postaCtx(), m.ev, text), w = P_CONTACT[m.who];
-    if (r.a) postaDo(m.ev, r.a);
-    setPendingReplies((l) => [...l, { id: crypto.randomUUID(), dueMs: Date.now() + devOffset() + (60 + Math.random() * 90) * 1000, store: w.name, fromName: `${w.name} – ${w.role}`, subject: `Re: ${m.subject.replace(/^Re: /, "")}`, body: r.answer, ev: m.ev, who: m.who, addr: m.addr }]);
+  // Konverzace: napíšeš ty, za chvíli odpoví oni. Co odpovědět, se bere z dat hry, AI to jen řekne přirozeněji.
+  const sayTalk = (conv: string, m: { me?: boolean; text: string }) => setPosta((q) => { const z = fixPosta(q); return { ...z, talks: { ...z.talks, [conv]: [...(z.talks[conv] ?? []), { id: crypto.randomUUID(), ms: Date.now() + devOffset(), ...m }].slice(-60) } }; });
+  const postaTalk = (conv: string, who: PWho, text: string, subject: string) => {
+    if (!postaOn || !postaLoaded) return setNotice("Pošta teď není zapnutá (Nastavení → Automatické e-maily).");
+    const c = postaCtx(), t = talkTo(posta, c, conv, who, text), hist = (posta.talks[conv] ?? []).slice(-8);
+    if (t.acts.length) {
+      const all: PRes = { st: posta, mails: [], fx: [], bump: [] };
+      t.acts.forEach((q) => { const r = postaAct(all.st, c, conv, q.a, q.key); all.st = r.st; all.fx.push(...r.fx); });
+      postaApply(all);
+      setPostaPoke((n) => n + 1);
+    }
+    if (t.promise != null) setPosta((q) => ({ ...fixPosta(q), evs: q.evs.map((e) => (e.id === conv ? { ...e, x: { ...e.x, promise: t.promise } } : e)) }));
+    sayTalk(conv, { me: true, text });
+    const id = crypto.randomUUID();
+    setPosta((q) => { const z = fixPosta(q); return { ...z, wait: [...z.wait, { id, conv, who, subject, text: t.answer, dueMs: Date.now() + devOffset() + 9000 + Math.random() * 7000 }] }; });
+    askAI(talkPrompt(posta, who, t), [...hist.map((m) => ({ role: m.me ? "user" as const : "assistant" as const, content: m.text })), { role: "user" as const, content: text }])
+      .then((a) => { if (a) setPosta((q) => ({ ...fixPosta(q), wait: fixPosta(q).wait.map((x) => (x.id === id ? { ...x, text: a } : x)) })); });
   };
+  useEffect(() => {
+    if (CO_MODE || !postaReady || !mailsReady || nowMs == null) return;
+    const due = posta.wait.filter((x) => x.dueMs <= nowMs);
+    if (!due.length) return;
+    setPosta((q) => { const z = fixPosta(q); return { ...z, wait: z.wait.filter((x) => !due.some((y) => y.id === x.id)) }; });
+    due.forEach((x) => {
+      const w = P_CONTACT[x.who];
+      sayTalk(x.conv, { text: x.text });
+      setMails((l) => {
+        const i = l.findIndex((m) => !m.sent && (m.ev === x.conv || m.conv === x.conv));
+        if (i >= 0) return l.map((m, k) => (k === i ? { ...m, read: false } : m));
+        return [{ ...newMail(crypto.randomUUID(), w.name, `Re: ${x.subject}`, w.box, stamp, "Normální", "Nový", x.text), from: `${w.name} – ${w.role}`, who: x.who, conv: x.conv, addr: w.addr, needsAction: false, group: w.box === "Mzdy" ? "Docházka" : w.box === "Personalistika" ? "Lidé" : "Prodejna" }, ...l];
+      });
+      addEvent("✉", "gold", `Odpověď: ${w.name}`, x.text.slice(0, 120));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nowMs, posta.wait, postaReady, mailsReady]);
+  const postaUi: PostaUi | undefined = activePage === "Komunikace" ? { st: posta, ctx: postaCtx(), onAct: postaDo, onTalk: postaTalk } : undefined;
 
   /* --- Akční osy --- */
   // Stažené zboží: čerstvé do odpisu, trvanlivé zpátky centrále.
@@ -35210,7 +35244,7 @@ function Game() {
                   onAddTx={addManualTx} onUpdate={updateEmployee} writeoffs={writeoffs} dateOf={dateOf} />
                 </>
               ) : activePage === "Komunikace" ? (
-                <MailPage posta={postaUi} onEvReply={postaReply} onTrain={trainPlace} mails={mails} setMails={setMails} employees={employees} stamp={stamp} setNotice={setNotice}
+                <MailPage posta={postaUi} onTrain={trainPlace} mails={mails} setMails={setMails} employees={employees} stamp={stamp} setNotice={setNotice}
                   helpEmployees={helpEmployees} planOf={planOfDay} onSendHelp={sendHelp} dateOf={dateOf} onSent={scheduleReply}
                   issueUi={{ products, tasks: stockTasks, day, abs: absHour, onAct: mailIssueAct, onAll: (id) => mailIssuesAll(id), onPrevent: mailPrevent }} />
               ) : (
