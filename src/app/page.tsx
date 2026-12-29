@@ -30,6 +30,8 @@ import { TeamPage, EMPTY_TEAM, isTeam, isInternId, teamBadge, teamLog, makeFairA
 import type { TeamState, TeamUi, TeamCal, PartyMan, Intern } from "./lide";
 import type { OsaAxis, OsaLevels, OsaOut, OsaTag, OsyCal, OsyState } from "./zbozi";
 import { coReadMany, coAppendAction } from "./lucie/sync";
+import { PostaCard, POSTA_CSS, P_CONTACT, P_NAMES, EMPTY_POSTA, isPosta, fixPosta, syncPosta, cityF, cityOn, techF, tick as postaTick, act as postaAct, readReply, postaBlock, downloadAtt } from "./posta";
+import type { PostaState, PostaUi, PCtx, PFx, PRes, PWho, PBox } from "./posta";
 import { DenPanel, SafePage, denOf, denWork, denOpen, makeMorning, makeEvening, safeAdd, safeBalance, safeStore, drawerId, DEN_INFO, CASH_SHARE, SAFE_FLOAT, SAFE_TILLS, SAFE_KEEP, ORDER_BAD } from "./provoz";
 import type { DenState, DenKey, DenTask, DenWorker, DenSnap, LeadAct, Closing, ClosingItem, DrawerWait, SafeMove } from "./provoz";
 import { RizeniPage, ManagerOverview, KpiPanel, ProfileHead, ProfileShifts, ProfileNotes, EMPTY_RZ, isRz, rzTick, rzSyncFaults, rzBadge } from "./rizeni";
@@ -92,7 +94,10 @@ type Employee = {
   external?: boolean; // externista (není náš zaměstnanec) – např. oblastní manažer Tomáš Buřič
   trainer?: boolean; // schválená role trenéra (vedení je trenérem vždy)
   onboarding?: Onboarding; // týdenní zaučení nového HPP zaměstnance
-  bonuses?: { day: number; amount: number; note: string; traineeId?: string }[]; // bonusy do výplaty
+  bonuses?: { day: number; amount: number; note: string; traineeId?: string; st?: "ok" | "ne" | "prověřit"; agr?: boolean }[]; // bonusy do výplaty (st = rozhodnutí před výplatou, agr = podepsaná dohoda o srážce)
+  unpaidSick?: number[]; // dny nemoci bez náhrady mzdy (chybí doklad)
+  unfitFrom?: number; // od kterého dne nesmí do směn (chybí lékařská prohlídka nebo zdravotní průkaz)
+  carry?: Record<string, number>; // dovolená převedená z minulého roku (rok → dny)
   guestDays?: number[]; // dny, kdy u nás pomáhá
   role?: Role; // vedoucí směny / zástupce
   area?: string; // za co odpovídá
@@ -1993,6 +1998,7 @@ function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number
   return employees.map((e) => {
     if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return { ...e, status: "Volno" as Status }; // ještě nenastoupil(a)
     { const last = lastWorkDayOf(e); if (last != null && d > last) return { ...e, status: "Volno" as Status }; } // už tu nepracuje (konec dohody, výpověď)
+    if (e.unfitFrom != null && d >= e.unfitFrom) return { ...e, status: "Volno" as Status }; // chybí prohlídka nebo zdravotní průkaz
     if (loans.some((l) => l.employeeId === e.id && l.day === d)) return { ...e, status: "Výpomoc" as Status };
     { const lv = leaves.find((l) => l.employeeId === e.id && l.state === "Schváleno" && !isPartLC(l) && d >= l.from && d <= l.to); if (lv) return { ...e, status: (lv.school ? "Školení" : "Dovolená") as Status }; }
     if (e.status === "Nemoc" && (e.sickUntil == null || e.sickUntil >= d)) return e;
@@ -8467,6 +8473,11 @@ type Mail = {
   train?: MailTrain[]; // návrhy zástupkyně, kam dát nováčky
   solver?: { name: string; text: string }; // komu jsi to předal a co odpověděl(a)
   prevent?: string; // zvolené opatření „ať se to neopakuje“
+  ev?: string; // událost z posta.tsx, ke které mail patří (rozhodnutí se dělá přímo v mailu)
+  who?: PWho; // stálý kontakt (účetní, personalistka, město…)
+  addr?: string; // adresa odesílatele, když se liší od běžné
+  atts?: string[]; // přílohy
+  sys?: boolean; // true = důležitý systémový mail mimo denní limit, false = běžný automatický mail, který se do limitu počítá
   group?: string; // ruční kategorie (Docházka / Prodejna / Lidé / Žádosti); když chybí, určí se automaticky
 };
 type HelpRequest = { count: number; day: number; shift: string; store: string; sent?: string[] };
@@ -8475,7 +8486,7 @@ const isLoans = (x: unknown) => Array.isArray(x) && x.every((l) => l && typeof l
 
 const MAIL_STATUSES: MailStatus[] = ["Nový", "V řešení", "Čeká na odpověď", "Vyřešený"];
 const PRIORITIES: Priority[] = ["Nízká", "Normální", "Vysoká", "Urgentní"];
-const FOLDERS = ["Doručené", "Nepřečtené", "Odeslané", "Archivované", "Vyžadují řešení"] as const;
+const FOLDERS = ["Doručené", "Nepřečtené", "Vyžadují řešení", "Mzdy", "Personalistika", "Provoz", "Externí komunikace", "Odeslané", "Archivované"] as const;
 type Folder = (typeof FOLDERS)[number];
 // Naše prodejna: České Budějovice – u Kohinooru. Okolní prodejny seřazené podle vzdálenosti (přibližně).
 const MY_STORE = STORE.name;
@@ -8576,7 +8587,7 @@ const isMail = (x: unknown): x is Mail => {
 };
 
 /* ---------- Automatické odpovědi na odeslané e-maily ---------- */
-type PendingReply = { id: string; dueMs: number; store: string; fromName: string; subject: string; body: string };
+type PendingReply = { id: string; dueMs: number; store: string; fromName: string; subject: string; body: string; ev?: string; who?: PWho; addr?: string };
 const isPendingReplies = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && typeof r.dueMs === "number");
 
 // Odpověď podle toho, komu a o čem píšeš (podle klíčových slov ve zprávě).
@@ -8728,6 +8739,15 @@ const mailGroupOf = (x: Mail): MailGroup => {
   if (x.category === "Personální požadavek" || /zaucen|nabor|uchazec|vypoved|skoleni|hodnoceni|pohovor|disciplin|napomenuti|pochval|zamestnan|brigad|smlouv|dohod|trener|kariera/.test(t)) return "Lidé";
   return "Prodejna";
 };
+// Složka mailu: stálé kontakty mají svoji, ostatní se zařadí podle obsahu.
+const mailBoxOf = (x: Mail): PBox => {
+  if (x.who) return P_CONTACT[x.who].box;
+  const t = normCz(x.subject);
+  if (/mzd|vyplat|limit dp/.test(t)) return "Mzdy";
+  if (x.store === "Zákazník" || x.store === "Dodavatel") return "Externí komunikace";
+  const g = mailGroupOf(x);
+  return g === "Lidé" || g === "Zaučení" || x.category === "Personální požadavek" ? "Personalistika" : "Provoz";
+};
 /* Vzhled stránky E-maily – třípanelová pošta v duchu Outlooku (světlá; tmavý režim řeší přepínač ☾ v záhlaví). */
 const OL_COLORS = ["#0050aa", "#8764b8", "#038387", "#c239b3", "#ca5010", "#498205", "#986f0b", "#4f6bed", "#b146c2", "#da3b01"];
 const olColor = (s: string) => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return OL_COLORS[h % OL_COLORS.length]; };
@@ -8864,7 +8884,9 @@ const MAIL_CSS = `
 }
 `;
 
-function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees, planOf, onSendHelp, dateOf, onSent, onTrain, issueUi }: {
+function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees, planOf, onSendHelp, dateOf, onSent, onTrain, issueUi, posta, onEvReply }: {
+  posta?: PostaUi;
+  onEvReply?: (m: Mail, text: string) => void;
   onTrain: (mailId: string, empId: string, ok: boolean) => void;
   issueUi: MailIssueUi;
   onSent: (store: string, toName: string, subject: string, body: string) => void;
@@ -8895,6 +8917,10 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
     "Odeslané": (x) => x.sent,
     "Archivované": (x) => x.archived && !x.sent && !x.help,
     "Vyžadují řešení": (x) => inbox(x) && x.needsAction && x.status !== "Vyřešený",
+    "Mzdy": (x) => inbox(x) && mailBoxOf(x) === "Mzdy",
+    "Personalistika": (x) => inbox(x) && mailBoxOf(x) === "Personalistika",
+    "Provoz": (x) => inbox(x) && mailBoxOf(x) === "Provoz",
+    "Externí komunikace": (x) => inbox(x) && mailBoxOf(x) === "Externí komunikace",
   };
 
   const q = query.trim().toLowerCase();
@@ -8945,6 +8971,14 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
 
   const sendReply = (x: Mail) => {
     if (!reply.trim()) return setNotice("Napiš nejdřív text odpovědi.");
+    if (x.ev && x.who && onEvReply) {
+      const text = reply.trim();
+      setMails((list) => [{ ...newMail(crypto.randomUUID(), x.store, `Re: ${x.subject.replace(/^Re: /, "")}`, "Zpráva", stamp, "Normální", "Nový", text, true), from: MY_MAIL, sent: true, needsAction: false, who: x.who, ev: x.ev, addr: x.addr, history: [`${stamp} · Odesláno`] },
+        ...list.map((m) => (m.id === x.id ? { ...m, history: [...m.history, `${stamp} · Odpověď odeslána`] } : m))]);
+      onEvReply(x, text);
+      setReply("");
+      return setNotice(`Odpověď odeslána: ${P_CONTACT[x.who].name}.`);
+    }
     sendMail(x.store, `Re: ${x.subject.replace(/^Re: /, "")}`, reply.trim(), x.from);
     update(x.id, { status: x.status === "Nový" ? "V řešení" : x.status }, "Odpověď odeslána");
     setReply("");
@@ -8970,8 +9004,8 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
 
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const senderOf = (x: Mail) => (x.sent ? mgrFrom(x.store) : mailFrom(x).replace(/^Vedoucí – /, ""));
-  const olIcon: Record<Folder, string> = { "Doručené": "✉", "Nepřečtené": "●", "Odeslané": "➤", "Archivované": "▣", "Vyžadují řešení": "⚑" };
-  const olName: Record<Folder, string> = { "Doručené": "Doručená pošta", "Nepřečtené": "Nepřečtené", "Odeslané": "Odeslaná pošta", "Archivované": "Archiv", "Vyžadují řešení": "Vyžadují řešení" };
+  const olIcon: Record<Folder, string> = { "Doručené": "✉", "Nepřečtené": "●", "Odeslané": "➤", "Archivované": "▣", "Vyžadují řešení": "⚑", "Mzdy": "₭", "Personalistika": "♙", "Provoz": "⚙", "Externí komunikace": "⇄" };
+  const olName: Record<Folder, string> = { "Doručené": "Doručená pošta", "Nepřečtené": "Nepřečtené", "Odeslané": "Odeslaná pošta", "Archivované": "Archiv", "Vyžadují řešení": "Vyžadují řešení", "Mzdy": "Mzdy", "Personalistika": "Personalistika", "Provoz": "Provoz", "Externí komunikace": "Externí komunikace" };
   const tag = (lbl: string, text?: string) => { const [bg, fg] = CHIP[lbl] ?? CHIP["Nový"]; return <span className="ol-tag" style={{ background: bg, color: fg }}>{text ?? lbl}</span>; };
   const unreadCount = mails.filter(inFolder["Nepřečtené"]).length;
   const gTag = (g: MailGroup) => <span className="ol-tag ol-gtag" style={{ borderColor: GROUP_COLOR[g], color: GROUP_COLOR[g] }}><i style={{ background: GROUP_COLOR[g] }} />{g}</span>;
@@ -8979,7 +9013,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
 
   return (
     <div className="ol">
-      <style>{MAIL_CSS}</style>
+      <style>{MAIL_CSS}{POSTA_CSS}</style>
       <div className="ol-top">
         <div className="ol-logo"><i>✉</i>Pošta</div>
         <input className="ol-search" placeholder="Hledat v poště" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -9081,12 +9115,14 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                 <span className="ol-av big" style={{ background: olColor(senderOf(selected)) }}>{olInitials(senderOf(selected))}</span>
                 <div className="ol-who">
                   <b>{selected.sent ? MY_MAIL : mailFrom(selected)}</b>
-                  <small>{selected.sent ? `Komu: ${mgrFrom(selected.store)} <${olAddr(mgrFrom(selected.store))}>` : `<${olAddr(mailFrom(selected))}>`}</small>
+                  <small>{selected.sent ? `Komu: ${mgrFrom(selected.store)} <${selected.addr ?? olAddr(mgrFrom(selected.store))}>` : `<${selected.addr ?? olAddr(mailFrom(selected))}>`}</small>
                   <small>{selected.sent ? "Odesláno" : `Komu: ${MY_MAIL}`}</small>
                 </div>
                 <span className="ol-when">{selected.time}</span>
               </div>
               <div className="ol-text">{selected.body}</div>
+              {selected.ev && posta && !!selected.atts?.length && <div>{selected.atts.map((a) => <button key={a} className="ol-att" onClick={() => downloadAtt(posta, selected.ev!, a)}>📎 {a}</button>)}</div>}
+              {selected.ev && posta && !selected.sent && <PostaCard key={selected.ev} evId={selected.ev} ui={posta} />}
               {!!selected.issues?.length && <MailIssues mail={selected} ui={issueUi} />}
               {!!selected.train?.length && <div style={{ display: "grid", gap: 8, margin: "12px 0" }}>{selected.train.map((x) => (
                 <div key={x.empId} style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", border: "1px solid #d1d1d1", borderRadius: 6, padding: "8px 12px", fontSize: 13 }}>
@@ -9100,7 +9136,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
 
               {!selected.sent && (
                 <>
-                  <div className="ol-track">
+                  {!selected.ev && <div className="ol-track">
                     <div className="ol-th">Sledování úkolu</div>
                     <div className="ol-grid">
                       <label>Kategorie
@@ -9125,7 +9161,7 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                     <label className="ol-note">Poznámka o provedené kontrole
                       <textarea value={selected.note} onChange={(e) => update(selected.id, { note: e.target.value })} rows={2} placeholder="Co jsi zkontroloval a jaký byl výsledek…" />
                     </label>
-                  </div>
+                  </div>}
 
                   <div className="ol-reply">
                     <div className="ol-rh">↩ Odpovědět – {mailFrom(selected)}</div>
@@ -9138,6 +9174,10 @@ function MailPage({ mails, setMails, employees, stamp, setNotice, helpEmployees,
                 </>
               )}
 
+              {selected.who && mails.some((m) => m.who === selected.who && m.id !== selected.id) && <details className="ol-hist" style={{ marginBottom: 8 }}>
+                <summary>Komunikace s: {P_CONTACT[selected.who].name} ({mails.filter((m) => m.who === selected.who && m.id !== selected.id).length})</summary>
+                {mails.filter((m) => m.who === selected.who && m.id !== selected.id).slice(0, 30).map((m) => <div key={m.id}><button className="ol-cmd" style={{ padding: "3px 0", textAlign: "left" }} onClick={() => open(m)}>{m.sent ? "➤" : "✉"} {m.time} · {m.subject}{m.status === "Vyřešený" ? " ✓" : ""}</button></div>)}
+              </details>}
               <details className="ol-hist">
                 <summary>Historie zprávy ({selected.history.length})</summary>
                 {selected.history.map((h, i) => <div key={i}>{h}</div>)}
@@ -9452,7 +9492,7 @@ const paydayOf = (d: number): { f: number; label: string } | null => {
 };
 const extDemand = (d: number, c?: Category) => {
   const w = weatherOf(d);
-  return (w?.f ?? 1) * ((c && w?.cats?.[c]) || 1) * (paydayOf(d)?.f ?? 1);
+  return (w?.f ?? 1) * ((c && w?.cats?.[c]) || 1) * (paydayOf(d)?.f ?? 1) * cityF(d); // cityF = uzavírky a akce ve městě
 };
 const pctText = (f: number) => (f === 1 ? "běžný provoz" : `${f > 1 ? "+" : "−"}${Math.abs(Math.round((f - 1) * 100))} % zákazníků`);
 // Nejbližší sezóny a svátky: po sobě jdoucí dny stejné sezóny se spojí do jednoho období.
@@ -12460,6 +12500,8 @@ const DPC_LEVY_LIMIT = 4500; // DPČ: od tohoto měsíčního výdělku se odvá
 const HPP_MONTH_HOURS = 174; // průměrný měsíční fond pro hodinovou sazbu HPP
 const SHIFT_NORM = 8; // co je nad 8 hodin za den, je přesčas
 const OVERTIME_BONUS = 0.25; // příplatek za přesčas
+const WEEKEND_BONUS = 0.1; // příplatek za sobotu a neděli (platí od 1. 1. 2027, starší měsíce se nepřepočítávají)
+const premiumFrom = () => (GAME_START_MS == null ? Infinity : dayOfDate(new Date(2027, 0, 1, 12)));
 const SICK_RATE = 0.6; // náhrada mzdy při nemoci (zjednodušeně 60 %)
 const DEFAULT_RATE = 160; // výchozí hodinovka DPP / DPČ
 const PURCHASE_RATIO = 0.75; // nákupní cena zboží = 75 % prodejní (platí se centrále podle prodeje)
@@ -12477,7 +12519,7 @@ type DayAcc = { day: number; revenue: number; customers: number; purchases: numb
 const PAUSE_KEY = "__pauza";
 const OFFLINE_SIM_DAYS = 7; // kolik dní nepřítomnosti se dohraje naplno
 type DayRecord = { day: number; revenue: number; customers: number; income: number; costs: number; wages: number; purchases: number; extra: number; writeOffs: number; hours: number; staffFactor: number };
-type PayRow = { id: string; name: string; contract: Contract; hours: number; overtime: number; sickDays: number; vacationDays: number; workDays: number; gross: number; levy: number; total: number; bonus?: number };
+type PayRow = { id: string; name: string; contract: Contract; hours: number; overtime: number; sickDays: number; vacationDays: number; workDays: number; gross: number; levy: number; total: number; bonus?: number; unpaid?: number; otPay?: number; weekend?: number }; // unpaid = dny nemoci bez náhrady, otPay / weekend = příplatky v Kč
 type Payroll = { month: number; rows: PayRow[]; total: number; paidDay: number };
 
 const emptyAcc = (day: number): DayAcc => ({ day, revenue: 0, customers: 0, purchases: 0, extra: 0, income: 0, writeOffs: 0, factorSum: 0, factorHours: 0 });
@@ -12509,7 +12551,7 @@ const isTx = (x: unknown) => Array.isArray(x) && x.every((t) => t && typeof t.id
 function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRow {
   const first = firstDayOf(month);
   const last = Math.min(lastDayOf(month), upToDay);
-  let hours = 0, overtime = 0, sick = 0, vacation = 0, employed = 0, workDays = 0;
+  let hours = 0, overtime = 0, sick = 0, vacation = 0, employed = 0, workDays = 0, unpaid = 0, weekendH = 0;
   const vac = vacCap(e);
   for (let d = first; d <= last; d++) {
     if (!employedOn(e, d)) continue;
@@ -12520,7 +12562,8 @@ function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRo
     hours += a.h;
     overtime += Math.max(0, a.h - SHIFT_NORM);
     if (a.h - (a.n ?? 0) > 0) workDays++; // noční přes půlnoc je jedna směna, ne dvě
-    if (a.s === "Nemoc") sick++;
+    if (a.s === "Nemoc") { sick++; if (e.unpaidSick?.includes(d)) unpaid++; }
+    if (d >= premiumFrom() && weekdayIndex(d) >= 5) weekendH += a.h;
     if (a.s === "Dovolená" && vac(d)) vacation++;
   }
   const rate = rateOf(e);
@@ -12528,21 +12571,23 @@ function payRow(e: Employee, month: number, att: AttMap, upToDay: number): PayRo
   if (e.contract === "HPP" && !e.guestOf) {
     // Fixní měsíční mzda (poměrně za dny v pracovním poměru), nemoc s náhradou, přesčasy navíc.
     const daily = e.salary / monthBase(month);
-    gross = daily * (employed - sick) + daily * SICK_RATE * sick + overtime * rate * (1 + OVERTIME_BONUS);
+    gross = daily * (employed - sick) + daily * SICK_RATE * (sick - unpaid) + overtime * rate * (1 + OVERTIME_BONUS);
   } else {
     // DPP a DPČ: jen odpracované hodiny + příplatek za přesčas.
     gross = hours * rate + overtime * rate * OVERTIME_BONUS;
   }
+  const weekend = weekendH * rate * WEEKEND_BONUS;
+  gross += weekend;
   if (e.traineeFrom) gross = 0; // nováčka na zaučení platí jeho domovská prodejna
   // Bonusy (např. trenér +1 500 Kč za nováčka) v daném měsíci.
-  const bonus = (e.bonuses ?? []).filter((b) => b.day >= first && b.day <= last).reduce((n, b) => n + b.amount, 0);
+  const bonus = (e.bonuses ?? []).filter((b) => b.day >= first && b.day <= last && b.st !== "ne" && b.st !== "prověřit").reduce((n, b) => n + b.amount, 0); // zamítnuté a neprověřené do výplaty nejdou
   gross += bonus;
   const levyApplies =
     e.contract === "HPP" || (e.contract === "DPČ" && gross >= DPC_LEVY_LIMIT) || (e.contract === "DPP" && gross >= DPP_LEVY_LIMIT);
   const levy = levyApplies ? gross * LEVY : 0;
   return {
     id: e.id, name: e.name, contract: e.contract, hours: Math.round(hours * 100) / 100, overtime: Math.round(overtime * 100) / 100, sickDays: sick, vacationDays: vacation, workDays,
-    gross: Math.round(gross), levy: Math.round(levy), total: Math.round(gross + levy), bonus,
+    gross: Math.round(gross), levy: Math.round(levy), total: Math.round(gross + levy), bonus, unpaid, otPay: Math.round(overtime * rate * (e.contract === "HPP" ? 1 + OVERTIME_BONUS : OVERTIME_BONUS)), weekend: Math.round(weekend),
   };
 }
 
@@ -13686,7 +13731,7 @@ const leaveBalance = (e: Employee, leaves: LeaveRequest[], r: LeaveRules, year: 
       if (state === "Čeká") pending++; else if (d < today) used++; else planned++;
     }
   }));
-  const ent = entitlementOf(e, r);
+  const ent = entitlementOf(e, r) + (e.carry?.[String(year)] ?? 0); // i dny převedené z loňska
   return { ent, used, planned, pending, left: ent - used - planned };
 };
 
@@ -14476,6 +14521,7 @@ type AutoContext = {
   factor: number;
   trainings: Training[];
   results: Results;
+  causal?: boolean; // jen maily, které mají skutečnou příčinu na prodejně
   onlyHelp?: boolean; // vytvořit jen žádost o výpomoc z jiné prodejny
 };
 
@@ -14503,7 +14549,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     .reduce((n, tr) => n + ctx.employees.filter((e) => !ctx.results[e.id]?.[tr.id]?.done).length, 0);
 
   // Každá šablona má váhu – čím vyšší, tím častěji přijde. Některé chodí jen za určitých okolností.
-  const templates: { w: number; make: () => Mail; help?: boolean }[] = [
+  const templates: { w: number; make: () => Mail; help?: boolean; real?: boolean }[] = [ // real = má skutečnou příčinu ve hře
     {
       w: 3,
       make: () => {
@@ -14562,7 +14608,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     },
   ];
   if (expired.length) {
-    templates.push({
+    templates.push({ real: true,
       w: 4,
       make: () => {
         const p = pick(expired);
@@ -14572,7 +14618,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     });
   }
   if (out.length) {
-    templates.push({
+    templates.push({ real: true,
       w: 2,
       make: () => {
         const p = pick(out);
@@ -14582,7 +14628,7 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
     });
   }
   if (ctx.factor > 0 && ctx.factor < 0.9) {
-    templates.push({
+    templates.push({ real: true,
       w: 4,
       make: () => mail("Centrála", RM, "Dlouhé fronty a málo lidí na prodejně", "Personální požadavek", "Urgentní",
         "Z kamerového systému vidím dlouhé fronty a neobsazené úseky. Okamžitě doplňte lidi na směnu a otevřete druhou pokladnu. Pošlete mi, jak jste to vyřešil(a).", 2),
@@ -14590,14 +14636,14 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
   }
   if (ctx.yesterday && resultOf(ctx.yesterday) < 0) {
     const r = ctx.yesterday;
-    templates.push({
+    templates.push({ real: true,
       w: 3,
       make: () => mail("Centrála", "Finanční oddělení", `Ztráta za den ${r.day}`, "Zpráva", "Vysoká",
         `Prodejna skončila za den ${r.day} ve ztrátě ${signed(resultOf(r))}. Tržby ${money(r.revenue)}, mzdy ${money(r.wages)}. Pošlete prosím vysvětlení a plán nápravy (obsazení směn, odpisy, dostupnost zboží).`, 8),
     });
   }
   if (mandatoryOpen > 0) {
-    templates.push({
+    templates.push({ real: true,
       w: 1,
       make: () => mail("Centrála", "HR oddělení", "Nedokončená povinná školení", "Personální požadavek", "Normální",
         `Na prodejně je stále ${mandatoryOpen}× nedokončené povinné školení. Zajistěte prosím, aby si je zaměstnanci během směn dodělali.`, 48),
@@ -14654,35 +14700,36 @@ function makeAutoMail(ctx: AutoContext): Mail | null {
       "V docházce za minulý týden chybí u několika lidí příchody/odchody. Doplňte je prosím do konce týdne, jinak nepůjde správně spočítat mzdy.", 30) },
   );
   if (freshLow.length >= 3) {
-    templates.push({ w: 3, make: () => mail("Centrála", RM, "Prázdné regály čerstvého zboží", "Kontrola vedení", "Urgentní",
+    templates.push({ real: true, w: 3, make: () => mail("Centrála", RM, "Prázdné regály čerstvého zboží", "Kontrola vedení", "Urgentní",
       `Na kamerách vidím prázdná místa v čerstvém zboží (např. ${freshLow.slice(0, 3).map((p) => p.name).join(", ")}). Tohle je to první, co zákazník vidí. Do hodiny prosím doplňte a napište mi, proč se to stalo.`, 2) });
   }
   if (bakeLow.length >= 2) {
-    templates.push({ w: 3, make: () => mail("Centrála", RM, "Pekárna není plná", "Kontrola vedení", "Vysoká",
+    templates.push({ real: true, w: 3, make: () => mail("Centrála", RM, "Pekárna není plná", "Kontrola vedení", "Vysoká",
       `Pekárna je poloprázdná (${bakeLow.slice(0, 3).map((p) => p.name).join(", ")}). Pečivo musí být čerstvé a regál plný po celý den. Kdo dnes peče a má na to zaměření?`, 3) });
   }
   if (expired.length >= 3) {
-    templates.push({ w: 3, make: () => mail("Centrála", RM, `Prošlé zboží v regálech (${expired.length} položek)`, "Kontrola vedení", "Urgentní",
+    templates.push({ real: true, w: 3, make: () => mail("Centrála", RM, `Prošlé zboží v regálech (${expired.length} položek)`, "Kontrola vedení", "Urgentní",
       `Na prodejně je ${expired.length} položek po datu spotřeby. To je riziko pokuty od inspekce. Okamžitě vyřaďte a zařaďte do každé směny kontrolu čerstvosti.`, 2) });
   }
   if (ctx.yesterday && ctx.yesterday.revenue > 0 && ctx.yesterday.writeOffs / ctx.yesterday.revenue > 0.02) {
     const r = ctx.yesterday;
-    templates.push({ w: 3, make: () => mail("Centrála", RM, `Vysoké odpisy za den ${r.day}`, "Zpráva", "Vysoká",
+    templates.push({ real: true, w: 3, make: () => mail("Centrála", RM, `Vysoké odpisy za den ${r.day}`, "Zpráva", "Vysoká",
       `Odpisy za den ${r.day} byly ${money(r.writeOffs)} (${((r.writeOffs / r.revenue) * 100).toFixed(1).replace(".", ",")} % tržeb). Cíl je pod 1,5 %. Pošlete mi rozpis důvodů (Zásoby → Odpisy → Tisk protokolu) a opatření.`, 12) });
   }
   if (ctx.yesterday && ctx.yesterday.staffFactor > 0 && ctx.yesterday.staffFactor < 0.85) {
     const r = ctx.yesterday;
-    templates.push({ w: 3, make: () => mail("Centrála", RM, `Včera chyběli lidé na směnách`, "Personální požadavek", "Vysoká",
+    templates.push({ real: true, w: 3, make: () => mail("Centrála", RM, `Včera chyběli lidé na směnách`, "Personální požadavek", "Vysoká",
       `Za den ${r.day} jste měli obsazení jen na ${Math.round(r.staffFactor * 100)} % a přišli jste o tržby. Jak to zajistíte do budoucna? Zvažte výpomoc z okolních prodejen nebo brigádníky.`, 12) });
   }
   if (ctx.onlyHelp) return templates.find((x) => x.help)?.make() ?? null;
-  const total = templates.reduce((n, x) => n + x.w, 0);
+  const list = ctx.causal ? templates.filter((x) => x.real && x.w > 0) : templates;
+  const total = list.reduce((n, x) => n + x.w, 0);
   let r = Math.random() * total;
-  for (const x of templates) {
+  for (const x of list) {
     r -= x.w;
     if (r <= 0) return x.make();
   }
-  return templates[0]?.make() ?? null;
+  return list[0]?.make() ?? null;
 }
 
 function LockSettings() {
@@ -14796,7 +14843,7 @@ function SettingsPage({ settings, setSettings, onReset, dark, setDark }: {
 type BorrowPick = { candidate: Candidate; position: Position };
 
 /* ---------- Nemocenská: ručně zadaná neschopenka s důvodem a lékařem ---------- */
-type SickRec = { id: string; empId: string; from: number; to: number; reason: string; doctor: string; day: number; endedDay?: number };
+type SickRec = { id: string; empId: string; from: number; to: number; reason: string; doctor: string; day: number; endedDay?: number; doc?: string }; // doc = číslo eNeschopenky
 const isSickRecs = (x: unknown) => Array.isArray(x) && x.every((r) => r && typeof r.id === "string" && typeof r.empId === "string" && typeof r.from === "number");
 const SICK_REASONS = ["Chřipka", "Viróza", "Angína", "Covid-19", "Úraz", "Bolest zad", "Operace", "Zánět průdušek", "Žaludeční potíže"];
 const SICK_DOCTORS = ["Praktický lékař", "Pohotovost (LSPP)", "Chirurgie", "Ortopedie", "ORL", "Interna", "Neurologie", "Gynekologie"];
@@ -18754,7 +18801,7 @@ type ReadyItem = { label: string; ok: boolean; note?: string }; // kontrola prod
 type Handover = { ready?: ReadyItem[]; id: string; day: number; at: string; from: string; to: string; toDay: number; author: string; auto: string[]; note?: string; ackBy?: string; ackAt?: string };
 
 /* ---------- Uzávěrka měsíce (podklady pro mzdy) ---------- */
-type MonthClose = { month: number; day: number; time: string; rows: PayRow[]; total: number; late?: boolean };
+type MonthClose = { month: number; day: number; time: string; rows: PayRow[]; total: number; late?: boolean; okDay?: number }; // okDay = kdy manažer schválil rekapitulaci mezd (bez toho výplaty neodejdou)
 const MONTH_CLOSE_FROM = 3; // uzavřít jde poslední 3 dny měsíce (a kdykoli později)
 
 /* ---------- Stav provozu (jeden uložený klíč) ---------- */
@@ -19162,7 +19209,7 @@ function OpsPage({ ops, day, hour, dateOf, rowsFor, openFixesIn, onNote, onAck, 
             <div className="panel-heading">
               <div>
                 <h2>Uzávěrka – {monthName(m)} <span style={{ fontWeight: 400, color: "#5b6676", fontSize: 14 }}>({dateOf(firstDayOf(m))} – {dateOf(lastDay)})</span></h2>
-                <p>Před výplatou musíš potvrdit docházku za celý měsíc: hodiny, přesčasy, nemoci, dovolené a bonusy. Nejde to, dokud jsou otevřené korektury docházky. Mzdy se vyplácí o půlnoci po posledním dni měsíce – neuzavřený měsíc HR řeší jako nedodané podklady.</p>
+                <p>Před výplatou musíš potvrdit docházku za celý měsíc: hodiny, přesčasy, nemoci, dovolené a bonusy. Nejde to, dokud jsou otevřené korektury docházky. Po uzavření ti mzdová účetní pošle rekapitulaci (E-maily → Mzdy) a výplaty odejdou o půlnoci po posledním dni měsíce, jen když ji schválíš.</p>
               </div>
               <select value={m} onChange={(ev) => setMonth(Number(ev.target.value))} aria-label="Měsíc" style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #d0d5dd", fontSize: 13 }}>
                 {months.map((x) => <option key={x} value={x}>{monthName(x)}{(ops.months ?? []).some((y) => y.month === x) ? " ✓" : ""}</option>)}
@@ -21882,21 +21929,24 @@ function Game() {
   const [notice, setNotice] = useState(START_NOTICE);
 
   // Finance: zůstatek, dnešní průběžné hodnoty, uzavřené dny, výplaty, transakce, náklady, docházka.
-  const [cash, setCash] = usePersisted<number>("sms-cash-v1", 184500, (x) => typeof x === "number");
+  const [cash, setCash, cashReady] = usePersisted<number>("sms-cash-v1", 184500, (x) => typeof x === "number");
   const [today, setToday] = usePersisted<DayAcc>("sms-today-v1", () => emptyAcc(1), (x) => isRecord(x) && typeof (x as DayAcc).revenue === "number");
   const [days, setDays] = usePersisted<DayRecord[]>("sms-days-v1", [], Array.isArray);
   DAY_HIST = days; // přehled odpisů počítá podíl z tržeb
-  const [payrolls, setPayrolls] = usePersisted<Payroll[]>("sms-payrolls-v1", [], Array.isArray);
-  const [txs, setTxs] = usePersisted<Tx[]>("sms-transactions-v1", [], isTx);
+  const [payrolls, setPayrolls, payrollsReady] = usePersisted<Payroll[]>("sms-payrolls-v1", [], Array.isArray);
+  const [txs, setTxs, txsReady] = usePersisted<Tx[]>("sms-transactions-v1", [], isTx);
   const [costs, setCosts] = usePersisted<CostItem[]>("sms-costs-v1", DEFAULT_COSTS, Array.isArray);
   const [att, setAtt, attReady] = usePersisted<AttMap>("sms-attendance-v1", {}, isRecord);
-  const [attFixes, setAttFixes] = usePersisted<AttFix[]>("sms-att-fixes-v1", [], isAttFixes);
+  const [attFixes, setAttFixes, fixesReady] = usePersisted<AttFix[]>("sms-att-fixes-v1", [], isAttFixes);
   // Pekárna: denní statistika pečení a plán pečení (plechy na každý den v týdnu).
   const [bakeStats, setBakeStats] = usePersisted<BakeStats>("sms-bake-stats-v1", {}, isRecord);
   const [bakePlan, setBakePlan] = usePersisted<BakePlan>("sms-bake-plan-v1", {}, isRecord);
   // Provoz: pokladny a fronty, uzávěrky pokladen, předávky, kontroly, uzávěrka měsíce, denní plán pečení, tašky s ovocem a zeleninou.
   const [ops, setOps, opsReady] = usePersisted<OpsState>("sms-ops-v1", EMPTY_OPS, isRecord);
   const [opsTab, setOpsTab] = useState<OpsTab>("Pokladny a fronty");
+  const [postaRaw, setPosta, postaReady] = usePersisted<PostaState>("sms-posta-v1", EMPTY_POSTA, isPosta); // mzdy, personalistika a lidé zvenku (posta.tsx)
+  const posta = useMemo(() => fixPosta(postaRaw), [postaRaw]);
+  syncPosta(posta);
   const [office, setOffice, officeReady] = usePersisted<OfficeState>("sms-office-v1", EMPTY_OFFICE, isRecord);
   const [mgmt, setMgmt, mgmtReady] = usePersisted<MgmtState>("sms-mgmt-v1", EMPTY_MGMT, isRecord);
   const [mgmtTab, setMgmtTab] = useState<MgmtTab>("Žebříček regionu");
@@ -21927,7 +21977,7 @@ function Game() {
   const [loans, setLoans, loansReady] = usePersisted<Loan[]>("sms-loans-v1", [], isLoans);
   const [trainerApps, setTrainerApps] = usePersisted<TrainerApp[]>("sms-trainer-apps-v1", [], isTrainerApps);
   const [extTrains, setExtTrains, extTrainsReady] = usePersisted<ExtTrain[]>("sms-ext-train-v1", [], isExtTrains);
-  const [sickRecs, setSickRecs] = usePersisted<SickRec[]>("sms-sick-v1", [], isSickRecs);
+  const [sickRecs, setSickRecs, sickReady] = usePersisted<SickRec[]>("sms-sick-v1", [], isSickRecs);
   const [pendingReplies, setPendingReplies] = usePersisted<PendingReply[]>("sms-pending-replies-v1", [], isPendingReplies);
   const [bossMsgs, setBossMsgs] = usePersisted<BossMsg[]>("sms-boss-chat-v1", [], isBossMsgs);
   // Den, kdy se ve hře zapnulo hodnocení zaměstnanců (aby se starým lidem neobjevily pohovory všechny naráz po termínu).
@@ -21985,10 +22035,11 @@ function Game() {
   const [aiStatus, setAiStatus] = useState<string | null>(null); // proč AI neodpovídá (null = funguje)
   const [sessions, setSessions, sessionsReady] = usePersisted<TrainingSession[]>("sms-training-sessions-v1", [], isSessions);
   const [lenkaQueue, setLenkaQueue] = usePersisted<string[]>("sms-lenka-queue-v1", [], Array.isArray);
-  const [autoRaw, setAutoSettings] = usePersisted<AutoSettings>("sms-auto-v1", DEFAULT_AUTO, isRecord);
+  const [autoRaw, setAutoSettings, autoReady] = usePersisted<AutoSettings>("sms-auto-v1", DEFAULT_AUTO, isRecord);
   // Dohled nad Vltavou: prodejnu vede dosazený manažer, hráč jen radí (Přehled → Dohled).
   const [over, setOver, overReady] = usePersisted<Oversight>("sms-dohled-v1", EMPTY_OVER, isRecord);
   const overOn = STORE.id === "vltava" && over.on;
+  const postaOn = !CO_MODE && !overOn && autoRaw.mails !== false; // účetní, personalistka a lidé zvenku píšou jen do prodejny, kterou vedeš
   if (STORE.id === "kohinoor" && career.vltMgr && STORE_MGR[NEAR_STORE]) STORE_MGR[NEAR_STORE] = { name: career.vltMgr, style: "klidný praktik, s Matyášem se dobře zná, protože na jeho prodejnu dohlíží" };
   STORE_BOSS = overOn ? OV_MGR_NAME : "Matyáš Tibitanzl";
   const autoSettings = useMemo<AutoSettings>(() => (overOn ? { ...DEFAULT_AUTO, ...autoRaw, ...OV_AUTO } : autoRaw), [overOn, autoRaw]);
@@ -21998,7 +22049,7 @@ function Game() {
   );
   const candidates = useMemo(() => storedCandidates ?? [], [storedCandidates]);
   // Nový uchazeč nedostane jméno, které tu už někdo má (zaměstnanec ani jiný uchazeč).
-  syncTakenNames([...staff.map((e) => e.name), ...candidates.map((c) => c.name), ...Object.values(STORE_MGR).map((m) => m.name)]);
+  syncTakenNames([...staff.map((e) => e.name), ...candidates.map((c) => c.name), ...Object.values(STORE_MGR).map((m) => m.name), ...P_NAMES]);
   const setCandidates = (update: Candidate[] | ((list: Candidate[]) => Candidate[])) =>
     setStoredCandidates((cur) => (typeof update === "function" ? update(cur ?? []) : update));
   useEffect(() => {
@@ -22081,7 +22132,7 @@ function Game() {
     ]);
   }, [storeLayoutReady, equipReady, storeLayout, equipment, setStoreLayout, setEquipment]);
   const [mapState, setMapState, mapStateReady] = usePersisted<MapState>("sms-store-map-v1", emptyMapState, isMapState);
-  const [writeoffs, setWriteoffs] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
+  const [writeoffs, setWriteoffs, writeoffsReady] = usePersisted<WriteOffRec[]>("sms-writeoffs-v1", [], isWriteOffs);
   WO_HIST = writeoffs; // objednávky se zmenšují u zboží, které se minulý týden odepisovalo
   // Akční zboží, které už centrála poslala (aby vyprodaná položka nepřišla znovu).
   const [promoSent, setPromoSent] = usePersisted<string[]>("sms-promo-sent-v1", [], (x) => Array.isArray(x) && x.every((s) => typeof s === "string"));
@@ -22910,6 +22961,7 @@ function Game() {
     const absentOn = (e: Employee, d: number): string | null => {
       if (goneOn(e.id, d)) return GONE;
       if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return "ještě nenastoupil(a)";
+      if (e.unfitFrom != null && d >= e.unfitFrom) return "chybí lékařská prohlídka nebo zdravotní průkaz";
       if (loans.some((l) => l.employeeId === e.id && l.day === d)) return "výpomoc jinde";
       { const lv = leaves.find((l) => l.employeeId === e.id && l.state === "Schváleno" && !isPartLC(l) && d >= l.from && d <= l.to); if (lv) return lv.school ? "školení" : "dovolená"; }
       if (e.sickFrom != null && d >= e.sickFrom && d <= (e.sickUntil ?? e.sickFrom)) return "nemoc";
@@ -23248,6 +23300,8 @@ function Game() {
     if (day <= lastDayOf(m) - MONTH_CLOSE_FROM) { setNotice(`Uzavřít ${monthName(m)} půjde až poslední ${MONTH_CLOSE_FROM} dny (od ${dateOf(lastDayOf(m) - MONTH_CLOSE_FROM + 1)}).`); return; }
     const sb = sheetBlock(m);
     if (sb) { setNotice(`Měsíc nejde uzavřít – ${sb} (Kancelář → Výkazy k podpisu).`); return; }
+    const pb = postaOn ? postaBlock(posta, postaCtx(), m) : null;
+    if (pb) { setNotice(`Měsíc nejde uzavřít – ${pb} (E-maily → Mzdy).`); return; }
     const rows = monthRows(m);
     const total = rows.reduce((n, r) => n + r.total, 0);
     setOps((o) => ((o.months ?? []).some((x) => x.month === m) ? o
@@ -28753,7 +28807,7 @@ function Game() {
   });
   const forecast: ForecastDay[] = Array.from({ length: 7 }, (_, i) => day + i).map((d) => {
     const w = weatherOf(d), pay = paydayOf(d), sea = seasonOf(d);
-    const tags = [pay?.label, sea?.name, isPromoDay(d) ? "akční den" : undefined].filter((x): x is string => !!x);
+    const tags = [pay?.label, sea?.name, cityOn(d)?.name.toLowerCase(), isPromoDay(d) ? "akční den" : undefined].filter((x): x is string => !!x);
     return { d, label: `${weekdayOf(d)} ${dateOf(d)}`, icon: w?.icon ?? "⛅", weather: w?.name ?? "—", f: extDemand(d), tags };
   });
   const addNight = (promoDay: number) => {
@@ -28984,7 +29038,7 @@ function Game() {
     if (!s.interns.some((i) => i.state === "nabídka" || i.state === "tady") && day >= (s.nextIntern ?? 0)) {
       const fresh = makeInterns(day, teamCal, (f) => uniqueName(f));
       s = { ...s, interns: [...fresh, ...s.interns].slice(0, 12), nextIntern: fresh[0].end + 25 };
-      officeMail(fresh[0].school, "Praxe žáků u vás", `Dobrý den, vzali byste na dvoutýdenní praxi ${fresh.map((i) => i.name).join(" a ")}? Začátek ${dateOf(fresh[0].start)}, konec ${dateOf(fresh[0].end)}. Odpovědět můžete v Lidé → Dění v týmu.`);
+      if (!postaOn) officeMail(fresh[0].school, "Praxe žáků u vás", `Dobrý den, vzali byste na dvoutýdenní praxi ${fresh.map((i) => i.name).join(" a ")}? Začátek ${dateOf(fresh[0].start)}, konec ${dateOf(fresh[0].end)}. Odpovědět můžete v Lidé → Dění v týmu.`);
       addEvent("🎒", "gold", "Škola se ptá na praxi", `${fresh.map((i) => i.name).join(", ")} · od ${dateOf(fresh[0].start)}`);
     }
     s = { ...s, interns: s.interns.map((i): Intern => {
@@ -29462,7 +29516,7 @@ function Game() {
       [STORAGE_KEY]: team, [PLAN_KEY]: defaultPlan().map((x) => ({ ...x, members: [] })), "sms-dayplans-v1": plans, "sms-stock-v1": goods, "sms-dohled-v1": next, "sms-last-hour-v1": absHour,
       [MAIL_KEY]: [{ ...newMail(crypto.randomUUID(), MY_STORE, "Vltava od začátku", "Provozní problém", stamp, "Normální", "Vyřešený", hello), from: `${OV_MGR_NAME} (manažer prodejny)`, needsAction: false }],
       "sms-cash-v1": 184500, "sms-today-v1": emptyAcc(day), "sms-days-v1": [], "sms-payrolls-v1": [], "sms-transactions-v1": [], "sms-costs-v1": DEFAULT_COSTS, "sms-attendance-v1": {}, "sms-att-fixes-v1": [],
-      "sms-bake-stats-v1": {}, "sms-bake-plan-v1": {}, "sms-ops-v1": EMPTY_OPS, "sms-office-v1": EMPTY_OFFICE, "sms-mgmt-v1": EMPTY_MGMT, "sms-rizeni-v1": EMPTY_RZ, "sms-rizeni-foto-v1": {},
+      "sms-bake-stats-v1": {}, "sms-bake-plan-v1": {}, "sms-ops-v1": EMPTY_OPS, "sms-posta-v1": EMPTY_POSTA, "sms-office-v1": EMPTY_OFFICE, "sms-mgmt-v1": EMPTY_MGMT, "sms-rizeni-v1": EMPTY_RZ, "sms-rizeni-foto-v1": {},
       "sms-remodel-v1": [], "sms-new-goods-v1": { seeded: [], items: [] }, "sms-brief-day-v1": day, "sms-tym-v1": EMPTY_TEAM, "sms-loans-v1": [], "sms-trainer-apps-v1": [], "sms-ext-train-v1": [], "sms-sick-v1": [],
       "sms-pending-replies-v1": [], "sms-boss-chat-v1": [], "sms-review-start-v1": day, "sms-boss-pending-v1": [], "sms-boss-seen-v1": 0, "sms-chats-v1": {}, "sms-chat-pending-v1": [], "sms-chat-out-v1": [], "sms-chat-list-v1": [], "sms-chat-seen-v1": {},
       "sms-chat-auto-v1": {}, "sms-ideas-v1": [], "sms-sale-cats-v1": SALE_DEFAULT, "sms-group-pending-v1": [], "sms-lead-group-v1": { joined: [] }, "sms-lead-pending-v1": [], "sms-shift-log-v1": [], "sms-deputy-v1": { acts: [], keys: {} },
@@ -29843,7 +29897,7 @@ function Game() {
   const [simActs, setSimActs] = usePersisted<TermAction[]>(TERM_SIM_KEY, [], Array.isArray);
   const [, setTermInfo] = usePersisted<TermInfo | null>(TERM_INFO_KEY, null, (x) => x === null || isRecord(x));
   // Prodané kusy po dnech (den → zboží → ks) – terminál z toho ukazuje historii položky. Drží se posledních 14 dní.
-  const [prodSales, setProdSales] = usePersisted<ProdSales>(PROD_SALES_KEY, {}, isRecord);
+  const [prodSales, setProdSales, prodSalesReady] = usePersisted<ProdSales>(PROD_SALES_KEY, {}, isRecord);
   SALES_HIST = prodSales; // objednávky počítají se skutečným prodejem posledních dní
   // Terminál potřebuje vědět, kdo má kdy pauzu a kdo teď sedí na pokladně.
   useEffect(() => {
@@ -31454,7 +31508,7 @@ function Game() {
         const rushNeed = rushCov.totalNeed * (1 + Math.max(0, seaDemand - 1) * 0.5);
         const rushCap = seaDemand > 1.15 && rushNeed > 0 && rushCov.present < rushNeed ? Math.max(0.6, rushCov.present / rushNeed) : 1;
         // Pokladny: kolik je jich potřeba podle provozu, kdo na nich sedí a jak dlouhá je fronta.
-        const traffic = (TILL_TRAFFIC[h] ?? 0.8) * seaDemand * extDemand(dh) * (isPromoDay(dh - 1) ? 1.12 : 1) * (0.9 + Math.random() * 0.2);
+        const traffic = (TILL_TRAFFIC[h] ?? 0.8) * seaDemand * extDemand(dh) * (isPromoDay(dh - 1) ? 1.12 : 1) * techF(dh, h) * (0.9 + Math.random() * 0.2);
         tillNow = tillFor(shiftsNow.map((s) => ({ ...s, members: s.members.filter((x) => !isAtLC(cur.leaves, x.employeeId, dh, midMin)) })), byId, h, traffic);
         // Fronta: vedoucí pošle na pokladnu někoho z plochy (kdo to umí nejlíp a kdo zrovna není nenahraditelný).
         if (leadRuns && leadE && tillNow.open < tillNow.need) {
@@ -31490,9 +31544,9 @@ function Game() {
           // Množstevní sleva: slevu využije asi 70 % kusů, ale kupuje se po víc kusech.
           const multi = !p.discount && p.multi ? p.multi : undefined;
           const pct = multi ? Math.round(multi.pct * 0.7) : discPct(p);
-          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * (multi ? discBoost(multi.pct) * 1.15 : discBoost(pct)) * factor * remodelF * equipCatFactor(eqEff, pCat) * (CATEGORIES.find((c) => c.name === pCat)?.fresh ? tb.fresh : 1) * seasonCat(sea, pCat) * extDemand(dh, pCat) * Math.min(rushCap, queueCap)) * (p.osa ? osaSales(p, OS, dh, osaPm) : promoFactor(p, dh) * (p.promo ? trosoFactor(OS, dh) : 1)) * tagSale(tagOf(labelsNext, p)) * ideaFactor(cur.ideas, dh, h, p);
-          // Akční zboží se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
-          const n = Math.min(p.shelf, p.promo ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
+          const rawN = (p.perHour * (0.2 + Math.random() * 0.8) * (multi ? discBoost(multi.pct) * 1.15 : discBoost(pct)) * factor * remodelF * equipCatFactor(eqEff, pCat) * (CATEGORIES.find((c) => c.name === pCat)?.fresh ? tb.fresh : 1) * seasonCat(sea, pCat) * extDemand(dh, pCat) * techF(dh, h) * techF(dh, h, pCat) * Math.min(rushCap, queueCap)) * (p.osa ? osaSales(p, OS, dh, osaPm) : promoFactor(p, dh) * (p.promo ? trosoFactor(OS, dh) : 1)) * tagSale(tagOf(labelsNext, p)) * ideaFactor(cur.ideas, dh, h, p);
+          // Akční zboží a zboží na zkoušku se prodává po kusech i při malém zájmu (náhodné zaokrouhlení místo zahození).
+          const n = Math.min(p.shelf, p.promo || p.id.startsWith("zk-") ? Math.floor(rawN) + (Math.random() < rawN % 1 ? 1 : 0) : Math.round(rawN));
           if (n === 0) return p;
           if (p.promo) promoCost += n * p.price * PURCHASE_RATIO;
           sold += n;
@@ -32928,15 +32982,17 @@ function Game() {
       // Během dne chodí e-maily podle toho, co se na prodejně děje.
       if (S.mails && h >= 7 && h <= 20 && chance([0, 0.1, 0.2, 0.32][k])) {
         const open = mailList.filter((m) => m.auto && !m.sent && m.status !== "Vyřešený" && !m.archived).length;
-        if (open < 18) {
+        // S novou poštou nejvýš jeden takový mail denně a jen když má skutečnou příčinu.
+        const mailToday = postaOn && mailList.some((m) => m.time.startsWith(`Den ${d} `) && ((!!m.ev && !m.sys && !m.sent) || m.sys === false));
+        if (open < 18 && !mailToday) {
           const team = emps.filter((e) => e.terminatedDay == null);
           const m = makeAutoMail({
             t, d, h, products: prods, employees: team, plan: planFor(dh),
             yesterday: dayList.find((r) => r.day === d - 1),
-            factor: staffFactor(shiftsNow, team), trainings: cur.trainings, results: res,
+            factor: staffFactor(shiftsNow, team), trainings: cur.trainings, results: res, causal: postaOn,
           });
           if (m) {
-            mailList = [m, ...mailList].slice(0, 300);
+            mailList = [postaOn && !m.help ? { ...m, sys: false } : m, ...mailList].slice(0, 300);
             // E-mail z HR o chybějících záznamech: jeho položky se objeví v Docházka → Korektury docházky.
             if (m.subject === HR_ATT_SUBJECT) {
               if (!fixList.some((q) => q.state === "Čeká" && !q.mailId)) {
@@ -32975,7 +33031,7 @@ function Game() {
             trainings: cur.trainings, results: res, onlyHelp: true,
           });
           if (m) {
-            mailList = [m, ...mailList].slice(0, 300);
+            mailList = [postaOn && !m.help ? { ...m, sys: false } : m, ...mailList].slice(0, 300);
             // E-mail z HR o chybějících záznamech: jeho položky se objeví v Docházka → Korektury docházky.
             if (m.subject === HR_ATT_SUBJECT) {
               if (!fixList.some((q) => q.state === "Čeká" && !q.mailId)) {
@@ -33124,7 +33180,7 @@ function Game() {
             });
           }
         }
-        const fine = m.priority === "Urgentní" ? 2000 : 0;
+        const fine = m.priority === "Urgentní" && !m.ev ? 2000 : 0;
         if (fine) {
           money_ -= fine;
           acc = { ...acc, extra: acc.extra + fine };
@@ -33370,7 +33426,7 @@ function Game() {
         // Hlídání zákonných limitů brigádníků – upozornění od HR.
         emps.filter((e) => e.terminatedDay == null && isBrigadnik(e) && !e.guestOf).forEach((e) => {
           const lim = brigLimit(e, attendance, D);
-          if (lim.pct < 80) return;
+          if (lim.pct < 80 || (postaOn && lim.kind === "DPP")) return; // DPP hlídá mzdová účetní (posta.tsx)
           const over = lim.pct >= 100;
           const subject = `${over ? "Překročen" : "Blíží se"} limit ${lim.kind}: ${e.name}`;
           if (mailList.some((m) => m.subject === subject && m.status !== "Vyřešený" && !m.archived)) return;
@@ -33401,7 +33457,9 @@ function Game() {
         ev("Kč", result >= 0 ? "green" : "red", `Uzávěrka dne ${D}`, `Tržby ${money(rec.revenue)} · výsledek ${signed(result)}`, t);
         } // konec uzávěrky běžného dne
 
-        if (D === lastDayOf(monthOf(D))) {
+        if (D === lastDayOf(monthOf(D)) && postaOn && !(O.months ?? []).some((x) => x.month === monthOf(D) && x.okDay != null)) {
+          ev("!", "red", `Výplaty za ${monthName(monthOf(D))} čekají`, "Mzdová účetní nemá schválenou rekapitulaci – najdeš ji v E-maily → Mzdy", t);
+        } else if (D === lastDayOf(monthOf(D))) {
           const m = monthOf(D);
           const rows = payrollOf(emps, m, attendance, D);
           const total = rows.reduce((n, r) => n + r.total, 0);
@@ -33526,6 +33584,172 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady]);
 
+  /* --- Pošta: mzdová účetní, personalistka a lidé zvenku (logika je v posta.tsx) --- */
+  function postaCtx(): PCtx {
+    const own = (e: Employee) => !e.guestOf && !e.external && !e.traineeFrom && !isInternId(e.id);
+    const last = PLAN_HORIZON - 1, hit = (id: string, d: number) => { for (const x of planOfDay(d)) { const m = x.members.find((q) => q.employeeId === id); if (m && !x.adj?.off) return { s: x, m }; } return null; };
+    const by = new Map(staff.map((e) => [e.id, e]));
+    const rowsMemo = new Map<number, PayRow[]>();
+    return {
+      day, hour, abs: absHour, month: curMonth,
+      autoToday: mails.filter((m) => !m.ev && m.sys === false && m.time.startsWith(`Den ${day} `)).length,
+      emps: staff.map((e) => {
+        const rn = renewalOf(e), end = contractEndOf(e), prob = e.contract === "HPP" && own(e) && !isOldHand(e) ? addMonthsDay(e.hiredDay ?? 1, e.role ? 6 : 3) - 1 : null;
+        const would = end != null && !rn?.answer ? renewalAnswer(e, end) : rn;
+        return {
+          id: e.id, name: e.name, contract: e.contract, position: e.position, hired: e.hiredDay ?? 1, last: lastWorkDayOf(e), terminated: e.terminatedDay, own: own(e), mgr: isManagement(e.id), me: e.id === MANAGER_ID, perf: Math.round(e.performance), rate: rateOf(e),
+          end, ending: endsContract(rn) || e.resign?.state === "Podaná", answer: rn?.answer, would: would?.answer, answerWhy: would?.reason,
+          probEnd: prob, probFire: prob != null && prob - day >= 0 && prob - day <= 12 ? fireOptsOf(e).some((o) => o.kind === "zkusebka" && o.ok) : undefined, sick: isSickOn(e, day), unfit: e.unfitFrom,
+          bonuses: (e.bonuses ?? []).map((b, i) => ({ key: `${i}:${b.day}`, day: b.day, amount: b.amount, note: b.note, st: b.st, agr: b.agr })),
+        };
+      }),
+      monthOf, first: firstDayOf, last: lastDayOf, mName: monthName, dd: dateOf, full: fullDate, closedDay: isClosedDay,
+      ymd: (d) => { const x = gameDate(d); return x ? { y: x.getFullYear(), m: x.getMonth() + 1, d: x.getDate() } : null; },
+      dayOf: (y, m, d) => dayOfDate(new Date(y, m - 1, d, 12)),
+      worked: (id, d) => { const a = att[d]?.[id]; return a ? { h: attH(att, id, d), s: a.s } : undefined; },
+      planH: (id, d) => { const x = hit(id, d); if (!x || isOvernight(x.s)) return null; const t = memberTimes(x.s, x.m); return { h: Math.round((memberHours(x.s, x.m) + offsiteH(leaves, id, d, workSpan(x.s, x.m))) * 100) / 100, from: t.start, to: t.end, shift: x.s.name }; },
+      fixOn: (id, d) => attFixes.some((f) => f.employeeId === id && f.day === d),
+      rows: (m) => { let l = rowsMemo.get(m); if (!l) { l = monthRows(m); rowsMemo.set(m, l); } return l; },
+      closed: (m) => (ops.months ?? []).some((x) => x.month === m), approved: (m) => (ops.months ?? []).some((x) => x.month === m && x.okDay != null),
+      paid: (m) => payrolls.some((x) => x.month === m && x.paidDay >= lastDayOf(m)), paidMonths: payrolls.filter((x) => x.paidDay >= lastDayOf(x.month)).map((x) => x.month).sort((a, b) => a - b),
+      fixes: fixesInMonth, sheets: (m) => { const l = (office.sheets ?? []).filter((x) => x.month === m); return { n: l.length, signed: l.filter((x) => x.state === "Podepsáno").length, dispute: l.filter((x) => x.state === "Rozporováno").length }; },
+      sick: sickRecs.map((r) => ({ id: r.id, empId: r.empId, from: r.from, to: r.to, reason: r.reason, doctor: r.doctor, ended: r.endedDay })),
+      leavesWaiting: (m) => leaves.filter((l) => l.state === "Čeká" && !l.school && l.from <= lastDayOf(m) && l.to >= firstDayOf(m)).length,
+      leaveOf: (id, y) => { const e = by.get(id); if (!e || !hasEntitlement(e, leaveRules)) return null; const b = leaveBalance(e, leaves, leaveRules, y, day); return { ent: b.ent, left: b.left, planned: b.planned, used: b.used, carry: e.carry?.[String(y)] ?? 0 }; },
+      suggest: (id, n, after) => {
+        const e = by.get(id), team = employees.filter((q) => !q.guestOf);
+        if (!e || n < 1) return null;
+        for (let a = Math.max(day + 14, after + 1); a < Math.max(day + 14, after + 1) + 75; a++) {
+          if (!workDaysOf(e).includes(weekdayIndex(a)) || (n >= 5 && weekdayIndex(a) !== 0) || isClosedDay(a)) continue;
+          let b = a; while (leaveDaysOf(e, a, b) < n && b < a + 21) b++;
+          if (yearOfDay(a) === yearOfDay(b) && !leaveCheck({ employeeId: id, from: a, to: b }, team, leaves, leaveRules, posOfFrom(plan, employees), day, true).issues.length) return { from: a, to: b };
+        }
+        return null;
+      },
+      dpp: (id) => { let n = 0; for (let d = day + 1; d <= Math.min(day + last, yearLastOf(day)); d++) { const x = hit(id, d); if (x) n += memberHours(x.s, x.m); } return { used: yearHours(att, id, day), planned: Math.round(n * 10) / 10 }; },
+      interns: team.interns.map((i) => ({ id: i.id, name: i.name, school: i.school, start: i.start, end: i.end, state: i.state, points: i.points, missed: i.missed, days: i.days.length, grade: i.state === "hotovo" ? internGrade(i) : undefined })),
+      products, mentors: teamUi.mentors,
+      sold: (pid, a, b) => { let n = 0; for (let d = a; d <= b; d++) n += prodSales[String(d)]?.[pid] ?? 0; return n; },
+      wo: (pid, a) => writeoffs.filter((w) => w.productId === pid && w.day >= a).reduce((n, w) => n + w.qty, 0),
+      ratio: PURCHASE_RATIO, factor: SORTIMENT_FACTOR,
+    };
+  }
+  // Účinky rozhodnutí se provádějí na stávajících datech hry, nic se nevede dvakrát.
+  const patchEmp = (id: string, fn: (e: Employee) => Employee) => setStaff((l) => l.map((e) => (e.id === id ? fn(e) : e)));
+  const histEmp = (e: Employee, text: string): Employee => ({ ...e, history: [...(e.history ?? []), { day, text }] });
+  const postaFx = (x: PFx) => {
+    if (x.t === "h") {
+      setAtt((a) => { const k = String(x.day), rec = a[k]?.[x.empId]; return rec ? { ...a, [k]: { ...a[k], [x.empId]: { ...rec, h: Math.max(0, Math.round((rec.h + x.h - attH(a, x.empId, x.day)) * 100) / 100) } } } : a; });
+      logFor(x.empId, {}, `Docházka ${dateOf(x.day)}: ${hText(x.h)} h (${x.note})`);
+    } else if (x.t === "pay") {
+      const e = staff.find((q) => q.id === x.empId), levy = e?.contract === "HPP" ? Math.round(x.amount * LEVY) : 0;
+      setPayrolls((l) => l.map((q) => (q.month === x.month ? { ...q, total: q.total + x.amount + levy, rows: q.rows.map((r) => (r.id === x.empId ? { ...r, gross: r.gross + x.amount, levy: r.levy + levy, total: r.total + x.amount + levy } : r)) } : q)));
+      paperMoney("Výdaj", "Mzdy", x.amount + levy, `${x.note} – ${e?.name ?? "zaměstnanec"} (${monthName(x.month)})${levy ? " vč. odvodů" : ""}`);
+      patchEmp(x.empId, (q) => histEmp(q, `Doplatek mzdy ${money(x.amount)}: ${x.note}`));
+    } else if (x.t === "bonus") patchEmp(x.empId, (e) => ({ ...e, bonuses: (e.bonuses ?? []).map((b, i) => (`${i}:${b.day}` === x.key ? { ...b, st: x.st, ...(x.amount != null ? { amount: x.amount } : {}), ...(x.agr != null ? { agr: x.agr } : {}) } : b)) }));
+    else if (x.t === "bonusAdd") patchEmp(x.empId, (e) => histEmp({ ...e, bonuses: [...(e.bonuses ?? []), { day, amount: x.amount, note: x.note, st: "ok" as const, agr: true }] }, `${x.note} ${money(x.amount)}`));
+    else if (x.t === "sheets") sendSheets(x.m);
+    else if (x.t === "close") closeMonth(x.m);
+    else if (x.t === "reopen") setOps((o) => ({ ...o, months: (o.months ?? []).filter((q) => q.month !== x.m) }));
+    else if (x.t === "approve") { setOps((o) => ({ ...o, months: (o.months ?? []).map((q) => (q.month === x.m ? { ...q, okDay: day } : q)) })); addEvent("✓", "green", `Mzdy schváleny: ${monthName(x.m)}`, "Účetní připravuje výplaty"); }
+    else if (x.t === "payMonth") {
+      if (payrolls.some((q) => q.month === x.m && q.paidDay >= lastDayOf(x.m))) return;
+      const rows = payrollOf(staff, x.m, att, lastDayOf(x.m)), total = rows.reduce((n, r) => n + r.total, 0), before = payrolls.filter((q) => q.month === x.m).reduce((n, q) => n + q.total, 0);
+      setPayrolls((l) => [...l.filter((q) => q.month !== x.m), { month: x.m, rows, total, paidDay: day }].sort((a, b) => a.month - b.month));
+      setCash((c) => c - (total - before));
+      pushTx("Výdaj", "Mzdy", Math.max(0, total - before), `Výplata mezd za ${monthName(x.m)} – ${rows.length} lidí vč. odvodů${x.forced ? " (pozdě, z neověřených podkladů)" : ""}`);
+      addEvent("Kč", x.forced ? "red" : "gold", `Výplata mezd za ${monthName(x.m)}`, `${rows.length} lidí · ${money(total)} vč. odvodů`);
+    } else if (x.t === "unpaidSick") patchEmp(x.empId, (e) => { const l = (e.unpaidSick ?? []).filter((d) => !x.days.includes(d)); return { ...e, unpaidSick: x.on ? [...l, ...x.days].slice(-120) : l }; });
+    else if (x.t === "sickInfo") setSickRecs((l) => l.map((r) => (r.id === x.id ? { ...r, reason: x.reason ?? r.reason, doctor: x.doctor ?? r.doctor, doc: x.doc } : r)));
+    else if (x.t === "dpc") patchEmp(x.empId, (e) => ({ ...e, contract: "DPČ" as Contract }));
+    else if (x.t === "drop") {
+      const out = (l: Shift[]) => l.map((q) => (q.members.some((m) => m.employeeId === x.empId) ? { ...q, members: q.members.filter((m) => m.employeeId !== x.empId) } : q));
+      setDayPlans((dp) => { const next = { ...dp }; for (let d = x.from; d < day + PLAN_HORIZON; d++) { const l = dp[String(d)] ?? plan; if (l.some((q) => q.members.some((m) => m.employeeId === x.empId))) next[String(d)] = out(l); } return next; });
+      setPlan(out);
+      addEvent("✕", "gold", `Stažen(a) ze směn: ${nameOf(x.empId)}`, "Místa po něm/ní jsou volná – obsaď je v Docházce");
+    } else if (x.t === "prolong") { const next = yearEndDay(x.from + 1); if (next != null) { patchEmp(x.empId, (e) => histEmp({ ...e, contractUntil: next, renewal: undefined }, `Změna: dohoda prodloužena do ${fullDate(next)}`)); addEvent("✓", "green", `Dohoda prodloužena: ${nameOf(x.empId)}`, `do ${fullDate(next)}`); } }
+    else if (x.t === "noProlong") patchEmp(x.empId, (e) => histEmp({ ...e, renewal: x.own ? { forEnd: x.forEnd, answer: "ne" as const, reason: x.own, askedDay: day } : { ...(renewalOf(e) ?? { forEnd: x.forEnd }), decision: "Neprodlužuji" as const, decidedDay: day } }, x.own ? `Nechce pokračovat: ${x.own}` : `Dohoda se neprodlouží, skončí ${fullDate(x.forEnd)}`));
+    else if (x.t === "answer") patchEmp(x.empId, (e) => { const end = contractEndOf(e); return end == null || renewalOf(e)?.answer ? e : { ...e, renewal: { ...renewalAnswer(e, end), askedDay: day } }; });
+    else if (x.t === "probFire") fireEmployee(x.empId, "zkusebka");
+    else if (x.t === "unfit") patchEmp(x.empId, (e) => ({ ...e, unfitFrom: x.from ?? undefined }));
+    else if (x.t === "leave") setLeaves((l) => [...l, { id: crypto.randomUUID(), employeeId: x.empId, from: x.from, to: x.to, reason: "Domluveno přes personalistku", state: "Schváleno" as const }]);
+    else if (x.t === "carry") patchEmp(x.empId, (e) => histEmp({ ...e, carry: { ...e.carry, [String(x.year)]: x.days } }, `Z loňska převedeno ${dnyText(x.days)} dovolené`));
+    else if (x.t === "money") paperMoney(x.kind, x.cat, x.amount, x.note);
+    else if (x.t === "mood") { pplMood(x.empId, x.n); if (x.n < 0) patchEmp(x.empId, (e) => ({ ...e, performance: Math.max(0, e.performance + x.n) })); }
+    else if (x.t === "hist") patchEmp(x.empId, (e) => histEmp(e, x.text));
+    else if (x.t === "xp") { if (x.n) pplXp(x.n, x.text); }
+    else if (x.t === "event") addEvent(x.icon, x.tone, x.title, x.text);
+    else if (x.t === "notice") setNotice(x.text);
+    else if (x.t === "lead") sendLeadGroup(x.text);
+    else if (x.t === "go") {
+      if (x.to === "korektury") { setShiftView("fix"); setActivePage("Plán směn"); }
+      else if (x.to === "výkazy") { setOfficeTab("Výkazy k podpisu"); setActivePage("Kancelář"); }
+      else if (x.to === "plán") { setShiftView("plan"); setActivePage("Plán směn"); }
+      else setActivePage(x.to === "dovolené" ? "Dovolené" : x.to === "nemocenská" ? "Nemocenská" : x.to === "zboží" ? "Zásoby a zboží" : x.to === "tým" ? "Dění v týmu" : x.to === "finance" ? "Statistiky" : "Zaměstnanci");
+    } else if (x.t === "product") {
+      const p = x.p, cat = p.category as Category;
+      setProducts((l) => (l.some((q) => q.id === p.id) ? l : [...l, withInbound({ id: p.id, name: p.name, category: cat, price: p.price, shelf: 0, min: p.min, max: p.max, warehouse: 0, perHour: p.perHour, shelfLife: p.shelfLife, expires: day + p.shelfLife, ordered: 0, orderAt: null, discount: false, novinka: day }, [{ qty: p.qty, at: nextDeliveryFor(cat, absHour) }])]));
+    } else if (x.t === "dropProduct") { setProducts((l) => l.filter((p) => p.id !== x.id)); setStockTasks((l) => l.filter((q) => q.productId !== x.id)); }
+    else if (x.t === "internTake") teamUi.takeIntern(x.id, x.mentor);
+    else if (x.t === "internNo") teamUi.refuseIntern(x.id);
+    else if (x.t === "internNext") setTeam((q) => ({ ...q, nextIntern: Math.max(day + 3, (q.nextIntern ?? day) + x.add) }));
+    else if (x.t === "equip") setEquipment((l) => {
+      const i = l.findIndex((q) => q.kind === x.kind && q.broken === x.on);
+      return i < 0 ? l : l.map((q, k) => (k !== i ? q : x.on ? { ...q, broken: false, since: undefined, fault: undefined, fixAt: undefined, fixBy: undefined } : { ...q, broken: true, since: absHour, fault: "závada z revize, která se neopravila" }));
+    });
+  };
+  const postaApply = (r: PRes) => {
+    setPosta(r.st);
+    r.fx.forEach(postaFx);
+    if (!r.mails.length && !r.bump.length) return;
+    const made: Mail[] = r.mails.map((q) => {
+      const w = P_CONTACT[q.who];
+      return { ...newMail(crypto.randomUUID(), w.name, q.subject, w.box, stamp, q.priority, "Nový", q.body), from: `${w.name} – ${w.role}`, ev: q.ev, who: q.who, addr: q.addr ?? w.addr, atts: q.atts, sys: q.sys || q.nag, auto: true,
+        group: w.box === "Mzdy" ? "Docházka" : w.box === "Personalistika" ? "Lidé" : "Prodejna", ...(q.due != null ? { dueAt: q.due, deadline: `${dateOf(Math.floor(q.due / 24) + 1)} do ${pad(q.due % 24)}:00` } : {}) };
+    });
+    // Když v události přibylo něco nového (prověrka, odpověď), její poslední mail se zase ukáže jako nepřečtený.
+    setMails((l) => {
+      const seen = new Set<string>();
+      return [...made, ...l.map((m) => { if (!m.ev || m.sent || seen.has(m.ev) || !r.bump.includes(m.ev)) return m; seen.add(m.ev); const last = r.st.evs.find((e) => e.id === m.ev)?.log.slice(-1)[0]?.text; return { ...m, read: false, archived: false, history: last ? [...m.history, `${stamp} · ${last}`] : m.history }; })].slice(0, 400);
+    });
+    made.forEach((m) => addEvent("✉", m.priority === "Vysoká" ? "red" : "gold", `Nový e-mail: ${P_CONTACT[m.who as PWho].name}`, m.subject));
+  };
+  // Tik běží až po dopočítání hodinové simulace (lastSim) a po každém rozhodnutí v poště.
+  const [postaPoke, setPostaPoke] = useState(0);
+  const postaSeen = useRef("");
+  const postaLoaded = clockReady && postaReady && staffReady && planReady && dayPlansReady && attReady && leavesReady && mailsReady && opsReady && officeReady && teamReady && productsReady && pplReady && migReady
+    && overReady && autoReady && cashReady && payrollsReady && txsReady && fixesReady && sickReady && writeoffsReady && prodSalesReady && equipReady; // dokud není načteno úplně všechno, nic se nepočítá (jinak by hrozila druhá výplata)
+  useEffect(() => {
+    if (!postaOn || !postaLoaded || lastSim !== absHour || GAME_START_MS == null) return;
+    const key = `${absHour}:${postaPoke}`;
+    if (postaSeen.current === key) return;
+    postaSeen.current = key;
+    postaApply(postaTick(posta, postaCtx()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [absHour, lastSim, postaPoke, postaOn, startMs, postaLoaded]);
+  // Stav mailu se řídí stavem události (vyřešené jdou do archivu, čekající se označí).
+  useEffect(() => {
+    if (!mailsReady || !postaReady || CO_MODE) return;
+    const st = new Map(posta.evs.map((e) => [e.id, e]));
+    const fix = (m: Mail): Mail => {
+      const e = m.ev && !m.sent ? st.get(m.ev) : undefined;
+      if (!e) return m;
+      if (e.st === "done" || e.st === "void") return m.status === "Vyřešený" ? m : { ...m, status: "Vyřešený", needsAction: false, archived: true, read: true, history: [...m.history, `${stamp} · ${e.result ?? "Vyřešeno"}`] };
+      if (e.st === "wait") return m.status === "Čeká na odpověď" ? m : { ...m, status: "Čeká na odpověď", needsAction: false };
+      return m.status === "Vyřešený" || m.status === "Čeká na odpověď" ? { ...m, status: "V řešení", needsAction: true, archived: false, overdue: false, ...(e.due != null ? { dueAt: e.due, deadline: `${dateOf(Math.floor(e.due / 24) + 1)} do ${pad(e.due % 24)}:00` } : {}) } : m;
+    };
+    if (mails.some((m) => fix(m) !== m)) setMails((l) => l.map(fix));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posta.evs, mails, mailsReady, postaReady]);
+  const postaDo = (evId: string, a: string, key?: string, arg?: string) => { if (!postaOn) return setNotice("Pošta je vypnutá (Nastavení → Automatické e-maily)."); if (!postaLoaded) return; postaApply(postaAct(posta, postaCtx(), evId, a, key, arg)); setPostaPoke((n) => n + 1); };
+  const postaUi: PostaUi | undefined = activePage === "Komunikace" ? { st: posta, ctx: postaCtx(), onAct: postaDo } : undefined;
+  const postaReply = (m: Mail, text: string) => {
+    if (!m.ev || !m.who) return;
+    const r = readReply(posta, postaCtx(), m.ev, text), w = P_CONTACT[m.who];
+    if (r.a) postaDo(m.ev, r.a);
+    setPendingReplies((l) => [...l, { id: crypto.randomUUID(), dueMs: Date.now() + devOffset() + (60 + Math.random() * 90) * 1000, store: w.name, fromName: `${w.name} – ${w.role}`, subject: `Re: ${m.subject.replace(/^Re: /, "")}`, body: r.answer, ev: m.ev, who: m.who, addr: m.addr }]);
+  };
+
   /* --- Akční osy --- */
   // Stažené zboží: čerstvé do odpisu, trvanlivé zpátky centrále.
   const settleOsa = (out: OsaOut<Product>[]) => {
@@ -33594,7 +33818,7 @@ function Game() {
     setMails((list) => [
       ...due.map((r): Mail => ({
         ...newMail(crypto.randomUUID(), r.store, r.subject, "Zpráva", stamp, "Normální", "Nový", r.body),
-        from: r.fromName, needsAction: false,
+        from: r.fromName, needsAction: false, ...(r.who ? { who: r.who, ev: r.ev, addr: r.addr, category: P_CONTACT[r.who].box } : {}),
       })),
       ...list,
     ]);
@@ -34881,7 +35105,7 @@ function Game() {
                   onAddTx={addManualTx} onUpdate={updateEmployee} writeoffs={writeoffs} dateOf={dateOf} />
                 </>
               ) : activePage === "Komunikace" ? (
-                <MailPage onTrain={trainPlace} mails={mails} setMails={setMails} employees={employees} stamp={stamp} setNotice={setNotice}
+                <MailPage posta={postaUi} onEvReply={postaReply} onTrain={trainPlace} mails={mails} setMails={setMails} employees={employees} stamp={stamp} setNotice={setNotice}
                   helpEmployees={helpEmployees} planOf={planOfDay} onSendHelp={sendHelp} dateOf={dateOf} onSent={scheduleReply}
                   issueUi={{ products, tasks: stockTasks, day, abs: absHour, onAct: mailIssueAct, onAll: (id) => mailIssuesAll(id), onPrevent: mailPrevent }} />
               ) : (
