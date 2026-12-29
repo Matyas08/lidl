@@ -96,7 +96,6 @@ type Employee = {
   onboarding?: Onboarding; // týdenní zaučení nového HPP zaměstnance
   bonuses?: { day: number; amount: number; note: string; traineeId?: string; st?: "ok" | "ne" | "prověřit"; agr?: boolean }[]; // bonusy do výplaty (st = rozhodnutí před výplatou, agr = podepsaná dohoda o srážce)
   unpaidSick?: number[]; // dny nemoci bez náhrady mzdy (chybí doklad)
-  unfitFrom?: number; // od kterého dne nesmí do směn (chybí lékařská prohlídka nebo zdravotní průkaz)
   carry?: Record<string, number>; // dovolená převedená z minulého roku (rok → dny)
   guestDays?: number[]; // dny, kdy u nás pomáhá
   role?: Role; // vedoucí směny / zástupce
@@ -1998,7 +1997,6 @@ function expectedForDay(employees: Employee[], leaves: LeaveRequest[], d: number
   return employees.map((e) => {
     if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return { ...e, status: "Volno" as Status }; // ještě nenastoupil(a)
     { const last = lastWorkDayOf(e); if (last != null && d > last) return { ...e, status: "Volno" as Status }; } // už tu nepracuje (konec dohody, výpověď)
-    if (e.unfitFrom != null && d >= e.unfitFrom) return { ...e, status: "Volno" as Status }; // chybí prohlídka nebo zdravotní průkaz
     if (loans.some((l) => l.employeeId === e.id && l.day === d)) return { ...e, status: "Výpomoc" as Status };
     { const lv = leaves.find((l) => l.employeeId === e.id && l.state === "Schváleno" && !isPartLC(l) && d >= l.from && d <= l.to); if (lv) return { ...e, status: (lv.school ? "Školení" : "Dovolená") as Status }; }
     if (e.status === "Nemoc" && (e.sickUntil == null || e.sickUntil >= d)) return e;
@@ -21734,6 +21732,55 @@ const UPDATE_NEWS: { icon: string; name: string; text: string }[] = [
   { icon: "🚶", name: "Lidi na mapě", text: "Na 3D mapě vidíš, kdo kde je a co právě dělá: rozváží palety, doplňuje, vytírá, peče." },
 ];
 
+/* ---------- Vrácení směn po chybě z 29. 12. 2026 ---------- */
+type LostSlot = { d: number; shift: string };
+type LostPlan = { seen: string[]; list: { empId: string; known: LostSlot[]; more: number }[]; done?: "sure" | "all" | "ne" };
+const EMPTY_LOST: LostPlan = { seen: [], list: [] };
+const LOST_RE = /chybí lékařská prohlídka nebo zdravotní průkaz/;
+const lostKey = (x: { d: number; m: number; text: string }) => `${x.d}:${x.m}:${x.text.length}`;
+// Z textu události „Jméno (důvod) – po 4.1. ranní, út 5.1. ranní a další 23“ zjistí, kdo o co přišel.
+const readLost = (log: { d: number; m: number; text: string }[], staff: Employee[], today: number): LostPlan["list"] => log.filter((x) => LOST_RE.test(x.text)).flatMap((x) =>
+  x.text.replace(/\. Místa po nich jsou volná.*$/, "").split(" · ").flatMap((part) => {
+    const m = part.match(/^(.+?) \(chybí lékařská prohlídka nebo zdravotní průkaz\) – (.+)$/), e = m && staff.find((q) => q.name === m[1] && q.terminatedDay == null);
+    if (!m || !e) return [];
+    const more = Number(m[2].match(/ a další (\d+)$/)?.[1] ?? 0);
+    const known = m[2].replace(/ a další \d+$/, "").split(", ").flatMap((w): LostSlot[] => {
+      if (w.startsWith("dnes ")) return [{ d: x.d, shift: w.slice(5) }];
+      if (w.startsWith("zítra ")) return [{ d: x.d + 1, shift: w.slice(6) }];
+      const q = w.match(/^\S+ (\d+)\.\s?(\d+)\. (.+)$/);
+      if (!q) return [];
+      for (let d = x.d; d < x.d + PLAN_HORIZON + 5; d++) { const g = gameDate(d); if (g && g.getDate() === Number(q[1]) && g.getMonth() + 1 === Number(q[2])) return [{ d, shift: q[3] }]; }
+      return [];
+    });
+    return known.length || more ? [{ empId: e.id, known: known.filter((k) => k.d >= today), more }] : [];
+  }));
+function LostDialog({ rows, dateOf, onApply, onLater, onNever }: { rows: { id: string; name: string; ok: LostSlot[]; guess: LostSlot[]; more: number; skip: number }[]; dateOf: (d: number) => string; onApply: (how: "sure" | "all") => void; onLater: () => void; onNever: () => void }) {
+  const sure = rows.reduce((n, r) => n + r.ok.length, 0), guess = rows.reduce((n, r) => n + r.guess.length, 0), left = rows.reduce((n, r) => n + r.more - r.guess.length, 0);
+  const show = (l: LostSlot[]) => l.map((k) => `${dateOf(k.d)} ${k.shift}`).join(", ");
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Vrátit směny do plánu" style={{ position: "fixed", inset: 0, zIndex: 950, background: "rgba(0,0,0,.55)", display: "grid", placeItems: "center", padding: 16 }}>
+      <div style={{ background: "#fff", color: "#101828", borderRadius: 12, width: "min(760px, 100%)", maxHeight: "88vh", overflow: "auto", padding: 20, fontSize: 14, lineHeight: 1.5 }}>
+        <h2 style={{ margin: "0 0 6px", fontSize: 20, color: "#101828" }}>Vrátit směny do plánu</h2>
+        <p style={{ margin: "0 0 14px", color: "#475467" }}>Po minulé aktualizaci omylem vypadli ze směn lidé, kteří nastupují později. {sure} {czPlural(sure, "směna je dohledaná", "směny jsou dohledané", "směn je dohledaných")} přesně. U dalších {guess} se zachoval jen počet, dny jsou návrh podle volných míst.</p>
+        {rows.map((r) => (
+          <div key={r.id} style={{ borderTop: "1px solid #eaecf0", padding: "10px 0" }}>
+            <strong>{r.name}</strong> <span style={{ color: "#667085" }}>· přišel/přišla o {r.ok.length + r.skip + r.more} směn</span>
+            {r.ok.length > 0 && <div><b style={{ color: "#067647" }}>Přesně:</b> {show(r.ok)}</div>}
+            {r.guess.length > 0 && <div><b style={{ color: "#b54708" }}>Návrh:</b> {show(r.guess)}</div>}
+          </div>
+        ))}
+        {left > 0 && <p style={{ color: "#475467" }}>Na {left} {czPlural(left, "směnu", "směny", "směn")} se nenašlo volné místo, asi už je tam někdo jiný.</p>}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
+          <button className="start-button" onClick={() => onApply("all")}>Vrátit přesné i návrh ({sure + guess})</button>
+          <button className="skip-button" disabled={!sure} onClick={() => onApply("sure")}>Vrátit jen přesné ({sure})</button>
+          <button className="skip-button" onClick={onLater}>Později</button>
+          <button className="dismiss-button" onClick={onNever}>Nevracet, opravím si to sám</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function HolidayLock({ cfg, onOpen }: { cfg: LockCfg; onOpen: () => void }) {
   const [, tick] = useState(0);
   const [sure, setSure] = useState(false);
@@ -22027,7 +22074,7 @@ function Game() {
   const [leadGrp, setLeadGrp, leadGrpReady] = usePersisted<LeadGroupState>("sms-lead-group-v1", { joined: [] }, isPlainObject);
   const [leadPending, setLeadPending] = usePersisted<LeadPending[]>("sms-lead-pending-v1", [], Array.isArray);
   const leadInflight = useRef<Set<string>>(new Set());
-  const [shiftLog, setShiftLog] = usePersisted<ShiftLogItem[]>("sms-shift-log-v1", [], Array.isArray);
+  const [shiftLog, setShiftLog, shiftLogReady] = usePersisted<ShiftLogItem[]>("sms-shift-log-v1", [], Array.isArray);
   const [deputy, setDeputy, deputyReady] = usePersisted<DeputyState>("sms-deputy-v1", { acts: [], keys: {} }, isPlainObject);
   // Záznam toho, co zástupkyně udělala (→ XP do kariéry, událost).
   const deputyLog = (who: string, kind: string, text: string, xp: number) =>
@@ -22961,7 +23008,6 @@ function Game() {
     const absentOn = (e: Employee, d: number): string | null => {
       if (goneOn(e.id, d)) return GONE;
       if (!e.guestOf && !e.external && (e.hiredDay ?? 1) > d) return "ještě nenastoupil(a)";
-      if (e.unfitFrom != null && d >= e.unfitFrom) return "chybí lékařská prohlídka nebo zdravotní průkaz";
       if (loans.some((l) => l.employeeId === e.id && l.day === d)) return "výpomoc jinde";
       { const lv = leaves.find((l) => l.employeeId === e.id && l.state === "Schváleno" && !isPartLC(l) && d >= l.from && d <= l.to); if (lv) return lv.school ? "školení" : "dovolená"; }
       if (e.sickFrom != null && d >= e.sickFrom && d <= (e.sickUntil ?? e.sickFrom)) return "nemoc";
@@ -33584,6 +33630,65 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [absHour, clockReady]);
 
+  /* --- Vrácení směn po chybě z 29. 12. 2026: lidé přijatí s nástupem později vypadli z plánu kvůli „chybějícím dokladům“ --- */
+  const [lost, setLost, lostReady] = usePersisted<LostPlan>("sms-navrat-smen-v1", EMPTY_LOST, (x) => isRecord(x) && Array.isArray((x as LostPlan).list));
+  const [lostOpen, setLostOpen] = useState(true);
+  // Kdo a odkud vypadl, je zapsané v událostech směny. Ty se po dni mažou, proto se to hned uloží stranou.
+  useEffect(() => {
+    if (CO_MODE || !clockReady || !shiftLogReady || !lostReady || !staffReady || GAME_START_MS == null) return;
+    const add = readLost(shiftLog.filter((x) => !lost.seen.includes(lostKey(x))), staff, day);
+    const seen = shiftLog.filter((x) => LOST_RE.test(x.text)).map(lostKey).filter((k) => !lost.seen.includes(k));
+    if (seen.length) setLost((l) => ({ ...l, seen: [...l.seen, ...seen].slice(-60), list: [...l.list, ...add], done: add.length ? undefined : l.done }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockReady, shiftLogReady, lostReady, staffReady, shiftLog]);
+  const lostPlan = useMemo(() => {
+    if (!lost.list.length || lost.done || !clockReady || !planReady || !dayPlansReady || !staffReady || !leavesReady || !loansReady) return null;
+    const team = employees, work = new Map<number, Shift[]>();
+    const get = (d: number) => work.get(d) ?? planOfDay(d);
+    const byDay = new Map<number, Employee[]>();
+    const teamOn = (d: number) => { let l = byDay.get(d); if (!l) { l = expectedForDay(team, leaves, d, loans); byDay.set(d, l); } return l; };
+    const inDay = (id: string, d: number) => get(d).some((s) => s.members.some((x) => x.employeeId === id));
+    const canGo = (id: string, d: number) => d > day && !isClosedDay(d) && teamOn(d).find((e) => e.id === id)?.status === "Aktivní" && !inDay(id, d);
+    const put = (e: Employee, d: number, s: Shift) => {
+      const miss = coverageOf(s.members, teamOn(d), needsOf(s)).missing.map((x) => x.position).filter((x): x is Position => !!x), may = positionsFor(e, e.position, s).map((x) => x.name);
+      const pos = e.position && (miss.includes(e.position) || !miss.length) && may.includes(e.position) ? e.position : miss.find((x) => may.includes(x)) ?? (e.position && may.includes(e.position) ? e.position : "Bez pozice");
+      work.set(d, get(d).map((x) => (x.id === s.id ? { ...x, members: [...x.members, { employeeId: e.id, position: pos as Position, coversCash: false }] } : x)));
+    };
+    const per = new Map<string, { e: Employee; sure: LostSlot[]; more: number; skip: number }>();
+    lost.list.forEach((x) => { const e = team.find((q) => q.id === x.empId); if (!e) return; const c = per.get(e.id) ?? { e, sure: [], more: 0, skip: 0 }; x.known.forEach((k) => { if (!c.sure.some((q) => q.d === k.d)) c.sure.push(k); }); c.more += x.more; per.set(e.id, c); });
+    // 1) směny, které známe přesně
+    const rows = [...per.values()].map((c) => {
+      const ok = c.sure.filter((k) => { const s = get(k.d).find((x) => x.name.trim().toLowerCase() === k.shift); if (!s || !canGo(c.e.id, k.d)) return false; put(c.e, k.d, s); return true; });
+      return { ...c, ok, guess: [] as LostSlot[], skip: c.sure.length - ok.length };
+    });
+    const sureDays = new Map(work);
+    // 2) zbytek: známe jen počet, dny se odhadnou podle volných míst, odpočinku a toho, na jakou směnu chodil(a) týden předtím
+    const to = Math.min(day + PLAN_HORIZON - 1, day + 54);
+    rows.forEach((c) => {
+      const from = Math.max(day + 1, ...c.sure.map((k) => k.d + 1)), weeks = Math.max(1, (to - from + 1) / 7), cap = Math.ceil(c.more / weeks);
+      for (let pass = 0; pass < 2; pass++) for (let d = from; d <= to && c.guess.length < c.more; d++) {
+        if (!canGo(c.e.id, d) || (isBrigadnik(c.e) && !workDaysOf(c.e).includes(weekdayIndex(d)))) continue;
+        const wk = weekStartOf(d); let n = 0; for (let q = wk; q < wk + 7; q++) if (inDay(c.e.id, q)) n++;
+        if (n >= Math.min(5, cap + pass)) continue;
+        const was = [d - 7, d - 14, d - 1].map((q) => (q > 0 ? get(q).find((s) => s.members.some((x) => x.employeeId === c.e.id))?.name : undefined)).find((x) => !!x);
+        const opt = get(d).filter((s) => !s.inventory && !s.adj?.off && !isOvernight(s)).map((s) => ({ s, miss: missingCount(coverageOf(s.members, teamOn(d), needsOf(s))) }))
+          .filter(({ s, miss }) => miss > 0 && !restIssueFor(c.e.id, d, s, get)).sort((a, b) => Number(b.s.name === was) - Number(a.s.name === was) || b.miss - a.miss)[0];
+        if (opt) { put(c.e, d, opt.s); c.guess.push({ d, shift: opt.s.name.toLowerCase() }); }
+      }
+      c.guess.sort((a, b) => a.d - b.d);
+    });
+    return { rows, sure: sureDays, all: work };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lost, employees, dayPlans, plan, leaves, loans, day, clockReady, planReady, dayPlansReady, staffReady, leavesReady, loansReady]);
+  const lostApply = (how: "sure" | "all") => {
+    if (!lostPlan) return;
+    const days = lostPlan[how], n = lostPlan.rows.reduce((a, c) => a + c.ok.length + (how === "all" ? c.guess.length : 0), 0);
+    setDayPlans((dp) => ({ ...dp, ...Object.fromEntries([...days].map(([d, l]) => [String(d), l])) }));
+    setLost((l) => ({ ...l, done: how }));
+    addEvent("↩", "green", `Vráceno do plánu: ${n} ${czPlural(n, "směna", "směny", "směn")}`, lostPlan.rows.map((c) => `${c.e.name} ${c.ok.length + (how === "all" ? c.guess.length : 0)}`).join(" · "));
+    setNotice(`Do plánu se vrátilo ${n} ${czPlural(n, "směna", "směny", "směn")}. Projdi si leden v Plánu směn, jestli to sedí.`);
+  };
+
   /* --- Pošta: mzdová účetní, personalistka a lidé zvenku (logika je v posta.tsx) --- */
   function postaCtx(): PCtx {
     const own = (e: Employee) => !e.guestOf && !e.external && !e.traineeFrom && !isInternId(e.id);
@@ -33599,7 +33704,7 @@ function Game() {
         return {
           id: e.id, name: e.name, contract: e.contract, position: e.position, hired: e.hiredDay ?? 1, last: lastWorkDayOf(e), terminated: e.terminatedDay, own: own(e), mgr: isManagement(e.id), me: e.id === MANAGER_ID, perf: Math.round(e.performance), rate: rateOf(e),
           end, ending: endsContract(rn) || e.resign?.state === "Podaná", answer: rn?.answer, would: would?.answer, answerWhy: would?.reason,
-          probEnd: prob, probFire: prob != null && prob - day >= 0 && prob - day <= 12 ? fireOptsOf(e).some((o) => o.kind === "zkusebka" && o.ok) : undefined, sick: isSickOn(e, day), unfit: e.unfitFrom,
+          probEnd: prob, probFire: prob != null && prob - day >= 0 && prob - day <= 12 ? fireOptsOf(e).some((o) => o.kind === "zkusebka" && o.ok) : undefined, sick: isSickOn(e, day),
           bonuses: (e.bonuses ?? []).map((b, i) => ({ key: `${i}:${b.day}`, day: b.day, amount: b.amount, note: b.note, st: b.st, agr: b.agr })),
         };
       }),
@@ -33671,7 +33776,6 @@ function Game() {
     else if (x.t === "noProlong") patchEmp(x.empId, (e) => histEmp({ ...e, renewal: x.own ? { forEnd: x.forEnd, answer: "ne" as const, reason: x.own, askedDay: day } : { ...(renewalOf(e) ?? { forEnd: x.forEnd }), decision: "Neprodlužuji" as const, decidedDay: day } }, x.own ? `Nechce pokračovat: ${x.own}` : `Dohoda se neprodlouží, skončí ${fullDate(x.forEnd)}`));
     else if (x.t === "answer") patchEmp(x.empId, (e) => { const end = contractEndOf(e); return end == null || renewalOf(e)?.answer ? e : { ...e, renewal: { ...renewalAnswer(e, end), askedDay: day } }; });
     else if (x.t === "probFire") fireEmployee(x.empId, "zkusebka");
-    else if (x.t === "unfit") patchEmp(x.empId, (e) => ({ ...e, unfitFrom: x.from ?? undefined }));
     else if (x.t === "leave") setLeaves((l) => [...l, { id: crypto.randomUUID(), employeeId: x.empId, from: x.from, to: x.to, reason: "Domluveno přes personalistku", state: "Schváleno" as const }]);
     else if (x.t === "carry") patchEmp(x.empId, (e) => histEmp({ ...e, carry: { ...e.carry, [String(x.year)]: x.days } }, `Z loňska převedeno ${dnyText(x.days)} dovolené`));
     else if (x.t === "money") paperMoney(x.kind, x.cat, x.amount, x.note);
@@ -34401,6 +34505,7 @@ function Game() {
             employees={employees} leaves={leaves} setNotice={setNotice} dateOf={dateOf} loans={loans} att={att} />
         </div>
       )}
+      {lostPlan && lostOpen && !!lostPlan.rows.length && <LostDialog rows={lostPlan.rows.map((c) => ({ id: c.e.id, name: c.e.name, ok: c.ok, guess: c.guess, more: c.more, skip: c.skip }))} dateOf={dateOf} onApply={lostApply} onLater={() => setLostOpen(false)} onNever={() => setLost((l) => ({ ...l, done: "ne" }))} />}
       {showNews && <UpdateNews onClose={() => { setShowNews(false); try { localStorage.setItem("sms-seen-update", UPDATE_ID); } catch { /* bez úložiště */ } }} />}
       {talkNow && talkNow.state !== "done" && <TalkModal talk={talkNow} onPick={(k) => resolveTalk(talkNow.id, k)} onClose={() => { if (talkNow.channel === "phone") setTalk(talkNow.id, { state: "missed" }); setTalkOpen(null); }} />}
       {mgOpen?.kind === "regal" && (() => { const p = products.find((x) => x.id === mgOpen.productId); return p ? <RestockGame product={p} warehouse={p.warehouse} freeSpace={p.max - p.shelf} onClose={() => setMgOpen(null)} onDone={(r) => mgDone.regal(r, p.id)} /> : null; })()}

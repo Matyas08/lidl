@@ -30,7 +30,7 @@ export type PEmp = {
   id: string; name: string; contract: "HPP" | "DPP" | "DPČ"; position?: string; hired: number; last: number | null; terminated?: number;
   own: boolean; mgr: boolean; me?: boolean; perf: number; rate: number; end: number | null; ending: boolean; answer?: "ano" | "ne" | "hpp"; would?: "ano" | "ne" | "hpp"; answerWhy?: string; // would = co by odpověděl(a), kdyby se ho/jí někdo zeptal
  
-  probEnd: number | null; probFire?: boolean; sick: boolean; bonuses: PBonus[]; unfit?: number;
+  probEnd: number | null; probFire?: boolean; sick: boolean; bonuses: PBonus[];
 };
 export type PRow = { id: string; name: string; contract: string; hours: number; overtime: number; otPay?: number; weekend?: number; sickDays: number; unpaid?: number; vacationDays: number; gross: number; levy: number; total: number; bonus?: number };
 export type PSick = { id: string; empId: string; from: number; to: number; reason: string; doctor: string; ended?: number };
@@ -72,7 +72,6 @@ export type PFx =
   | { t: "noProlong"; empId: string; forEnd: number; own?: string }
   | { t: "answer"; empId: string }
   | { t: "probFire"; empId: string }
-  | { t: "unfit"; empId: string; from: number | null }
   | { t: "leave"; empId: string; from: number; to: number }
   | { t: "carry"; empId: string; year: number; days: number }
   | { t: "money"; kind: "Příjem" | "Výdaj"; cat: string; amount: number; note: string }
@@ -134,7 +133,7 @@ const clampT = (n: number) => Math.max(0, Math.min(100, n));
 const due18 = (d: number) => (d - 1) * 24 + 18;
 const nm = (c: PCtx, id?: string) => c.emps.find((e) => e.id === id)?.name ?? "zaměstnanec";
 const DOCS: [string, string, boolean][] = [["prohlidka", "Vstupní lékařská prohlídka", true], ["potravinar", "Zdravotní (potravinářský) průkaz", true], ["udaje", "Osobní údaje a číslo účtu", false], ["smlouva", "Podepsaná smlouva", false], ["bozp", "Potvrzení o školení BOZP", false]];
-const DOC_GRACE = 3; // bez prohlídky a průkazu smí člověk do směn jen první dny po nástupu
+const DOC_GRACE = 3; // do kdy po nástupu mají být doklady
 const DPP_WARN = 250, DPP_MAX = 300;
 
 // Tón účetní podle toho, jak se s tebou spolupracuje (hodnota se hráči neukazuje).
@@ -327,7 +326,7 @@ const gather = (s: PostaState, c: PCtx): Cand[] => {
     if (!e || !miss.length) return;
     add(mkEv(c, `doklady:${id}`, "doklady", "pers", {}, { emp: id, due: due18(e.hired + DOC_GRACE) }), {
       subject: `Chybějící dokumenty k nástupu – ${e.name}`, priority: "Vysoká", due: due18(e.hired + DOC_GRACE),
-      body: persMail(`k nástupu, který má ${e.name} (${e.contract}) od ${c.dd(e.hired)}, mi chybí:\n${miss.map(([, l]) => `• ${l}`).join("\n")}\n\nBez lékařské prohlídky a zdravotního průkazu smí být ve směnách nejdéle do ${c.dd(e.hired + DOC_GRACE - 1)}. Potom ho/ji systém do plánu nepustí, dokud doklady nebudou.`) }, 1);
+      body: persMail(`k nástupu, který má ${e.name} (${e.contract}) od ${c.dd(e.hired)}, mi chybí:\n${miss.map(([, l]) => `• ${l}`).join("\n")}\n\nBez lékařské prohlídky a zdravotního průkazu by neměl(a) pracovat déle než do ${c.dd(e.hired + DOC_GRACE - 1)}. Do plánu směn vám nezasahuji, je to na vás.`) }, 1);
   });
   // Dohody: jeden mail za všechny se stejným koncem, měsíc předem.
   const ends = new Map<number, PEmp[]>();
@@ -407,7 +406,7 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
   const note = (id: string, text: string) => { s = upEv(s, id, (e) => say(c, e, text)); bump.push(id); };
 
   // Doklady nováčků (jen kdo nastoupil až za běhu tohoto systému).
-  c.emps.filter((e) => e.own && !e.mgr && e.terminated == null && e.hired >= s.start && e.hired > 1 && !s.docs[e.id]).forEach((e) => {
+  c.emps.filter((e) => e.own && !e.mgr && e.terminated == null && e.hired >= s.start && e.hired > 1 && e.hired <= c.day && !s.docs[e.id]).forEach((e) => {
     const d: Record<string, DocS> = {};
     DOCS.forEach(([k]) => { d[k] = { s: k === "smlouva" || H(`${k}${e.id}`) > 0.42 ? "ok" : "chybí" }; });
     if (DOCS.every(([k]) => d[k].s === "ok")) d.prohlidka = { s: "chybí" };
@@ -424,10 +423,11 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
       fx.push({ t: "hist", empId: id, text: `Dodané dokumenty: ${DOCS.filter(([k]) => done.includes(k)).map(([, l]) => l.toLowerCase()).join(", ")}` });
       d = nd;
     }
-    const block = DOCS.some(([k, , hard]) => hard && (d[k]?.s ?? "ok") !== "ok") ? e.hired + DOC_GRACE : null;
-    if ((e.unfit ?? null) !== block) {
-      fx.push({ t: "unfit", empId: id, from: block });
-      if (block == null && e.unfit != null) fx.push({ t: "event", icon: "✓", tone: "green", title: `Doklady v pořádku: ${e.name}`, text: "Zase ho/ji můžeš dávat do směn" });
+    // Plán směn se kvůli dokladům nikdy nemění. Kdo je po lhůtě nemá, na toho personalistka jednou upozorní.
+    const hard = DOCS.some(([k, , need]) => need && (d[k]?.s ?? "ok") !== "ok");
+    if (hard && c.day >= e.hired + DOC_GRACE && !s.next[`docs${id}`]) {
+      s = { ...s, next: { ...s.next, [`docs${id}`]: c.day } };
+      fx.push({ t: "event", icon: "!", tone: "red", title: `Pracuje bez dokladů: ${e.name}`, text: "Chybí prohlídka nebo zdravotní průkaz. Vyžádej je v E-maily → Personalistika, ze směn nikoho neškrtám" });
     }
     if (DOCS.every(([k]) => (d[k]?.s ?? "ok") === "ok")) s = close(s, c, `doklady:${id}`, "Všechny dokumenty jsou dodané, nástup je kompletní.", false);
   });
@@ -651,9 +651,9 @@ export const viewOf = (s: PostaState, c: PCtx, e: PEv): PView => {
     if (live) v.opts = [o("vysvetlit", "Vysvětlit výpočet", { main: !!x.known && !x.legit, kw: /vysvětl|vysvetl/ }), ...(x.known ? [] : [o("check", "Zahájit kontrolu", { hint: "účetní to projde do 3 hodin", kw: /zkontrol|prov[eě]ř|kontrol/ })]), ...(x.known && x.legit ? [o("oprava", `Opravit a doplatit ${kc(Number(x.amount))}`, { main: true })] : []), o("doplatek", "Schválit doplatek", { ask: "kč", hint: "bez kontroly na tvoji odpovědnost" })];
   } else if (e.kind === "doklady") {
     const d = s.docs[e.emp!] ?? {};
-    v.facts = p ? [["Nástup", c.dd(p.hired)], ["Do směn", p.unfit != null ? (c.day >= p.unfit ? "teď nesmí" : `smí do ${c.dd(p.unfit - 1)}`) : "smí"]] : [];
+    v.facts = p ? [["Nástup", c.dd(p.hired)], ["Doklady dodat do", c.dd(p.hired + DOC_GRACE - 1)]] : [];
     v.head = ["Dokument", "Stav"];
-    v.rows = DOCS.map(([k, l, hard]) => ({ key: k, cells: [`${l}${hard ? " (nutné pro směny)" : ""}`, d[k]?.s === "čeká" && d[k].on ? `čeká se, slíbeno ${c.dd(d[k].on!)}` : d[k]?.s ?? "ok"], tone: d[k]?.s === "ok" ? "ok" as const : d[k]?.s === "čeká" ? "wait" as const : "bad" as const, opts: live && d[k]?.s === "chybí" ? [o("vyzadat", "Vyžádat"), o("ceka", "Označit jako čekající")] : [] }));
+    v.rows = DOCS.map(([k, l, hard]) => ({ key: k, cells: [`${l}${hard ? " (povinné)" : ""}`, d[k]?.s === "čeká" && d[k].on ? `čeká se, slíbeno ${c.dd(d[k].on!)}` : d[k]?.s ?? "ok"], tone: d[k]?.s === "ok" ? "ok" as const : d[k]?.s === "čeká" ? "wait" as const : "bad" as const, opts: live && d[k]?.s === "chybí" ? [o("vyzadat", "Vyžádat"), o("ceka", "Označit jako čekající")] : [] }));
     if (live) v.opts = [o("vse", "Vyžádat všechno chybějící", { main: true, off: Object.values(d).some((q) => q.s === "chybí") ? undefined : "o všechno už je požádáno", kw: /vyžád|vyzad|dodá|doda|zařídím|zaridim/ })];
   } else if (e.kind === "smlouvy") {
     v.head = ["Jméno", "Výkon", "Dohoda", "Vyjádření"];
