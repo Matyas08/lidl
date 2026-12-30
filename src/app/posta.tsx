@@ -32,8 +32,8 @@ export type PEmp = {
  
   probEnd: number | null; probFire?: boolean; sick: boolean; bonuses: PBonus[];
 };
-export type PRow = { id: string; name: string; contract: string; hours: number; overtime: number; otPay?: number; weekend?: number; sickDays: number; unpaid?: number; vacationDays: number; gross: number; levy: number; total: number; bonus?: number };
-export type PSick = { id: string; empId: string; from: number; to: number; reason: string; doctor: string; ended?: number };
+export type PRow = { id: string; name: string; contract: string; hours: number; overtime: number; otPay?: number; weekend?: number; night?: number; hol?: number; deduct?: number; payout?: number; sickDays: number; unpaid?: number; vacationDays: number; gross: number; levy: number; total: number; bonus?: number };
+export type PSick = { id: string; empId: string; from: number; to: number; reason: string; doc?: string; ended?: number };
 export type PIntern = { id: string; name: string; school: string; start: number; end: number; state: string; grade?: string; points?: number; missed?: number; days: number };
 export type PProduct = { id: string; name: string; price: number; shelf: number; warehouse: number; ordered: number };
 export type PCtx = {
@@ -65,7 +65,7 @@ export type PFx =
   | { t: "sheets" | "close" | "reopen" | "approve"; m: number }
   | { t: "payMonth"; m: number; forced?: boolean }
   | { t: "unpaidSick"; empId: string; days: number[]; on: boolean }
-  | { t: "sickInfo"; id: string; reason?: string; doctor?: string; doc: string }
+  | { t: "sickInfo"; id: string; doc: string }
   | { t: "dpc"; empId: string }
   | { t: "drop"; empId: string; from: number }
   | { t: "prolong"; empId: string; from: number }
@@ -205,7 +205,7 @@ const sums = (rows: PRow[]) => ({
 const payText = (r: PRow | undefined) => (!r ? "Za tenhle měsíc nemá výplatu." : [
   `odpracováno ${ht(r.hours)} h`, r.overtime ? `přesčas ${ht(r.overtime)} h${r.otPay ? ` (${kc(r.otPay)})` : ""}` : "", r.weekend ? `příplatek za víkend ${kc(r.weekend)}` : "",
   r.sickDays ? `nemoc ${r.sickDays} dní${r.unpaid ? `, z toho ${r.unpaid} bez náhrady (chybí doklad)` : " s náhradou 60 %"}` : "", r.vacationDays ? `dovolená ${r.vacationDays} dní` : "",
-  r.bonus ? `bonusy a srážky ${kc(r.bonus)}` : "", `hrubá mzda ${kc(r.gross)}`].filter(Boolean).join(", "));
+  r.night ? `příplatek za noc ${kc(r.night)}` : "", r.hol ? `příplatek za svátek ${kc(r.hol)}` : "", r.bonus ? `bonusy a srážky ${kc(r.bonus)}` : "", `hrubá mzda ${kc(r.gross)}`, r.deduct ? `srážka podle dohody ${kc(r.deduct)}` : "", r.payout != null ? `na účet ${kc(r.payout)}` : ""].filter(Boolean).join(", "));
 
 /* ---------- Nabídky dodavatele a akce ve městě ---------- */
 const TRIALS = [
@@ -293,13 +293,13 @@ const gather = (s: PostaState, c: PCtx): Cand[] => {
       body: hanaMail(s.trust, `${e.name} má letos na dohodě o provedení práce odpracováno ${ht(u.used)} h z ${DPP_MAX}${u.planned ? ` a dalších ${ht(u.planned)} h má v plánu směn` : ""}. ${over ? "Další směny na tuto dohodu už zákon nedovoluje, plán ho/ji proto nepustí. Potřebuji vědět, jak to vyřešíte." : `Zbývá ${ht(Math.max(0, DPP_MAX - u.used))} h. Rozmyslete si prosím, jak dál.`}`),
     }, over ? 0 : 2, over);
   });
-  // Nemocenská bez dokladu: krátké a nahlášené „bez lékaře“ se neřeší.
-  c.sick.filter((r) => r.from >= s.start && c.day >= r.from + 1 && (r.ended ?? r.to) - r.from >= 1 && !/Bez lékaře/.test(r.doctor) && !c.paid(c.monthOf(r.from))).forEach((r) => {
+  // Nemocenská bez čísla eNeschopenky (ošetřovné platí ČSSZ, jeden den bez neschopenky je bez náhrady).
+  c.sick.filter((r) => r.from >= s.start && c.day >= r.from + 1 && (r.ended ?? r.to) - r.from >= 1 && !r.doc && !/Bez neschopenky|Ošetřování/.test(r.reason) && !c.paid(c.monthOf(r.from))).forEach((r) => {
     const e = active(c).find((x) => x.id === r.empId);
-    if (!e || (r.reason && r.doctor && H(`n${r.id}`) > 0.4)) return;
+    if (!e || H(`n${r.id}`) > 0.4) return;
     add(mkEv(c, `nemoc:${r.id}`, "nemoc", "hana", { rec: r.id }, { emp: r.empId, due: c.abs + 72 }), {
       subject: `Nemocenská bez dokladu – ${e.name}`, priority: "Normální", due: c.abs + 72,
-      body: hanaMail(s.trust, `u nemocenské, kterou má ${e.name} od ${c.dd(r.from)} do ${c.dd(r.to)}${r.reason ? ` (${r.reason.toLowerCase()})` : ""}, mi chybí číslo eNeschopenky${r.doctor ? "" : " a údaj o lékaři"}. Bez něj nemůžu vyplatit náhradu mzdy. Doplníte to, nebo mám případ označit jako čekající?`),
+      body: hanaMail(s.trust, `u nemocenské, kterou má ${e.name} od ${c.dd(r.from)} do ${c.dd(r.to)}, mi chybí číslo eNeschopenky. Bez něj nemůžu vyplatit náhradu mzdy. Doplníte to, nebo mám případ označit jako čekající?`),
     }, 2);
   });
   // Po výplatě: dotazy lidí a zpětná kontrola účetní.
@@ -309,7 +309,7 @@ const gather = (s: PostaState, c: PCtx): Cand[] => {
     s.wrong.filter((w) => c.monthOf(w.day) === paidM && w.truth > w.set).forEach((w) => { const e = active(c).find((x) => x.id === w.emp); if (e) q.push({ e, x: { why: "hodiny", legit: true, amount: Math.round((w.truth - w.set) * e.rate), day: w.day, truth: w.truth }, text: `nesedí mi počet odpracovaných hodin. ${c.dd(w.day)} jsem byl(a) v práci celou směnu, ale na výkazu mám jen ${ht(w.set)} h. Můžete se na to podívat?` }); });
     active(c).filter((e) => !e.mgr).forEach((e) => {
       const r = rows.find((x) => x.id === e.id), p = prev.find((x) => x.id === e.id), bs = e.bonuses.filter((b) => c.monthOf(b.day) === paidM);
-      const no = bs.find((b) => b.st === "ne" && b.amount > 0), cut = bs.find((b) => b.st === "ok" && b.amount < 0 && !b.agr);
+      const no = bs.find((b) => b.st === "ne" && b.amount > 0), cut = (c.ymd(c.first(paidM))?.y ?? 0) >= 2027 ? undefined : bs.find((b) => b.st === "ok" && b.amount < 0 && !b.agr); // od roku 2027 se bez dohody nestrhne nic
       if (no) q.push({ e, x: { why: "bonus", legit: false, amount: no.amount }, text: `nebyl mi započítán bonus ${kc(no.amount)} (${no.note}). Je to chyba, nebo jsem o něj přišel(a)?` });
       else if (cut) q.push({ e, x: { why: "srazka", legit: true, amount: -cut.amount }, text: `strhli jste mi ${kc(-cut.amount)} (${cut.note}), ale žádnou dohodu o srážce jsem nepodepsal(a). Chci to vysvětlit.` });
       else if (r?.unpaid) q.push({ e, x: { why: "nemoc", legit: false, amount: 0 }, text: "proč mám nižší výplatu? Byl(a) jsem nemocný(á) a náhrada mi nepřišla." });
@@ -456,7 +456,7 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
       else if (c.closed(e.m!) || c.paid(e.m!)) s = voidEv(s, c, e.id, "Měsíc je uzavřený.");
       else Object.entries((e.x.chk ?? {}) as Record<string, number>).filter(([, at]) => c.abs >= at).forEach(([key]) => {
         const hit = bonusList(c, e.m!).find((z) => `${z.e.id}|${z.b.key}` === key);
-        s = upEv(s, e.id, (q) => { const chk = { ...((q.x.chk ?? {}) as Record<string, number>) }; delete chk[key]; return { ...q, x: { ...q.x, chk, [`r:${key}`]: hit && hit.b.amount < 0 ? (H(`agr${key}`) < 0.6 ? "podepsaná dohoda o srážce existuje" : "chybí podepsaná dohoda o srážce, strhnout to nejde") : "důvod odpovídá záznamu v profilu" } }; });
+        s = upEv(s, e.id, (q) => { const chk = { ...((q.x.chk ?? {}) as Record<string, number>) }; delete chk[key]; return { ...q, x: { ...q.x, chk, [`r:${key}`]: hit && hit.b.amount < 0 && /^Srážka/.test(hit.b.note) ? ((hit.b.agr ?? H(`agr${key}`) < 0.6) ? "podepsaná dohoda o srážce existuje" : "chybí podepsaná dohoda o srážce, strhnout to nejde") : "důvod odpovídá záznamu v profilu" } }; });
         note(e.id, `Prověřeno: ${hit ? `${hit.e.name}, ${hit.b.note}` : "položka"}`);
       });
     } else if (e.kind === "dochazka") {
@@ -471,7 +471,7 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
       if (!c.sick.some((r) => r.id === e.x.rec)) s = voidEv(s, c, e.id, "Nemocenská už v evidenci není.");
       else if (until != null && c.abs >= until) {
         const r = c.sick.find((q) => q.id === e.x.rec)!, no = String(10000000 + Math.floor(H(`no${r.id}`) * 89999999));
-        fx.push({ t: "sickInfo", id: r.id, reason: r.reason || "Nemoc", doctor: r.doctor || "Praktický lékař", doc: no });
+        fx.push({ t: "sickInfo", id: r.id, doc: no });
         const days = (e.x.days as string[] | undefined)?.map(Number) ?? [];
         if (days.length) {
           fx.push({ t: "unpaidSick", empId: r.empId, days, on: false });
@@ -572,7 +572,7 @@ export const tick = (s0: PostaState, c: PCtx): PRes => {
   if (dt && dt.m === 1 && dt.d >= 2 && !s.next[`carry${dt.y}`] && c.ymd(s.start)!.y < dt.y) {
     const end = c.dayOf(dt.y - 1, 12, 31);
     active(c).filter((e) => e.hired <= end).forEach((e) => {
-      const b = c.leaveOf(e.id, dt.y - 1), part = e.hired > 1 ? Math.min(1, (end - e.hired + 1) / 365) : 1; // kdo nastoupil během roku, má nárok poměrně
+      const b = c.leaveOf(e.id, dt.y - 1), part = dt.y <= 2027 && e.hired > 1 ? Math.min(1, (end - e.hired + 1) / 365) : 1; // kdo nastoupil během roku, má nárok poměrně (od roku 2027 to už počítá sám nárok)
       const left = b ? Math.round(b.ent * part) - b.used - b.planned : 0;
       if (left > 0) fx.push({ t: "carry", empId: e.id, year: dt.y, days: left });
     });
@@ -651,7 +651,7 @@ export const viewOf = (s: PostaState, c: PCtx, e: PEv): PView => {
     if (live) v.opts = [o("dpc", "Nabídnout DPČ", { main: true, hint: "nejvýš 20 h týdně v průměru, musí souhlasit" }), o("stop", "Stáhnout z dalších směn"), ...(u.used < DPP_MAX ? [o("hlidat", "Pohlídám si to", { kw: /pohlíd|pohlid|hlíd|hlid/ })] : [])];
   } else if (e.kind === "nemoc") {
     const r = c.sick.find((q) => q.id === x.rec);
-    v.facts = r ? [["Od–do", `${c.dd(r.from)}–${c.dd(r.to)}`], ["Důvod", r.reason || "nevyplněno"], ["Lékař", r.doctor || "nevyplněno"], ["Doklad", x.doc === "čeká" ? "čeká se" : "chybí"]] : [];
+    v.facts = r ? [["Od–do", `${c.dd(r.from)}–${c.dd(r.to)}`], ["Druh", r.reason], ["Doklad", x.doc === "čeká" ? "čeká se" : "chybí"]] : [];
     if (live) v.opts = [o("doplnit", "Vyžádat a doplnit", { main: true, hint: "ozve se zaměstnanci, trvá to do druhého dne", kw: /dopln|vyžád|vyzad|zeptám|zeptam/ }), ...(x.doc === "čeká" ? [] : [o("ceka", "Označit jako čekající", { hint: "dny nemoci zatím půjdou bez náhrady mzdy" })]), o("predat", "Předat personalistce", { hint: "vyřeší to do 3 dnů" })];
   } else if (e.kind === "bonusy") {
     const l = bonusList(c, e.m!), chk = (x.chk ?? {}) as Record<string, number>;
@@ -772,7 +772,7 @@ export const act = (s0: PostaState, c: PCtx, evId: string, a: string, key?: stri
     if (a === "vse") { l.filter(({ b }) => !b.st && b.amount > 0).forEach(({ e: q, b }) => fx.push({ t: "bonus", empId: q.id, key: b.key, st: "ok" })); patch({}, "Schváleny všechny bonusy"); }
     const hit = l.find(({ e: q, b }) => `${q.id}|${b.key}` === key);
     if (hit) {
-      const { e: q, b } = hit, noAgr = String(x[`r:${key}`] ?? "").startsWith("chybí"), agr = H(`agr${key}`) < 0.6;
+      const { e: q, b } = hit, noAgr = String(x[`r:${key}`] ?? "").startsWith("chybí"), agr = b.agr ?? H(`agr${key}`) < 0.6;
       if (a === "ano" || a === "uprav") {
         if (a === "uprav" && !num) return { ...none, fx: [{ t: "notice", text: "Zadej částku." }] };
         const amount = a === "uprav" ? (b.amount < 0 ? -num : num) : undefined;

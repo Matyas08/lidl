@@ -1192,9 +1192,10 @@ export function OsyPage({ osy, products, day, cal, dayText, busy, onBuild, onDis
         {pc > 0 && <span className="osy-tag" style={{ marginLeft: 4, background: "#16743a" }}>doprodej −{pc} %</span>}
         <div className="nm">{p.name}</div>
         <div className="osy-pr"><b>{kc2(now)}</b><s>{kc2(reg).replace(" Kč", "")}</s></div>
+        {p.shelfLife > 30 && reg > now && <div className="osy-q"><span>nejnižší za 30 dní {kc2(reg)}</span></div>}
         <div className="osy-bar"><i style={{ width: `${Math.round(fill * 100)}%`, background: fill > 0.5 ? "#16a34a" : fill > 0.2 ? "#dc8a07" : "#d92d20" }} /></div>
         <div className="osy-q"><span>{p.shelf === 0 ? "prázdné" : `na ose ${kusu(p.shelf)}`}</span>{p.warehouse > 0 && <span>sklad {p.warehouse}</span>}</div>
-        {p.shelfLife <= 60 && <div className="osy-q"><span style={left <= 1 ? { color: "#b42318", fontWeight: 700 } : undefined}>{left <= 0 ? "poslední den" : `spotřeba ${dayText(p.expires)}`}</span></div>}
+        {p.shelfLife <= 60 && <div className="osy-q"><span style={left <= 1 ? { color: "#b42318", fontWeight: 700 } : undefined}>{left <= 0 ? "poslední den" : `spotřebujte do ${dayText(p.expires)}`}</span></div>}
         <div className="osy-act">
           {p.warehouse > 0 && p.shelf < p.max && (busy.has(p.id) ? <span style={{ fontSize: 11.5, color: "#0050aa" }}>doplňuje se…</span> : <button onClick={() => onRestock(p.id)}>Doplnit</button>)}
           {i > 0 && q > 0 && [30, 50].filter((x) => x > pc).map((x) => <button key={x} onClick={() => onDiscount(p.id, x)}>−{x} %</button>)}

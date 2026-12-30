@@ -1845,7 +1845,7 @@ function InternView({ ui }: { ui: TeamUi }) {
     <select style={field} aria-label={`Mentor pro ${i.name}`} value={v ?? ""} onChange={(e) => on(e.target.value)}><option value="">Vyber mentora…</option>{ui.mentors.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
   );
   return <>
-    {offer.length > 0 && <Panel title={`${offer[0].school} se ptá na praxi`} text={`${ui.when(offer[0].start)} – ${ui.when(offer[0].end)}, od pondělí do pátku. Mzda se neplatí. Odpověz do začátku praxe.`}>
+    {offer.length > 0 && <Panel title={`${offer[0].school} se ptá na praxi`} text={`${ui.when(offer[0].start)} – ${ui.when(offer[0].end)}, od pondělí do pátku. Uzavře se smlouva se školou (ne DPP) a žák dostane odměnu aspoň 30 % minimální mzdy, asi 45 Kč za hodinu. Nesmí na noční ani na přesčas. Odpověz do začátku praxe.`}>
       <div style={grid}>{offer.map((i) => (
         <div key={i.id} style={box}>
           <strong style={{ fontSize: 14 }}>{i.name}</strong>
