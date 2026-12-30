@@ -539,6 +539,16 @@ const NAME_BG: Record<string, string> = { DPP: "F4F0FF", "DPČ": "E8F8F7" };
 // Datum jako číslo Excelu (dny od 30. 12. 1899), ať jde řadit a filtrovat.
 const xDate = (d: Date | string): XCell => (d instanceof Date ? { v: Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(1899, 11, 30)) / 86400000), s: DATE } : { v: d, s: C });
 
+// Úvazek a rozdíl vedle hodin. Úvazek = hodiny za zobrazené období bez omluvené dovolené a nemoci; kdo ho nemá, má tam druh dohody (půjčení a externisté „–“).
+// Rozdíl je pořád číslo (jde řadit a sčítat), slova „chybí / přebývá / sedí“ dělá jen formát buňky. Do půl hodiny „sedí“, stejně jako ve hře.
+const DIFF: XStyle = { ...H1, b: true, nf: '[Blue]"přebývá "General;[Red]"chybí "General;"sedí"' };
+const uvCells = (h: number, target: number | null | undefined, contract: string, sub: string, hRef: string, uvRef: string): XCell[] => {
+  if (target == null) return [{ v: contract === "HPP" || sub === "půjčený" || sub === "externista" ? "–" : contract, s: H1 }, { s: H1 }];
+  const x = Math.round((h - target) * 10) / 10;
+  return [{ v: target, s: H1 }, { f: `IF(ABS(${hRef}-${uvRef})<0.5,0,ROUND(${hRef}-${uvRef},1))`, v: Math.abs(h - target) < 0.5 ? 0 : x, s: DIFF }];
+};
+const UV_NOTE = "Úvazek = kolik hodin má člověk v tomhle období mít, omluvená dovolená a nemoc jsou odečtené. Rozdíl = kolik do úvazku chybí nebo přebývá.";
+
 // Směna i školení v jedné buňce = dva řádky textu.
 const tallRows = (rows: XCell[][]): Record<number, number> => Object.fromEntries(rows.flatMap((r, i) => (i > 3 && r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes(" + Š")) ? [[i, 30]] : [])));
 export function makeWorkbook(b: XlBook): XSheet[] {
@@ -549,20 +559,20 @@ export function makeWorkbook(b: XlBook): XSheet[] {
 
   // Směny a Hodiny lidí mají stejné řádky, takže se součet v prvním listu odkazuje na druhý.
   const plan = top("Směny"), hours = top("Hodiny lidí");
-  plan.push([{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...b.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })), { v: "Hodin", s: HEADS }]);
+  plan.push([{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...b.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })), ...["Hodin", "Úvazek", "Rozdíl"].map((v) => ({ v, s: HEADS }))]);
   hours.push([{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...b.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })),
     ...["Celkem hodin", "Úvazek za období", "Rozdíl", "Směn", "Z toho víkend", "Limit brigádníka", "Do limitu zbývá"].map((v) => ({ v, s: HEADS }))]);
   const groupRow = (t: string, k: number): XCell[] => [{ v: t, s: GROUP }, ...Array.from({ length: k }, () => ({ s: GROUP }))];
   const r1 = (x: number) => Math.round(x * 100) / 100;
   let firstData = 0;
   b.groups.forEach((g) => {
-    plan.push(groupRow(g.t, n + 2));
+    plan.push(groupRow(g.t, n + 4));
     hours.push(groupRow(g.t, n + 8));
     g.rows.forEach((x) => {
       const r = plan.length + 1, total = r1(x.cells.reduce((s, c) => s + c.h, 0));
       if (!firstData) firstData = r;
       const name: XStyle = { ...B, ...(NAME_BG[x.contract] ? { bg: NAME_BG[x.contract] } : {}) };
-      plan.push([{ v: x.name, s: name }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: { ...C, wrap: true, ...(CELL[c.cls] ?? {}) } })), { f: `'Hodiny lidí'!${sum}${r}`, v: total, s: { ...H1, b: true } }]);
+      plan.push([{ v: x.name, s: name }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: { ...C, wrap: true, ...(CELL[c.cls] ?? {}) } })), { f: `'Hodiny lidí'!${sum}${r}`, v: total, s: { ...H1, b: true } }, ...uvCells(total, x.target, x.contract, x.sub, `${sum}${r}`, `${tgt}${r}`)]);
       hours.push([{ v: x.name, s: name }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.h ? r1(c.h) : null, s: { ...H1, ...(c.h ? CELL[c.cls] ?? {} : {}) } })),
         { f: `SUM(${first}${r}:${last}${r})`, v: total, s: { ...H1, b: true } },
         { v: x.target, s: H1 },
@@ -577,9 +587,9 @@ export function makeWorkbook(b: XlBook): XSheet[] {
       { f: `SUM(${first}${r}:${last}${r})`, v: r1(all.reduce((s, x) => s + x.cells.reduce((k, c) => k + c.h, 0), 0)), s: { ...GROUP, al: "center" } }, ...Array.from({ length: 6 }, () => ({ s: GROUP }))]);
   }
   plan.push([]);
-  plan.push(groupRow("Kolik lidí je na směně (v závorce kolik chybí)", n + 2));
-  b.foot.forEach((f) => plan.push([{ v: f.t, s: B }, { v: f.sub, s: C }, ...f.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }]));
-  plan.push([], [{ v: "R/O v minulých dnech = odpracovaná směna podle docházky · D = dovolená · N = nemoc · V = výpomoc jinde · Š = školení na logistickém centru (LC)", s: { fg: "475467" } }]);
+  plan.push(groupRow("Kolik lidí je na směně (v závorce kolik chybí)", n + 4));
+  b.foot.forEach((f) => plan.push([{ v: f.t, s: B }, { v: f.sub, s: C }, ...f.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }, { s: C }, { s: C }]));
+  plan.push([], [{ v: UV_NOTE, s: { fg: "475467" } }], [{ v: "R/O v minulých dnech = odpracovaná směna podle docházky · D = dovolená · N = nemoc · V = výpomoc jinde · Š = školení na logistickém centru (LC)", s: { fg: "475467" } }]);
 
   const away = top("Dovolené a nemoci", `stav k ${b.made}`);
   away.push([{ v: "Zaměstnanec", s: HEADL }, ...["Smlouva", "Nárok (dny)", "Vyčerpáno", "Naplánováno", "Čeká na schválení", "Zbývá"].map((v) => ({ v, s: HEADS }))]);
@@ -601,7 +611,7 @@ export function makeWorkbook(b: XlBook): XSheet[] {
     { f: `E${r}+G${r}`, v: x.shelf + x.wh, s: { ...C, b: true } }, { v: x.way || null, s: C }, xDate(x.exp), { v: x.state, s: x.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C }, { v: x.sold7, s: C }, { v: x.wo30 || null, s: C }, { v: x.woVal || null, s: KC }]); });
 
   return [
-    { name: "Směny", cols: [25, 14, ...b.days.map(() => (wide ? 7 : 14)), 9], rows: plan, freeze: [3, 1], titleRow: 3, heights: { 2: 32, ...(wide ? Object.fromEntries(plan.flatMap((r, i) => (i > 2 && r.length > n && r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("\n")) ? [[i, r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("+")) ? 54 : 28]] : []))) : tallRows(plan)) } },
+    { name: "Směny", cols: [25, 14, ...b.days.map(() => (wide ? 7 : 14)), 9, 9, 14], rows: plan, freeze: [3, 1], titleRow: 3, heights: { 2: 32, ...(wide ? Object.fromEntries(plan.flatMap((r, i) => (i > 2 && r.length > n && r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("\n")) ? [[i, r.some((c) => c !== null && typeof c === "object" && typeof c?.v === "string" && c.v.includes("+")) ? 54 : 28]] : []))) : tallRows(plan)) } },
     { name: "Hodiny lidí", cols: [25, 14, ...b.days.map(() => (wide ? 6 : 8)), 10, 12, 9, 7, 10, 26, 11], rows: hours, freeze: [3, 1], titleRow: 3, heights: { 2: 32 } },
     { name: "Dovolené a nemoci", cols: [25, 14, 12, 12, 16, 18, 14], rows: away, freeze: [3, 1], merges: awayMerge, heights: { 2: 32 } },
     { name: "Zaměstnanci", cols: [25, 10, 10, 20, 24, 18, 9, ...b.skillNames.map(() => 12), 9, 9, 42, 12, 12], rows: staff, freeze: [3, 1], titleRow: 3, filter: `A3:${colName(staffW - 1)}${Math.max(3, staff.length)}`, heights: { 2: 46 } },
@@ -616,7 +626,7 @@ export function makeWorkbook(b: XlBook): XSheet[] {
    Hra ho hlídá; po uložení v Excelu (Ctrl+S) si načte jen buňky, které se změnily, a sama ho přepisuje, když není otevřený.
    V souboru je skrytý list „_hra“ s původním obsahem buněk, takže starý otevřený soubor nevrátí změny udělané mezitím ve hře.
    ====================================================================== */
-export type XlFileWeek = { name: string; label: string; days: { d: number; wd: string; date: string; we: boolean }[]; groups: { t: string; rows: { id: string; name: string; sub: string; contract: string; cells: { t: string; cls: string; lock: boolean }[]; h: number }[] }[]; foot: XlFoot[] };
+export type XlFileWeek = { name: string; label: string; days: { d: number; wd: string; date: string; we: boolean }[]; groups: { t: string; rows: { id: string; name: string; sub: string; contract: string; cells: { t: string; cls: string; lock: boolean }[]; h: number; target?: number | null }[] }[]; foot: XlFoot[] };
 export type XlFile = { store: string; made: string; hint: string; weeks: XlFileWeek[]; info: XSheet[] };
 export const XL_CLOCK = "@@CAS@@"; // místo pro čas zápisu
 const HRA = "_hra", HRA_V = "sms-excel-1";
@@ -630,21 +640,23 @@ export function fileSheets(f: XlFile, rev: string): XSheet[] {
     const rows: XCell[][] = [
       [{ v: `Směny ${w.label}`, s: { b: true, sz: 15 } }],
       [{ v: `Stav ze hry ${f.made}. ${f.hint}`, s: { fg: "475467" } }],
-      [null, null, ...w.days.map((d) => d.d), null, "#den"],
-      [{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...w.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })), { v: "Hodin podle hry", s: HEADS }, null],
+      [null, null, ...w.days.map((d) => d.d), null, null, null, "#den"], // Hodin, Úvazek, Rozdíl bez značky dne, takže se zpátky do hry nenačítají
+      [{ v: "Zaměstnanec", s: HEADL }, { v: "Smlouva", s: HEADS }, ...w.days.map((d) => ({ v: `${d.wd}\n${d.date}`, s: d.we ? { ...HEADS, bg: "14532D" } : HEADS })), ...["Hodin podle hry", "Úvazek", "Rozdíl"].map((v) => ({ v, s: HEADS })), null],
     ];
     w.groups.forEach((g) => {
-      rows.push([{ v: g.t, s: GROUP }, ...Array.from({ length: w.days.length + 2 }, () => ({ s: GROUP }))]);
+      rows.push([{ v: g.t, s: GROUP }, ...Array.from({ length: w.days.length + 4 }, () => ({ s: GROUP }))]);
       g.rows.forEach((r) => {
+        const at = rows.length + 1, h = Math.round(r.h * 100) / 100;
         rows.push([{ v: r.name, s: { ...B, ...(NAME_BG[r.contract] ? { bg: NAME_BG[r.contract] } : {}) } }, { v: r.sub, s: C },
           ...r.cells.map((c) => ({ v: c.t, s: { ...C, nf: "@", wrap: true, ...(c.lock ? { bg: "F2F4F7", fg: "475467" } : { open: true, ...(CELL[c.cls] ?? {}) }) } })),
-          { v: Math.round(r.h * 100) / 100, s: { ...H1, b: true } }, r.id]);
+          { v: h, s: { ...H1, b: true } }, ...uvCells(h, r.target, r.contract, r.sub, `${colName(2 + w.days.length)}${at}`, `${colName(3 + w.days.length)}${at}`), r.id]);
         r.cells.forEach((c, i) => { if (!c.lock) base.push([r.id, w.days[i].d, c.t]); });
       });
     });
-    rows.push([], [{ v: "Kolik lidí je na směně (v závorce kolik chybí)", s: GROUP }, ...Array.from({ length: w.days.length + 2 }, () => ({ s: GROUP }))]);
-    w.foot.forEach((x) => rows.push([{ v: x.t, s: B }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }]));
-    return { name: w.name, cols: [25, 14, ...w.days.map(() => 14), 10, 4], rows, freeze: [4, 1], heights: { 3: 32, ...tallRows(rows) }, hiddenRows: [2], hiddenCols: [w.days.length + 3], protect: true };
+    rows.push([], [{ v: "Kolik lidí je na směně (v závorce kolik chybí)", s: GROUP }, ...Array.from({ length: w.days.length + 4 }, () => ({ s: GROUP }))]);
+    w.foot.forEach((x) => rows.push([{ v: x.t, s: B }, { v: x.sub, s: C }, ...x.cells.map((c) => ({ v: c.t, s: c.bad ? { ...C, bg: "FEE4E2", fg: "912018", b: true } : C })), { s: C }, { s: C }, { s: C }]));
+    rows.push([], [{ v: `${UV_NOTE} Oboje se přepočítá, až hra soubor znovu uloží.`, s: { fg: "475467" } }]);
+    return { name: w.name, cols: [25, 14, ...w.days.map(() => 14), 10, 9, 14, 4], rows, freeze: [4, 1], heights: { 3: 32, ...tallRows(rows) }, hiddenRows: [2], hiddenCols: [w.days.length + 5], protect: true };
   });
   const info = f.info.map((s) => ({ ...s, rows: s.rows.map((r, i): XCell[] => (i > 1 ? r : r.map((c) => (c !== null && typeof c === "object" && typeof c.v === "string" ? { ...c, v: c.v.replace(XL_CLOCK, f.made) } : c)))) }));
   return [...weeks, ...info, { name: HRA, cols: [30, 38, 14], rows: base, hidden: true, protect: true }];

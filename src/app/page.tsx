@@ -3625,7 +3625,7 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
           const x = agg(e, wd);
           let wg = week.groups.find((q) => q.t === g.t);
           if (!wg) { wg = { t: g.t, rows: [] }; week.groups.push(wg); }
-          wg.rows.push({ id: e.id, name: e.name, sub: e.guestOf ? "půjčený" : e.external ? "externista" : e.role ? roleAbbr(e) || e.role : e.contract, contract: e.contract, h: x.h,
+          wg.rows.push({ id: e.id, name: e.name, sub: e.guestOf ? "půjčený" : e.external ? "externista" : e.role ? roleAbbr(e) || e.role : e.contract, contract: e.contract, h: x.h, target: isBrigadnik(e) || e.guestOf || e.external ? null : x.target,
             cells: wd.map((d) => { const { c, raw, sp } = textOf(e, d); return { t: raw, cls: c.away ? "off" : c.c, lock: d < day || d > lastDay || (d === day && endedToday(e.id)) || c.t === "V" || (c.t === "Š" && !sp) }; }) });
           smeny.push([wk, g.t, e.name, e.guestOf ? "půjčený" : e.external ? "externista" : e.contract, ...wd.map((d) => textOf(e, d).raw), dec(x.h), isBrigadnik(e) || e.guestOf || e.external ? "" : dec(x.target)]);
         }));
