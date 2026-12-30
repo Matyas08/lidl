@@ -136,3 +136,29 @@ export function freshName(female: boolean): string {
 export const MORNING_START = "05:00";
 const POS_START: Record<string, string> = { "Manažer prodejny": "04:30", "Vedení směny": "04:30", "Pekař": "04:40" };
 export const posStart = (start: string, position?: string) => (start === MORNING_START && position ? POS_START[position] ?? start : start);
+
+/* ---------- Akční dny (středa, neděle): odpolední do 22:00, vedení do 22:30 ---------- */
+// Prodlouží se jen běžná směna, která ten den končí poslední. Do plánu se to neukládá – dopočítá se podle dne,
+// takže zkopírovaný plán na jiný den má zase běžný konec (promoEnd).
+const PROMO_END = "22:00";
+const PROMO_END_LEAD = "22:30";
+export const posEnd = (s: { end: string; promoEnd?: string }, position?: string) =>
+  s.promoEnd && s.end === PROMO_END && (position === "Vedení směny" || position === "Manažer prodejny") ? PROMO_END_LEAD : s.end;
+type PromoShift = { id: string; name: string; start: string; end: string; custom?: boolean; needs?: unknown; inventory?: unknown; adj?: unknown; promoEnd?: string; endOwn?: boolean };
+export function promoEndPlan<T extends PromoShift>(raw: T[], active: boolean): T[] {
+  const list = raw.some((s) => s.promoEnd) ? raw.map((s) => {
+    if (!s.promoEnd) return s;
+    const c = { ...s, end: s.endOwn || s.adj || s.end !== PROMO_END ? s.end : s.promoEnd };
+    delete c.promoEnd;
+    return c;
+  }) : raw;
+  if (!active) return list;
+  const last = list
+    .filter((s) => !s.needs && !s.inventory && !s.custom && !/^mezi/i.test(s.name.trim()) && s.end > s.start && s.end >= "20:00")
+    .sort((a, b) => b.end.localeCompare(a.end))[0];
+  if (!last || last.adj || last.endOwn) return list;
+  return list.map((s) => (s.id === last.id ? { ...s, end: PROMO_END, promoEnd: s.end } : s));
+}
+// Pro Zebru: je datum akční den s delší odpolední? (platí od 18. 1. 2027, ne na Štědrý den)
+export const isLongPromoDate = (dt: Date) =>
+  (dt.getDay() === 3 || dt.getDay() === 0) && dt.getTime() >= new Date(2027, 0, 18).getTime() && !(dt.getMonth() === 11 && dt.getDate() === 24);

@@ -22,7 +22,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { STORE, keyFor, posStart } from "../stores";
+import { STORE, keyFor, posStart, posEnd, promoEndPlan, isLongPromoDate } from "../stores";
 import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "../lide";
 import type { MgKind } from "../lide";
 
@@ -142,7 +142,7 @@ type Product = {
 };
 type Employee = { id: string; name: string; contract: string; status: string; position?: string; role?: string; terminatedDay?: number; guestOf?: string; external?: boolean };
 type Member = { employeeId: string; position: string; from?: string; to?: string; coversCash?: boolean; fresh?: boolean };
-type Shift = { id: string; name: string; start: string; end: string; members: Member[] };
+type Shift = { id: string; name: string; start: string; end: string; members: Member[]; promoEnd?: string };
 type Equip = { id: string; name: string; kind: string; broken: boolean; fault?: string; fixAt?: number; fixBy?: string };
 type StockTask = { id: string; productId: string; employeeId: string; qty?: number };
 type Info = { day: number; hour: number; people: Record<string, { brk?: string; till?: boolean }> };
@@ -267,6 +267,12 @@ const dayFromStart = (start: string | null, ms: number) => {
   const [y, m, d] = start.split("-").map(Number);
   const n = new Date(ms);
   return Math.max(1, Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime() - new Date(y, m - 1, d).getTime()) / 86400000) + 1);
+};
+// Plán dne i s delší odpolední v akční den (stejně jako v hlavní aplikaci).
+const dayShifts = (list: Shift[], start: string | null, day: number): Shift[] => {
+  if (!start) return list;
+  const [y, m, d] = start.split("-").map(Number);
+  return promoEndPlan(list, isLongPromoDate(new Date(y, m - 1, d + day - 1)));
 };
 const dateOfDay = (start: string | null, day: number) => {
   if (!start) return `Den ${day}`;
@@ -922,7 +928,7 @@ function AptBox({ ctx, p }: { ctx: Ctx; p: Product }) {
 }
 // Kdo je dnes na směně a může jít doplňovat (bez hlavní pokladní a bez těch, co už doplňují).
 const shiftPeople = (ctx: Ctx) => {
-  const today = arr<Shift>(ctx.snap.dayPlans[String(ctx.day)] ?? ctx.snap.plan);
+  const today = dayShifts(arr<Shift>(ctx.snap.dayPlans[String(ctx.day)] ?? ctx.snap.plan), ctx.start, ctx.day);
   const busy = new Set(ctx.snap.stockTasks.map((t) => t.employeeId));
   const seen = new Set<string>();
   const out: { id: string; label: string; busy: boolean }[] = [];
@@ -931,7 +937,7 @@ const shiftPeople = (ctx: Ctx) => {
     const e = ctx.snap.employees.find((x) => x.id === m.employeeId);
     if (!e || e.status === "Dovolená" || e.status === "Nemoc") return;
     seen.add(m.employeeId);
-    out.push({ id: m.employeeId, label: `${e.name} · ${m.position} (${m.from || posStart(s.start, m.position)}–${m.to || s.end})`, busy: busy.has(m.employeeId) });
+    out.push({ id: m.employeeId, label: `${e.name} · ${m.position} (${m.from || posStart(s.start, m.position)}–${m.to || posEnd(s, m.position)})`, busy: busy.has(m.employeeId) });
   }));
   return out.sort((a, b) => Number(a.busy) - Number(b.busy) || a.label.localeCompare(b.label, "cs"));
 };
@@ -1948,7 +1954,7 @@ const CLOCK_STEPS = ["Příchod", "Začátek pauzy", "Konec pauzy", "Odchod"];
 function ShiftsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
   const lead = isLead(ctx.role);
   const [tab, setTab] = useState<"me" | "team">("me");
-  const planOf = (d: number): Shift[] => arr<Shift>(ctx.snap.dayPlans[String(d)] ?? ctx.snap.plan);
+  const planOf = (d: number): Shift[] => dayShifts(arr<Shift>(ctx.snap.dayPlans[String(d)] ?? ctx.snap.plan), ctx.start, d);
   const myPunch = ctx.actions.filter((a) => a.type === "clock" && a.day === ctx.day && a.by === ctx.user.id);
   const lastStep = myPunch.length ? myPunch[myPunch.length - 1].reason || "" : "";
   // Co jde čipnout teď: po příchodu pauza nebo odchod, v pauze jen její konec…
@@ -1982,7 +1988,7 @@ function ShiftsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
               <div key={d} style={{ borderTop: `1px solid ${C.line}`, padding: "8px 0", marginTop: 8, display: "flex", justifyContent: "space-between", gap: 8 }}>
                 <span style={{ fontWeight: 700 }}>{d === ctx.day ? "Dnes" : dateOfDay(ctx.start, d)}</span>
                 <span style={{ textAlign: "right", color: shifts.length ? C.ink : C.sub }}>
-                  {shifts.length ? shifts.map((s) => { const m = s.members.find((x) => x.employeeId === ctx.user.id); return `${s.name} ${m?.from || posStart(s.start, m?.position)}–${m?.to || s.end}${m ? ` · ${m.position}` : ""}`; }).join(", ") : "volno"}
+                  {shifts.length ? shifts.map((s) => { const m = s.members.find((x) => x.employeeId === ctx.user.id); return `${s.name} ${m?.from || posStart(s.start, m?.position)}–${m?.to || posEnd(s, m?.position)}${m ? ` · ${m.position}` : ""}`; }).join(", ") : "volno"}
                 </span>
               </div>
             ))}
@@ -2000,7 +2006,7 @@ function ShiftsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
                 <div key={m.employeeId} style={{ borderTop: `1px solid ${C.line}`, padding: "8px 0", marginTop: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                     <span style={{ fontWeight: 700 }}>{nameOf(m.employeeId)}</span>
-                    <span style={{ fontSize: 13, color: C.sub }}>{m.from || posStart(s.start, m.position)}–{m.to || s.end}</span>
+                    <span style={{ fontSize: 13, color: C.sub }}>{m.from || posStart(s.start, m.position)}–{m.to || posEnd(s, m.position)}</span>
                   </div>
                   <div style={S.small}>{m.position}{e && e.status !== "Aktivní" ? ` · ${e.status.toLowerCase()}` : ""}</div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: punches.length ? C.green : C.amber }}>{punches.length ? punches.map((a) => `${a.reason} ${hm(a.at)}`).join(" · ") : "bez čipnutí v terminálu"}</div>
@@ -3014,7 +3020,7 @@ export default function TerminalPage() {
               {pages.map((list, pi) => (
                 <div key={pi} className="zp-scroll" style={{ padding: "14px 12px 4px", overflowY: "auto" }}>
                   {pi === 0 && (() => {
-                    const today = arr<Shift>(snap.dayPlans[String(day)] ?? snap.plan);
+                    const today = dayShifts(arr<Shift>(snap.dayPlans[String(day)] ?? snap.plan), snap.start, day);
                     const mine = today.map((s) => ({ s, m: s.members.find((x) => x.employeeId === user.id) })).filter((x): x is { s: Shift; m: Member } => !!x.m);
                     const inf = snap.info && snap.info.day === day ? snap.info.people[user.id] : undefined;
                     const tillNow = !!inf?.till && snap.info?.hour === hour;
@@ -3030,7 +3036,7 @@ export default function TerminalPage() {
                           <div style={{ fontSize: 12, fontWeight: 800, color: C.blue }}>MOJE SMĚNA DNES</div>
                           {mine.length === 0 ? <div style={{ fontSize: 15, marginTop: 3 }}>Dnes nemáš směnu.</div> : mine.map(({ s, m }) => (
                             <div key={s.id} style={{ marginTop: 3, fontSize: 15 }}>
-                              <strong>{s.name} {m.from || posStart(s.start, m.position)}–{m.to || s.end}</strong> · {m.position}
+                              <strong>{s.name} {m.from || posStart(s.start, m.position)}–{m.to || posEnd(s, m.position)}</strong> · {m.position}
                               <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 5 }}>
                                 {m.coversCash && m.position !== "Hlavní pokladní" && <Pill text="₭ ODBÍHÁŠ NA POKLADNU" bg="#e8f0f9" fg="#0050aa" />}
                                 {m.fresh && <Pill text="❦ ČERSTVOST" bg="#e6f4ec" fg="#14603a" />}
