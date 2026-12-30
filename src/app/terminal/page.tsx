@@ -22,7 +22,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { STORE, keyFor } from "../stores";
+import { STORE, keyFor, posStart } from "../stores";
 import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "../lide";
 import type { MgKind } from "../lide";
 
@@ -931,7 +931,7 @@ const shiftPeople = (ctx: Ctx) => {
     const e = ctx.snap.employees.find((x) => x.id === m.employeeId);
     if (!e || e.status === "Dovolená" || e.status === "Nemoc") return;
     seen.add(m.employeeId);
-    out.push({ id: m.employeeId, label: `${e.name} · ${m.position} (${m.from || s.start}–${m.to || s.end})`, busy: busy.has(m.employeeId) });
+    out.push({ id: m.employeeId, label: `${e.name} · ${m.position} (${m.from || posStart(s.start, m.position)}–${m.to || s.end})`, busy: busy.has(m.employeeId) });
   }));
   return out.sort((a, b) => Number(a.busy) - Number(b.busy) || a.label.localeCompare(b.label, "cs"));
 };
@@ -1982,7 +1982,7 @@ function ShiftsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
               <div key={d} style={{ borderTop: `1px solid ${C.line}`, padding: "8px 0", marginTop: 8, display: "flex", justifyContent: "space-between", gap: 8 }}>
                 <span style={{ fontWeight: 700 }}>{d === ctx.day ? "Dnes" : dateOfDay(ctx.start, d)}</span>
                 <span style={{ textAlign: "right", color: shifts.length ? C.ink : C.sub }}>
-                  {shifts.length ? shifts.map((s) => { const m = s.members.find((x) => x.employeeId === ctx.user.id); return `${s.name} ${m?.from || s.start}–${m?.to || s.end}${m ? ` · ${m.position}` : ""}`; }).join(", ") : "volno"}
+                  {shifts.length ? shifts.map((s) => { const m = s.members.find((x) => x.employeeId === ctx.user.id); return `${s.name} ${m?.from || posStart(s.start, m?.position)}–${m?.to || s.end}${m ? ` · ${m.position}` : ""}`; }).join(", ") : "volno"}
                 </span>
               </div>
             ))}
@@ -2000,7 +2000,7 @@ function ShiftsScreen({ ctx, staff }: { ctx: Ctx; staff: Employee[] }) {
                 <div key={m.employeeId} style={{ borderTop: `1px solid ${C.line}`, padding: "8px 0", marginTop: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                     <span style={{ fontWeight: 700 }}>{nameOf(m.employeeId)}</span>
-                    <span style={{ fontSize: 13, color: C.sub }}>{m.from || s.start}–{m.to || s.end}</span>
+                    <span style={{ fontSize: 13, color: C.sub }}>{m.from || posStart(s.start, m.position)}–{m.to || s.end}</span>
                   </div>
                   <div style={S.small}>{m.position}{e && e.status !== "Aktivní" ? ` · ${e.status.toLowerCase()}` : ""}</div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: punches.length ? C.green : C.amber }}>{punches.length ? punches.map((a) => `${a.reason} ${hm(a.at)}`).join(" · ") : "bez čipnutí v terminálu"}</div>
@@ -3030,7 +3030,7 @@ export default function TerminalPage() {
                           <div style={{ fontSize: 12, fontWeight: 800, color: C.blue }}>MOJE SMĚNA DNES</div>
                           {mine.length === 0 ? <div style={{ fontSize: 15, marginTop: 3 }}>Dnes nemáš směnu.</div> : mine.map(({ s, m }) => (
                             <div key={s.id} style={{ marginTop: 3, fontSize: 15 }}>
-                              <strong>{s.name} {m.from || s.start}–{m.to || s.end}</strong> · {m.position}
+                              <strong>{s.name} {m.from || posStart(s.start, m.position)}–{m.to || s.end}</strong> · {m.position}
                               <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 5 }}>
                                 {m.coversCash && m.position !== "Hlavní pokladní" && <Pill text="₭ ODBÍHÁŠ NA POKLADNU" bg="#e8f0f9" fg="#0050aa" />}
                                 {m.fresh && <Pill text="❦ ČERSTVOST" bg="#e6f4ec" fg="#14603a" />}

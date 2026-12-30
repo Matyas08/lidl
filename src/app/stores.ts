@@ -130,3 +130,9 @@ export function freshName(female: boolean): string {
   }
   return `${rnd(female ? WOMEN : MEN)} ${rnd(SURNAMES)[female ? 0 : 1]}`;
 }
+
+/* ---------- Začátky ranní směny podle pozice (společné pro hru i Zebru) ---------- */
+// Směna, která začíná v MORNING_START: kdo je v POS_START, chodí dřív, ostatní od začátku směny. Časy se mění tady.
+export const MORNING_START = "05:00";
+const POS_START: Record<string, string> = { "Manažer prodejny": "04:30", "Vedení směny": "04:30", "Pekař": "04:40" };
+export const posStart = (start: string, position?: string) => (start === MORNING_START && position ? POS_START[position] ?? start : start);

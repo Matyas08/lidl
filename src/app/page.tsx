@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { createClient } from "@supabase/supabase-js";
-import { STORE, STORES as STORE_PROFILES, keyFor, isGlobalKey, isActiveStoreKey, ACTIVE_STORE_KEY, syncTakenNames, freshName as uniqueName, WOMEN, MEN, SURNAMES } from "./stores";
+import { STORE, STORES as STORE_PROFILES, keyFor, isGlobalKey, isActiveStoreKey, ACTIVE_STORE_KEY, syncTakenNames, freshName as uniqueName, WOMEN, MEN, SURNAMES, MORNING_START, posStart } from "./stores";
 import type { StoreId } from "./stores";
 import { RestockGame, PalletGame, TillGame, SortGame, MG_INFO, MG_CSS } from "./lide";
 import type { MgKind, RestockResult, PalletResult, TillResult, SortResult } from "./lide";
@@ -395,7 +395,7 @@ const m = (n: number, position: Position, coversCash = false): Member => ({
 
 const defaultPlan = (): Shift[] => [
   {
-    id: "s1", name: "Ranní", start: "05:30", end: "13:30",
+    id: "s1", name: "Ranní", start: MORNING_START, end: "13:30",
     members: [
       m(1, "Hlavní pokladní"), m(2, "Pekař"), m(3, "Brigádník"),
       m(5, "Krabicování / doplňování", true), m(6, "Krabicování / doplňování", true),
@@ -411,6 +411,9 @@ const defaultPlan = (): Shift[] => [
     ],
   },
 ];
+
+// Od kterého herního dne platí nové začátky ranní (pondělí 18. 1. 2027).
+const newMorningDay = () => dayOfDate(new Date(2027, 0, 18, 12));
 
 const initialPlan = (): Shift[] =>
   DEMO_DATA ? defaultPlan() : defaultPlan().map((s) => ({ ...s, members: [] }));
@@ -489,8 +492,11 @@ const money2 = (amount: number) =>
   new Intl.NumberFormat("cs-CZ", { style: "currency", currency: "CZK", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
 /* ---------- Docházka: vlastní časy lidí ve směně + korektury čipování ---------- */
 // Člověk může mít ve směně vlastní čas (Member.from / Member.to) – nastavuje se v Docházka → Časová osa.
-const memberTimes = (s: { start: string; end: string }, x: Member) => ({ start: x.from ?? s.start, end: x.to ?? s.end });
+// Bez vlastního času platí začátek podle pozice (ranní: vedení 4:30, pekař 4:40, ostatní 5:00 – posStart ve stores.ts).
+const memberTimes = (s: { start: string; end: string }, x: Member) => ({ start: x.from ?? posStart(s.start, x.position), end: x.to ?? s.end });
 const hasOwnTime = (x: Member) => !!(x.from || x.to);
+// Má člověk jiný čas než směna? (vlastní, nebo dřívější začátek podle pozice)
+const offShiftTime = (s: { start: string; end: string }, x: Member) => hasOwnTime(x) || posStart(s.start, x.position) !== s.start;
 const spanHours = (start: string, end: string) => ((toMin(end) - toMin(start) + 1440) % 1440) / 60;
 // Odpracované hodiny bez neplacené pauzy: kdo je na směně déle než 6 h (žák na praxi 4,5 h), má 30 min pauzu.
 const memberHours = (s: Shift, x: Member) => { const t = memberTimes(s, x); return netHours(spanHours(t.start, t.end), isInternId(x.employeeId)); };
@@ -499,7 +505,7 @@ const timeCovers = (start: string, end: string, min: number) => {
   return a <= b ? min >= a && min < b : min >= a || min < b;
 };
 const memberCovers = (s: Shift, x: Member, min: number) => {
-  if (!hasOwnTime(x)) return shiftCovers(s, min);
+  if (!offShiftTime(s, x)) return shiftCovers(s, min);
   const t = memberTimes(s, x);
   return timeCovers(t.start, t.end, min);
 };
@@ -529,8 +535,8 @@ const adjustShift = (s: Shift, ch: { start: string; end: string; off?: boolean }
 };
 // Směny, ve kterých je v danou minutu někdo opravdu v práci (respektuje vlastní časy lidí).
 const shiftsAtMin = (plan: Shift[], min: number): Shift[] => plan
-  .map((s) => (s.members.some(hasOwnTime) ? { ...s, members: s.members.filter((x) => memberCovers(s, x, min)) } : s))
-  .filter((s) => shiftCovers(s, min) || (s.members.length > 0 && s.members.some(hasOwnTime)));
+  .map((s) => (s.members.some((x) => offShiftTime(s, x)) ? { ...s, members: s.members.filter((x) => memberCovers(s, x, min)) } : s))
+  .filter((s) => shiftCovers(s, min) || (s.members.length > 0 && s.members.some((x) => offShiftTime(s, x))));
 // Přesahy do jiné směny: kdo má vlastní čas (ručně nebo automaticky) mimo svou směnu, počítá se po tu dobu i do směny, do které zasahuje.
 type PlanSpill = { x: Member; e: Employee; home: Shift; a: number; b: number; after: boolean };
 const spillEnd = (start: string, end: string) => { const a = toMin(start), b = toMin(end); return b <= a ? b + 1440 : b; };
@@ -2596,7 +2602,7 @@ function PrintPlan({ days: weekDays, startOptions, start, focus, setStart, planO
                     return (
                       <div key={m.employeeId} className={`pd-n${out ? " out" : ""}${e.role || m.position === "Vedení směny" || m.position === "Manažer prodejny" || m.position === "Inventura vedení" ? " lead" : ""}`} title={e.name}>
                         <span className="t">{short(e.name)}</span>{isBrigadnik(e) && !e.guestOf ? <small> (B)</small> : null}{mk && <i>{`\u00a0${mk}`}</i>}{isBaker(e, m) ? <small> – {bakerWord(e)}</small> : mid ? <small> – {posMeta(m.position).short}</small> : null}
-                        {hasOwnTime(m) ? <>{" "}<small className="t">{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</small></> : null}{out ? <small> – {e.status.toLowerCase()}</small> : null}
+                        {hasOwnTime(m) ? <>{" "}<small className="t">{memberTimes(sh, m).start}–{memberTimes(sh, m).end}</small></> : offShiftTime(sh, m) ? <>{" "}<small className="t">od {memberTimes(sh, m).start}</small></> : null}{out ? <small> – {e.status.toLowerCase()}</small> : null}
                       </div>
                     );
                   })}
@@ -3449,7 +3455,8 @@ function HoursPanel({ xl, onPut, employees, leaves, loans, att, day, nowMin, las
         const position = hit && okPos ? hit.m.position : autoPos(e, op.d, s);
         const m: Member = same ? { ...same } : { employeeId: e.id, position, coversCash: autoCash(position, s), ...(hit?.m.school ? { school: hit.m.school } : {}) };
         delete m.from; delete m.to;
-        if (own) { m.from = own.from; m.to = own.to; }
+        const want = p.k === "time" ? { from: p.from, to: p.to } : own;
+        if (want && !(want.from === posStart(s.start, m.position) && want.to === s.end)) { m.from = want.from; m.to = want.to; }
         if (m.brk) { const t = memberTimes(s, m); if (!(timeCovers(t.start, t.end, toMin(m.brk)) && timeCovers(t.start, t.end, (toMin(m.brk) + BREAK_MIN - 1) % 1440))) delete m.brk; }
         const put: XlPut = { d: op.d, id: e.id, sid: s.id, m };
         undo.push({ d: op.d, id: e.id, sid: hit?.s.id ?? null, m: hit?.m ?? null });
@@ -3886,7 +3893,7 @@ function PlanPage({ only, xl, onGoPlan, template, setTemplate, dayPlans, setDayP
   const brigCheck = (e: Employee, s: Shift): BrigCheck => {
     // Kdo už ve směně je a má vlastní čas (Časová osa), počítá se mu jen ten – ne celá směna.
     const mine = shown.find((sh) => sh.id === s.id)?.members.find((m) => m.employeeId === e.id);
-    const addH = (mine && hasOwnTime(mine) ? memberHours(s, mine) : shiftHours(s)) + (selDay == null ? 0 : offsiteH(leaves, e.id, selDay, workSpan(s, mine ?? { employeeId: e.id, position: "Bez pozice", coversCash: false })));
+    const addH = (mine && offShiftTime(s, mine) ? memberHours(s, mine) : shiftHours(s)) + (selDay == null ? 0 : offsiteH(leaves, e.id, selDay, workSpan(s, mine ?? { employeeId: e.id, position: "Bez pozice", coversCash: false })));
     const key = `${e.id}|${s.id}|${s.start}|${s.end}|${addH}`;
     const hit = brigResults.get(key);
     if (hit) return hit;
@@ -4964,7 +4971,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
     const set = (c: { from?: string; to?: string }) => {
       const from = c.from ?? t.start, to = c.to ?? t.end;
       if (!from || !to || from === to) return;
-      update(s, x.employeeId, from === s.start && to === s.end ? { from: undefined, to: undefined } : { from, to });
+      update(s, x.employeeId, from === posStart(s.start, x.position) && to === s.end ? { from: undefined, to: undefined } : { from, to });
     };
     const h = memberHours(s, x);
     return (
@@ -4974,7 +4981,7 @@ function PlanEditor({ plan, setPlan, employees, setNotice, restIssue, allowGuest
         <span>–</span>
         <input type="time" value={t.end} aria-label="Do" onChange={(ev) => ev.target.value && set({ to: ev.target.value })} />
         <small>{String(Math.round(h * 10) / 10).replace(".", ",")} h</small>
-        {own && <button type="button" title={`Vrátit čas směny ${s.start}–${s.end}`} onClick={() => update(s, x.employeeId, { from: undefined, to: undefined })}>↺</button>}
+        {own && <button type="button" title={`Vrátit čas směny ${posStart(s.start, x.position)}–${s.end}`} onClick={() => update(s, x.employeeId, { from: undefined, to: undefined })}>↺</button>}
       </div>
     );
   };
@@ -8282,7 +8289,7 @@ function EmployeeProfile({ tab, employee, plan, trainings, results, stats, onBac
               </div>
             )}
           </div>
-          <div className={`coverage-item ${shift ? "" : "low"}`}><span>Směna</span><strong>{shift ? shift.name : "Nezařazen(a)"}</strong><span>{shift ? `${shift.start}–${shift.end}` : "Přidej v Plánu směn"}</span></div>
+          <div className={`coverage-item ${shift ? "" : "low"}`}><span>Směna</span><strong>{shift ? shift.name : "Nezařazen(a)"}</strong><span>{shift ? `${member ? memberTimes(shift, member).start : shift.start}–${member ? memberTimes(shift, member).end : shift.end}` : "Přidej v Plánu směn"}</span></div>
           <div className="coverage-item"><span>Úkol na směně</span><strong>{member?.position ?? "—"}</strong><span>{member?.coversCash && member.position !== "Hlavní pokladní" ? "Odbíhá na pokladnu" : ""}</span></div>
           <div className="coverage-item"><span>Smlouva</span><strong>{employee.contract}</strong><span>{wageLabel(employee)}</span></div>
         </div>
@@ -17814,7 +17821,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                         </div>,
                       );
                       if (on && here) {
-                        const outside = from < toMin(s.start) || to > endMin(s.start, s.end);
+                        const outside = from < toMin(posStart(s.start, x.position)) || to > endMin(s.start, s.end);
                         const nudge = (dd: number) => { const d2 = Math.max(-from, Math.min(1440 - to, dd)); if (d2) commit(s.id, x.employeeId, from + d2, to + d2); };
                         out.push(
                           <div key={`${key}-edit`} style={{ position: "relative", zIndex: 4, display: "flex", flexWrap: "wrap", gap: "12px 18px", alignItems: "flex-end", background: "#f1f6ff", borderTop: "1px solid #c7d7f7", borderBottom: "1px solid #c7d7f7", padding: "12px 14px 14px" }}>
@@ -17849,7 +17856,7 @@ function AttendancePage({ view, day, nowMin, employees, leaves, loans, planOf, o
                               <span style={{ fontSize: 12, color: "#667085", alignSelf: "center" }}>do {BREAK_AFTER_H} h – pauza není povinná</span>
                             )}
                             <div style={{ display: "flex", gap: 8, marginLeft: "auto" }}>
-                              {hasOwnTime(x) && <button className="skip-button" onClick={() => onSetTime(selDay, s.id, x.employeeId, null, null, scope)}>Vrátit na {s.start}–{s.end}</button>}
+                              {hasOwnTime(x) && <button className="skip-button" onClick={() => onSetTime(selDay, s.id, x.employeeId, null, null, scope)}>Vrátit na {posStart(s.start, x.position)}–{s.end}</button>}
                               <button className="start-button" onClick={() => setPicked(null)}>Hotovo</button>
                             </div>
                             {rest && (
@@ -19960,7 +19967,7 @@ function makeRoster(staff: Employee[], leaves: LeaveRequest[], plans: Record<str
   for (let d = Math.max(1, from); d <= to; d++) {
     if (plans[String(d)]) continue;
     const sea = seasonOf(d), crew = (opt.crewDays ?? []).includes(d);
-    let list: Shift[] = defaultPlan().map((s) => ({ ...s, members: [] }));
+    let list: Shift[] = defaultPlan().map((s) => ({ ...s, start: s.start === MORNING_START && d < newMorningDay() ? "05:30" : s.start, members: [] }));
     if (sea?.closed && !crew) { out[String(d)] = list; continue; }
     if (sea?.closed) list = list.filter((s) => s.name === "Ranní").map((s) => ({ ...s, needs: { pos: { "Vedení směny": 1, "Krabicování / doplňování": 4 }, cash: 0, total: 5, fresh: 0 } }));
     else if (sea?.closeAt != null) list = list.map((s) => (toMin(s.end) > (sea.closeAt! + 3) * 60 ? { ...s, adj: { why: sea.name, start: s.start, end: s.end, off: true } } : s));
@@ -22935,6 +22942,45 @@ function Game() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clockReady, planReady, dayPlansReady, migReady]);
 
+  // Jednorázově (30. 12. 2026, na přání): směny od 5:30 začínají v 5:00 (vedení 4:30, pekař 4:40 – podle pozice, viz posStart).
+  // Platí od pondělí 18. 1. 2027: mění šablonu a plány od toho dne, dřívější dny zůstanou od 5:30.
+  useEffect(() => {
+    const KEY = "ranni-od-5-00-od-2027-01-18", OLD = "05:30";
+    if (!clockReady || !planReady || !dayPlansReady || !migReady || GAME_START_MS == null || migDone.includes(KEY)) return;
+    const cut = Math.max(newMorningDay(), nowMin < 4 * 60 + 30 ? day : day + 1);
+    // Kdyby už proběhl první převod (platil hned od 31. 12.), dny před 18. 1. se vrátí na 5:30.
+    const early = migDone.includes("ranni-od-5-00-2026-12-30");
+    const back = (list: Shift[]) => (!early ? list : list.map((sh) => (sh.inventory || (sh.start !== MORNING_START && sh.adj?.start !== MORNING_START) ? sh : {
+      ...sh,
+      start: sh.start === MORNING_START ? OLD : sh.start,
+      ...(sh.adj ? { adj: { ...sh.adj, start: sh.adj.start === MORNING_START ? OLD : sh.adj.start } } : {}),
+    })));
+    const hit = (sh: Shift) => !sh.inventory && (sh.start === OLD || sh.adj?.start === OLD);
+    const move = (list: Shift[]) => list.map((sh) => (!hit(sh) ? sh : {
+      ...sh,
+      start: sh.start === OLD ? MORNING_START : sh.start,
+      ...(sh.adj ? { adj: { ...sh.adj, start: sh.adj.start === OLD ? MORNING_START : sh.adj.start } } : {}),
+      // Kdo měl vlastní jen konec a začátek opsaný ze směny, začíná nově podle své pozice.
+      members: sh.members.map((m) => { if (sh.start !== OLD || m.from !== OLD) return m; const x: Member = { ...m }; delete x.from; return x; }),
+    }));
+    setDayPlans((dp: Record<string, Shift[]>) => {
+      const next: Record<string, Shift[]> = { ...dp };
+      // Dny před změnou, které nemají vlastní plán, se zafixují podle dosavadní šablony (začátek 5:30).
+      const tpl = back(plan);
+      if (early || plan.some(hit)) for (let d = 1; d < cut; d++) if (!next[String(d)]) next[String(d)] = tpl;
+      Object.entries(dp).forEach(([k, v]) => {
+        if (Number(k) >= cut) { if (v.some(hit)) next[k] = move(v); }
+        else if (early && Number(k) >= day) next[k] = back(v);
+      });
+      return next;
+    });
+    setPlan(move);
+    setMigDone((l: string[]) => [...l, KEY]);
+    addEvent("⏱", "gold", "Ranní začíná dřív", `Vedení 4:30, pekař 4:40, ostatní 5:00 – od ${dateOf(cut)} dál`);
+    setNotice(`Ranní směny od ${dateOf(cut)}: vedení 4:30, pekař 4:40, ostatní 5:00.`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clockReady, planReady, dayPlansReady, migReady]);
+
   // Vedení směny smí dělat jen vedoucí, zástupce a manažeři – ostatní se automaticky přeřadí (i ve starých datech).
   useEffect(() => {
     if (!staffReady || !planReady) return;
@@ -23451,7 +23497,7 @@ function Game() {
         const base: Member = { ...x };
         delete base.from;
         delete base.to;
-        return from && to && !(from === s.start && to === s.end) ? { ...base, from, to } : base;
+        return from && to && !(from === posStart(s.start, x.position) && to === s.end) ? { ...base, from, to } : base;
       }),
     }));
     if (scope === "template") setAllPlans(fn);
@@ -25229,7 +25275,7 @@ function Game() {
             patches.push({ d, shiftId: s0.id, m });
             mark(`fill-${d}-${s0.id}-${x.e.id}`);
             lines.push(`${x.e.name} → ${offerDayLabel(d)} ${s0.name.toLowerCase()}${late ? ` (od ${late})` : ""}, ${x.as.toLowerCase()}`);
-            logFor(x.e.id, {}, `${first(gapDep())} tě zapsala na směnu: ${offerDayLabel(d)} ${s0.name} ${late ?? s0.start}–${s0.end} (${x.as})`);
+            logFor(x.e.id, {}, `${first(gapDep())} tě zapsala na směnu: ${offerDayLabel(d)} ${s0.name} ${late ?? posStart(s0.start, x.as)}–${s0.end} (${x.as})`);
           };
           const tried = new Set<string>();
           for (let guard = 0; guard < 12; guard++) {
@@ -29685,7 +29731,7 @@ function Game() {
       clockIn: kind === "příchod" ? undefined : from, clockOut: kind === "odchod" ? undefined : to,
       state: "Čeká", source: "E-mail HR", created: Date.now() + devOffset(),
     });
-    setAttFixes((l) => [...l, fix("e5", "Ranní", "odchod", "05:30", "13:30"), fix("e13", "Odpolední", "příchod", "13:30", "21:30"), fix("e19", "Ranní", "pauza", "05:30", "13:30")]);
+    setAttFixes((l) => [...l, fix("e5", "Ranní", "odchod", "05:00", "13:30"), fix("e13", "Odpolední", "příchod", "13:30", "21:30"), fix("e19", "Ranní", "pauza", "05:00", "13:30")]);
     setOrderDraft((d) => ({ ...d, min: { qty: 48, by: "Oldřich Mrázek" }, cok: { qty: 30, by: "Oldřich Mrázek" }, kav: { qty: 12, by: "Oldřich Mrázek" } }));
     setEquipment((list) => list.map((e) => (e.id === "tisk" ? { ...e, broken: true, since: (day - 1) * 24 + hour, fault: "Zasekává se papír – tiskne jen každou druhou cenovku" } : e)));
     const body = `Ahoj Matyáši,\n\nvítej na Vltavě. Prodejna jede, tým je dobrý a dá se o něj opřít – ${D1.full} drží ranní, ${D2.full} odpolední, ${TECH.full} opraví skoro všechno.\n\nPoslední měsíce jsem toho měl nad hlavu, tak ti tu nechávám pár rozdělaných věcí:\n• rozdělaná objednávka v košíku (voda, čokolády, káva) – zkontroluj a odešli\n• 3 korektury docházky z e-mailů od HR – nestihl jsem je opravit\n• tiskárna cenovek zlobí, servis jsem nezavolal\n• lidi mají ještě dost nevybrané dovolené do konce roku – chtělo by to rozplánovat\n\nJinak je to tu fajn. Držím palce!\n\nOldřich Mrázek`;
